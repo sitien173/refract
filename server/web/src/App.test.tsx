@@ -19,6 +19,17 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
 
+const transcriptRenders = vi.hoisted(() => [] as { path: string; texts: string[] }[]);
+vi.mock("./components/TranscriptView", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/TranscriptView")>();
+  return {
+    TranscriptView: (props: Parameters<typeof actual.TranscriptView>[0]) => {
+      transcriptRenders.push({ path: location.pathname, texts: (props.rows ?? []).map((row) => row.text) });
+      return actual.TranscriptView(props);
+    },
+  };
+});
+
 const options = { states: [], projects: [], workflows: [], targets: [] };
 const jobsPage = (ids: string[], next_cursor: string | null = null) =>
   ({ jobs: ids.map((id) => ({ id, state: "queued", session: id })), next_cursor, options }) as unknown as JobPage;
@@ -258,6 +269,34 @@ it("restores deep-link filters, selects the retry job, and keeps the retry annou
   expect(api.submitFromJob).toHaveBeenCalledWith("old");
   expect(screen.getByRole("heading", { name: "Job new-job" })).toBeInTheDocument();
   expect(announcements()).toHaveTextContent("Retry started");
+});
+
+it("never renders the previous job's transcript rows under a newly selected job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
+  api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
+  api.getJobOutput.mockImplementation((id: string, after = 0) =>
+    Promise.resolve({
+      events: after === 0 ? [{ kind: "future.kind", data: { text: `${id} row` } }] : [],
+      next: 1,
+      has_more: false,
+      available: true,
+      state: "running",
+      terminal: false,
+    }),
+  );
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /other/ }));
+  await settle();
+  expect(screen.getByText("other row")).toBeInTheDocument();
+  api.getJobOutput.mockImplementation(() => new Promise(() => {}));
+  transcriptRenders.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: /old/ }));
+  await settle();
+  const underOld = transcriptRenders.filter((render) => render.path.endsWith("/old"));
+  expect(underOld.length).toBeGreaterThan(0);
+  for (const render of underOld) expect(render.texts).not.toContain("other row");
+  expect(screen.queryByText("other row")).not.toBeInTheDocument();
 });
 
 it("clears the previous announcement when the user selects another job", async () => {
