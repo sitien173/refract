@@ -241,6 +241,20 @@ def test_notice_message_and_file_path_are_capped() -> None:
     assert (len(changed["data"]["path"]), changed["data"]["truncated"]) == (20_000, True)
 
 
+def test_agy_tool_start_and_completion_map_to_the_same_entity_id() -> None:
+    from coding_agent_cli._drivers.agy import AgyParser
+
+    parser = AgyParser()
+    step = {"step_index": 2, "step_type": "tool"}
+    lines = [
+        {"event": "step_update", "step_update": {**step, "state": "ACTIVE", "tool_name": "run_command", "tool_info": {"name": "run_command"}}},
+        {"event": "step_update", "step_update": {**step, "state": "DONE", "tool_info": {"output": "hi\n"}}},
+    ]
+    rows = [row for line in lines for event in parser.feed_json(line) if (row := _event_dict(event)) and row["kind"].startswith("tool.")]
+    assert [row["kind"] for row in rows] == ["tool.started", "tool.completed"]
+    assert rows[0]["entity_id"] == rows[1]["entity_id"] != ""
+
+
 def _capabilities(streaming):
     async def check(req, **kwargs):
         check.calls += 1
