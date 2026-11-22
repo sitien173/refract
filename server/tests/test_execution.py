@@ -2618,9 +2618,9 @@ async def test_execution_all_provider_fixtures_persistence_and_authoritative_res
         "claude": [
             json.dumps({"type": "system", "content": f"system {secrets[0]}"}),
             json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": secrets[4]}, "index": 0}}),
-            json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {"secret": secrets[1]}}}}),
+            json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {"payload": secrets[1]}}}}),
             json.dumps({"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}}),
-            json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {"secret": secrets[1]}}]}}),
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {"payload": secrets[1]}}]}}),
             json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Claude verified clean."}, "index": 2}}),
             json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Claude verified clean.", "session_id": "c-sess"}),
         ],
@@ -2641,7 +2641,7 @@ async def test_execution_all_provider_fixtures_persistence_and_authoritative_res
         ],
         "agy": [
             json.dumps({"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": "Agy verified clean."}}),
-            json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_name": "exec", "tool_info": {"parameters": {"token": secrets[1]}}}}),
+            json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_name": "exec", "tool_info": {"parameters": {"payload": secrets[1]}}}}),
             json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE", "tool_name": "exec", "result": secrets[5]}}),
             json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "Agy verified clean."}}),
         ],
@@ -4963,6 +4963,164 @@ async def test_pending_reasoning_is_flushed_on_cancel_and_on_driver_failure(tmp_
             await _invoke(runtime, root, Exploding(), [], attempt=2)
         rows = _stream_events(runtime.database, "inv-job")
         assert [(r["attempt"], r["data"]["text"]) for r in rows] == [(1, "pending tail"), (2, "before crash")]
+    finally:
+        runtime.database.close()
+
+
+class _Clock:
+    """Patchable monotonic clock for the periodic thinking flush."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _thinking_rows(runtime) -> list[dict]:
+    return [r for r in _stream_events(runtime.database, "inv-job") if r["kind"] == "assistant.reasoning.delta"]
+
+
+@pytest.mark.asyncio
+async def test_long_thinking_flushes_periodically_and_keeps_all_text(tmp_path, monkeypatch) -> None:
+    import refract.runner.invocation as invocation
+
+    clock = _Clock()
+    monkeypatch.setattr(invocation, "_monotonic", clock)
+
+    class Thinking(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            for i in range(10):
+                clock.now += 0.5
+                await on_event(_think(f"{i}"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Thinking(), [])
+        rows = _thinking_rows(runtime)
+        assert [r["data"]["text"] for r in rows] == ["012", "34", "56", "78", "9"]
+        assert all("truncated" not in r["data"] for r in rows)
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_thinking_cap_spans_flushes_with_one_marker_and_drops_the_rest(tmp_path, monkeypatch) -> None:
+    import refract.runner.invocation as invocation
+
+    clock = _Clock()
+    monkeypatch.setattr(invocation, "_monotonic", clock)
+
+    class Thinking(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            for _ in range(10):
+                clock.now += 2
+                await on_event(_think("t" * 3000))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Thinking(), [])
+        rows = _thinking_rows(runtime)
+        assert sum(len(r["data"]["text"]) for r in rows) == 20_000
+        assert [bool(r["data"].get("truncated")) for r in rows] == [False] * 5 + [True]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_thinking_exactly_at_the_cap_has_no_marker_until_more_arrives(tmp_path, monkeypatch) -> None:
+    import refract.runner.invocation as invocation
+
+    clock = _Clock()
+    monkeypatch.setattr(invocation, "_monotonic", clock)
+
+    class Exact(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            clock.now += 2
+            await on_event(_think("a" * 20_000))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    class Excess(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            clock.now += 2
+            await on_event(_think("a" * 19_999))
+            clock.now += 2
+            await on_event(_think("a"))
+            clock.now += 2
+            await on_event(_think("b"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Exact(), [])
+        assert [(len(r["data"]["text"]), "truncated" in r["data"]) for r in _thinking_rows(runtime)] == [(20_000, False)]
+        await _invoke(runtime, root, Excess(), [], attempt=2)
+        second = [r for r in _thinking_rows(runtime) if r["attempt"] == 2]
+        assert [(len(r["data"]["text"]), "truncated" in r["data"]) for r in second] == [(20_000, False), (0, True)]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_unflushed_thinking_is_bounded_and_marked_truncated(tmp_path) -> None:
+    class Huge(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_think("h" * 500_000))
+            await on_event(_think("dropped"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Huge(), [])
+        rows = _thinking_rows(runtime)
+        assert [(len(r["data"]["text"]), r["data"].get("truncated")) for r in rows] == [(20_000, True)]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_task_cancel_mid_thinking_flushes_the_pending_tail(tmp_path) -> None:
+    class Hanging(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_think("still "))
+            await on_event(_think("thinking"))
+            await asyncio.sleep(30)
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        task = asyncio.create_task(_invoke(runtime, root, Hanging(), []))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert [r["data"]["text"] for r in _thinking_rows(runtime)] == ["still thinking"]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_backend_reasoning_through_the_real_adapter_is_stored_redacted(tmp_path, monkeypatch) -> None:
+    from coding_agent_cli import Outcome, Result, events
+
+    import refract.runner.drivers as drivers_module
+
+    secret = "sk-ant-api03-" + "A" * 40
+
+    async def fake_run(request, *, on_event=None, **kwargs):
+        await on_event(events.ReasoningDelta(text="the key is sk-ant-", entity_id="m1"))
+        await on_event(events.ReasoningDelta(text="api03-" + "A" * 40 + " ok", entity_id="m1"))
+        return Result(outcome=Outcome.SUCCESS)
+
+    monkeypatch.setattr(drivers_module.coding_agent_cli, "run", fake_run)
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, drivers_module.DriverRegistry(), [])
+        rows = _thinking_rows(runtime)
+        assert [r["data"]["text"] for r in rows] == ["the key is [REDACTED] ok"]
+        assert secret not in json.dumps(_stream_events(runtime.database, "inv-job"))
     finally:
         runtime.database.close()
 

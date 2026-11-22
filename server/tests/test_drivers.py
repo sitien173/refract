@@ -193,6 +193,54 @@ def test_event_dict_redacts_file_path_and_notice_message() -> None:
     assert secret not in json.dumps(_event_dict(events.FileChanged(path=secret, change="added", evidence="reported")))
 
 
+def test_redact_and_cap_handles_huge_text_and_redacts_a_secret_straddling_the_cap() -> None:
+    from refract.runner.drivers import redact_and_cap
+
+    text, capped = redact_and_cap("z" * 10_000_000)
+    assert (len(text), capped) == (20_000, True)
+
+    secret = "sk-ant-api03-" + "A" * 40
+    text, capped = redact_and_cap("x" * 19_990 + " " + secret + " tail")
+    assert capped is True
+    assert text.startswith("x" * 19_990 + " [REDACTE")
+    assert "AAAA" not in text and "sk-" not in text
+
+
+@pytest.mark.parametrize(("size", "truncated"), [(20_000, False), (20_001, True)])
+def test_cap_boundary_is_exact(size, truncated) -> None:
+    row = _event_dict(events.ToolCompleted(tool="t", status="completed", output="x" * size))
+
+    assert len(row["data"]["output"]) == 20_000
+    assert ("truncated" in row["data"]) is truncated
+
+
+def test_tool_input_values_under_sensitive_keys_are_redacted() -> None:
+    row = _event_dict(events.ToolStarted(tool="Bash", activity="command", input={
+        "password": "hunter2",
+        "authorization": "Basic dXNlcjpwYXNz",
+        "env": {"GITHUB_TOKEN": "ghp_abcdefghijklmnop", "PATH": "/bin"},
+        "calls": [{"api_key": "k"}],
+        "command": "ls",
+    }))
+
+    assert row["data"]["input"] == {
+        "password": "[REDACTED]",
+        "authorization": "[REDACTED]",
+        "env": {"GITHUB_TOKEN": "[REDACTED]", "PATH": "/bin"},
+        "calls": [{"api_key": "[REDACTED]"}],
+        "command": "ls",
+    }
+    assert "truncated" not in row["data"]
+
+
+def test_notice_message_and_file_path_are_capped() -> None:
+    notice = _event_dict(events.Notice(code="error", message="m" * 25_000))
+    changed = _event_dict(events.FileChanged(path="p" * 25_000, change="added", evidence="reported"))
+
+    assert (len(notice["data"]["message"]), notice["data"]["truncated"]) == (20_000, True)
+    assert (len(changed["data"]["path"]), changed["data"]["truncated"]) == (20_000, True)
+
+
 def _capabilities(streaming):
     async def check(req, **kwargs):
         check.calls += 1
