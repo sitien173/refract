@@ -79,6 +79,16 @@ class JobRunner:
         if notify:
             await self._notify(job_id)
 
+    def _started(self, job_id: str) -> None:
+        """Report that the job runs; a failing callback must not fail the started job."""
+        try:
+            self.on_started(job_id)
+        except Exception:
+            log.exception(
+                "Job started callback failed",
+                extra={"event": "job.started_callback_failed", "job_id": job_id},
+            )
+
     async def _terminal(self, job_id: str, state: str, changed: bool) -> None:
         """Report a terminal state; ``changed`` is true only for the call that committed the transition."""
         try:
@@ -115,7 +125,7 @@ class JobRunner:
             if not await run_db(self.database.start_job, job_id):
                 # Cancel won the queued-to-running transition; it owns the terminal state and publication.
                 return
-            self.on_started(job_id)
+            self._started(job_id)
             await self._notify(job_id)
             plan = parse_execution_plan(json.loads(record["plan_json"]))
             execution = await self.targets.execute(

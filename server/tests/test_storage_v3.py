@@ -366,7 +366,12 @@ def test_read_stream_cache_hit_does_not_read_lines_before_the_cursor(tmp_path: P
 
     real_open = Path.open
     stream = database.stream_path(job_id)
-    monkeypatch.setattr(Path, "open", lambda self, *a, **k: Counting(real_open(self, *a, **k)) if self == stream else real_open(self, *a, **k))
+
+    def counting_open(self: Path, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        return Counting(handle) if self == stream else handle
+
+    monkeypatch.setattr(Path, "open", counting_open)
 
     events, last, more, _exists = database.read_stream(job_id, cursor, 50)
 
@@ -384,3 +389,76 @@ def test_read_stream_keeps_no_cursors_for_a_finished_job(tmp_path: Path) -> None
 
     assert (events[0]["seq"], last, more) == (11, 15, True)
     assert job_id not in database._transcripts._cursors
+
+
+def test_read_stream_keeps_at_most_eight_recent_cursors_per_job(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path, 100)
+
+    for after in range(0, 100):
+        database.read_stream(job_id, after, 1)
+
+    cursors = database._transcripts._cursors[job_id]
+    assert len(cursors) <= 8
+    assert sorted(cursors) == list(range(93, 101))
+    # The latest cursors still hit: no line before the cursor is read.
+    database.stream_path(job_id).write_bytes(b"")
+    assert database.read_stream(job_id, 99, 5)[0] == []
+
+
+def test_read_stream_does_not_cache_when_the_job_finishes_during_the_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database, job_id = _transcript(tmp_path)
+    transcripts = database._transcripts
+    real_seek = transcripts._seek
+
+    def seek_then_finish(*args):
+        offset = real_seek(*args)
+        database.finish_job(job_id, "succeeded", text="done", target="primary")
+        return offset
+
+    monkeypatch.setattr(transcripts, "_seek", seek_then_finish)
+
+    events, last, _more, _exists = database.read_stream(job_id, 0, 10)
+
+    assert (len(events), last) == (10, 10)
+    assert job_id not in transcripts._cursors
+
+
+def test_read_stream_rescans_when_the_file_was_replaced_under_a_cached_cursor(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path, 10)
+    database.read_stream(job_id, 0, 5)
+    path = database.stream_path(job_id)
+    path.write_bytes(b"".join(
+        json.dumps({"kind": "text", "data": {"text": "x" * (30 + 7 * i)}}).encode() + b"\n" for i in range(10)
+    ))
+
+    assert database.read_stream(job_id, 5, 500)[:3] == _line_scan(path, 10, 5, 500)
+
+
+def test_read_stream_reads_never_take_the_append_lock(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path)
+
+    with database._transcripts._lock:
+        assert database.read_stream(job_id, 0, 5)[1] == 5
+        assert database.read_stream(job_id, 5, 5)[1] == 10
+
+
+@pytest.mark.parametrize("limit", [25, 24, 1], ids=lambda n: f"limit-{n}")
+def test_read_stream_limit_equal_to_the_remaining_count(tmp_path: Path, limit: int) -> None:
+    database, job_id = _transcript(tmp_path)
+    after = 25 - limit
+
+    events, last, more, _exists = database.read_stream(job_id, after, limit)
+
+    assert ([event["seq"] for event in events], last, more) == (list(range(after + 1, 26)), 25, False)
+
+
+def test_read_stream_501_events_page_at_limit_500(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path, 501)
+
+    first, last, more, _exists = database.read_stream(job_id, 0, 500)
+    second, last_second, more_second, _exists = database.read_stream(job_id, last, 500)
+
+    assert (len(first), last, more) == (500, 500, True)
+    assert ([event["seq"] for event in second], last_second, more_second) == ([501], 501, False)

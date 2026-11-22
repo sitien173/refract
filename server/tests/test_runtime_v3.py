@@ -363,3 +363,19 @@ async def test_running_is_not_published_when_cancel_wins_the_start_transition(tm
         assert started == []
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_raising_started_callback_does_not_fail_the_job(tmp_path) -> None:
+    runtime, project, _drivers = await _runtime(tmp_path)
+    try:
+        def boom(_job_id: str) -> None:
+            raise RuntimeError("callback failed")
+
+        runtime.runner.on_started = boom
+
+        job = await _run(runtime, project)
+
+        assert job.state == "succeeded"
+    finally:
+        await runtime.close()
