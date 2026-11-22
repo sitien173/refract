@@ -174,6 +174,7 @@ export function App() {
         onFilter={changeFilter}
         detail={detail}
         events={outputRows}
+        stats={outputCurrent ? output.stats : null}
         tab={route.tab}
         onTabChange={changeTab}
         announcement={announcement}

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DashboardApiError, type JobPage } from "./api";
@@ -308,6 +308,24 @@ it("never renders the previous job's transcript rows under a newly selected job"
   expect(underOld.length).toBeGreaterThan(0);
   for (const render of underOld) expect(render.texts).not.toContain("other row");
   expect(screen.queryByText("other row")).not.toBeInTheDocument();
+});
+
+it("never shows the previous job's run statistics under a newly selected job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
+  api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
+  const tools = ["a", "b", "c"].map((entity_id) => ({ attempt: 1, kind: "tool.started", entity_id, data: { tool: "Bash" } }));
+  api.getJobOutput.mockImplementation((id: string, after = 0) =>
+    Promise.resolve({ events: id === "other" && after === 0 ? tools : [], next: id === "other" ? 3 : 0, has_more: false, available: true, state: "running", terminal: false }),
+  );
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /other/ }));
+  await settle();
+  expect(within(screen.getByRole("region", { name: "Job progress" })).getByText("Tools").nextSibling).toHaveTextContent("3");
+  api.getJobOutput.mockImplementation(() => new Promise(() => {}));
+  fireEvent.click(screen.getByRole("button", { name: /old/ }));
+  await settle();
+  expect(screen.queryByText("3")).not.toBeInTheDocument();
 });
 
 it("never shows the previous job's output status, loading flag, or error under a newly selected job", async () => {

@@ -246,6 +246,27 @@ body {
   }
 }
 
+/* Indeterminate progress sweeps a short bar across the track; transform only. */
+@keyframes progress-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+.progress-shimmer [data-slot="progress-indicator"] {
+  width: 40%;
+  animation: progress-sweep 1.4s var(--ease-out) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-shimmer [data-slot="progress-indicator"] {
+    width: 100%;
+    animation: none;
+    opacity: 0.4;
+  }
+}
+
 /* View Transitions on job and tab change: the default root cross-fade animates opacity only. */
 ::view-transition-group(root) {
   animation-duration: var(--duration-base);

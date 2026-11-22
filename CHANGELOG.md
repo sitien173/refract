@@ -7,6 +7,7 @@
 - `attempt.finished` stream events now carry `cost_usd` and `num_turns` when the backend reports them. The dashboard job detail now includes `timeout_s` and `target_count`; MCP `get` is unchanged.
 - The dashboard transcript reducer now builds typed rows for thinking, tools, file changes, and notices, merges thinking deltas into one row, pairs tools without an entity id with the oldest running tool of the same attempt, marks tools still running after a job ends as interrupted, and computes run statistics. Switching jobs no longer shows the previous job's rows for one render.
 - The dashboard transcript is now a collapsible timeline with per-kind icons, All and Tools filters, and Expand all and Collapse all. Assistant text is expanded, thinking and tool rows are collapsed unless running or failed, and your toggles persist as events arrive. It follows the tail while you are at the bottom and shows a Jump to latest button after you scroll up; the 50-row window is removed. Prompt, result, and completed assistant text render as sanitized markdown with a Rendered and Raw toggle and copy buttons on code blocks; HTML is shown as text.
+- The dashboard job detail now has an execution progress strip above the tabs: the current step with a shimmer bar while the job runs, elapsed time against `timeout_s`, tool and turn counts, attempt number, targets, a context bar, token counts, and cost. Finished jobs show final values without the shimmer, and the shimmer stops under reduced motion.
 
 ## 3.0.8 - 2026-11-15
 

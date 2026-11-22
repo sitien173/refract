@@ -224,3 +224,48 @@ test("scrolling up stops following and Jump to latest resumes it", async ({ page
   await expect(transcript.getByText("message 69")).toBeInViewport();
   await expect(pill).toHaveCount(0);
 });
+
+const detailRoute = /\/dashboard\/api\/jobs\/e2e-seed-042(\?.*)?$/;
+
+test("a running job shows the progress strip with a shimmer that stops under reduced motion", async ({ page }) => {
+  const events = [{ attempt: 1, kind: "tool.started", entity_id: "c1", data: { tool: "Bash", input: { command: "pnpm test" } } }];
+  await stubOutput(page, "e2e-seed-042", events, { terminal: false, released: events.length });
+  await page.route(detailRoute, async (route) => {
+    const response = await route.fetch();
+    const started_at = new Date(Date.now() - 5000).toISOString();
+    await route.fulfill({ response, json: { ...(await response.json()), state: "running", started_at, finished_at: null, timeout_s: 600 } });
+  });
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const strip = page.getByRole("region", { name: "Job progress" });
+  await expect(strip).toContainText("Running Bash: pnpm test");
+  await expect(strip.getByRole("progressbar", { name: "Elapsed against timeout" })).toBeVisible();
+  const shimmer = strip.locator("[data-shimmer] [data-slot='progress-indicator']");
+  await expect(shimmer).toBeVisible();
+  await expect(shimmer).toHaveCSS("animation-name", "progress-sweep");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(shimmer).toHaveCSS("animation-name", "none");
+});
+
+test("a finished job shows final values without a shimmer", async ({ page }) => {
+  const events = [
+    { attempt: 1, kind: "tool.started", entity_id: "c1", data: { tool: "Bash" } },
+    { attempt: 1, kind: "tool.completed", entity_id: "c1", data: { status: "completed" } },
+    ...message(1),
+  ];
+  await stubOutput(page, "e2e-seed-042", events, { terminal: true, released: events.length });
+  await page.route(detailRoute, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), state: "succeeded", started_at: "2026-01-01T00:00:00Z", finished_at: "2026-01-01T00:01:15Z", timeout_s: 600 },
+    });
+  });
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const strip = page.getByRole("region", { name: "Job progress" });
+  await expect(strip).toContainText("1m 15s");
+  await expect(strip.getByText("Tools").locator("xpath=following-sibling::dd")).toHaveText("1");
+  await expect(page.getByRole("region", { name: "Output transcript" }).getByText("message 1")).toBeVisible();
+  await expect(strip.locator("[data-shimmer]")).toHaveCount(0);
+  await expect(strip.getByText(/Running/)).toHaveCount(0);
+});
