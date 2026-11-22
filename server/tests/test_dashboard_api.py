@@ -720,7 +720,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     expected_keys = {
         "id", "state", "project_id", "project_root", "workflow", "profile",
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
-        "started_at", "finished_at", "prompt", "result", "pending_question",
+        "started_at", "finished_at", "prompt", "result", "pending_question", "timeout_s", "target_count",
     }
     assert set(body.keys()) == expected_keys
     assert body["id"] == "job-detail-test"
@@ -736,6 +736,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     assert body["started_at"] == "2026-11-05T12:01:00+00:00"
     assert body["finished_at"] == "2026-11-05T12:02:00+00:00"
     assert body["prompt"] == "the prompt string"
+    assert (body["timeout_s"], body["target_count"]) == (None, None)
 
     result = body["result"]
     assert set(result.keys()) == {"text", "error", "failure_kind", "model", "duration_ms", "tokens"}
@@ -1389,3 +1390,56 @@ async def test_event_stream_emits_running_frames() -> None:
 
         assert json.loads((await anext(frames)).removeprefix("data: ")) == {"job_id": "job-1", "kind": "running"}
         await frames.aclose()
+
+
+def test_job_detail_reads_timeout_and_target_count_from_the_stored_plan(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        db.upsert_project(project_id="p", root="/p")
+        plans = {
+            "j-plan": {"selection": {"targets": ["a", "b", "c"], "timeout_s": 900}, "targets": []},
+            "j-zero": {"selection": {"targets": ["a"], "timeout_s": 0}, "targets": []},
+            "j-bad": {"selection": {"targets": "a", "timeout_s": "x"}},
+        }
+        for job_id, plan in plans.items():
+            db.create_job(job_id=job_id, project_id="p", workflow="consult", profile="b", prompt="x",
+                          plan_json=json.dumps(plan), session="s")
+        db.create_job(job_id="j-junk", project_id="p", workflow="consult", profile="b", prompt="x",
+                      plan_json="not json", session="s")
+
+        seen = {job_id: (db.job_detail(job_id)["timeout_s"], db.job_detail(job_id)["target_count"])
+                for job_id in (*plans, "j-junk")}
+        assert seen == {
+            "j-plan": (900, 3), "j-zero": (0, 1), "j-bad": (None, None), "j-junk": (None, None),
+        }
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_path: Any) -> None:
+    from refract.api.mcp import tools
+    from refract.store.database import Database
+
+    class Asks:
+        async def pending(self, job_id: str) -> None:
+            return None
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        db.upsert_project(project_id="p", root="/p")
+        db.create_job(job_id="j", project_id="p", workflow="consult", profile="b", prompt="x",
+                      plan_json=json.dumps({"selection": {"targets": ["a"], "timeout_s": 900}}), session="s")
+        runtime = SimpleNamespace(database=db, ask_registry=Asks())
+        payload = json.loads(await tools._job_response(runtime, db.job("j"), attempts=True))
+    finally:
+        db.close()
+
+    assert "timeout_s" not in json.dumps(payload)
+    assert "target_count" not in json.dumps(payload)
+    assert set(payload) == {
+        "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
+        "duration_ms", "tokens", "attempts",
+    }

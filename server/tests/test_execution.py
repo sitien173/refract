@@ -2684,8 +2684,8 @@ async def test_execution_all_provider_fixtures_persistence_and_authoritative_res
             rows = _stream_events(runtime.database, sub.job_id)
             rows_data_text = " ".join(json.dumps(r["data"]) for r in rows)
 
-            # Prompts (secrets[0]), diagnostic traces (secrets[3]), and reasoning (secrets[4]) must never persist
-            for s in [secrets[0], secrets[3], secrets[4]]:
+            # Prompts (secrets[0]) and diagnostic traces (secrets[3]) must never persist; reasoning (secrets[4]) now does
+            for s in [secrets[0], secrets[3]]:
                 assert s not in rows_data_text, f"{backend_name} leaked non-tool secret {s} in stream event data"
 
             # Approved tool payloads must persist in the stream event data
@@ -2693,8 +2693,9 @@ async def test_execution_all_provider_fixtures_persistence_and_authoritative_res
                 assert secrets[1] in rows_data_text, f"{backend_name} missing persisted tool input {secrets[1]}"
             if backend_name == "pi":
                 assert secrets[2] in rows_data_text, f"{backend_name} missing persisted tool input {secrets[2]}"
-            # The library emits tool completion as a status only, so tool output never reaches the stream
-            assert secrets[5] not in rows_data_text, f"{backend_name} persisted tool output {secrets[5]}"
+            # Codex reports tool output, which `tool.completed` now stores
+            if backend_name == "codex":
+                assert secrets[5] in rows_data_text, f"{backend_name} missing persisted tool output {secrets[5]}"
 
             # Activity classification in persisted stream events
             tool_start_rows = [r for r in rows if r["kind"] == "tool.started"]
@@ -4871,6 +4872,137 @@ async def test_invocation_reports_tool_activity_and_stream_events(tmp_path) -> N
         assert len(tokens) == 1
         assert (tokens[0].as_dict()["input"], tokens[0].as_dict()["output"]) == (3, 4)
         assert [e["kind"] for e in _stream_events(runtime.database, "inv-job")] == ["tool.started", "telemetry.updated"]
+    finally:
+        runtime.database.close()
+
+
+def _reasoning_runtime(tmp_path):
+    runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
+    runtime.database.create_job(
+        job_id="inv-job", project_id=register_project(runtime, str(root)).id, workflow="implement",
+        profile="balanced", prompt="p", plan_json="{}", session="s",
+    )
+    return runtime, root
+
+
+def _think(text: str, entity_id: str = "m1") -> dict:
+    return {"kind": "assistant.reasoning.delta", "entity_id": entity_id, "data": {"text": text}}
+
+
+@pytest.mark.asyncio
+async def test_reasoning_deltas_merge_into_one_row_flushed_at_message_end_and_tool_start(tmp_path) -> None:
+    class Thinking(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event({"kind": "assistant.message.started", "entity_id": "m1", "data": {}})
+            for _ in range(200):
+                await on_event(_think("ab"))
+            await on_event({"kind": "assistant.message.completed", "entity_id": "m1", "data": {}})
+            await on_event(_think("second ", "m2"))
+            await on_event(_think("block", "m2"))
+            await on_event({"kind": "tool.started", "entity_id": "t1", "data": {"tool": "Bash"}})
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Thinking(), [])
+        rows = _stream_events(runtime.database, "inv-job")
+        assert [r["kind"] for r in rows] == [
+            "assistant.message.started", "assistant.reasoning.delta", "assistant.message.completed",
+            "assistant.reasoning.delta", "tool.started",
+        ]
+        assert rows[1]["data"] == {"text": "ab" * 200}
+        assert rows[1]["entity_id"] == "m1"
+        assert rows[3]["data"] == {"text": "second block"}
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_reasoning_block_is_redacted_across_deltas_and_capped_once(tmp_path) -> None:
+    secret = "sk-ant-api03-" + "A" * 40
+
+    class Thinking(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_think("key sk-ant-"))
+            await on_event(_think("api03-" + "A" * 40))
+            for _ in range(60):
+                await on_event(_think(" " + "y" * 999))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Thinking(), [])
+        rows = [r for r in _stream_events(runtime.database, "inv-job") if r["kind"] == "assistant.reasoning.delta"]
+        assert len(rows) == 1
+        assert secret not in rows[0]["data"]["text"]
+        assert rows[0]["data"]["text"].startswith("key [REDACTED]")
+        assert len(rows[0]["data"]["text"]) == 20_000
+        assert rows[0]["data"]["truncated"] is True
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_reasoning_is_flushed_on_cancel_and_on_driver_failure(tmp_path) -> None:
+    class Cancelled(FakeDrivers):
+        async def execute(self, *, on_event, cancel_event, **kwargs):
+            await on_event(_think("pending "))
+            await on_event(_think("tail"))
+            cancel_event.set()
+            return DriverResult("CANCELLED", "", "", "cancelled", "cancelled")
+
+    class Exploding(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_think("before crash"))
+            raise RuntimeError("driver exploded")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Cancelled(), [])
+        with pytest.raises(RuntimeError):
+            await _invoke(runtime, root, Exploding(), [], attempt=2)
+        rows = _stream_events(runtime.database, "inv-job")
+        assert [(r["attempt"], r["data"]["text"]) for r in rows] == [(1, "pending tail"), (2, "before crash")]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_reasoning_is_not_stored_when_streaming_is_unsupported(tmp_path) -> None:
+    class Plain(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            assert on_event is None
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Plain(), [], supports_streaming=False)
+        assert _stream_events(runtime.database, "inv-job") == []
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (DriverResult("SUCCESS", "s", "ok", "", "", cost_usd=0.5, num_turns=3),
+         {"status": "succeeded", "outcome": "SUCCESS", "error_code": "", "cost_usd": 0.5, "num_turns": 3}),
+        (DriverResult("SUCCESS", "s", "ok", "", "", cost_usd=0.0, num_turns=0),
+         {"status": "succeeded", "outcome": "SUCCESS", "error_code": "", "cost_usd": 0.0, "num_turns": 0}),
+        (DriverResult("SUCCESS", "s", "ok", "", ""),
+         {"status": "succeeded", "outcome": "SUCCESS", "error_code": ""}),
+    ],
+)
+async def test_attempt_finished_carries_cost_and_turns_only_when_reported(tmp_path, result, expected) -> None:
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await runtime.target_executor._record_attempt_finished(
+            "inv-job", 1, runtime.config.targets[0], True, result, None, CancelEvent(),
+        )
+        rows = _stream_events(runtime.database, "inv-job")
+        assert [r["kind"] for r in rows] == ["attempt.finished"]
+        assert rows[0]["data"] == expected
     finally:
         runtime.database.close()
 

@@ -90,7 +90,7 @@ EVENTS: dict[str, list[dict[str, Any]]] = {
     "pi": [
         {"kind": "assistant.text.delta", "data": {"text": "Final"}},
         {"kind": "tool.started", "entity_id": "p1", "data": {"tool": "grep", "activity": "tool_call", "input": {}}},
-        {"kind": "tool.completed", "entity_id": "p1", "data": {"status": "completed"}},
+        {"kind": "tool.completed", "entity_id": "p1", "data": {"status": "completed", "output": "r"}},
         {"kind": "telemetry.updated", "data": SUMMED_TOKENS},
     ],
     "agy": [

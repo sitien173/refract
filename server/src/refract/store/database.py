@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from concurrent.futures import Executor
@@ -264,7 +265,22 @@ class Database:
         }
         keys = ("id", "state", "project_id", "project_root", "workflow", "profile", "target", "session",
                 "failure_kind", "created_at", "updated_at", "started_at", "finished_at", "prompt")
-        return {**{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result}
+        selection = self._plan_selection(row["plan_json"])
+        timeout_s, targets = selection.get("timeout_s"), selection.get("targets")
+        return {
+            **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
+            "timeout_s": timeout_s if type(timeout_s) is int else None,
+            "target_count": len(targets) if isinstance(targets, list) else None,
+        }
+
+    @staticmethod
+    def _plan_selection(plan_json: str) -> dict[str, Any]:
+        """The stored plan's selection, or an empty mapping when the plan is not the expected shape."""
+        try:
+            selection = json.loads(plan_json).get("selection")
+        except (ValueError, AttributeError):
+            return {}
+        return selection if isinstance(selection, dict) else {}
 
     # Retention
 

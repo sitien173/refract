@@ -1,5 +1,6 @@
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,14 @@ def test_normalize_preserves_usage_as_tokens() -> None:
     assert result == DriverResult(
         "SUCCESS", "session", "done", "", "", None, dict.fromkeys(TOKEN_KEYS) | {"input": 17, "context_window": 200},
     )
+
+
+def test_normalize_carries_cost_and_turns_and_defaults_them_to_none() -> None:
+    reported = _normalize(Result(outcome=Outcome.SUCCESS, cost_usd=0.25, num_turns=7))
+    absent = _normalize(Result(outcome=Outcome.SUCCESS))
+
+    assert (reported.cost_usd, reported.num_turns) == (0.25, 7)
+    assert (absent.cost_usd, absent.num_turns) == (None, None)
 
 
 def test_driver_result_tokens_default_to_all_unknown() -> None:
@@ -111,6 +120,77 @@ _EVENT_CASES = [
 @pytest.mark.parametrize(("event", "expected"), _EVENT_CASES)
 def test_event_dict_matches_stored_schema(event, expected) -> None:
     assert _event_dict(event) == expected
+
+
+_EXTRA_EVENT_CASES = [
+    (
+        events.ReasoningDelta(text="hmm", entity_id="msg-1"),
+        {"kind": "assistant.reasoning.delta", "entity_id": "msg-1", "data": {"text": "hmm"}},
+    ),
+    (
+        events.FileChanged(path="src/a.py", change="modified", evidence="reported", entity_id="f1"),
+        {"kind": "file.changed", "entity_id": "f1", "data": {"path": "src/a.py", "change": "modified"}},
+    ),
+    (events.Notice(code="error", message="boom"), {"kind": "notice", "data": {"level": "error", "message": "boom"}}),
+    (events.Notice(code="rate_limit", message="slow"), {"kind": "notice", "data": {"level": "info", "message": "slow"}}),
+    (
+        events.ToolCompleted(tool="Bash", status="completed", output="ok", entity_id="t1"),
+        {"kind": "tool.completed", "entity_id": "t1", "data": {"status": "completed", "output": "ok"}},
+    ),
+]
+
+
+@pytest.mark.parametrize(("event", "expected"), _EXTRA_EVENT_CASES)
+def test_event_dict_maps_reasoning_file_change_notice_and_output(event, expected) -> None:
+    assert _event_dict(event) == expected
+
+
+def test_event_dict_caps_tool_output_at_20000_characters() -> None:
+    row = _event_dict(events.ToolCompleted(tool="Bash", status="completed", output="x" * 50_000))
+
+    assert row["data"]["output"] == "x" * 20_000
+    assert row["data"]["truncated"] is True
+
+
+def test_event_dict_caps_nested_output_strings_and_leaves_short_output_untouched() -> None:
+    row = _event_dict(events.ToolCompleted(tool="t", status="completed", output={"a": ["y" * 30_000, 3], "b": "ok"}))
+    assert row["data"]["output"] == {"a": ["y" * 20_000, 3], "b": "ok"}
+    assert row["data"]["truncated"] is True
+    short = _event_dict(events.ToolCompleted(tool="t", status="completed", output={"b": "ok"}))
+    assert "truncated" not in short["data"]
+
+
+def test_event_dict_redacts_nested_tool_input_and_output() -> None:
+    secret = "sk-ant-api03-" + "A" * 40
+    started = _event_dict(events.ToolStarted(tool="Bash", activity="command", input={"cmd": ["echo", {"k": secret}]}))
+    completed = _event_dict(events.ToolCompleted(tool="Bash", status="completed", output=f"key {secret}"))
+
+    assert secret not in json.dumps(started)
+    assert secret not in json.dumps(completed)
+    assert "[REDACTED]" in json.dumps(started)
+    assert "[REDACTED]" in completed["data"]["output"]
+
+
+def test_event_dict_caps_tool_input_strings_and_flags_truncation() -> None:
+    row = _event_dict(events.ToolStarted(tool="Write", activity="tool_call", input={"content": "z" * 25_000, "n": 1}))
+
+    assert row["data"]["input"] == {"content": "z" * 20_000, "n": 1}
+    assert row["data"]["truncated"] is True
+
+
+def test_event_dict_redacts_before_capping() -> None:
+    secret = "sk-ant-api03-" + "A" * 40
+    row = _event_dict(events.ToolCompleted(tool="t", status="completed", output="x" * 19_989 + " " + secret))
+
+    assert "sk-ant" not in row["data"]["output"]
+    assert row["data"]["output"] == "x" * 19_989 + " [REDACTED]"
+    assert "truncated" not in row["data"]
+
+
+def test_event_dict_redacts_file_path_and_notice_message() -> None:
+    secret = "sk-ant-api03-" + "A" * 40
+    assert secret not in json.dumps(_event_dict(events.Notice(code="error", message=secret)))
+    assert secret not in json.dumps(_event_dict(events.FileChanged(path=secret, change="added", evidence="reported")))
 
 
 def _capabilities(streaming):
