@@ -5,7 +5,7 @@ import { JobDetail } from "../components/JobDetail";
 import { JobFilters } from "../components/JobFilters";
 import { JobList } from "../components/JobList";
 import type { DashboardTab } from "../router";
-import type { TranscriptRow } from "../transcript/reduce";
+import type { RunStats, TranscriptRow } from "../transcript/reduce";
 
 export type ConsoleViewProps = {
   jobs: JobSummary[];
@@ -16,6 +16,7 @@ export type ConsoleViewProps = {
   onFilter: (key: string, value: string) => void;
   detail: Detail | null;
   events: readonly TranscriptRow[];
+  stats?: RunStats | null;
   tab: DashboardTab;
   onTabChange: (tab: DashboardTab) => void;
   actions: React.ReactNode;
@@ -41,6 +42,7 @@ export function ConsoleView({
   onFilter,
   detail,
   events,
+  stats,
   tab,
   onTabChange,
   actions,
@@ -76,6 +78,7 @@ export function ConsoleView({
             <JobDetail
               detail={detail}
               events={events}
+              stats={stats}
               tab={tab}
               onTabChange={onTabChange}
               actions={actions}

@@ -9,12 +9,14 @@ import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
 import { useServerEvents } from "./hooks/useServerEvents";
 import { type DashboardTab, jobPath, readRoute, tabUrl } from "./router";
+import type { TranscriptRow } from "./transcript/reduce";
 import { BoardView } from "./views/BoardView";
 import { ConsoleView } from "./views/ConsoleView";
 import { InsightsView } from "./views/InsightsView";
 import { TargetsView } from "./views/TargetsView";
 
 const CONSOLE_PATH = "/dashboard/";
+const NO_ROWS: readonly TranscriptRow[] = [];
 
 /** Runs a user-initiated update inside a View Transition when the browser supports it and motion is allowed. */
 function withViewTransition(update: () => void) {
@@ -76,6 +78,8 @@ export function App() {
   const cardError = cardQuery.error instanceof Error ? { status: (cardQuery.error as DashboardApiError).status, message: cardQuery.error.message } : null;
 
   const output = useJobTranscript(route.jobId);
+  const outputCurrent = output.jobId === route.jobId;
+  const outputRows = outputCurrent ? output.rows : NO_ROWS;
 
   useServerEvents();
 
@@ -169,7 +173,8 @@ export function App() {
         options={pages.options}
         onFilter={changeFilter}
         detail={detail}
-        events={output.rows}
+        events={outputRows}
+        stats={outputCurrent ? output.stats : null}
         tab={route.tab}
         onTabChange={changeTab}
         announcement={announcement}
@@ -177,9 +182,9 @@ export function App() {
         listError={messageOf(pages.error)}
         detailLoading={detailQuery.isLoading}
         detailError={detailError}
-        outputStatus={output.status}
-        outputLoading={output.loading}
-        outputError={messageOf(output.error)}
+        outputStatus={outputCurrent ? output.status : null}
+        outputLoading={outputCurrent ? output.loading : Boolean(route.jobId)}
+        outputError={outputCurrent ? messageOf(output.error) : null}
         nextCursor={pages.nextCursor}
         loadingMore={pages.loadingMore}
         onLoadMore={() => void pages.loadMore()}

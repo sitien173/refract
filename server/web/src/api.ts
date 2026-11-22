@@ -53,11 +53,15 @@ export const JobDetailSchema = JobSummarySchema.extend({
   prompt: z.string(),
   result: JobResultSchema,
   pending_question: PendingQuestionSchema.nullable(),
+  timeout_s: z.number().nullish(),
+  target_count: z.number().nullish(),
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 
+export const StreamEventSchema = z.object({ ts: z.number().optional().catch(undefined) }).catchall(z.unknown());
+
 export const OutputPageSchema = z.object({
-  events: z.array(z.record(z.string(), z.unknown())),
+  events: z.array(StreamEventSchema),
   next: z.number(),
   has_more: z.boolean(),
   available: z.boolean(),

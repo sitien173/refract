@@ -49,6 +49,8 @@ const sampleJobDetail = {
   pending_question: null,
 };
 
+const sampleOutputPage = { events: [], next: 0, has_more: false, available: true, state: "running", terminal: false };
+
 describe("dashboard API", () => {
   it("uses encoded identifiers and no-store cache", async () => {
     const fetcher = vi.fn().mockResolvedValue(response(200, { jobs: [sampleJobSummary], next_cursor: null, options: { states: [], projects: [], workflows: [], targets: [] } }));
@@ -59,6 +61,42 @@ describe("dashboard API", () => {
     await getJob("a/b?c", fetcher as typeof fetch);
     expect(fetcher.mock.calls[0][0]).toBe("/dashboard/api/jobs/a%2Fb%3Fc");
     expect(fetcher.mock.calls[0][1]).toMatchObject({ cache: "no-store" });
+  });
+
+  it("keeps timeout_s and target_count optional on job detail and parses them when present", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, sampleJobDetail))
+      .mockResolvedValueOnce(response(200, { ...sampleJobDetail, timeout_s: 900, target_count: 2 }));
+    const legacy = await getJob("j1", fetcher as typeof fetch);
+    expect(legacy.timeout_s).toBeUndefined();
+    expect(legacy.target_count).toBeUndefined();
+    const current = await getJob("j1", fetcher as typeof fetch);
+    expect(current).toMatchObject({ timeout_s: 900, target_count: 2 });
+  });
+
+  it("preserves event ts on output pages and parses events with a missing or invalid ts", async () => {
+    const events = [
+      { kind: "notice", ts: 1790000000000, data: {} },
+      { kind: "notice", data: {} },
+    ];
+    const fetcher = vi.fn().mockResolvedValue(response(200, { ...sampleOutputPage, events }));
+    const page = await getJobOutput("j1", 0, fetcher as typeof fetch);
+    expect(page.events[0].ts).toBe(1790000000000);
+    expect(page.events[1].ts).toBeUndefined();
+    fetcher.mockResolvedValue(
+      response(200, {
+        ...sampleOutputPage,
+        events: [
+          { kind: "notice", ts: "soon" },
+          { kind: "notice", ts: null },
+          { kind: "notice", ts: 7 },
+        ],
+      }),
+    );
+    const bad = await getJobOutput("j1", 0, fetcher as typeof fetch);
+    expect(bad.events.map((e) => e.ts)).toEqual([undefined, undefined, 7]);
+    expect(bad.events[0].kind).toBe("notice");
   });
 
   it("posts answer JSON with question_id and answer and CSRF headers", async () => {

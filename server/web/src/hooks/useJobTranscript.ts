@@ -1,14 +1,17 @@
 import { focusManager } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getJobOutput, type OutputPage } from "../api";
-import { apply, initialTranscriptState, type TranscriptRow, type TranscriptState } from "../transcript/reduce";
+import { apply, initialTranscriptState, type RunStats, selectRows, selectRunStats, type TranscriptRow, type TranscriptState } from "../transcript/reduce";
 
 const POLL_MS = 1000;
 const ERROR_BACKOFF_MS = 5000;
 const NO_EVENTS: OutputPage["events"] = [];
 
 export type UseJobTranscriptResult = {
+  /** The job the rows and stats belong to; it lags `jobId` for one render after a job switch. */
+  jobId: string | null;
   rows: TranscriptRow[];
+  stats: RunStats;
   status: OutputPage | null;
   error: unknown;
   loading: boolean;
@@ -23,7 +26,10 @@ type LoadOutput = (id: string, after?: number, signal?: AbortSignal) => Promise<
  * if the selected job changes.
  */
 export function useJobTranscript(jobId: string | null, load: LoadOutput = getJobOutput): UseJobTranscriptResult {
-  const [transcript, setTranscript] = useState<TranscriptState>(initialTranscriptState);
+  const [transcript, setTranscript] = useState<{ jobId: string | null; state: TranscriptState }>(() => ({
+    jobId: null,
+    state: initialTranscriptState(),
+  }));
   const [status, setStatus] = useState<OutputPage | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
@@ -37,7 +43,7 @@ export function useJobTranscript(jobId: string | null, load: LoadOutput = getJob
     let state = initialTranscriptState();
     const controller = new AbortController();
 
-    setTranscript(state);
+    setTranscript({ jobId, state });
     setStatus(null);
     setError(null);
     setLoading(Boolean(jobId));
@@ -73,7 +79,7 @@ export function useJobTranscript(jobId: string | null, load: LoadOutput = getJob
 
           cursor = page.next;
           state = apply(state, page.events);
-          setTranscript(state);
+          setTranscript({ jobId, state });
           const { events: _events, ...meta } = page;
           setStatus({ ...meta, events: NO_EVENTS });
           setError(null);
@@ -135,8 +141,14 @@ export function useJobTranscript(jobId: string | null, load: LoadOutput = getJob
     };
   }, [jobId, load]);
 
+  const terminal = Boolean(status?.terminal && !status.has_more);
+  const rows = useMemo(() => selectRows(transcript.state, { terminal }) as TranscriptRow[], [transcript.state, terminal]);
+  const stats = useMemo(() => selectRunStats(transcript.state, { terminal }), [transcript.state, terminal]);
+
   return {
-    rows: transcript.rows as TranscriptRow[],
+    jobId: transcript.jobId,
+    rows,
+    stats,
     status,
     error,
     loading,

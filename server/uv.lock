@@ -115,11 +115,11 @@ wheels = [
 
 [[package]]
 name = "coding-agent-cli"
-version = "0.2.2"
+version = "0.2.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/17/ea/9edb37aeb2278c62b515cf624ee596664543c555cfd7201cb0a2674e95e9/coding_agent_cli-0.2.2.tar.gz", hash = "sha256:e888d66e08d371e487b7d0063ef0eabfa8b6fef2afe048128008e867a5286bed", size = 229422, upload-time = "2026-11-15T12:03:26.474Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/28/03/411c4d37ddfa97fb256972a351aaf576849c6ae895c1bcd7b94ce157e393/coding_agent_cli-0.2.3.tar.gz", hash = "sha256:8965b863d083c306cb3ad113dc162dab24d66367ae351dd7e6c25c6053ce6cfb", size = 231161, upload-time = "2026-11-22T09:43:52.364Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/52/61/74681cb46059ff925425331135abb05b6f9264a073936efce062eb882214/coding_agent_cli-0.2.2-py3-none-any.whl", hash = "sha256:806e0050f61be1693f3b2d61d12fdb4efcc1d7b908086e4025798bd3b980cbb2", size = 44207, upload-time = "2026-11-15T12:03:24.868Z" },
+    { url = "https://files.pythonhosted.org/packages/55/ce/577951c57d5101da0257f8a171b92807685c03f52b4ab885eec469338f70/coding_agent_cli-0.2.3-py3-none-any.whl", hash = "sha256:5a4b168aa2c6f0edb39a9c53c23ab79ae34569982f8cb44b6ff17fb3ad4ef765", size = 44563, upload-time = "2026-11-22T09:43:50.976Z" },
 ]
 
 [[package]]
@@ -712,7 +712,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "coding-agent-cli", specifier = "==0.2.2" },
+    { name = "coding-agent-cli", specifier = "==0.2.3" },
     { name = "mcp", specifier = ">=2.3,<2.4" },
     { name = "notify-py", specifier = ">=0.3.43,<0.4" },
     { name = "pydantic", specifier = ">=2" },

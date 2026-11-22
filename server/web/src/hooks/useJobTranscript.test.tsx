@@ -248,4 +248,66 @@ describe("useJobTranscript", () => {
     expect(result.current.status?.available).toBe(false);
     unmount();
   });
+
+  it("reports the job its rows belong to on every render, including the render after a job switch", async () => {
+    const load = vi.fn((id: string) => Promise.resolve(page([{ kind: "future.kind", data: { text: id } }], 1, false)));
+    const seen: { jobId: string | null; texts: string[] }[] = [];
+    const hook = renderHook(
+      ({ id }) => {
+        const out = useJobTranscript(id, load);
+        seen.push({ jobId: out.jobId, texts: out.rows.map((r) => r.text) });
+        return out;
+      },
+      { initialProps: { id: "job-a" } },
+    );
+    await flush();
+    expect(hook.result.current.jobId).toBe("job-a");
+    hook.rerender({ id: "job-b" });
+    await flush();
+    expect(hook.result.current.jobId).toBe("job-b");
+    expect(seen.some((r) => r.texts.includes("job-a"))).toBe(true);
+    for (const render of seen) for (const text of render.texts) expect(text).toBe(render.jobId);
+    hook.unmount();
+  });
+
+  it("turns running tool rows into interrupted once the job is terminal and fully loaded", async () => {
+    const started = { kind: "tool.started", entity_id: "t", data: { tool: "shell" } };
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(page([started], 1, false))
+      .mockResolvedValue(page([], 1, false, true));
+    const { result, unmount } = renderHook(() => useJobTranscript("job", load));
+    await flush();
+    expect(result.current.rows[0]?.state).toBe("running");
+    expect(result.current.stats.currentStep?.text).toBe("shell");
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(result.current.rows[0]?.state).toBe("interrupted");
+    expect(result.current.stats.toolCount).toBe(1);
+    expect(result.current.stats.currentStep).toBeNull();
+    unmount();
+  });
+
+  it("keeps a running tool running while a terminal page still has more events", async () => {
+    const started = { kind: "tool.started", entity_id: "t", data: { tool: "shell" } };
+    const tail = deferred<OutputPage>();
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(page([started], 1, true, true))
+      .mockReturnValueOnce(tail.promise);
+    const { result, unmount } = renderHook(() => useJobTranscript("job", load));
+    await flush();
+    expect(result.current.status?.terminal).toBe(true);
+    expect(result.current.status?.has_more).toBe(true);
+    expect(result.current.rows[0]?.state).toBe("running");
+    expect(result.current.stats.currentStep?.text).toBe("shell");
+    await act(async () => {
+      tail.resolve(page([], 1, false, true));
+    });
+    await flush();
+    expect(result.current.rows[0]?.state).toBe("interrupted");
+    unmount();
+  });
 });

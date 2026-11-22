@@ -1,7 +1,9 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { JobDetail as Detail, OutputPage } from "../api";
+import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
 import { type DashboardTab, TABS } from "../router";
-import type { TranscriptRow } from "../transcript/reduce";
+import type { RunStats, TranscriptRow } from "../transcript/reduce";
+import { JobProgress } from "./JobProgress";
+import { Markdown } from "./Markdown";
 import { TranscriptView } from "./TranscriptView";
 
 type DetailError = { status?: number; message?: string };
@@ -9,6 +11,7 @@ type DetailError = { status?: number; message?: string };
 type JobDetailProps = {
   detail: Detail | null;
   events: readonly TranscriptRow[];
+  stats?: RunStats | null;
   tab: DashboardTab;
   onTabChange: (tab: DashboardTab) => void;
   actions: React.ReactNode;
@@ -52,7 +55,7 @@ function ErrorPanel({ error }: { error: DetailError }) {
   );
 }
 
-export function JobDetail({ detail, events, tab, onTabChange, actions, loading, error, outputStatus, outputLoading, outputError }: JobDetailProps) {
+export function JobDetail({ detail, events, stats, tab, onTabChange, actions, loading, error, outputStatus, outputLoading, outputError }: JobDetailProps) {
   // A failed first load replaces the pane; a failed refresh keeps the last good detail.
   if (error && !detail) return <ErrorPanel error={error} />;
   if (loading && !detail) {
@@ -102,6 +105,7 @@ export function JobDetail({ detail, events, tab, onTabChange, actions, loading, 
           Output unavailable
         </p>
       )}
+      <JobProgress detail={detail} stats={stats ?? null} />
       <Tabs value={tab} onValueChange={(value) => onTabChange(value as DashboardTab)}>
         <TabsList aria-label="Job sections">
           {TABS.map((value) => (
@@ -111,13 +115,13 @@ export function JobDetail({ detail, events, tab, onTabChange, actions, loading, 
           ))}
         </TabsList>
         <TabsContent value="transcript" keepMounted aria-label="Transcript">
-          <TranscriptView rows={events} />
+          <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} finished={isTerminalJobState(detail.state)} />
         </TabsContent>
         <TabsContent value="prompt" aria-label="Prompt">
-          <p className="whitespace-pre-wrap text-sm">{detail.prompt}</p>
+          <Markdown text={detail.prompt} />
         </TabsContent>
         <TabsContent value="result" aria-label="Result">
-          <p className="whitespace-pre-wrap text-sm">{detail.result?.text ?? "No result yet."}</p>
+          {detail.result?.text ? <Markdown text={detail.result.text} /> : <p className="text-sm">No result yet.</p>}
         </TabsContent>
         <TabsContent value="metadata" aria-label="Metadata">
           <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">

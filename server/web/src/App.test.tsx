@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { DashboardApiError, type JobPage } from "./api";
@@ -18,6 +18,28 @@ const api = vi.hoisted(() => ({
   submitFromJob: vi.fn(),
 }));
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
+
+const transcriptRenders = vi.hoisted(() => [] as { path: string; texts: string[] }[]);
+vi.mock("./components/TranscriptView", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/TranscriptView")>();
+  return {
+    TranscriptView: (props: Parameters<typeof actual.TranscriptView>[0]) => {
+      transcriptRenders.push({ path: location.pathname, texts: (props.rows ?? []).map((row) => row.text) });
+      return actual.TranscriptView(props);
+    },
+  };
+});
+
+const detailRenders = vi.hoisted(() => [] as { path: string; status: unknown; loading: boolean; error: unknown }[]);
+vi.mock("./components/JobDetail", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/JobDetail")>();
+  return {
+    JobDetail: (props: Parameters<typeof actual.JobDetail>[0]) => {
+      detailRenders.push({ path: location.pathname, status: props.outputStatus, loading: Boolean(props.outputLoading), error: props.outputError });
+      return actual.JobDetail(props);
+    },
+  };
+});
 
 const options = { states: [], projects: [], workflows: [], targets: [] };
 const jobsPage = (ids: string[], next_cursor: string | null = null) =>
@@ -258,6 +280,74 @@ it("restores deep-link filters, selects the retry job, and keeps the retry annou
   expect(api.submitFromJob).toHaveBeenCalledWith("old");
   expect(screen.getByRole("heading", { name: "Job new-job" })).toBeInTheDocument();
   expect(announcements()).toHaveTextContent("Retry started");
+});
+
+it("never renders the previous job's transcript rows under a newly selected job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
+  api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
+  api.getJobOutput.mockImplementation((id: string, after = 0) =>
+    Promise.resolve({
+      events: after === 0 ? [{ kind: "future.kind", data: { text: `${id} row` } }] : [],
+      next: 1,
+      has_more: false,
+      available: true,
+      state: "running",
+      terminal: false,
+    }),
+  );
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /other/ }));
+  await settle();
+  expect(screen.getByText("other row")).toBeInTheDocument();
+  api.getJobOutput.mockImplementation(() => new Promise(() => {}));
+  transcriptRenders.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: /old/ }));
+  await settle();
+  const underOld = transcriptRenders.filter((render) => render.path.endsWith("/old"));
+  expect(underOld.length).toBeGreaterThan(0);
+  for (const render of underOld) expect(render.texts).not.toContain("other row");
+  expect(screen.queryByText("other row")).not.toBeInTheDocument();
+});
+
+it("never shows the previous job's run statistics under a newly selected job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
+  api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
+  const tools = ["a", "b", "c"].map((entity_id) => ({ attempt: 1, kind: "tool.started", entity_id, data: { tool: "Bash" } }));
+  api.getJobOutput.mockImplementation((id: string, after = 0) =>
+    Promise.resolve({ events: id === "other" && after === 0 ? tools : [], next: id === "other" ? 3 : 0, has_more: false, available: true, state: "running", terminal: false }),
+  );
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /other/ }));
+  await settle();
+  expect(within(screen.getByRole("region", { name: "Job progress" })).getByText("Tools").nextSibling).toHaveTextContent("3");
+  api.getJobOutput.mockImplementation(() => new Promise(() => {}));
+  fireEvent.click(screen.getByRole("button", { name: /old/ }));
+  await settle();
+  expect(within(screen.getByRole("region", { name: "Job progress" })).getByText("Tools").nextSibling).toHaveTextContent("0");
+});
+
+it("never shows the previous job's output status, loading flag, or error under a newly selected job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
+  api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
+  api.getJobOutput.mockResolvedValue({ events: [], next: 0, has_more: false, available: false, state: "running", terminal: false });
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /other/ }));
+  await settle();
+  expect(detailRenders.some((r) => r.path.endsWith("/other") && (r.status as { available?: boolean } | null)?.available === false)).toBe(true);
+  api.getJobOutput.mockImplementation(() => new Promise(() => {}));
+  detailRenders.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: /old/ }));
+  await settle();
+  const underOld = detailRenders.filter((r) => r.path.endsWith("/old"));
+  expect(underOld.length).toBeGreaterThan(0);
+  for (const render of underOld) {
+    expect(render.status).toBeNull();
+    expect(render.error).toBeNull();
+    expect(render.loading).toBe(true);
+  }
 });
 
 it("clears the previous announcement when the user selects another job", async () => {

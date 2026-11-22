@@ -14,7 +14,7 @@ import coding_agent_cli
 from coding_agent_cli import Outcome, Request, Result, Usage, events
 
 from refract.config import TargetConfig, validate_target_args
-from refract.logging_setup import get_logger
+from refract.logging_setup import get_logger, is_sensitive_key, redact_text
 from refract.scheduling.cancel import CancelEvent
 from refract.runner.tokens import TOKEN_KEYS
 
@@ -24,6 +24,9 @@ _TARGET_FATAL_REQUEST_CODES = frozenset({"invalid_args", "unsupported_option", "
 _REQUEST_FATAL_CODES = frozenset({"bad_cwd", "invalid_prompt"})
 # Target fields a backend ignored before the library, which rejects them as unsupported_option.
 _IGNORED_FIELDS = {"codex": ("system_prompt",), "agy": ("reasoning", "system_prompt")}
+
+# Stored text fields are redacted, then capped at this many characters.
+STREAM_TEXT_CAP = 20_000
 
 type EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -45,6 +48,8 @@ class DriverResult:
     error_code: str
     model: str | None = None
     tokens: dict[str, int | None] = field(default_factory=lambda: dict.fromkeys(TOKEN_KEYS))
+    cost_usd: float | None = None
+    num_turns: int | None = None
 
 
 def _owned_args(target: TargetConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -120,7 +125,34 @@ def _normalize(result: Result) -> DriverResult:
         error_code=result.error.code if failed and result.error else "",
         model=result.model,
         tokens=_tokens(result.usage),
+        cost_usd=result.cost_usd,
+        num_turns=result.num_turns,
     )
+
+
+def redact_and_cap(value: Any, *, redact_keys: bool = False) -> tuple[Any, bool]:
+    """Redact then cap every string in a JSON value; return the value and whether any string was capped.
+
+    Each string is sliced to twice the cap first so redaction stays cheap on huge text. With ``redact_keys``,
+    a dict value under a sensitive key is replaced whole.
+    """
+    if isinstance(value, str):
+        text = redact_text(value[: 2 * STREAM_TEXT_CAP])
+        return text[:STREAM_TEXT_CAP], len(value) > 2 * STREAM_TEXT_CAP or len(text) > STREAM_TEXT_CAP
+    if isinstance(value, list):
+        pairs = [redact_and_cap(item, redact_keys=redact_keys) for item in value]
+        return [item for item, _ in pairs], any(capped for _, capped in pairs)
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        capped = False
+        for key, item in value.items():
+            if redact_keys and isinstance(key, str) and is_sensitive_key(key):
+                out[key] = "[REDACTED]"
+                continue
+            out[key], item_capped = redact_and_cap(item, redact_keys=redact_keys)
+            capped = capped or item_capped
+        return out, capped
+    return value, False
 
 
 def _event_dict(event: Any) -> dict[str, Any] | None:
@@ -131,9 +163,29 @@ def _event_dict(event: Any) -> dict[str, Any] | None:
         case events.MessageStarted() | events.MessageCompleted():
             kind, data = event.kind, {}
         case events.ToolStarted():
-            kind, data = event.kind, {"tool": event.tool, "activity": event.activity, "input": event.input}
+            tool_input, capped = redact_and_cap(event.input, redact_keys=True)
+            kind, data = event.kind, {"tool": event.tool, "activity": event.activity, "input": tool_input}
+            if capped:
+                data["truncated"] = True
         case events.ToolCompleted():
             kind, data = event.kind, {"status": event.status}
+            if event.output is not None:
+                data["output"], capped = redact_and_cap(event.output)
+                if capped:
+                    data["truncated"] = True
+        case events.ReasoningDelta():
+            kind, data = event.kind, {"text": event.text}
+        case events.FileChanged():
+            path, capped = redact_and_cap(event.path)
+            kind, data = event.kind, {"path": path, "change": event.change}
+            if capped:
+                data["truncated"] = True
+        case events.Notice():
+            level = event.code if event.code in ("error", "warning") else "info"
+            message, capped = redact_and_cap(event.message)
+            kind, data = event.kind, {"level": level, "message": message}
+            if capped:
+                data["truncated"] = True
         case events.UsageUpdated():
             kind, data = "telemetry.updated", _tokens(event.usage)
         case _:

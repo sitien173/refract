@@ -97,6 +97,101 @@ body {
     background: var(--color-warning-surface);
     color: var(--color-warning-foreground);
   }
+
+  /* Off-screen rows skip layout and paint; `auto` remembers the last rendered height. */
+  .transcript-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 2.5rem;
+  }
+  .transcript-chevron {
+    transition: transform var(--duration-fast) var(--ease-out);
+  }
+  [data-slot="collapsible-trigger"][aria-expanded="true"] .transcript-chevron {
+    transform: rotate(90deg);
+  }
+
+  .markdown {
+    font-size: 0.875rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .markdown > * + * {
+    margin-top: 0.5rem;
+  }
+  .markdown h1,
+  .markdown h2,
+  .markdown h3,
+  .markdown h4 {
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .markdown h1 {
+    font-size: 1.25rem;
+  }
+  .markdown h2 {
+    font-size: 1.125rem;
+  }
+  .markdown ul,
+  .markdown ol {
+    padding-left: 1.25rem;
+  }
+  .markdown ul {
+    list-style: disc;
+  }
+  .markdown ol {
+    list-style: decimal;
+  }
+  .markdown a {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .markdown blockquote {
+    border-left: 2px solid var(--color-muted);
+    padding-left: 0.75rem;
+    color: var(--color-muted-foreground);
+  }
+  .markdown code {
+    border-radius: var(--radius-sm);
+    background: var(--color-muted);
+    padding: 0.0625rem 0.25rem;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.8125rem;
+  }
+  .markdown pre {
+    overflow-x: auto;
+    border-radius: var(--radius-md);
+    background: var(--color-muted);
+    padding: 0.5rem 0.75rem;
+  }
+  .markdown pre code {
+    background: none;
+    padding: 0;
+  }
+  .markdown table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+  .markdown th,
+  .markdown td {
+    border: 1px solid var(--color-muted);
+    padding: 0.25rem 0.5rem;
+  }
+  .markdown-code {
+    position: relative;
+  }
+  .markdown-copy {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    height: 1.75rem;
+    padding: 0 0.5rem;
+  }
+  .markdown-copy svg {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
 }
 
 /* Dialog, alert dialog, and select popup transitions animate opacity and transform only. */
@@ -148,6 +243,27 @@ body {
     animation-iteration-count: 1;
     transition-duration: 0.01ms;
     scroll-behavior: auto;
+  }
+}
+
+/* Indeterminate progress sweeps a short bar across the track; transform only. */
+@keyframes progress-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+.progress-shimmer [data-slot="progress-indicator"] {
+  width: 40%;
+  animation: progress-sweep 1.4s var(--ease-out) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-shimmer [data-slot="progress-indicator"] {
+    width: 100%;
+    animation: none;
+    opacity: 0.4;
   }
 }
 

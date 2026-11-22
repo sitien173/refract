@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Every stored stream event now carries `ts`, an integer in epoch milliseconds. Transcript reads at a cursor seek to the cursor instead of scanning from the first line. The dashboard events stream now emits a `running` signal when a job starts.
+- The job stream now stores assistant thinking, tool output, file-change paths, and notices. Tool input strings, tool output, notice messages, file paths, and each thinking block are redacted and then capped at 20,000 characters, and a capped event carries `truncated: true`. Tool input values under sensitive keys such as `password` or `token` are replaced. Thinking deltas are merged and written at least once per second, so the live transcript shows thinking as it happens. This corrects the 3.0.4 entry that says tool output is no longer stored.
+- `attempt.finished` stream events now carry `cost_usd` and `num_turns` when the backend reports them. The dashboard job detail now includes `timeout_s` and `target_count`; MCP `get` is unchanged.
+- The dashboard transcript reducer now builds typed rows for thinking, tools, file changes, and notices, merges thinking deltas into one row, pairs tools without an entity id with the oldest running tool of the same attempt, marks tools still running after a job ends as interrupted, and computes run statistics. Switching jobs no longer shows the previous job's rows for one render.
+- The dashboard transcript is now a collapsible timeline with per-kind icons, All and Tools filters, and Expand all and Collapse all. Assistant text is expanded, thinking and tool rows are collapsed unless running or failed, and your toggles persist as events arrive. It follows the tail while you are at the bottom and shows a Jump to latest button after you scroll up; the 50-row window is removed. Prompt, result, and completed assistant text render as sanitized markdown with a Rendered and Raw toggle and copy buttons on code blocks; HTML is shown as text.
+- The dashboard job detail now has an execution progress strip above the tabs: the current step with a shimmer bar while the job runs, elapsed time against `timeout_s`, tool and turn counts, attempt number, targets, a context bar, token counts, and cost. Finished jobs show final values without the shimmer, and the shimmer stops under reduced motion.
+- Refract now requires coding-agent-cli 0.2.3. Antigravity tool start and completion events share an entity id, so each tool shows as one transcript row, and Claude emits one start event per tool.
+
 ## 3.0.8 - 2026-11-15
 
 - Upgraded `coding-agent-cli` from 0.2.1 to 0.2.2. Agy now runs with `--input-format stream-json` and `--print=` as its last argument, and receives the prompt on stdin as a stream-json `user` event instead of as an argument.

@@ -158,8 +158,12 @@ def redact_text(value: str) -> str:
 _redact_text = redact_text
 
 
+def is_sensitive_key(key: str) -> bool:
+    return bool(key) and _SENSITIVE_KEY.search(key) is not None
+
+
 def _safe_value(value: Any, key: str = "") -> Any:
-    if key and _SENSITIVE_KEY.search(key):
+    if is_sensitive_key(key):
         return "[REDACTED]"
     if value is None or isinstance(value, (bool, int, float)):
         return value

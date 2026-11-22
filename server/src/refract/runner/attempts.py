@@ -413,10 +413,12 @@ class TargetExecutor(Invocation, TargetPool):
             status = "succeeded"
         else:
             status = "failed"
-        await self._record_stream_event(job_id, attempt, target, {
-            "kind": "attempt.finished",
-            "data": {"status": status, "outcome": result.outcome, "error_code": result.error_code},
-        })
+        data: dict[str, Any] = {"status": status, "outcome": result.outcome, "error_code": result.error_code}
+        if result.cost_usd is not None:
+            data["cost_usd"] = result.cost_usd
+        if result.num_turns is not None:
+            data["num_turns"] = result.num_turns
+        await self._record_stream_event(job_id, attempt, target, {"kind": "attempt.finished", "data": data})
 
     @classmethod
     def _attach_outcome(
