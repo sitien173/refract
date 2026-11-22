@@ -1,5 +1,5 @@
 import { Check, Copy } from "lucide-react";
-import { type ComponentProps, isValidElement, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, isValidElement, memo, type ReactNode, useEffect, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
@@ -41,15 +41,28 @@ function CodeBlock({ children, ...props }: ComponentProps<"pre">) {
   return (
     <div className="markdown-code">
       <pre {...props}>{children}</pre>
-      <Button type="button" variant="secondary" size="sm" className="markdown-copy" aria-label={COPY_LABELS[state]} onClick={copy}>
+      <Button type="button" variant="secondary" size="sm" className="markdown-copy" aria-label={COPY_LABELS.idle} onClick={copy}>
         {state === "copied" ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
       </Button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {state === "idle" ? "" : COPY_LABELS[state]}
+      </span>
     </div>
   );
 }
 
 const COMPONENTS: Components = {
-  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" />,
+  // The default `urlTransform` turns an unsafe target into an empty href; show that text, not a link.
+  a: ({ node: _node, href, children, ...props }) =>
+    href ? (
+      <a {...props} href={href} target="_blank" rel="noreferrer noopener">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
+  // Images would load remote URLs on render, so only the alt text is shown.
+  img: ({ alt }) => <span>{alt || "[image]"}</span>,
   pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
 };
 
@@ -61,15 +74,6 @@ export type MarkdownProps = { text: string };
 export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
   const [raw, setRaw] = useState(false);
   const tooLong = text.length > MARKDOWN_LIMIT;
-  const rendered = useMemo(
-    () =>
-      tooLong ? null : (
-        <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
-          {text}
-        </ReactMarkdown>
-      ),
-    [text, tooLong],
-  );
   if (tooLong) {
     return (
       <div className="flex flex-col gap-2">
@@ -90,7 +94,15 @@ export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
           Raw
         </Button>
       </fieldset>
-      {raw ? <pre className="font-mono text-xs whitespace-pre-wrap">{text}</pre> : <div className="markdown">{rendered}</div>}
+      {raw ? (
+        <pre className="font-mono text-xs whitespace-pre-wrap">{text}</pre>
+      ) : (
+        <div className="markdown">
+          <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+            {text}
+          </ReactMarkdown>
+        </div>
+      )}
     </div>
   );
 });

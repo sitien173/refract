@@ -78,8 +78,8 @@ it("keeps the loaded detail and actions mounted with a warning when a later refr
   render(<Harness detail={detail} events={[]} actions={<button type="button">Keep me</button>} error={{ status: 500, message: "server down" }} />);
   expect(screen.getByText("Job j1")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Keep me" })).toBeInTheDocument();
-  expect(screen.getByRole("status")).toHaveTextContent("server down");
-  expect(screen.getByRole("status")).toHaveClass("callout-warning");
+  const status = screen.getByText(/server down/).closest('[role="status"]');
+  expect(status).toHaveClass("callout-warning");
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 it("replaces the detail with an error only when nothing has loaded", () => {

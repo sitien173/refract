@@ -1,5 +1,5 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { JobDetail as Detail, OutputPage } from "../api";
+import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
 import { type DashboardTab, TABS } from "../router";
 import type { TranscriptRow } from "../transcript/reduce";
 import { Markdown } from "./Markdown";
@@ -112,7 +112,7 @@ export function JobDetail({ detail, events, tab, onTabChange, actions, loading, 
           ))}
         </TabsList>
         <TabsContent value="transcript" keepMounted aria-label="Transcript">
-          <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} />
+          <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} finished={isTerminalJobState(detail.state)} />
         </TabsContent>
         <TabsContent value="prompt" aria-label="Prompt">
           <Markdown text={detail.prompt} />

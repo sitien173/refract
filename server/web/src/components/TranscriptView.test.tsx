@@ -1,7 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import ReactMarkdown from "react-markdown";
+import { expect, it, vi } from "vitest";
 import { reduceTranscript, type TranscriptRow } from "../transcript/reduce";
 import { TranscriptView } from "./TranscriptView";
+
+vi.mock("react-markdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-markdown")>();
+  return { ...actual, default: vi.fn(actual.default) };
+});
 
 const row = (over: Partial<TranscriptRow> & Pick<TranscriptRow, "id" | "kind">): TranscriptRow => ({ attempt: 1, text: "", ...over });
 const trigger = (name: RegExp | string) => screen.getByRole("button", { name });
@@ -218,10 +224,10 @@ function scroller(container: HTMLElement): Scroller {
 
 const many = (n: number) => Array.from({ length: n }, (_, i) => row({ id: `assistant-${i}`, kind: "assistant", text: `m${i}`, state: "completed" }));
 
-function Host({ rows, terminal = false }: { rows: readonly TranscriptRow[]; terminal?: boolean }) {
+function Host({ rows, terminal = false, finished = false }: { rows: readonly TranscriptRow[]; terminal?: boolean; finished?: boolean }) {
   return (
     <div data-scroller style={{ overflowY: "auto", height: 400 }}>
-      <TranscriptView rows={rows} terminal={terminal} />
+      <TranscriptView rows={rows} terminal={terminal} finished={finished} />
     </div>
   );
 }
@@ -308,13 +314,73 @@ it("keeps following while off-screen rows settle to a taller height after a scro
   expect(s.top()).toBe(1400);
 });
 
-it("opens a finished transcript without scrolling or showing the pill", async () => {
-  const { container, rerender } = render(<Host rows={[]} terminal />);
+it("opens a finished transcript at the top without the pill, whether it arrives in one page or several", async () => {
+  const { container, rerender } = render(<Host rows={[]} finished />);
   const s = scroller(container);
-  rerender(<Host rows={many(40)} terminal />);
+  rerender(<Host rows={many(40)} finished />);
+  await settle();
+  expect(s.top()).toBe(0);
+  s.grow(2000);
+  rerender(<Host rows={many(80)} finished />);
   await settle();
   expect(s.top()).toBe(0);
   expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+});
+
+it("follows the end of a running job even when its last page has arrived", async () => {
+  const { container, rerender } = render(<Host rows={[]} terminal={false} />);
+  const s = scroller(container);
+  rerender(<Host rows={many(40)} />);
+  await settle();
+  expect(s.top()).toBeGreaterThan(0);
+});
+
+it("ignores scrolling while the transcript is hidden and keeps the reader's state", async () => {
+  const { container, rerender } = render(<Host rows={many(3)} />);
+  const s = scroller(container);
+  await settle();
+  s.set(600);
+  const section = container.querySelector("section");
+  if (!section) throw new Error("missing section");
+  const visibleRect = section.getBoundingClientRect;
+  section.getBoundingClientRect = () => ({ top: 0, bottom: 5000, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) });
+  s.set(0);
+  rerender(<Host rows={many(4)} />);
+  await settle();
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  section.getBoundingClientRect = visibleRect;
+  s.grow(1200);
+  rerender(<Host rows={many(5)} />);
+  await settle();
+  expect(s.top()).toBe(800);
+});
+
+it("announces the pill, places it before the rows, and activates it from the keyboard", async () => {
+  const { container, rerender } = render(<Host rows={many(3)} />);
+  const s = scroller(container);
+  await settle();
+  s.set(100);
+  rerender(<Host rows={many(4)} />);
+  expect(screen.getByRole("status")).toHaveTextContent("New events below");
+  const pill = screen.getByRole("button", { name: "Jump to latest" });
+  const list = screen.getByRole("list");
+  expect(pill.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(pill.tagName).toBe("BUTTON");
+  expect(pill).not.toHaveAttribute("tabindex", "-1");
+  fireEvent.click(pill);
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+});
+
+it("does not parse streaming assistant text and does not re-parse completed rows when an unrelated row is appended", () => {
+  const spy = vi.mocked(ReactMarkdown);
+  spy.mockClear();
+  const streaming = row({ id: "assistant-0", kind: "assistant", text: "**live**" });
+  const { rerender } = render(<TranscriptView rows={[streaming]} />);
+  expect(spy).not.toHaveBeenCalled();
+  rerender(<TranscriptView rows={[{ ...streaming, state: "completed" }]} />);
+  expect(spy).toHaveBeenCalledTimes(1);
+  rerender(<TranscriptView rows={[{ ...streaming, state: "completed" }, row({ id: "file-1", kind: "file", text: "a.ts" })]} />);
+  expect(spy).toHaveBeenCalledTimes(1);
 });
 
 it("ignores scrolling of unrelated elements", async () => {

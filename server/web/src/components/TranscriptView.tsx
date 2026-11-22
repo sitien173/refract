@@ -161,19 +161,26 @@ function overshoot(section: HTMLElement, scroller: HTMLElement): number {
   return section.getBoundingClientRect().bottom - visibleBottom;
 }
 
+function isHidden(section: HTMLElement): boolean {
+  const { width, height } = section.getBoundingClientRect();
+  return width === 0 && height === 0;
+}
+
 function scrollToEnd(section: HTMLElement | null) {
   const scroller = scrollingElement(section);
-  if (section && scroller) scroller.scrollTop += Math.max(0, overshoot(section, scroller));
+  if (section && scroller && !isHidden(section)) scroller.scrollTop += Math.max(0, overshoot(section, scroller));
 }
 
 export type TranscriptViewProps = {
   rows?: readonly TranscriptRow[];
   /** True once the job has finished and every event is loaded; unfinished assistant text is then complete. */
   terminal?: boolean;
+  /** True when the job detail state is terminal; such a job opens at the top, a running one follows the end. */
+  finished?: boolean;
 };
 
 /** Renders the reduced transcript as a collapsible timeline that follows the tail while the reader is at the bottom. */
-export function TranscriptView({ rows = [], terminal = false }: TranscriptViewProps) {
+export function TranscriptView({ rows = [], terminal = false, finished = false }: TranscriptViewProps) {
   const [filter, setFilter] = useState<Filter>("all");
   const [toggles, setToggles] = useState<Readonly<Record<string, boolean>>>({});
   const [behind, setBehind] = useState(false);
@@ -194,6 +201,8 @@ export function TranscriptView({ rows = [], terminal = false }: TranscriptViewPr
     const onScroll = (event: Event) => {
       const section = sectionRef.current;
       if (!section || (event.target instanceof Element && !event.target.contains(section))) return;
+      // A hidden (kept-mounted) tab has no box; its scroll events are not the reader's.
+      if (isHidden(section)) return;
       const el = scrollingElement(section);
       if (!el) return;
       const decreased = el.scrollTop < lastTop.current;
@@ -210,8 +219,9 @@ export function TranscriptView({ rows = [], terminal = false }: TranscriptViewPr
     return () => document.removeEventListener("scroll", onScroll, { capture: true });
   }, []);
 
-  /** Scrolls to the end now and re-aims for a few frames; returns a canceller. */
+  /** Scrolls to the end now and re-aims for a few frames; any earlier loop is cancelled first so only one runs. */
   const followTail = () => {
+    stopFollow.current();
     let left = SETTLE_FRAMES;
     let frame = 0;
     settling.current = true;
@@ -223,35 +233,36 @@ export function TranscriptView({ rows = [], terminal = false }: TranscriptViewPr
       else settling.current = false;
     };
     frame = requestAnimationFrame(tick);
-    return () => {
+    stopFollow.current = () => {
       cancelAnimationFrame(frame);
       settling.current = false;
     };
   };
 
-  // `rows` changes on every append, so this runs once per batch; a finished job opens at the top instead of the end.
+  // `rows` changes on every append, so this runs once per batch; a job that is already finished opens at the top instead of the end.
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows is the trigger, not a value read here
   useLayoutEffect(() => {
     if (rows.length === 0) return;
     if (!seenRows.current) {
       seenRows.current = true;
-      if (terminal) {
+      if (finished) {
         following.current = false;
         return;
       }
     }
     if (!following.current) {
-      setBehind(true);
+      // A finished job is read from the top, so more pages arriving are not news.
+      if (!finished) setBehind(true);
       return;
     }
-    return followTail();
+    followTail();
+    return () => stopFollow.current();
   }, [rows]);
 
   const jump = () => {
     following.current = true;
     setBehind(false);
-    stopFollow.current();
-    stopFollow.current = followTail();
+    followTail();
   };
 
   return (
@@ -272,6 +283,16 @@ export function TranscriptView({ rows = [], terminal = false }: TranscriptViewPr
           Collapse all
         </Button>
       </div>
+      <p role="status" className="sr-only">
+        {behind ? "New events below" : ""}
+      </p>
+      {behind && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 flex justify-center">
+          <Button size="sm" className="pointer-events-auto shadow-card" onClick={jump}>
+            Jump to latest
+          </Button>
+        </div>
+      )}
       <ol className="flex flex-col gap-2">
         {visible.map((row) => (
           <TranscriptRowItem
@@ -283,13 +304,6 @@ export function TranscriptView({ rows = [], terminal = false }: TranscriptViewPr
           />
         ))}
       </ol>
-      {behind && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 flex justify-center">
-          <Button size="sm" className="pointer-events-auto shadow-card" onClick={jump}>
-            Jump to latest
-          </Button>
-        </div>
-      )}
     </section>
   );
 }

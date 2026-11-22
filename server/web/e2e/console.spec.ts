@@ -163,6 +163,12 @@ test("transcript rows expand and collapse individually and all at once", async (
   await expect(tool).toHaveAttribute("aria-expanded", "true");
   await expect(transcript.getByText("tool says hi")).toBeVisible();
 
+  await tool.focus();
+  await page.keyboard.press("Enter");
+  await expect(tool).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Space");
+  await expect(tool).toHaveAttribute("aria-expanded", "true");
+
   await transcript.getByRole("button", { name: "Expand all" }).click();
   await expect(thinking).toHaveAttribute("aria-expanded", "true");
   await expect(transcript.getByText("weighing options")).toBeVisible();
@@ -179,6 +185,11 @@ test("transcript rows expand and collapse individually and all at once", async (
 test("scrolling up stops following and Jump to latest resumes it", async ({ page }) => {
   const events = Array.from({ length: 80 }, (_, i) => message(i)).flat();
   const stub = await stubOutput(page, "e2e-seed-042", events, { terminal: false, released: 60 * 3 });
+  // The seeded job is finished, which opens at the top; present it as running so the transcript follows the end.
+  await page.route(/\/dashboard\/api\/jobs\/e2e-seed-042(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), state: "running" } });
+  });
   await page.goto("/dashboard/jobs/e2e-seed-042");
   const transcript = page.getByRole("region", { name: "Output transcript" });
   const pill = page.getByRole("button", { name: "Jump to latest" });
@@ -203,7 +214,9 @@ test("scrolling up stops following and Jump to latest resumes it", async ({ page
   await expect(transcript.getByText("message 64")).toBeAttached();
   expect(await scrollTop()).toBe(0);
 
-  await pill.click();
+  await expect(transcript.getByRole("status")).toHaveText("New events below");
+  await pill.focus();
+  await page.keyboard.press("Enter");
   await expect(pill).toHaveCount(0);
   await expect(transcript.getByText("message 64")).toBeInViewport();
 

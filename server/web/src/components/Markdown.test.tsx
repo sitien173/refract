@@ -1,9 +1,16 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import ReactMarkdown from "react-markdown";
 import { afterEach, expect, it, vi } from "vitest";
 import { Markdown } from "./Markdown";
 
+vi.mock("react-markdown", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-markdown")>();
+  return { ...actual, default: vi.fn(actual.default) };
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.mocked(ReactMarkdown).mockClear();
 });
 
 it("renders GFM as formatted elements", () => {
@@ -22,8 +29,10 @@ it("renders hostile HTML as text and creates no element", () => {
 
 it("drops javascript: link targets and hardens other links", () => {
   render(<Markdown text={"[bad](javascript:alert(1)) [good](https://example.com)"} />);
-  const bad = screen.getByText("bad");
-  expect(bad.getAttribute("href") ?? "").not.toContain("javascript:");
+  expect(screen.getByText("bad")).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "bad" })).toBeNull();
+  expect(screen.getByText("bad").closest("a")).toBeNull();
+  expect(screen.getAllByRole("link")).toHaveLength(1);
   const good = screen.getByRole("link", { name: "good" });
   expect(good).toHaveAttribute("rel", "noreferrer noopener");
   expect(good).toHaveAttribute("target", "_blank");
@@ -46,19 +55,19 @@ it("copies a code block", async () => {
   render(<Markdown text={"```ts\nconst a = 1;\n```"} />);
   fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("const a = 1;"));
-  expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  expect(await screen.findByRole("status")).toHaveTextContent("Copied");
 });
 
 it("fails gracefully when the clipboard is missing or rejects", async () => {
   vi.stubGlobal("navigator", {});
   const { unmount } = render(<Markdown text={"```\nx\n```"} />);
   fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
-  expect(await screen.findByRole("button", { name: "Copy failed" })).toBeInTheDocument();
+  expect(await screen.findByRole("status")).toHaveTextContent("Copy failed");
   unmount();
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
   render(<Markdown text={"```\nx\n```"} />);
   fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
-  expect(await screen.findByRole("button", { name: "Copy failed" })).toBeInTheDocument();
+  expect(await screen.findByRole("status")).toHaveTextContent("Copy failed");
 });
 
 it("renders text over 50,000 characters as plain text with a notice", () => {
@@ -74,8 +83,16 @@ it("keeps rendering text of exactly 50,000 characters as markdown", () => {
 });
 
 it("does not re-parse unchanged text on rerender", () => {
-  const { rerender, container } = render(<Markdown text="# Same" />);
-  const heading = container.querySelector("h1");
+  const { rerender } = render(<Markdown text="# Same" />);
   rerender(<Markdown text="# Same" />);
-  expect(container.querySelector("h1")).toBe(heading);
+  expect(ReactMarkdown).toHaveBeenCalledTimes(1);
+  rerender(<Markdown text="# Other" />);
+  expect(ReactMarkdown).toHaveBeenCalledTimes(2);
+});
+
+it("never creates an img element and shows the alt text instead", () => {
+  const { container } = render(<Markdown text={"![diagram](https://evil.test/?q=1) ![](https://evil.test/b.png)"} />);
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.textContent).toContain("diagram");
+  expect(container.textContent).toContain("[image]");
 });
