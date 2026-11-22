@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.9 - 2026-11-22
+
 - Every stored stream event now carries `ts`, an integer in epoch milliseconds. Transcript reads at a cursor seek to the cursor instead of scanning from the first line. The dashboard events stream now emits a `running` signal when a job starts.
 - The job stream now stores assistant thinking, tool output, file-change paths, and notices. Tool input strings, tool output, notice messages, file paths, and each thinking block are redacted and then capped at 20,000 characters, and a capped event carries `truncated: true`. Tool input values under sensitive keys such as `password` or `token` are replaced. Thinking deltas are merged and written at least once per second, so the live transcript shows thinking as it happens. This corrects the 3.0.4 entry that says tool output is no longer stored.
 - `attempt.finished` stream events now carry `cost_usd` and `num_turns` when the backend reports them. The dashboard job detail now includes `timeout_s` and `target_count`; MCP `get` is unchanged.
