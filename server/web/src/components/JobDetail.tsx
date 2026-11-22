@@ -2,6 +2,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { JobDetail as Detail, OutputPage } from "../api";
 import { type DashboardTab, TABS } from "../router";
 import type { TranscriptRow } from "../transcript/reduce";
+import { Markdown } from "./Markdown";
 import { TranscriptView } from "./TranscriptView";
 
 type DetailError = { status?: number; message?: string };
@@ -111,13 +112,13 @@ export function JobDetail({ detail, events, tab, onTabChange, actions, loading, 
           ))}
         </TabsList>
         <TabsContent value="transcript" keepMounted aria-label="Transcript">
-          <TranscriptView rows={events} />
+          <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} />
         </TabsContent>
         <TabsContent value="prompt" aria-label="Prompt">
-          <p className="whitespace-pre-wrap text-sm">{detail.prompt}</p>
+          <Markdown text={detail.prompt} />
         </TabsContent>
         <TabsContent value="result" aria-label="Result">
-          <p className="whitespace-pre-wrap text-sm">{detail.result?.text ?? "No result yet."}</p>
+          {detail.result?.text ? <Markdown text={detail.result.text} /> : <p className="text-sm">No result yet.</p>}
         </TabsContent>
         <TabsContent value="metadata" aria-label="Metadata">
           <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">

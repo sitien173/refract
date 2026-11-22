@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { submitJob } from "./helpers";
 
 const sessionOf = (id: string) => id.replace(/^e2e-seed-0*(\d+)$/, "e2e-seed-$1");
@@ -46,7 +46,7 @@ test("tabs follow the tab query parameter through back and forward", async ({ pa
 
   await page.getByRole("tab", { name: "Result" }).click();
   await expect(page).toHaveURL(/[?&]tab=result/);
-  await expect(page.getByRole("tabpanel", { name: "Result" })).toHaveText("Seeded result 10");
+  await expect(page.getByRole("tabpanel", { name: "Result" })).toContainText("Seeded result 10");
 
   await page.getByRole("tab", { name: "Metadata" }).click();
   await expect(page).toHaveURL(/[?&]tab=metadata/);
@@ -65,7 +65,7 @@ test("tabs follow the tab query parameter through back and forward", async ({ pa
   await expect(page.getByRole("tab", { name: "Metadata" })).toHaveAttribute("aria-selected", "true");
 
   await page.goto("/dashboard/jobs/e2e-seed-010?tab=prompt");
-  await expect(page.getByRole("tabpanel", { name: "Prompt" })).toHaveText("Seeded dashboard job 10");
+  await expect(page.getByRole("tabpanel", { name: "Prompt" })).toContainText("Seeded dashboard job 10");
 });
 
 test("the transcript loads to the end after a live job finishes", async ({ page, request }) => {
@@ -98,7 +98,7 @@ test("the job list and tabs work from the keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(prompt).toHaveAttribute("aria-selected", "true");
   await expect(page).toHaveURL(/[?&]tab=prompt/);
-  await expect(page.getByRole("tabpanel", { name: "Prompt" })).toHaveText("Seeded dashboard job 99");
+  await expect(page.getByRole("tabpanel", { name: "Prompt" })).toContainText("Seeded dashboard job 99");
 });
 
 test("the split pane resizes with the keyboard", async ({ page }) => {
@@ -113,4 +113,101 @@ test("the split pane resizes with the keyboard", async ({ page }) => {
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ArrowLeft");
   await expect.poll(async () => Number(await handle.getAttribute("aria-valuenow"))).toBeLessThan(widened);
+});
+
+type Stub = { release: (count: number) => void };
+
+/** Serves a fixed event list for one job; `release` makes more of it visible to the next poll. */
+async function stubOutput(page: Page, jobId: string, events: Record<string, unknown>[], { terminal, released }: { terminal: boolean; released: number }): Promise<Stub> {
+  let visible = released;
+  await page.route(new RegExp(`/dashboard/api/jobs/${jobId}/output\\?after=(\\d+)`), async (route) => {
+    const after = Number(new URL(route.request().url()).searchParams.get("after"));
+    const slice = events.slice(after, visible);
+    await route.fulfill({
+      json: {
+        events: slice,
+        next: after + slice.length,
+        has_more: false,
+        available: true,
+        state: terminal && visible >= events.length ? "succeeded" : "running",
+        terminal: terminal && visible >= events.length,
+      },
+    });
+  });
+  return { release: (count) => (visible += count) };
+}
+
+const message = (n: number) => [
+  { attempt: 1, kind: "assistant.message.started", entity_id: `m${n}`, data: {} },
+  { attempt: 1, kind: "assistant.text.delta", entity_id: `m${n}`, data: { text: `message ${n}` } },
+  { attempt: 1, kind: "assistant.message.completed", entity_id: `m${n}`, data: {} },
+];
+
+test("transcript rows expand and collapse individually and all at once", async ({ page }) => {
+  const events = [
+    { attempt: 1, kind: "assistant.reasoning.delta", entity_id: "t", data: { text: "weighing options" } },
+    { attempt: 1, kind: "tool.started", entity_id: "c1", data: { tool: "Bash", input: { command: "echo hi" } } },
+    { attempt: 1, kind: "tool.completed", entity_id: "c1", data: { status: "completed", output: "tool says hi" } },
+    ...message(1),
+  ];
+  await stubOutput(page, "e2e-seed-042", events, { terminal: true, released: events.length });
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const transcript = page.getByRole("region", { name: "Output transcript" });
+  const thinking = transcript.getByRole("button", { name: /^Thinking/ });
+  const tool = transcript.getByRole("button", { name: /^Bash/ });
+  await expect(transcript.getByText("message 1")).toBeVisible();
+  await expect(thinking).toHaveAttribute("aria-expanded", "false");
+  await expect(tool).toHaveAttribute("aria-expanded", "false");
+
+  await tool.click();
+  await expect(tool).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("tool says hi")).toBeVisible();
+
+  await transcript.getByRole("button", { name: "Expand all" }).click();
+  await expect(thinking).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("weighing options")).toBeVisible();
+
+  await transcript.getByRole("button", { name: "Collapse all" }).click();
+  await expect(thinking).toHaveAttribute("aria-expanded", "false");
+  await expect(tool).toHaveAttribute("aria-expanded", "false");
+
+  await transcript.getByRole("button", { name: "Tools" }).click();
+  await expect(transcript.getByText("message 1")).toHaveCount(0);
+  await expect(tool).toBeVisible();
+});
+
+test("scrolling up stops following and Jump to latest resumes it", async ({ page }) => {
+  const events = Array.from({ length: 80 }, (_, i) => message(i)).flat();
+  const stub = await stubOutput(page, "e2e-seed-042", events, { terminal: false, released: 60 * 3 });
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const transcript = page.getByRole("region", { name: "Output transcript" });
+  const pill = page.getByRole("button", { name: "Jump to latest" });
+  await expect(transcript.getByText("message 59")).toBeInViewport();
+  await expect(pill).toHaveCount(0);
+
+  const scroller = await transcript.evaluateHandle((el) => {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (["auto", "scroll"].includes(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node;
+    }
+    return document.scrollingElement as HTMLElement;
+  });
+  const scrollTop = () => scroller.evaluate((el) => (el as HTMLElement).scrollTop);
+  await scroller.evaluate((el) => {
+    (el as HTMLElement).scrollTop = 0;
+  });
+  await expect(transcript.getByText("message 0", { exact: true })).toBeInViewport();
+
+  stub.release(3 * 5);
+  await expect(pill).toBeVisible();
+  expect(await scrollTop()).toBe(0);
+  await expect(transcript.getByText("message 64")).toBeAttached();
+  expect(await scrollTop()).toBe(0);
+
+  await pill.click();
+  await expect(pill).toHaveCount(0);
+  await expect(transcript.getByText("message 64")).toBeInViewport();
+
+  stub.release(3 * 5);
+  await expect(transcript.getByText("message 69")).toBeInViewport();
+  await expect(pill).toHaveCount(0);
 });

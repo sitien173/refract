@@ -86,17 +86,56 @@ it("replaces the detail with an error only when nothing has loaded", () => {
   render(<Harness detail={null} events={[]} actions={null} error={{ status: 500, message: "server down" }} />);
   expect(screen.getByRole("alert")).toHaveTextContent("server down");
 });
-it("keeps expanded transcript rows after switching tabs and back", () => {
-  const events = Array.from({ length: 120 }, (_, index) => ({ id: `assistant-${index}`, attempt: 1, kind: "assistant" as const, text: `row ${index}` }));
+it("keeps every transcript row and expanded rows after switching tabs and back", () => {
+  const events = [
+    ...Array.from({ length: 120 }, (_, index) => ({ id: `assistant-${index}`, attempt: 1, kind: "assistant" as const, text: `row ${index}`, state: "completed" })),
+    { id: "thinking-120", attempt: 1, kind: "thinking" as const, text: "deep thought" },
+  ];
   render(<Harness detail={{ id: "j1", state: "succeeded", prompt: "Prompt", result: { text: "Answer" } } as never} events={events} actions={null} />);
-  expect(screen.queryByText("row 0")).not.toBeInTheDocument();
-  expect(screen.getByText("row 70")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Show earlier events" }));
-  expect(screen.getByText("row 20")).toBeInTheDocument();
+  expect(screen.getByText("row 0")).toBeInTheDocument();
+  expect(screen.getByText("row 119")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Thinking/ }));
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
   expect(screen.getByRole("tabpanel", { name: "Prompt" })).toHaveTextContent("Prompt");
   fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
-  expect(screen.getByText("row 20")).toBeInTheDocument();
-  expect(screen.getByText("row 70")).toBeInTheDocument();
-  expect(screen.queryByText("row 0")).not.toBeInTheDocument();
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
+  expect(screen.getByText("row 0")).toBeInTheDocument();
+});
+it("renders prompt and result as markdown and hostile HTML as text", () => {
+  const detail = {
+    id: "j1",
+    state: "succeeded",
+    prompt: "# Prompt heading\n\n<script>alert(1)</script>",
+    result: { text: '**bold result**\n\n<img src=x onerror="alert(1)">' },
+  } as never;
+  const { container } = render(<Harness detail={detail} events={[]} actions={null} initial="prompt" />);
+  expect(screen.getByRole("heading", { name: "Prompt heading" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Result" }));
+  expect(screen.getByText("bold result").tagName).toBe("STRONG");
+  expect(container.querySelector("script")).toBeNull();
+  expect(container.querySelector("img")).toBeNull();
+  expect(screen.getByRole("tabpanel", { name: "Result" })).toHaveTextContent("onerror");
+});
+it("shows a placeholder when there is no result yet", () => {
+  render(<Harness detail={{ id: "j1", state: "running", prompt: "p", result: null } as never} events={[]} actions={null} initial="result" />);
+  expect(screen.getByRole("tabpanel", { name: "Result" })).toHaveTextContent("No result yet.");
+});
+it("resets transcript toggles when the job changes", () => {
+  const events = [{ id: "thinking-0", attempt: 1, kind: "thinking", text: "deep thought" }];
+  const job = (id: string) => ({ id, state: "running", prompt: "p" }) as never;
+  const { rerender } = render(<Harness detail={job("j1")} events={events} actions={null} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Thinking/ }));
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
+  rerender(<Harness detail={job("j2")} events={events} actions={null} />);
+  expect(screen.queryByText("deep thought")).toBeNull();
+});
+it("treats an unfinished assistant message as complete once the output is terminal", () => {
+  const events = [{ id: "assistant-0", attempt: 1, kind: "assistant", text: "**done**" }];
+  const detail = { id: "j1", state: "succeeded", prompt: "p" } as never;
+  const status = { events: [], next: 1, has_more: false, available: true, state: "succeeded", terminal: true };
+  const { container, rerender } = render(<Harness detail={detail} events={events} actions={null} />);
+  expect(container.querySelector("strong")).toBeNull();
+  rerender(<Harness detail={detail} events={events} actions={null} outputStatus={status} />);
+  expect(container.querySelector("strong")).toHaveTextContent("done");
 });
