@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
 
 from refract.config import load_config
 from refract.runner.drivers import DriverResult
+from refract.runner.jobs import JobRunner
 from refract.runner.planning import target_execution_key
 from refract.runtime import OrchestrationError, Runtime
+from refract.scheduling.cancel import CancelEvent
 from tests.orchestration_helpers import register_project, repository
 
 
@@ -302,5 +305,61 @@ async def test_result_text_is_written_to_private_file_under_state_directory(tmp_
         failed = await _run(runtime, project, session="other")
         assert failed.state == "failed"
         assert runtime.database.result_path(failed.id).read_text(encoding="utf-8") == ""
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_stream_events_carry_integer_epoch_millisecond_ts(tmp_path) -> None:
+    runtime, project, _drivers = await _runtime(tmp_path)
+    try:
+        submitted = await runtime.submit(project.id, "consult", "x", session="s")
+        await runtime.wait(submitted.job_id, 5)
+        target = runtime.catalog.targets[0]
+        before = time.time_ns() // 1_000_000
+        await runtime.target_executor._record_stream_event(submitted.job_id, 1, target, {"kind": "text", "data": {}})
+        after = time.time_ns() // 1_000_000
+
+        events, _last, _more, _exists = runtime.database.read_stream(submitted.job_id, 0, 500)
+        stamped = [event for event in events if event["kind"] == "text"]
+        assert len(stamped) == 1
+        assert type(stamped[0]["ts"]) is int
+        assert before <= stamped[0]["ts"] <= after
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_running_is_published_once_after_start_and_before_terminal(tmp_path) -> None:
+    runtime, project, _drivers = await _runtime(tmp_path)
+    try:
+        with runtime.hub.subscribe() as subscription:
+            submitted = await runtime.submit(project.id, "consult", "x", session="s")
+            signals: list[tuple[str, str]] = []
+            while ("terminal" not in [kind for _id, kind in signals]):
+                assert await subscription.wait(5)
+                subscription.clear()
+                signals.extend(subscription.drain())
+
+        kinds = [kind for job_id, kind in signals if job_id == submitted.job_id]
+        assert kinds.count("running") == 1
+        assert kinds.index("queued") < kinds.index("running") < kinds.index("terminal")
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_running_is_not_published_when_cancel_wins_the_start_transition(tmp_path) -> None:
+    runtime, project, _drivers = await _runtime(tmp_path)
+    try:
+        started: list[str] = []
+        runner = JobRunner(
+            runtime.database, runtime.target_executor, is_closing=lambda: False, on_started=started.append,
+        )
+        runtime.database.start_job = lambda _job_id: False  # cancel owns the queued-to-running transition
+        submitted = await runtime.submit(project.id, "consult", "x", session="s")
+        await runner.run(submitted.job_id, CancelEvent())
+
+        assert started == []
     finally:
         await runtime.close()

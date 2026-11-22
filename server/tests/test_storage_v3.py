@@ -229,3 +229,158 @@ def test_card_jobs_has_only_the_foreign_key_to_cards(tmp_path: Path) -> None:
         keys = connection.execute("PRAGMA foreign_key_list(card_jobs)").fetchall()
 
     assert [key[2] for key in keys] == ["cards"]
+
+
+def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:
+    """The pre-cursor reader: scan from line 1 in text mode."""
+    events: list[dict] = []
+    last = after
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for seq, line in enumerate(handle, start=1):
+            if seq > committed:
+                break
+            if seq <= after:
+                continue
+            if len(events) >= limit:
+                return events, last, True
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                payload = None
+            events.append({**(payload if isinstance(payload, dict) else {"kind": "invalid", "data": {}}), "seq": seq})
+            last = seq
+    return events, last, False
+
+
+def _transcript(tmp_path: Path, count: int = 25) -> tuple[Database, str]:
+    database = Database(tmp_path / "refract.db")
+    job_id = _new_job(database, tmp_path)
+    database.append_stream(job_id, [{"kind": "text", "data": {"text": f"é{i}"}} for i in range(1, count + 1)])
+    return database, job_id
+
+
+@pytest.mark.parametrize("after", [0, 1, 7, 24, 25, 26, 99], ids=lambda n: f"after-{n}")
+def test_read_stream_equals_line_scan_at_every_cursor(tmp_path: Path, after: int) -> None:
+    database, job_id = _transcript(tmp_path)
+
+    for limit in (1, 5, 500):
+        events, last, more, _exists = database.read_stream(job_id, after, limit)
+        assert (events, last, more) == _line_scan(database.stream_path(job_id), 25, after, limit)
+        # A second read at the same cursor uses the cache and must agree.
+        assert database.read_stream(job_id, after, limit)[:3] == (events, last, more)
+
+
+def test_read_stream_pages_chain_through_cached_cursors(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path, 23)
+
+    seen: list[int] = []
+    after, more = 0, True
+    while more:
+        events, after, more, _exists = database.read_stream(job_id, after, 5)
+        seen.extend(event["seq"] for event in events)
+
+    assert seen == list(range(1, 24))
+
+
+def test_read_stream_after_restart_scans_once_and_matches(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path)
+    expected = _line_scan(database.stream_path(job_id), 25, 10, 5)
+    database.close()
+
+    reopened = Database(tmp_path / "refract.db")
+
+    assert reopened.read_stream(job_id, 10, 5)[:3] == expected
+    assert reopened.read_stream(job_id, 10, 5)[:3] == expected
+
+
+def test_read_stream_after_remove_returns_nothing_and_drops_cursors(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path)
+    database.read_stream(job_id, 0, 10)
+    database._transcripts.remove(job_id)
+
+    assert database.read_stream(job_id, 10, 5) == ([], 10, False, False)
+    assert job_id not in database._transcripts._cursors
+
+
+def test_read_stream_ignores_an_uncommitted_partial_tail(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path, 3)
+    database.read_stream(job_id, 0, 2)
+    with database.stream_path(job_id).open("ab") as handle:
+        handle.write(b'{"kind": "text", "data": {"te')
+
+    events, last, more, _exists = database.read_stream(job_id, 2, 500)
+
+    assert [event["seq"] for event in events] == [3]
+    assert (last, more) == (3, False)
+    assert database.read_stream(job_id, 3, 500)[:3] == ([], 3, False)
+    # The next append overwrites the partial tail and the cursor stays valid.
+    database.append_stream(job_id, [{"kind": "text", "data": {"text": "next"}}])
+    events, last, _more, _exists = database.read_stream(job_id, 3, 500)
+    assert [(event["seq"], event["data"]["text"]) for event in events] == [(4, "next")]
+
+
+def test_read_stream_maps_unparseable_lines_to_invalid(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path, 2)
+    path = database.stream_path(job_id)
+    path.write_bytes(b'{"kind": "text", "data": {}}\n\xff not json\n')
+
+    events, _last, _more, _exists = database.read_stream(job_id, 0, 500)
+
+    assert [event["kind"] for event in events] == ["text", "invalid"]
+
+
+def test_read_stream_cache_hit_does_not_read_lines_before_the_cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    database, job_id = _transcript(tmp_path, 1000)
+    _events, cursor, _more, _exists = database.read_stream(job_id, 0, 900)
+    assert cursor == 900
+    lines_read = 0
+
+    class Counting:
+        def __init__(self, handle) -> None:
+            self._handle = handle
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            nonlocal lines_read
+            line = next(self._handle)
+            lines_read += 1
+            return line
+
+        def readline(self, *args):
+            nonlocal lines_read
+            line = self._handle.readline(*args)
+            lines_read += 1
+            return line
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+    real_open = Path.open
+    stream = database.stream_path(job_id)
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: Counting(real_open(self, *a, **k)) if self == stream else real_open(self, *a, **k))
+
+    events, last, more, _exists = database.read_stream(job_id, cursor, 50)
+
+    assert (events[0]["seq"], last, more) == (901, 950, True)
+    assert lines_read <= 51  # the page plus the one line that proves there is more
+
+
+def test_read_stream_keeps_no_cursors_for_a_finished_job(tmp_path: Path) -> None:
+    database, job_id = _transcript(tmp_path)
+    database.read_stream(job_id, 0, 10)
+    assert database._transcripts._cursors[job_id]
+
+    database.finish_job(job_id, "succeeded", text="done", target="primary")
+    events, last, more, _exists = database.read_stream(job_id, 10, 5)
+
+    assert (events[0]["seq"], last, more) == (11, 15, True)
+    assert job_id not in database._transcripts._cursors

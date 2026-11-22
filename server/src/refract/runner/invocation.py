@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ class Invocation:
                 "attempt": attempt, "target_id": target.id, "backend": target.backend,
                 "kind": str(event.get("kind", "")), "entity_id": str(event.get("entity_id", "")),
                 "parent_entity_id": str(event.get("parent_entity_id", "")), "data": dict(event.get("data", {})),
+                "ts": time.time_ns() // 1_000_000,
             }])
         except Exception as exc:
             log.exception("Stream persistence failed",

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every stored stream event now carries `ts`, an integer in epoch milliseconds. Transcript reads at a cursor seek to the cursor instead of scanning from the first line. The dashboard events stream now emits a `running` signal when a job starts.
+
 ## 3.0.8 - 2026-11-15
 
 - Upgraded `coding-agent-cli` from 0.2.1 to 0.2.2. Agy now runs with `--input-format stream-json` and `--print=` as its last argument, and receives the prompt on stdin as a stream-json `user` event instead of as an argument.

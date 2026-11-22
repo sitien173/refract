@@ -39,12 +39,14 @@ class JobRunner:
         is_closing: Callable[[], bool],
         notifier: JobNotifier | None = None,
         on_terminal: JobTerminalCallback | None = None,
+        on_started: Callable[[str], None] | None = None,
     ) -> None:
         self.database = database
         self.targets = targets
         self.is_closing = is_closing
         self.notifier = notifier or _noop_notifier
         self.on_terminal = on_terminal or (lambda _job_id, _state, **_kwargs: None)
+        self.on_started = on_started or (lambda _job_id: None)
         self._commits: dict[str, bool] = {}
 
     async def _notify(self, job_id: str) -> None:
@@ -113,6 +115,7 @@ class JobRunner:
             if not await run_db(self.database.start_job, job_id):
                 # Cancel won the queued-to-running transition; it owns the terminal state and publication.
                 return
+            self.on_started(job_id)
             await self._notify(job_id)
             plan = parse_execution_plan(json.loads(record["plan_json"]))
             execution = await self.targets.execute(

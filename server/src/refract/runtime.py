@@ -66,6 +66,7 @@ class Runtime:
             is_closing=lambda: self._closing,
             notifier=self._notify_job,
             on_terminal=self._job_terminal,
+            on_started=lambda job_id: self.hub.publish(job_id, "running"),
         )
         self.scheduler = ProjectScheduler(config.max_jobs, self.runner.run, self._publish_terminal)
         self.admission = Admission(self.database, self.catalogs, self.target_executor, self._lock, lambda: self._closing)

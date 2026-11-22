@@ -10,9 +10,11 @@ import pytest
 from starlette.applications import Starlette
 
 from refract.api.http.common import DASHBOARD_HEADER, DASHBOARD_HEADER_VALUE, DashboardState
+from refract.api.http.events import event_stream
 from refract.api.http.routes import register_dashboard_routes
 from refract.models import ActionResult, SubmissionResult
 from refract.runtime import OrchestrationError
+from refract.scheduling.hub import Hub
 from refract.store.schema import DDL
 
 
@@ -1375,3 +1377,15 @@ async def test_ask_route_maps_registry_errors(error, status, message, code) -> N
     )
     assert (got_status, parsed["error"], parsed["code"]) == (status, message, code)
     assert registry.calls[0]["timeout_s"] == 9
+
+
+@pytest.mark.asyncio
+async def test_event_stream_emits_running_frames() -> None:
+    hub = Hub()
+    with hub.subscribe() as subscription:
+        frames = event_stream(subscription, lambda: False)
+        assert await anext(frames) == ": connected\n\n"
+        hub.publish("job-1", "running")
+
+        assert json.loads((await anext(frames)).removeprefix("data: ")) == {"job_id": "job-1", "kind": "running"}
+        await frames.aclose()
