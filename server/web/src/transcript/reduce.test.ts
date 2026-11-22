@@ -110,6 +110,92 @@ it("reports no running rows after the job is terminal and leaves state untouched
   expect(selectRows(done, { terminal: true })).toBe(done.rows);
   expect(selectRunStats(state, { terminal: true }).currentStep).toBeNull();
 });
+const retryStream: StreamEvent[] = [
+  { attempt: 1, kind: "assistant.message.started", entity_id: "m1", data: {}, ts: 1000 },
+  { attempt: 1, kind: "assistant.message.started", entity_id: "m2", data: {}, ts: 1100 },
+  { attempt: 1, kind: "tool.started", entity_id: "t1", data: { tool: "Bash" }, ts: 1200 },
+  { attempt: 1, kind: "attempt.finished", entity_id: "", data: { status: "failed", outcome: "RETRY", error_code: "rate_limit", cost_usd: 0.5, num_turns: 8 }, ts: 1300 },
+  { attempt: 2, kind: "assistant.message.started", entity_id: "m1", data: {}, ts: 2000 },
+  { attempt: 2, kind: "assistant.reasoning.delta", entity_id: "m1", data: { text: "again" }, ts: 2100 },
+];
+it("interrupts an attempt's running tools when the attempt finishes and scopes live stats to the latest attempt", () => {
+  const state = fold(retryStream);
+  expect(state.rows.find((r) => r.kind === "tool")).toMatchObject({ state: "interrupted" });
+  expect(state.runningTools).toEqual([]);
+  const stats = selectRunStats(state, { terminal: false });
+  expect(stats.currentStep).toMatchObject({ kind: "thinking", attempt: 2, text: "again" });
+  expect(stats).toMatchObject({ attempt: 2, turnCount: 1, costUsd: null, numTurns: null, totalCostUsd: 0.5, toolCount: 1 });
+  expect(stats.lastAttempt).toMatchObject({ attempt: 1, costUsd: 0.5, numTurns: 8 });
+});
+it("keeps the interrupted state after the job is terminal and exposes the finished attempt's own values", () => {
+  const stats = selectRunStats(fold(retryStream.slice(0, 4)), { terminal: true });
+  expect(stats).toMatchObject({ attempt: 1, turnCount: 8, numTurns: 8, costUsd: 0.5, totalCostUsd: 0.5, currentStep: null });
+});
+it("sums cost over attempts and keeps the latest attempt's values separate", () => {
+  const stats = selectRunStats(
+    fold([...retryStream.slice(0, 4), { attempt: 2, kind: "attempt.finished", data: { status: "succeeded", outcome: "SUCCESS", error_code: "", cost_usd: 0.25, num_turns: 2 } }]),
+    { terminal: true },
+  );
+  expect(stats).toMatchObject({ costUsd: 0.25, numTurns: 2, turnCount: 2, totalCostUsd: 0.75 });
+});
+it("exposes the latest attempt.finished status, outcome, and error code", () => {
+  expect(selectRunStats(fold(retryStream), { terminal: false }).lastAttempt).toEqual({
+    attempt: 1,
+    status: "failed",
+    outcome: "RETRY",
+    errorCode: "rate_limit",
+    costUsd: 0.5,
+    numTurns: 8,
+  });
+  const ok = selectRunStats(fold(recorded), { terminal: true }).lastAttempt;
+  expect(ok).toEqual({ attempt: 1, status: "succeeded", outcome: "SUCCESS", errorCode: null, costUsd: 0.0123, numTurns: 3 });
+  expect(selectRunStats(fold([]), { terminal: false }).lastAttempt).toBeNull();
+});
+it("does not give an orphan completion a duration", () => {
+  const rows = reduceTranscript([{ attempt: 1, kind: "tool.completed", entity_id: "x", data: { status: "completed", output: "o" }, ts: 5000 }]);
+  expect(rows[0].durationMs).toBeUndefined();
+  expect(reduceTranscript([{ attempt: 1, kind: "tool.completed", entity_id: "", data: { status: "completed" }, ts: 5000 }])[0].durationMs).toBeUndefined();
+});
+it("fills in the tool name and input when a start arrives after its orphan completion", () => {
+  const rows = reduceTranscript([
+    { attempt: 1, kind: "tool.completed", entity_id: "x", data: { status: "completed", output: "o" }, ts: 5000 },
+    { attempt: 1, kind: "tool.started", entity_id: "x", data: { tool: "Read", input: { path: "a" } }, ts: 4000 },
+  ]);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ text: "Read", input: { path: "a" }, state: "completed", output: "o" });
+  expect(rows[0].durationMs).toBeUndefined();
+});
+it("merges empty-entity reasoning lines only while no other row intervenes", () => {
+  const line = (text: string) => ({ attempt: 1, kind: "assistant.reasoning.delta", entity_id: "", data: { text } });
+  const merged = reduceTranscript([line("a"), { attempt: 1, kind: "telemetry.updated", data: {} }, line("b")]);
+  expect(merged.map((r) => [r.kind, r.text])).toEqual([["thinking", "ab"]]);
+  const split = reduceTranscript([line("a"), { attempt: 1, kind: "tool.started", entity_id: "t", data: { tool: "x" } }, line("b")]);
+  expect(split.map((r) => r.kind)).toEqual(["thinking", "tool", "thinking"]);
+});
+it("matches a one-batch fold at every split point for a live stream without attempt.finished", () => {
+  const live = [
+    ...retryStream.slice(0, 3),
+    ...retryStream.slice(4),
+    ...recorded.slice(0, 11).map((e) => ({ ...e, attempt: 2 })),
+    ...recorded.slice(0, 8).map((e) => ({ ...e, attempt: 3 })),
+  ];
+  const expected = selectRunStats(fold(live), { terminal: false });
+  expect(expected.turnCount).toBeGreaterThan(0);
+  for (let i = 0; i <= live.length; i++) {
+    const state = apply(apply(initialTranscriptState(), live.slice(0, i)), live.slice(i));
+    expect(state.rows).toEqual(fold(live).rows);
+    expect(selectRunStats(state, { terminal: false })).toEqual(expected);
+    expect(selectRunStats(state, { terminal: false }).turnCount).toBe(expected.turnCount);
+  }
+});
+it("splits retryStream at every point identically", () => {
+  const expected = selectRunStats(fold(retryStream), { terminal: false });
+  for (let i = 0; i <= retryStream.length; i++) {
+    const state = apply(apply(initialTranscriptState(), retryStream.slice(0, i)), retryStream.slice(i));
+    expect(selectRows(state, { terminal: false })).toEqual(fold(retryStream).rows);
+    expect(selectRunStats(state, { terminal: false })).toEqual(expected);
+  }
+});
 it("reduces legacy envelopes without ts or new kinds", () => {
   const rows = reduceTranscript([
     { kind: "assistant.message.started", entity_id: "m", data: {} },

@@ -289,4 +289,25 @@ describe("useJobTranscript", () => {
     expect(result.current.stats.currentStep).toBeNull();
     unmount();
   });
+
+  it("keeps a running tool running while a terminal page still has more events", async () => {
+    const started = { kind: "tool.started", entity_id: "t", data: { tool: "shell" } };
+    const tail = deferred<OutputPage>();
+    const load = vi
+      .fn()
+      .mockResolvedValueOnce(page([started], 1, true, true))
+      .mockReturnValueOnce(tail.promise);
+    const { result, unmount } = renderHook(() => useJobTranscript("job", load));
+    await flush();
+    expect(result.current.status?.terminal).toBe(true);
+    expect(result.current.status?.has_more).toBe(true);
+    expect(result.current.rows[0]?.state).toBe("running");
+    expect(result.current.stats.currentStep?.text).toBe("shell");
+    await act(async () => {
+      tail.resolve(page([], 1, false, true));
+    });
+    await flush();
+    expect(result.current.rows[0]?.state).toBe("interrupted");
+    unmount();
+  });
 });

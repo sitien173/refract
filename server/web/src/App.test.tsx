@@ -30,6 +30,17 @@ vi.mock("./components/TranscriptView", async (importOriginal) => {
   };
 });
 
+const detailRenders = vi.hoisted(() => [] as { path: string; status: unknown; loading: boolean; error: unknown }[]);
+vi.mock("./components/JobDetail", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/JobDetail")>();
+  return {
+    JobDetail: (props: Parameters<typeof actual.JobDetail>[0]) => {
+      detailRenders.push({ path: location.pathname, status: props.outputStatus, loading: Boolean(props.outputLoading), error: props.outputError });
+      return actual.JobDetail(props);
+    },
+  };
+});
+
 const options = { states: [], projects: [], workflows: [], targets: [] };
 const jobsPage = (ids: string[], next_cursor: string | null = null) =>
   ({ jobs: ids.map((id) => ({ id, state: "queued", session: id })), next_cursor, options }) as unknown as JobPage;
@@ -297,6 +308,28 @@ it("never renders the previous job's transcript rows under a newly selected job"
   expect(underOld.length).toBeGreaterThan(0);
   for (const render of underOld) expect(render.texts).not.toContain("other row");
   expect(screen.queryByText("other row")).not.toBeInTheDocument();
+});
+
+it("never shows the previous job's output status, loading flag, or error under a newly selected job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
+  api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
+  api.getJobOutput.mockResolvedValue({ events: [], next: 0, has_more: false, available: false, state: "running", terminal: false });
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /other/ }));
+  await settle();
+  expect(detailRenders.some((r) => r.path.endsWith("/other") && (r.status as { available?: boolean } | null)?.available === false)).toBe(true);
+  api.getJobOutput.mockImplementation(() => new Promise(() => {}));
+  detailRenders.length = 0;
+  fireEvent.click(screen.getByRole("button", { name: /old/ }));
+  await settle();
+  const underOld = detailRenders.filter((r) => r.path.endsWith("/old"));
+  expect(underOld.length).toBeGreaterThan(0);
+  for (const render of underOld) {
+    expect(render.status).toBeNull();
+    expect(render.error).toBeNull();
+    expect(render.loading).toBe(true);
+  }
 });
 
 it("clears the previous announcement when the user selects another job", async () => {

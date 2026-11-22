@@ -26,6 +26,15 @@ export type Telemetry = {
   cache_write: number | null;
 };
 
+export type AttemptSummary = {
+  attempt: number;
+  status: string | null;
+  outcome: string | null;
+  errorCode: string | null;
+  costUsd: number | null;
+  numTurns: number | null;
+};
+
 export type TranscriptState = {
   readonly rows: readonly TranscriptRow[];
   readonly toolIndices: ReadonlyMap<string, number>;
@@ -38,16 +47,24 @@ export type TranscriptState = {
   readonly assistantRowCount: number;
   readonly attempt: number | null;
   readonly telemetry: Telemetry | null;
-  readonly costUsd: number | null;
-  readonly numTurns: number | null;
+  /** Summary from the latest `attempt.finished`. */
+  readonly lastAttempt: AttemptSummary | null;
+  /** Sum of `cost_usd` over every finished attempt. */
+  readonly totalCostUsd: number | null;
 };
 
 export type RunStats = {
   toolCount: number;
   turnCount: number;
   telemetry: Telemetry | null;
+  /** Persisted cost of the latest attempt; null until that attempt finishes. */
   costUsd: number | null;
+  /** Persisted turn count of the latest attempt; null until that attempt finishes. */
   numTurns: number | null;
+  /** Cost summed over every finished attempt. */
+  totalCostUsd: number | null;
+  /** Latest `attempt.finished`, which may belong to an earlier attempt than `attempt`. */
+  lastAttempt: AttemptSummary | null;
   /** Attempt number of the latest event; it can exceed `targetCount` because retries add attempts. */
   attempt: number | null;
   /** Number of configured targets from the job detail, not an attempt limit. */
@@ -69,10 +86,12 @@ export function initialTranscriptState(): TranscriptState {
     assistantRowCount: 0,
     attempt: null,
     telemetry: null,
-    costUsd: null,
-    numTurns: null,
+    lastAttempt: null,
+    totalCostUsd: null,
   };
 }
+
+const stringOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
 const finiteNumber = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
 
@@ -97,7 +116,7 @@ export function apply(state: TranscriptState = initialTranscriptState(), events:
   let runningToolsCopied = false;
 
   let activeIndex = state.activeIndex;
-  let { toolCount, messageCount, assistantRowCount, attempt: latestAttempt, telemetry, costUsd, numTurns } = state;
+  let { toolCount, messageCount, assistantRowCount, attempt: latestAttempt, telemetry, lastAttempt, totalCostUsd } = state;
 
   const ensureRowCloned = (index: number): TranscriptRow => {
     const existing = nextRows[index];
@@ -148,7 +167,11 @@ export function apply(state: TranscriptState = initialTranscriptState(), events:
     const attempt = Number(event.attempt ?? data.attempt ?? DEFAULT_ATTEMPT);
     const entity = String(event.entity_id ?? data.entity_id ?? "");
     const ts = finiteNumber(event.ts) ?? undefined;
-    latestAttempt = attempt;
+    if (attempt !== latestAttempt) {
+      latestAttempt = attempt;
+      messageCount = 0;
+      assistantRowCount = 0;
+    }
 
     if (kind === "assistant.text.delta") {
       appendDelta("assistant", entity, attempt, String(data.text ?? data.text_delta ?? ""), ts, false);
@@ -183,6 +206,14 @@ export function apply(state: TranscriptState = initialTranscriptState(), events:
       if (rowIndex === undefined && completing && !entity) {
         rowIndex = runningTools.find((index) => nextRows[index]?.attempt === attempt);
       }
+      const paired = rowIndex !== undefined;
+      if (rowIndex !== undefined && !completing && nextRows[rowIndex]?.state !== "running") {
+        // A start that arrives after its completion fills in the name and input.
+        const row = ensureRowCloned(rowIndex);
+        if (data.tool ?? data.name) row.text = String(data.tool ?? data.name);
+        if (data.input !== undefined) row.input = data.input;
+        row.data = { ...data, ...row.data };
+      }
       if (rowIndex === undefined) {
         const row: TranscriptRow = {
           id: `tool-${nextRows.length}`,
@@ -215,7 +246,7 @@ export function apply(state: TranscriptState = initialTranscriptState(), events:
           row.output = typeof data.output === "string" ? data.output : JSON.stringify(data.output);
         }
         if (data.truncated === true) row.truncated = true;
-        if (ts !== undefined && row.ts !== undefined) row.durationMs = Math.max(0, ts - row.ts);
+        if (paired && ts !== undefined && row.ts !== undefined) row.durationMs = Math.max(0, ts - row.ts);
         row.data = { ...row.data, ...data };
         if (runningTools.includes(rowIndex)) {
           const edited = editRunningTools();
@@ -231,8 +262,25 @@ export function apply(state: TranscriptState = initialTranscriptState(), events:
     }
 
     if (kind === "attempt.finished") {
-      costUsd = finiteNumber(data.cost_usd);
-      numTurns = finiteNumber(data.num_turns);
+      const costUsd = finiteNumber(data.cost_usd);
+      lastAttempt = {
+        attempt,
+        status: stringOrNull(data.status),
+        outcome: stringOrNull(data.outcome),
+        errorCode: stringOrNull(data.error_code) || null,
+        costUsd,
+        numTurns: finiteNumber(data.num_turns),
+      };
+      if (costUsd !== null) totalCostUsd = (totalCostUsd ?? 0) + costUsd;
+      activeIndex = null;
+      if (runningTools.some((index) => nextRows[index]?.attempt === attempt)) {
+        const edited = editRunningTools();
+        runningTools = edited.filter((index) => {
+          if (nextRows[index]?.attempt !== attempt) return true;
+          ensureRowCloned(index).state = "interrupted";
+          return false;
+        });
+      }
       continue;
     }
 
@@ -268,8 +316,8 @@ export function apply(state: TranscriptState = initialTranscriptState(), events:
     assistantRowCount,
     attempt: latestAttempt,
     telemetry,
-    costUsd,
-    numTurns,
+    lastAttempt,
+    totalCostUsd,
   };
 }
 
@@ -288,21 +336,26 @@ export function selectRunStats(state: TranscriptState, { terminal, targetCount }
   let currentStep: TranscriptRow | null = null;
   if (!terminal) {
     const lastRunning = state.runningTools[state.runningTools.length - 1];
-    if (lastRunning !== undefined) {
-      currentStep = state.rows[lastRunning] ?? null;
+    const runningRow = lastRunning !== undefined ? state.rows[lastRunning] : undefined;
+    if (runningRow && runningRow.attempt === state.attempt) {
+      currentStep = runningRow;
     } else {
       for (let i = state.rows.length - 1; i >= 0 && !currentStep; i--) {
         const row = state.rows[i];
-        if (row && (row.kind === "assistant" || row.kind === "thinking")) currentStep = row;
+        if (!row || row.attempt !== state.attempt) break;
+        if (row.kind === "assistant" || row.kind === "thinking") currentStep = row;
       }
     }
   }
+  const finished = state.lastAttempt && state.lastAttempt.attempt === state.attempt ? state.lastAttempt : null;
   return {
     toolCount: state.toolCount,
-    turnCount: state.numTurns ?? (state.messageCount || state.assistantRowCount),
+    turnCount: finished?.numTurns ?? (state.messageCount || state.assistantRowCount),
     telemetry: state.telemetry,
-    costUsd: state.costUsd,
-    numTurns: state.numTurns,
+    costUsd: finished?.costUsd ?? null,
+    numTurns: finished?.numTurns ?? null,
+    totalCostUsd: state.totalCostUsd,
+    lastAttempt: state.lastAttempt,
     attempt: state.attempt,
     targetCount: targetCount ?? null,
     currentStep,

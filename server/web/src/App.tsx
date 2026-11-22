@@ -78,7 +78,8 @@ export function App() {
   const cardError = cardQuery.error instanceof Error ? { status: (cardQuery.error as DashboardApiError).status, message: cardQuery.error.message } : null;
 
   const output = useJobTranscript(route.jobId);
-  const outputRows = output.jobId === route.jobId ? output.rows : NO_ROWS;
+  const outputCurrent = output.jobId === route.jobId;
+  const outputRows = outputCurrent ? output.rows : NO_ROWS;
 
   useServerEvents();
 
@@ -180,9 +181,9 @@ export function App() {
         listError={messageOf(pages.error)}
         detailLoading={detailQuery.isLoading}
         detailError={detailError}
-        outputStatus={output.status}
-        outputLoading={output.loading}
-        outputError={messageOf(output.error)}
+        outputStatus={outputCurrent ? output.status : null}
+        outputLoading={outputCurrent ? output.loading : Boolean(route.jobId)}
+        outputError={outputCurrent ? messageOf(output.error) : null}
         nextCursor={pages.nextCursor}
         loadingMore={pages.loadingMore}
         onLoadMore={() => void pages.loadMore()}

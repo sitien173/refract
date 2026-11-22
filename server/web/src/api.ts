@@ -58,7 +58,7 @@ export const JobDetailSchema = JobSummarySchema.extend({
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 
-export const StreamEventSchema = z.object({ ts: z.number().optional() }).catchall(z.unknown());
+export const StreamEventSchema = z.object({ ts: z.number().optional().catch(undefined) }).catchall(z.unknown());
 
 export const OutputPageSchema = z.object({
   events: z.array(StreamEventSchema),

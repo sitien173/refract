@@ -75,7 +75,7 @@ describe("dashboard API", () => {
     expect(current).toMatchObject({ timeout_s: 900, target_count: 2 });
   });
 
-  it("preserves event ts on output pages and accepts events without it", async () => {
+  it("preserves event ts on output pages and parses events with a missing or invalid ts", async () => {
     const events = [
       { kind: "notice", ts: 1790000000000, data: {} },
       { kind: "notice", data: {} },
@@ -84,8 +84,19 @@ describe("dashboard API", () => {
     const page = await getJobOutput("j1", 0, fetcher as typeof fetch);
     expect(page.events[0].ts).toBe(1790000000000);
     expect(page.events[1].ts).toBeUndefined();
-    fetcher.mockResolvedValue(response(200, { ...sampleOutputPage, events: [{ kind: "notice", ts: "soon" }] }));
-    await expect(getJobOutput("j1", 0, fetcher as typeof fetch)).rejects.toThrow();
+    fetcher.mockResolvedValue(
+      response(200, {
+        ...sampleOutputPage,
+        events: [
+          { kind: "notice", ts: "soon" },
+          { kind: "notice", ts: null },
+          { kind: "notice", ts: 7 },
+        ],
+      }),
+    );
+    const bad = await getJobOutput("j1", 0, fetcher as typeof fetch);
+    expect(bad.events.map((e) => e.ts)).toEqual([undefined, undefined, 7]);
+    expect(bad.events[0].kind).toBe("notice");
   });
 
   it("posts answer JSON with question_id and answer and CSRF headers", async () => {
