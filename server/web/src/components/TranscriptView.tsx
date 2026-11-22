@@ -2,34 +2,16 @@ import { Brain, ChevronRight, CircleDot, FilePen, Info, MessageSquare, TriangleA
 import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { brief, clip } from "../transcript/brief";
 import type { TranscriptRow } from "../transcript/reduce";
 import { Markdown } from "./Markdown";
 
 const BOTTOM_THRESHOLD_PX = 24;
 /** Frames to keep re-aiming at the end while off-screen rows settle to their real height. */
 const SETTLE_FRAMES = 6;
-const BRIEF_LIMIT = 80;
-const BRIEF_KEYS = ["description", "command", "file_path", "path", "pattern", "url", "query"] as const;
 const COLLAPSIBLE_KINDS = new Set(["assistant", "thinking", "tool", "notice"]);
 
 type Filter = "all" | "tools";
-
-const clip = (text: string) => {
-  const line = (text.split("\n")[0] ?? "").trim();
-  return line.length > BRIEF_LIMIT ? `${line.slice(0, BRIEF_LIMIT)}…` : line;
-};
-
-/** A short activity or path for a collapsed tool row; never the whole raw command. */
-function brief(input: unknown): string {
-  if (typeof input === "string") return clip(input);
-  if (input && typeof input === "object") {
-    for (const key of BRIEF_KEYS) {
-      const value = (input as Record<string, unknown>)[key];
-      if (typeof value === "string" && value) return clip(value);
-    }
-  }
-  return "";
-}
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;

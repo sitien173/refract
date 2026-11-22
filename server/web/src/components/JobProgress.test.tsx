@@ -125,8 +125,8 @@ it("shows tool count, turns, attempt, and targets separately", () => {
   expect(screen.queryByText(/of 2/)).toBeNull();
 });
 
-it("prefers the finished turn count and hides attempt and targets when absent", () => {
-  render(<JobProgress detail={detail()} stats={stats({ turnCount: 3, numTurns: 9, attempt: null })} />);
+it("hides attempt and targets when absent", () => {
+  render(<JobProgress detail={detail()} stats={stats({ turnCount: 9, attempt: null })} />);
   expect(screen.getByText("Turns").nextSibling).toHaveTextContent("9");
   expect(screen.queryByText("Attempt")).toBeNull();
   expect(screen.queryByText("Targets")).toBeNull();
@@ -218,4 +218,50 @@ it("starts no interval when the document is already hidden", () => {
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   render(<JobProgress detail={detail()} stats={stats()} />);
   expect(ticks()).toBe(0);
+});
+
+it("clamps elapsed to 0s when now is before started_at", () => {
+  vi.setSystemTime(Date.parse(START) - 5000);
+  render(<JobProgress detail={detail()} stats={stats()} />);
+  expect(screen.getByText("0s")).toBeInTheDocument();
+});
+
+it("hides elapsed for a terminal job without finished_at", () => {
+  render(<JobProgress detail={detail({ state: "failed", finished_at: null })} stats={stats()} />);
+  expect(screen.queryByText(/Elapsed/)).toBeNull();
+});
+
+it("hides elapsed for an invalid started_at", () => {
+  render(<JobProgress detail={detail({ started_at: "not a date" })} stats={stats()} />);
+  expect(screen.queryByText(/Elapsed/)).toBeNull();
+  expect(screen.queryByText(/NaN/)).toBeNull();
+});
+
+it("shows a tiny cost as below one hundredth of a cent and a real zero as $0.00", () => {
+  const { rerender } = render(<JobProgress detail={detail()} stats={stats({ totalCostUsd: 0.00001 })} />);
+  expect(screen.getByText("<$0.0001")).toBeInTheDocument();
+  rerender(<JobProgress detail={detail()} stats={stats({ totalCostUsd: 0 })} />);
+  expect(screen.getByText("$0.00")).toBeInTheDocument();
+});
+
+it("shows no shimmer or step label for a queued job that has a started_at", () => {
+  const { container } = render(<JobProgress detail={detail({ state: "queued" })} stats={stats({ currentStep: step({ text: "Bash" }) })} />);
+  expect(container.querySelector("[data-shimmer]")).toBeNull();
+  expect(screen.queryByText(/Running/)).toBeNull();
+});
+
+it("does not mark the step label as a live region", () => {
+  render(<JobProgress detail={detail()} stats={stats({ currentStep: step({ text: "Bash" }) })} />);
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("renders nothing when no part has content", () => {
+  const { container } = render(<JobProgress detail={detail({ state: "queued", started_at: null })} stats={null} />);
+  expect(container).toBeEmptyDOMElement();
+});
+
+it("floors the context percentage", () => {
+  render(<JobProgress detail={detail()} stats={stats({ telemetry: telemetry({ context_used: 999, context_window: 1000 }) })} />);
+  expect(bar("Context window")).toHaveAttribute("aria-valuenow", "99");
+  expect(screen.getByText("Context 99%")).toBeInTheDocument();
 });

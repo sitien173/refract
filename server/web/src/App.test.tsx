@@ -325,7 +325,7 @@ it("never shows the previous job's run statistics under a newly selected job", a
   api.getJobOutput.mockImplementation(() => new Promise(() => {}));
   fireEvent.click(screen.getByRole("button", { name: /old/ }));
   await settle();
-  expect(screen.queryByText("3")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Job progress" })).getByText("Tools").nextSibling).toHaveTextContent("0");
 });
 
 it("never shows the previous job's output status, loading flag, or error under a newly selected job", async () => {

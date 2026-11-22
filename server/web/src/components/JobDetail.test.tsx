@@ -139,6 +139,7 @@ it("treats an unfinished assistant message as complete once the output is termin
   rerender(<Harness detail={detail} events={events} actions={null} outputStatus={status} />);
   expect(container.querySelector("strong")).toHaveTextContent("done");
 });
+
 it("shows the progress strip above the tabs", () => {
   const detail = { id: "j1", state: "running", started_at: "2026-01-01T00:00:00Z", finished_at: null, timeout_s: 60, prompt: "P", result: { text: "R" } } as never;
   render(
