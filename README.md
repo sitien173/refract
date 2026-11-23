@@ -107,6 +107,7 @@ Each job runs one workflow. A profile maps workflows to targets.
 ```text
 server/     daemon, CLI, MCP tools, and dashboard
 server/web/ dashboard source; builds into server/src/refract/dashboard_static/app
+skills/     using-refract, the Coordinator skill for forge plans
 scripts/    release tooling
 docs/       architecture diagrams and design plans
 ```
@@ -128,4 +129,5 @@ See [`AGENTS.md`](AGENTS.md) for repository conventions.
 - [Server guide](server/README.md): configuration, CLI, MCP tools, dashboard
 - [MCP tool contract](server/TOOL_CONTRACT.md): request and response shapes for every MCP tool
 - [Backend CLI arguments](server/CLI_ARGUMENTS.md): flags each backend accepts and which ones Refract owns
+- [Coordinator skill](skills/using-refract/SKILL.md): routes forge plan phases and reviews through Refract jobs
 - [Changelog](CHANGELOG.md)

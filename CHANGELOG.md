@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added the `using-refract` skill in `skills/using-refract/`. It teaches a Claude Code Coordinator to run forge plan phases, quality reviews, and second opinions as Refract jobs.
+
 ## 3.0.10 - 2026-11-23
 
 - Breaking: removed `refract install` and `refract uninstall`. This repository no longer ships a host plugin.
