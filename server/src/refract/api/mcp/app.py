@@ -39,6 +39,7 @@ Rules:
 - cancel(job_id) returns cancel_status: terminated for queued work, requested for running work, already_terminal for finished work.
 - To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies workflow, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, workflow, profile, and session.
 - Record orchestrated work as cards: card_create(path, title) -> card; card_move(card_id, state, job_ids) moves it through todo, in_progress, in_review, done, cancelled and links jobs; card_list(path) -> cards.
+- Workers ask with refract ask "<question>", which surfaces as pending_question, and end with BLOCKED when they cannot continue. Say so in job prompts.
 - On targets_unavailable, wait retry_after_s seconds before submitting again. Follow each error next_action."""
 
 

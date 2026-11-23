@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Removed `refract update --check` and the `update-check.json` cache. `refract update` now prints only the server upgrade command.
+- The MCP tool contract now lives in `server/TOOL_CONTRACT.md`. The MCP server instructions tell coordinators that workers ask with `refract ask` and end with `BLOCKED`.
 
 ## 3.0.9 - 2026-11-22
 
