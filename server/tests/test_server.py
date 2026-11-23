@@ -1801,6 +1801,8 @@ def test_instructions_name_card_tools_within_limit() -> None:
 
     assert len(_INSTRUCTIONS) <= 2048
     assert all(name in _INSTRUCTIONS for name in ("card_create", "card_move", "card_list"))
+    assert "refract ask" in _INSTRUCTIONS
+    assert "BLOCKED" in _INSTRUCTIONS
 
 
 def test_unknown_tool_hint_does_not_state_a_count() -> None:

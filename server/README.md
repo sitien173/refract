@@ -28,13 +28,21 @@ uv run refract --help
 | `refract stop [--force]` | Stop the daemon when idle. `--force` interrupts running jobs and keeps queued jobs for the next start. |
 | `refract restart [--force]` | Stop and start the daemon. `--force` interrupts running jobs; queued jobs remain queued for the restarted daemon. |
 | `refract ask "<question>"` | Ask the Coordinator a question from inside a worker job. |
-| `refract update [--check]` | Check for the latest Refract release and print the server and per-host update commands (`--check` updates the 24-hour cache quietly). |
-| `refract install -p <host> [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through each host's own CLI, except `agy-ide`, which Refract installs by copying files itself. `-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`, as a comma list or repeated. `--scope` is `user`, `project`, or `local`: `claude` accepts all three, `pi` and `agy-ide` accept `user` and `project`, `codex` and `agy` accept `user` only. `agy-ide` copies to `~/.gemini/config/plugins/refract/` for `user` and to `<cwd>/.agents/plugins/refract/` for `project`, and, for a remote `--source` or none, it shallow-clones the repository to a temporary directory, which needs `git` on PATH. `--dry-run` prints the host commands, or for `agy-ide` the file operations, without running them. `--source` is a plugin path or URL; the default is the GitHub repository. Exits 0 when every host succeeded or was already installed, 1 when a host failed, a named host is not on PATH or, for `agy-ide`, not found, `-p all` found no host, another install holds the lock, or the lock file cannot be opened, and 2 for a usage error or unsupported scope. |
-| `refract uninstall -p <host> [--scope S] [--dry-run]` | Remove the plugin through each host's own CLI. For `agy-ide`, it deletes the copied directory only when Refract's ownership marker in it names that same path, and refuses an unmarked directory or a link. Takes the same `-p`, `--scope`, and `--dry-run` options and returns the same exit codes. |
+| `refract update` | Check for the latest Refract release and print the server upgrade command. |
 | `refract stats [--days N] [--json]` | Show local usage stats. `--days` is `1`, `7`, `30`, or `365`; the default is `7`. `--json` prints the API response unchanged. Needs a running daemon. |
 
 > [!WARNING]
 > The MCP endpoint has no authentication. `refract serve` refuses a non-loopback host and has no override flag. `/mcp` rejects a request with a non-loopback Host or Origin.
+
+## Connect an MCP client
+
+Start the daemon with `refract serve`, or run it as a service with your operating system's service manager. Then point any MCP client that speaks streamable HTTP at `http://127.0.0.1:8765/mcp`. For Claude Code:
+
+```bash
+claude mcp add --transport http refract http://127.0.0.1:8765/mcp
+```
+
+Add `--scope user` to make the server available in every project. Other clients take the same URL in their own MCP configuration.
 
 ## Configuration
 
@@ -78,6 +86,9 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 
 > [!IMPORTANT]
 > Put credentials in each CLI's own login or in `env`. Every target setting except `env` is copied into job records.
+
+> [!TIP]
+> Give `claude` targets `--strict-mcp-config` in `args`. The worker then loads no MCP servers from your user or project settings, so it cannot see the Refract MCP server. Add `--safe-mode` as well to keep user plugins and hooks out of worker sessions.
 
 [`CLI_ARGUMENTS.md`](CLI_ARGUMENTS.md) lists the flags each backend accepts and which ones the `coding_agent_cli` library or Refract owns.
 
@@ -172,11 +183,13 @@ On daemon start, `running` jobs become `interrupted`, `open` questions become `e
 
 On the first start, a database with a `user_version` other than 1 is renamed to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and a new database is created. Refract never deletes the `.bak` file, and the old job history does not appear in the dashboard.
 
-The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/skills/coordinating-multi-model-work/references/tool-contract.md).
+The full contract for Coordinator agents is in [`TOOL_CONTRACT.md`](TOOL_CONTRACT.md).
 
 ## Worker questions
 
 Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. The worker's tool shell must have `refract` on `PATH`.
+
+Workers learn this only from the job prompt. Tell them to ask with `refract ask "<question>"` for decisions the prompt leaves open, and to end with `BLOCKED` and their open questions when they cannot continue.
 
 ## Dashboard
 
@@ -215,11 +228,8 @@ The database has `PRAGMA user_version=1`. A database created by a Refract versio
 | Variable | Effect |
 | --- | --- |
 | `REFRACT_HOME` | State directory; default `~/.refract` |
-| `REFRACT_URL` | MCP endpoint the plugin connects to |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
-| `REFRACT_DISABLE` | Plugin ignores Refract for the session |
-| `REFRACT_NO_UPDATE_CHECK` | Plugin skips the update notice and background check |
 
 ## Development
 

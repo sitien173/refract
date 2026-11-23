@@ -44,27 +44,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
     ask = commands.add_parser("ask", help="Ask the coordinator during a worker job")
     ask.add_argument("question")
-    update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
-    update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
-    for name, verb in (("install", "Install"), ("uninstall", "Remove")):
-        sub = commands.add_parser(name, help=f"{verb} the Refract plugin for coding-agent hosts")
-        sub.add_argument(
-            "-p",
-            "--host",
-            dest="hosts",
-            action="append",
-            required=True,
-            metavar="HOST",
-            help="claude, codex, agy, agy-ide, pi, or all; comma-separated or repeated",
-        )
-        sub.add_argument("--scope", choices=("user", "project", "local"), default="user")
-        sub.add_argument(
-            "--dry-run", action="store_true", help="Print the host commands without running them"
-        )
-        if name == "install":
-            sub.add_argument(
-                "--source", default=None, help="Plugin path or URL; default is the GitHub repository"
-            )
+    commands.add_parser("update", help="Check for Refract updates and print the upgrade command")
     stats = commands.add_parser("stats", help="Show local usage analytics")
     stats.add_argument("--days", type=int, choices=(1, 7, 30, 365), default=7)
     stats.add_argument("--json", action="store_true", help="Print the API response as JSON")
@@ -307,21 +287,9 @@ def _stats(args: argparse.Namespace) -> int:
 
 
 def _update(args: argparse.Namespace) -> int:
-    from refract.updater import run_check, run_update
+    from refract.updater import run_update
 
-    return run_check() if args.check else run_update()
-
-
-def _install(args: argparse.Namespace) -> int:
-    from refract.installer import run
-
-    return run(
-        args.command,
-        args.hosts,
-        scope=args.scope,
-        source=getattr(args, "source", None),
-        dry_run=args.dry_run,
-    )
+    return run_update()
 
 
 def _logging_overrides(args: argparse.Namespace) -> dict[str, str]:
@@ -365,8 +333,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_restart(args))
     if args.command == "update":
         raise SystemExit(_update(args))
-    if args.command in {"install", "uninstall"}:
-        raise SystemExit(_install(args))
     if args.command == "stats":
         raise SystemExit(_stats(args))
     if args.command not in {None, "serve"}:

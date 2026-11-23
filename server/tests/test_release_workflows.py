@@ -89,7 +89,6 @@ def test_bump_guards_precede_commit():
     text = read("bump.yml")
     commit = text.index("git commit")
     assert text.index("uv lock --check") < commit
-    assert text.index("plugin/tests/run.sh") < commit
     assert text.index("git ls-remote") < commit
     assert text.index("scripts/bump_version.py") < commit
 
@@ -103,6 +102,12 @@ def test_release_dispatch_and_notes():
     assert "--generate-notes" not in text
     assert 'bump_version.py notes "$version" > notes.md' in text
     assert not re.search(r"^\s+if:", text, re.M)
+
+
+def test_workflows_need_only_server_tests():
+    assert "needs: [server-tests]\n" in read("release.yml")
+    for name in ("bump.yml", "release.yml", "server.yml"):
+        assert "plugin" not in read(name), name
 
 
 def test_release_permissions():

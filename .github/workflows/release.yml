@@ -12,11 +12,8 @@ jobs:
   server-tests:
     uses: ./.github/workflows/server.yml
 
-  plugin-tests:
-    uses: ./.github/workflows/plugin.yml
-
   release:
-    needs: [server-tests, plugin-tests]
+    needs: [server-tests]
     permissions:
       contents: write
     defaults:

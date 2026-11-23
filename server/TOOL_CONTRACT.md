@@ -53,7 +53,6 @@ Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the sam
 
 - Call `wait` with its 3600-second default. `timeout_s` accepts 0..3600.
 - `wait(job_ids)` takes 1 to 16 distinct IDs and returns the first ready job. Treat timeouts as normal; repeat only while nonterminal. Wait sequentially, one call per job, without polling or overlapping calls. Re-wait on the same job ID after dropped connections.
-- Exception: while more than one wave job is active, wait round-robin with `timeout_s=60` per [waves.md](waves.md#waiting).
 - When `wait` returns early with `pending_question` (`{question_id, text}`), call `answer(job_id, answer)` (max 8192 characters). For large context, write it to a file and tell the worker to read the path. `answer` without a pending question, after the question expired, or on a terminal job returns `invalid_state`.
 - A result that exceeds the byte limit is truncated. The response then carries `truncated: true` and `result_path`; when `truncated` is true, read the full text from `result_path`.
 - `failure_kind` is null on success, else one of `cancelled`, `circuit_open`, `context_overflow`, `request_fatal`, `target_fatal`, `transient`.
