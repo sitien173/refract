@@ -98,7 +98,8 @@ def test_contract_links_only_existing_files() -> None:
 def test_versions_agree_across_server_files() -> None:
     server = re.search(r'^version = "([^"]+)"', (REPO / "server/pyproject.toml").read_text(encoding="utf-8"), re.M)
     sonar = re.search(r"^sonar\.projectVersion=(.+)$", (REPO / "sonar-project.properties").read_text(encoding="utf-8"), re.M)
-    assert server and sonar
+    assert server
+    assert sonar
     version = server.group(1)
     assert sonar.group(1).strip() == version
     assert (REPO / "README.md").read_text(encoding="utf-8").startswith(f"# Refract {version}\n")
