@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed `refract update --check` and the `update-check.json` cache. `refract update` now prints only the server upgrade command.
+
 ## 3.0.9 - 2026-11-22
 
 - Every stored stream event now carries `ts`, an integer in epoch milliseconds. Transcript reads at a cursor seek to the cursor instead of scanning from the first line. The dashboard events stream now emits a `running` signal when a job starts.

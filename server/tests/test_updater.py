@@ -1,4 +1,4 @@
-"""Updater version-check, cache, and CLI tests. Every path stays under tmp_path."""
+"""Updater version-check and CLI tests. Every path stays under tmp_path."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from urllib.request import Request
 
 import pytest
 
-from refract import cli, installer, updater
+from refract import cli, updater
 from tests.host_stubs import Env
 
 
@@ -173,11 +173,6 @@ def test_release_cross_host_redirect_fails(monkeypatch: pytest.MonkeyPatch) -> N
 
 EXPECTED_COMMANDS = [
     'server: uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"',
-    "claude: claude plugin marketplace update refract && claude plugin update refract@refract",
-    "codex: codex plugin marketplace upgrade && codex plugin add refract@refract",
-    "agy: agy plugin install https://github.com/sitien173/refract",
-    "agy-ide: refract uninstall -p agy-ide && refract install -p agy-ide",
-    "pi: pi update https://github.com/sitien173/refract",
 ]
 
 
@@ -188,7 +183,7 @@ def _run_cli(argv: list[str]) -> int:
     return exc_info.value.code
 
 
-def test_update_prints_status_line_and_six_commands(
+def test_update_prints_status_line_and_server_command(
     env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     seen = release(monkeypatch, {"tag_name": "v2.6.0"})
@@ -196,89 +191,29 @@ def test_update_prints_status_line_and_six_commands(
     assert code == 0
     assert len(seen) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 7
+    assert len(lines) == 2
     assert "2.6.0" in lines[0]
     assert lines[1:] == EXPECTED_COMMANDS
-    cache = json.loads((env.refract_home / updater.CACHE_NAME).read_text())
-    assert set(cache.keys()) == {"schema", "checked_at", "latest_version", "update_available"}
-    assert cache["schema"] == 1
-    assert cache["latest_version"] == "2.6.0"
-    assert cache["update_available"] is True
+    assert not (env.refract_home / "update-check.json").exists()
 
 
-def test_update_check_failed_still_prints_six_commands_and_exits_0(
+def test_update_check_failed_still_prints_server_command_and_exits_0(
     env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     release(monkeypatch, exc=URLError("offline"))
     code = _run_cli(["update"])
     assert code == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 7
+    assert len(lines) == 2
     assert "failed" in lines[0].lower()
     assert lines[1:] == EXPECTED_COMMANDS
 
 
-def test_update_check_writes_schema_1_cache_and_prints_nothing(
-    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    seen = release(monkeypatch, {"tag_name": "v2.5.0"})
-    code = _run_cli(["update", "--check"])
-    assert code == 0
-    assert len(seen) == 1
-    assert capsys.readouterr().out == ""
-    cache = json.loads((env.refract_home / updater.CACHE_NAME).read_text())
-    assert set(cache.keys()) == {"schema", "checked_at", "latest_version", "update_available"}
-    assert cache["schema"] == 1
-    assert isinstance(cache["checked_at"], (int, float))
-    assert cache["latest_version"] == "2.5.0"
-    assert cache["update_available"] is False
-
-
-def test_update_check_within_24h_makes_no_request_and_prints_nothing(
-    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    seen = release(monkeypatch, {"tag_name": "v9.9.9"})
-    now = 1_700_000_000.0
-    updater.write_cache(
-        env.refract_home / updater.CACHE_NAME,
-        {"schema": 1, "checked_at": now - 3600, "latest_version": "2.5.0", "update_available": False},
-    )
-    monkeypatch.setattr(updater.time, "time", lambda: now)
-    code = _run_cli(["update", "--check"])
-    assert code == 0
-    assert seen == []
-    assert capsys.readouterr().out == ""
-
-
-def test_update_check_after_24h_refreshes_cache(
-    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    seen = release(monkeypatch, {"tag_name": "v2.7.0"})
-    now = 1_700_000_000.0
-    updater.write_cache(
-        env.refract_home / updater.CACHE_NAME,
-        {"schema": 1, "checked_at": now - updater.CHECK_TTL_S - 1, "latest_version": "2.5.0", "update_available": False},
-    )
-    monkeypatch.setattr(updater.time, "time", lambda: now)
-    code = _run_cli(["update", "--check"])
-    assert code == 0
-    assert len(seen) == 1
-    assert capsys.readouterr().out == ""
-    cache = json.loads((env.refract_home / updater.CACHE_NAME).read_text())
-    assert cache["latest_version"] == "2.7.0"
-    assert cache["update_available"] is True
-
-
-def test_update_check_with_held_lock_exits_0_without_request(
-    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    seen = release(monkeypatch, {"tag_name": "v9.9.9"})
-    with installer._file_lock(env.refract_home / "update-check.lock") as held:
-        assert held
-        code = _run_cli(["update", "--check"])
-    assert code == 0
-    assert seen == []
-    assert capsys.readouterr().out == ""
+def test_update_check_flag_exits_2_with_argument_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["update", "--check"])
+    assert exc_info.value.code == 2
+    assert "--check" in capsys.readouterr().err
 
 
 def test_update_force_exits_2_with_argument_error(capsys: pytest.CaptureFixture[str]) -> None:
@@ -288,7 +223,7 @@ def test_update_force_exits_2_with_argument_error(capsys: pytest.CaptureFixture[
     assert "--force" in capsys.readouterr().err
 
 
-def test_incomplete_read_returns_failed_and_keeps_check_silent(
+def test_incomplete_read_returns_failed(
     env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class BrokenResponse:
@@ -304,12 +239,9 @@ def test_incomplete_read_returns_failed_and_keeps_check_silent(
     monkeypatch.setattr(updater, "_open_release", lambda _req, _timeout: BrokenResponse())
     assert _run_cli(["update"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 7
+    assert len(lines) == 2
     assert "failed" in lines[0].lower()
     assert lines[1:] == EXPECTED_COMMANDS
-
-    assert _run_cli(["update", "--check"]) == 0
-    assert capsys.readouterr().out == ""
 
 
 def test_oversized_tag_component_is_failed(monkeypatch: pytest.MonkeyPatch) -> None:

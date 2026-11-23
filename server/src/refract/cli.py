@@ -44,8 +44,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
     ask = commands.add_parser("ask", help="Ask the coordinator during a worker job")
     ask.add_argument("question")
-    update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
-    update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
+    commands.add_parser("update", help="Check for Refract updates and print the upgrade command")
     for name, verb in (("install", "Install"), ("uninstall", "Remove")):
         sub = commands.add_parser(name, help=f"{verb} the Refract plugin for coding-agent hosts")
         sub.add_argument(
@@ -307,9 +306,9 @@ def _stats(args: argparse.Namespace) -> int:
 
 
 def _update(args: argparse.Namespace) -> int:
-    from refract.updater import run_check, run_update
+    from refract.updater import run_update
 
-    return run_check() if args.check else run_update()
+    return run_update()
 
 
 def _install(args: argparse.Namespace) -> int:
