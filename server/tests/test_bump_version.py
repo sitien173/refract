@@ -11,25 +11,13 @@ SCRIPT = REPO / "scripts" / "bump_version.py"
 TARGETS = [
     "server/pyproject.toml",
     "server/uv.lock",
-    "package.json",
-    "plugin/package.json",
-    ".claude-plugin/marketplace.json",
-    "plugin/.claude-plugin/plugin.json",
-    "plugin/.codex-plugin/plugin.json",
-    "plugin/.antigravity-plugin/plugin.json",
-    "plugin/plugin.json",
     "sonar-project.properties",
     "README.md",
     "server/README.md",
     "server/CLI_ARGUMENTS.md",
-    "plugin/shared/erp.md",
-    "plugin/shared/journal-template.md",
-    "plugin/shared/notes-template.md",
-    "plugin/shared/worker-contract.md",
     "CHANGELOG.md",
 ]
 TODAY = "2030-01-02"
-PLUGIN_README = "plugin/README.md"
 
 
 def _load():
@@ -57,7 +45,7 @@ def _ensure_unreleased_entry(root):
 
 @pytest.fixture
 def tree(tmp_path):
-    for rel in [*TARGETS, PLUGIN_README]:
+    for rel in TARGETS:
         dest = tmp_path / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / rel, dest)
@@ -124,7 +112,6 @@ def _released(changelog):
 def test_history_lines_unchanged(bump, tree):
     readme_before = (tree / "README.md").read_text(encoding="utf-8").splitlines()
     changelog_before = (tree / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
-    plugin_readme = (tree / PLUGIN_README).read_bytes()
     headings = [line for line in changelog_before if line.startswith("## ") and line != "## Unreleased"]
     assert headings
     assert bump.main(["minor"], root=tree, today=TODAY) == 0
@@ -140,7 +127,6 @@ def test_history_lines_unchanged(bump, tree):
         if line != "## Unreleased":
             remaining.remove(line)
     assert set(remaining) <= {"", "## Unreleased", f"## {_released(changelog)} - {TODAY}"}
-    assert (tree / PLUGIN_README).read_bytes() == plugin_readme
 
 
 def test_changelog_result_with_injected_date(bump, tree, current):
@@ -274,21 +260,10 @@ def _assert_all_hold(tree, new):
     expected = {
         "server/pyproject.toml": r'^version = "([^"]+)"$',
         "server/uv.lock": r'^name = "refract"\nversion = "([^"]+)"$',
-        "package.json": json_version,
-        "plugin/package.json": json_version,
-        ".claude-plugin/marketplace.json": json_version,
-        "plugin/.claude-plugin/plugin.json": json_version,
-        "plugin/.codex-plugin/plugin.json": json_version,
-        "plugin/.antigravity-plugin/plugin.json": json_version,
-        "plugin/plugin.json": json_version,
         "sonar-project.properties": r"^sonar\.projectVersion=(.+)$",
         "README.md": r"\A# Refract (.+)$",
         "server/README.md": r"^Version (\S+) ·",
         "server/CLI_ARGUMENTS.md": r"^Refract (\S+) ·",
-        "plugin/shared/erp.md": r"^<!-- refract-shared-version: (\S+) -->$",
-        "plugin/shared/journal-template.md": r"^<!-- refract-shared-version: (\S+) -->$",
-        "plugin/shared/notes-template.md": r"^<!-- refract-shared-version: (\S+) -->$",
-        "plugin/shared/worker-contract.md": r"^<!-- refract-shared-version: (\S+) -->$",
     }
     assert set(expected) | {"CHANGELOG.md"} == set(TARGETS)
     for rel, pattern in expected.items():

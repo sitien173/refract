@@ -3,9 +3,9 @@ name: tests
 on:
   push:
     branches: ["**"]
-    paths: ["server/**", "plugin/**", "sonar-project.properties", ".github/workflows/server.yml", ".github/workflows/sonarqube.yml"]
+    paths: ["server/**", "sonar-project.properties", ".github/workflows/server.yml", ".github/workflows/sonarqube.yml"]
   pull_request:
-    paths: ["server/**", "plugin/**", "sonar-project.properties", ".github/workflows/server.yml", ".github/workflows/sonarqube.yml"]
+    paths: ["server/**", "sonar-project.properties", ".github/workflows/server.yml", ".github/workflows/sonarqube.yml"]
   workflow_call:
 
 permissions:

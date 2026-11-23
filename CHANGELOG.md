@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Breaking: removed `refract install` and `refract uninstall`. This repository no longer ships a host plugin.
 - Removed `refract update --check` and the `update-check.json` cache. `refract update` now prints only the server upgrade command.
 - The MCP tool contract now lives in `server/TOOL_CONTRACT.md`. The MCP server instructions tell coordinators that workers ask with `refract ask` and end with `BLOCKED`.
 

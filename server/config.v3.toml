@@ -28,7 +28,7 @@ model = "opus"
 reasoning = "high"
 max_concurrency = 3
 env = { REFRACT_DISABLE = "1" }
-args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"refract@refract\":false}}"]
+args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"example@example\":false}}"]
 
 [[targets]]
 id = "cc/claude-opus-medium"
@@ -37,7 +37,7 @@ model = "opus"
 reasoning = "medium"
 max_concurrency = 3
 env = { REFRACT_DISABLE = "1" }
-args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"refract@refract\":false}}"]
+args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"example@example\":false}}"]
 
 [[targets]]
 id = "cc/claude-sonnet-high"
@@ -46,7 +46,7 @@ model = "sonnet"
 reasoning = "high"
 max_concurrency = 3
 env = { REFRACT_DISABLE = "1" }
-args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"refract@refract\":false}}"]
+args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"example@example\":false}}"]
 
 [[targets]]
 id = "cc/claude-sonnet-medium"
@@ -55,7 +55,7 @@ model = "sonnet"
 reasoning = "medium"
 max_concurrency = 3
 env = { REFRACT_DISABLE = "1" }
-args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"refract@refract\":false}}"]
+args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"example@example\":false}}"]
 
 [[targets]]
 id = "cc/claude-haiku-high"
@@ -64,7 +64,7 @@ model = "haiku"
 reasoning = "high"
 max_concurrency = 3
 env = { REFRACT_DISABLE = "1" }
-args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"refract@refract\":false}}"]
+args = ["--verbose", "--settings", "{\"enabledPlugins\":{\"example@example\":false}}"]
 
 # ------------------------------- END_Claude_Code ------------------------------------------
 

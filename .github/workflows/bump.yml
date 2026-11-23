@@ -59,8 +59,6 @@ jobs:
       - name: Check lock file
         working-directory: server
         run: uv lock --check
-      - name: Plugin tests
-        run: bash plugin/tests/run.sh
       - name: Commit and tag
         run: |
           git config user.name "github-actions[bot]"
