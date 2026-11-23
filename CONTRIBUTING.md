@@ -143,51 +143,23 @@ Colocate unit tests: `Foo.test.tsx` beside `Foo.tsx`.
   for server state. Never use fixed sleeps.
 - After editing `src/`, rebuild and commit the bundle. See `AGENTS.md`.
 
-## 4. Shell and plugin: `plugin/`, `scripts/`
-
-### Shell
-
-- Start with `#!/usr/bin/env bash` and `set -euo pipefail`. Set the exec bit.
-- Resolve the repo root from `${BASH_SOURCE[0]}`, as the existing tests do.
-- Quote every expansion. Name functions in `snake_case`.
-- Use quoted heredoc delimiters, such as `<<'PY'`, for embedded code.
-- Create temp dirs with `mktemp -d` and clean them up with `trap ... EXIT`.
-- End a test script with a `printf '... tests passed\n'` line.
-
-### Python scripts and hooks
+## 4. Scripts: `scripts/`
 
 Follow section 2. Guard entry points with `if __name__ == "__main__":`.
 
-### Pi extension
-
-`plugin/pi/extensions/refract.ts` follows the dashboard formatting: 2 spaces,
-double quotes, semicolons, `node:` import specifiers. Run processes with
-`execFileSync` and an argv array.
-
-## 5. Markdown and skills
+## 5. Markdown
 
 - Use `-` bullets and one H1 per file. Give every code fence a language;
   use `text` for templates.
 - Write without em dashes. Use a hyphen or restructure the sentence.
-- Skill frontmatter has `name` and a double-quoted `description`. Add
-  `compatibility` or `disable-model-invocation` only when needed.
-- Skill H2s use Title Case. Reuse the standard sections: `## Role`,
-  `## Workflow`, `## Constraints`, `## Output Format`.
-- In skills, name other skills in plain backticks, such as
-  `` `coordinating-multi-model-work` ``. Write tools as bare calls, such as
-  `list(path)`. The SessionStart hook adds host prefixes.
 - Link files with relative paths.
-- Skill files have line caps checked by `plugin/tests/test-contracts.sh`.
-  Read its assertions before editing a pinned file.
-- Command files in `plugin/commands/` hold frontmatter and a single
-  "Invoke `<skill>`" line.
 
 ## 6. Commits and changelog
 
 - Use Conventional Commits: `type(scope): subject`. Write the subject in
   lowercase and the imperative mood, without a trailing period.
   - Types in use: `fix`, `docs`, `test`, `refactor`, `chore`.
-  - Scopes in use: `server`, `plugin`, `site`, `release`.
+  - Scopes in use: `server`, `site`, `release`.
 - Wrap commit bodies at 72 columns. One logical change per commit.
 - Add each user-visible change to `CHANGELOG.md` under `## Unreleased` as a
   `- ` bullet. Write it in sentence case and end it with a period.
@@ -213,9 +185,6 @@ already editing nearby code. Do not open changes only to fix them.
 | TS query options | Mutations repeat `retry: false`, which `main.tsx` already sets globally |
 | Biome config | `biome.json` uses the deprecated `recommended` key |
 | Scripts | `scripts/bump_version.py` lacks the exec bit |
-| Hook | `refract-session-start.py` runs at module level, without a `__main__` guard |
-| Skill frontmatter | `setting-up-refract/SKILL.md` has an unquoted `description` |
-| Plugin portability | Plugin tests run only on Ubuntu and use GNU `date +%s%N` and `timeout` |
 
 ## 8. Changing this guide
 

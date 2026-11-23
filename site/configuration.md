@@ -101,10 +101,7 @@ A `task_guide.json` in `.refract/` or the state directory is returned as `guidan
 | Variable | Effect |
 | --- | --- |
 | `REFRACT_HOME` | State directory; default `~/.refract` |
-| `REFRACT_URL` | MCP endpoint the plugin connects to |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
-| `REFRACT_DISABLE` | Plugin ignores Refract for the session |
-| `REFRACT_NO_UPDATE_CHECK` | Plugin skips the update notice and background check |
 
 Source: [server/README.md](https://github.com/sitien173/refract/blob/main/server/README.md)

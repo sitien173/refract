@@ -37,8 +37,6 @@ review = "claude-review"
 consult = ["claude-review", "codex-code"]
 ```
 
-> In Claude Code, run `/refract:setting-up-refract` after installing the plugin. It scans your worker CLIs and writes this file with you.
-
 ## 3. Check and start the daemon
 
 ```bash
@@ -48,60 +46,25 @@ refract serve
 
 `refract doctor` exits 0 when the state directory is writable and every target executable resolves. The daemon listens on `http://127.0.0.1:8765/mcp`.
 
-## 4. Install the plugin
+## 4. Connect your agent
 
-Run `refract install` with the host you use:
-
-```bash
-refract install -p claude
-refract install -p claude,codex,pi
-refract install -p all
-```
-
-`-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`. Pass a comma list or repeat the flag. `all` means every host CLI found on PATH, plus `agy-ide` when the Antigravity IDE is present. Add `--dry-run` to print the planned commands without running them. Use `refract uninstall -p <host>` to remove the plugin. See the Installing section of [`plugin/README.md`](https://github.com/sitien173/refract/blob/main/plugin/README.md) for scopes and sources.
-
-The standalone Antigravity IDE has no plugin CLI, so `agy-ide` works differently: Refract copies the plugin files itself, to `~/.gemini/config/plugins/refract/` for `user` scope or `.agents/plugins/refract/` in the current directory for `project` scope. Without `--source`, Refract shallow-clones the GitHub repository into a temporary directory, which needs `git`. Pass a local clone with `--source` to skip the clone. Refract leaves a marker in what it copies and will not delete a directory it did not install.
-
-To install by hand, use the host's own commands.
-
-Claude Code:
+Register the daemon as an MCP server in the agent you use as the Coordinator. For Claude Code:
 
 ```bash
-claude plugin marketplace add sitien173/refract
-claude plugin install refract@refract
+claude mcp add --transport http refract http://127.0.0.1:8765/mcp
 ```
 
-Codex:
+Add `--scope user` to make it available in every project. Other MCP clients take the same URL in their own configuration. Refract does not start itself; run `refract serve` before you start the agent, or run it as a service.
 
-```bash
-codex plugin marketplace add sitien173/refract
-codex plugin add refract@refract
-```
+## 5. Job workflows
 
-Antigravity:
+Each job runs one workflow. A profile maps workflows to targets.
 
-```bash
-agy plugin install https://github.com/sitien173/refract
-```
-
-Pi:
-
-```bash
-pi install https://github.com/sitien173/refract
-```
-
-When the daemon is not running, the plugin's SessionStart hook starts `refract serve` in the background.
-
-## 5. Run the workflow
-
-| Command | Purpose |
+| Workflow | Use |
 | --- | --- |
-| `/refract:brainstorm <idea>` | Clarify intent and trade-offs, then write a design. |
-| `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
-| `/refract:execute-plan [target]` | Run one wave of phases through all three gates. |
-| `/refract:execute-plan-all [target]` | Run every wave through final audit without pausing. |
-| `/refract:debug <symptom>` | Diagnose a bug from runtime evidence before fixing it. |
-
-In Pi, drop the `refract:` prefix, for example `/brainstorm`.
+| `implement` | Repository changes |
+| `review` | Independent verification of a change |
+| `consult` | Read-only analysis and second opinions |
+| `other` | Anything else; requires an explicit mapping and never falls back |
 
 Source: [README.md](https://github.com/sitien173/refract/blob/main/README.md)

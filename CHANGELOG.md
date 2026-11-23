@@ -3,6 +3,14 @@
 ## Unreleased
 
 - Breaking: removed `refract install` and `refract uninstall`. This repository no longer ships a host plugin.
+- Breaking: connect your agent to the daemon yourself. For Claude Code, run `claude mcp add --transport http refract http://127.0.0.1:8765/mcp`. Refract no longer starts `refract serve` for you; start it before your agent or run it as a service.
+- Breaking: remove the old Refract plugin before you add the MCP server, or the host lists two `refract` MCP servers. Run the commands for each host you installed it on:
+  - Claude Code: `claude plugin uninstall refract@refract`, then `claude plugin marketplace remove refract`. Add `--scope project` or `--scope local` to the uninstall if you installed at that scope.
+  - Codex: `codex plugin remove refract@refract`, then `codex plugin marketplace remove refract`.
+  - Antigravity CLI: `agy plugin uninstall refract`.
+  - Antigravity IDE: delete `~/.gemini/config/plugins/refract` and any `<project>/.agents/plugins/refract` directory by hand.
+  - Pi: run `pi list`, then `pi remove <source>` with the Refract source it shows. Add `-l` for a project install.
+- Breaking: Refract no longer reads `REFRACT_URL`, `REFRACT_DISABLE`, or `REFRACT_NO_UPDATE_CHECK`. The plugin was their only reader.
 - Removed `refract update --check` and the `update-check.json` cache. `refract update` now prints only the server upgrade command.
 - The MCP tool contract now lives in `server/TOOL_CONTRACT.md`. The MCP server instructions tell coordinators that workers ask with `refract ask` and end with `BLOCKED`.
 
