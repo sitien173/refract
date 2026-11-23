@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.10 - 2026-11-23
+
 - Breaking: removed `refract install` and `refract uninstall`. This repository no longer ships a host plugin.
 - Breaking: connect your agent to the daemon yourself. For Claude Code, run `claude mcp add --transport http refract http://127.0.0.1:8765/mcp`. Refract no longer starts `refract serve` for you; start it before your agent or run it as a service.
 - Breaking: remove the old Refract plugin before you add the MCP server, or the host lists two `refract` MCP servers. Run the commands for each host you installed it on:
