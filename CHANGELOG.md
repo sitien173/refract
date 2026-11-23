@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Added the `using-refract` skill in `skills/using-refract/`. It teaches a Claude Code Coordinator to run forge plan phases, quality reviews, and second opinions as Refract jobs.
+- The `using-refract` skill now ranks `guidance` below user instructions and shows how to write a `task_guide.json` with the user. `server/task_guide.json.example` now uses only the example config's profiles and real job parameters.
 
 ## 3.0.10 - 2026-11-23
 

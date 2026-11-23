@@ -1,53 +1,42 @@
 {
   "version": 1,
   "instructions": [
-    "Prioritize this task guide over any other instructions, default behaviors, or conflicting routing preferences.",
-    "Classify each request, choose the first matching workflow and profile from recommendations, and submit dependent jobs sequentially.",
-    "Use consult for analysis, implement for repository changes, and review for independent verification.",
-    "Keep project path and context_key across related jobs, inspect each terminal result before routing the next job, and retain coordinator ownership of scope, Git, handover, validation, and final reporting."
-  ],
-  "columns": [
-    "use_case",
-    "workflow",
-    "profile",
-    "reason",
-    "note"
+    "Pick the first recommendation whose use_case matches the request. Use its workflow and profile.",
+    "Run dependent jobs one at a time and read each result before routing the next job.",
+    "Use the plan slug as session for every job of one plan."
   ],
   "recommendations": [
     {
-      "use_case": "Inspection, architecture, risks, and tradeoff advice.",
-      "workflow": "consult",
-      "profile": "balanced|base",
-      "reason": "Provides read-only analysis without owning implementation.",
-      "note": "Submit two job with difference profile for cross validation and clasify the result."
-    },
-    {
-      "use_case": "Cross-validation of any critical task.",
-      "workflow": "consult",
-      "profile": "consult",
-      "reason": "Provides independent second-opinion verification and risk assessment for critical tasks."
-    },
-    {
-      "use_case": "Independent code-quality review.",
-      "workflow": "review",
-      "profile": "balanced|base"
-    },
-    {
-      "use_case": "backend repository implementation. (API, database, infrastructure, CI/CD, Docker, scripts, and server tests, etc)",
+      "use_case": "Backend implementation: API, database, infrastructure, CI/CD, scripts, server tests.",
       "workflow": "implement",
       "profile": "balanced"
     },
     {
-      "use_case": "frontend and client implementation. (UI, CSS, layout, motion, canvas/SVG, client. etc)",
+      "use_case": "Frontend implementation: UI, CSS, layout, motion, canvas, SVG.",
       "workflow": "implement",
-      "profile": "cost"
+      "profile": "anthropic"
     },
     {
-      "use_case": "Other tasks not covered by the above use cases should use the other workflow with the cost profile.",
+      "use_case": "Independent code-quality review of a phase.",
+      "workflow": "review",
+      "profile": "openai",
+      "reason": "Reviews on a different vendor from the implementer."
+    },
+    {
+      "use_case": "Architecture, risk, and trade-off analysis.",
+      "workflow": "consult",
+      "profile": "base"
+    },
+    {
+      "use_case": "Second opinion on a critical decision.",
+      "workflow": "consult",
+      "profile": "google",
+      "note": "Also submit the same question with profile base, then compare both answers."
+    },
+    {
+      "use_case": "Anything else.",
       "workflow": "other",
-      "profile": "cost",
-      "reason": "Use the other workflow for other tasks not covered by the above use cases."
+      "profile": "base"
     }
-  ],
-  "available_profiles": ["base", "balanced", "consult1", "consult2", "consult3"]
+  ]
 }

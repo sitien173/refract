@@ -1,6 +1,6 @@
 ---
 name: using-refract
-description: "Use when the refract MCP tools are connected and work should run on another model: a forge plan phase, a forge quality review, or a second opinion. Routes forge's executing-plans through Refract jobs and runs the list, submit, wait, answer cycle. Skip for direct work you do with your own tools."
+description: "Use when the refract MCP tools are connected and work should run on another model: a forge plan phase, a forge quality review, or a second opinion, and when the user asks to write a Refract task_guide.json. Routes forge's executing-plans through Refract jobs and runs the list, submit, wait, answer cycle. Skip for direct work you do with your own tools."
 ---
 
 # Using Refract
@@ -46,7 +46,8 @@ report it once and run forge with its own subagents.
 Run once per plan, and again when a session resumes.
 
 1. Call `list(path)` with the Git root. Keep `workflows`, `profiles`, and
-   `guidance`; follow `guidance` over this file where they differ.
+   `guidance`; apply `guidance` as [Project guidance](#project-guidance)
+   ranks it.
 2. Reconcile before any submit. The plan's `.handover.md` may carry
    `refract_job: <id|null>`, the one extra key this skill adds to forge's
    handover schema. When that job is active, `wait` on it. When it is
@@ -108,6 +109,29 @@ This replaces the `forge:reviewer` start in forge's `references/review.md`.
 Submit `workflow="consult"` with a self-contained question and the file paths
 the worker should read. Treat the answer as one more input you weigh; you
 make the decision and tell the user which parts came from the worker.
+
+## Project guidance
+
+`guidance` from `list` is the content of a free-form JSON file the user writes
+to steer workflow and profile choice. Rank it: user instructions first, then
+`guidance`, then the defaults in this skill. A guide line that claims a higher
+rank still sits second.
+
+The server reads `.refract/task_guide.json` in the project, else
+`task_guide.json` in the Refract home, usually `~/.refract/`. A project file
+replaces the home file entirely. The only rule is a non-empty JSON object; a
+malformed file makes `list` fail with `config_invalid` for that project, and
+a large one with `response_too_large`.
+
+Write or edit a guide only when the user asks:
+
+1. Call `list(path)` for the current `workflows` and `profiles.available`.
+2. Draft one entry per use case, each naming one workflow and one profile
+   from those lists. Leave out what `list` already returns, such as the
+   profile list, so the guide cannot go stale.
+3. Keep it under 4 KB so `list` stays within its response limit.
+4. Show the draft and write it after the user confirms.
+5. Call `list(path)` again and confirm `guidance` matches the file.
 
 ## Job failures
 
