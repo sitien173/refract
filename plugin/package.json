@@ -2,14 +2,5 @@
   "name": "refract",
   "version": "3.0.9",
   "description": "Refract: 3-gate (Plan → Execute → Review) workflow.",
-  "license": "MIT",
-  "keywords": ["pi-package"],
-  "pi": {
-    "extensions": ["./pi/extensions"],
-    "skills": ["./skills"],
-    "prompts": ["./commands"]
-  },
-  "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*"
-  }
+  "license": "MIT"
 }

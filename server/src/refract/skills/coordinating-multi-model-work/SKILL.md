@@ -131,7 +131,7 @@ Emit:
 For folder plans, `executing-plans` owns the phase-file checkpoint.
 
 1. Submit one prompt-only `implement` job with the saved route, built from
-   [implementer-prompt.md](../executing-plans/implementer-prompt.md). Its
+   [implementer-prompt.md](skill://executing-plans/implementer-prompt.md). Its
    prompt names the absolute `phase-<NN>/prompt.md` path.
 2. Wait for the terminal result. Answer each `pending_question` from
    the plan or the user.

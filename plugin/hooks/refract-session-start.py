@@ -12,9 +12,7 @@ import sys
 import time
 
 plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Pi names skills without the Claude plugin namespace.
-pi = sys.argv[1:2] == ["--pi"]
-skill_prefix = "" if pi else "refract:"
+skill_prefix = "plugin_refract_refract:"
 disabled = os.environ.get("REFRACT_DISABLE", "").lower() in ("1", "true", "yes")
 
 DISABLED_CONTEXT = f"""
@@ -30,13 +28,17 @@ Load {skill_prefix}using-refract skill, your introduction to using skills.
 Read {skill_prefix}coordinating-multi-model-work skill before any Plan, Execute,
 or Review action on coordinated work. Route external workers only when that
 skill requires them. Prefer guidance returned by the `refract` `list` tool.
-User instructions override the workflow.
+User instructions override the workflow."""
 
-Bundled worker contracts:
-- {plugin_root}/shared/worker-contract.md
-- {plugin_root}/shared/erp.md
-- {plugin_root}/shared/notes-template.md
-- {plugin_root}/shared/journal-template.md"""
+NOT_INSTALLED_CONTEXT = (
+    "Refract is not installed: the refract command is not on PATH. Refract skills and tools are unavailable. "
+    "Tell the user once to follow the setup steps at https://github.com/sitien173/refract#quick-start."
+)
+
+SKILLS_OFF_NOTICE = (
+    f"If no {skill_prefix} skills are listed, MCP skills are off for this account. "
+    "Tell the user once to read https://github.com/sitien173/refract#enable-mcp-skills."
+)
 
 
 def ensure_daemon():
@@ -65,13 +67,41 @@ CACHE_MAX_AGE = 86400
 CACHE_MAX_FUTURE = 300
 
 
+def refract_home():
+    override = os.environ.get("REFRACT_HOME", "").strip()
+    return os.path.expanduser(override) if override else os.path.join(os.path.expanduser("~"), ".refract")
+
+
+def read_version(path):
+    """Return the version in a JSON file as an int tuple, or None when it is absent or unusable."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            version = json.load(handle).get("version")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+    if isinstance(version, str) and VERSION_RE.match(version):
+        return tuple(int(part) for part in version.split("."))
+    return None
+
+
+def old_daemon_notice():
+    """Return the old daemon text when daemon.json reports a version below the plugin version."""
+    daemon = read_version(os.path.join(refract_home(), "daemon.json"))
+    plugin = read_version(os.path.join(plugin_root, ".claude-plugin", "plugin.json"))
+    if daemon is None or plugin is None or daemon >= plugin:
+        return None
+    daemon_text, plugin_text = (".".join(map(str, v)) for v in (daemon, plugin))
+    return (
+        f"The running Refract daemon is version {daemon_text}, older than plugin version {plugin_text}. "
+        "It may not serve the Refract skills. Tell the user once to upgrade the daemon and run refract restart."
+    )
+
+
 def read_cache():
     """Return the update-check cache dict, or None when it is absent or unusable."""
-    override = os.environ.get("REFRACT_HOME", "").strip()
-    home = os.path.expanduser(override) if override else os.path.join(os.path.expanduser("~"), ".refract")
     try:
         fd = os.open(
-            os.path.join(home, "update-check.json"),
+            os.path.join(refract_home(), "update-check.json"),
             os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
         )
         try:
@@ -143,38 +173,26 @@ def wrap(context):
     return f"<EXTREMELY_IMPORTANT>\n{context}\n</EXTREMELY_IMPORTANT>"
 
 
-if disabled:
-    context = wrap(DISABLED_CONTEXT)
-    if sys.argv[1:2] == ["--antigravity"]:
-        payload = {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
-    else:
-        payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
+def emit(context, system_message=None):
+    payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": wrap(context)}}
+    if system_message:
+        payload["systemMessage"] = system_message
     print(json.dumps(payload, indent=2))
     sys.exit()
 
+
+if disabled:
+    emit(DISABLED_CONTEXT)
+
+if shutil.which("refract") is None:
+    emit(NOT_INSTALLED_CONTEXT)
+
 ensure_daemon()
 label = update_notice()
-notice = f"{label} is available; run refract update. Tell the user once. Do not run refract update yourself."
-
-if sys.argv[1:2] == ["--antigravity"]:
-    plugin_repo_root = os.path.dirname(plugin_root)
-    antigravity_context = (
-        f"{COMPACT_CONTEXT}\n\n"
-        f"When {plugin_root} is available in your workspace context, treat it as your own plugin directory "
-        f"and reference {plugin_root} only to invoke plugin skills and read bundled contracts. "
-        f"Do not treat {plugin_repo_root} or {plugin_root} as a project to work on."
-    )
-    if label:
-        antigravity_context += f"\n\n{notice}"
-    payload = {"injectSteps": [{"systemMessage": {"systemMessage": wrap(antigravity_context)}}]}
-else:
-    payload = {
-        "hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": wrap(COMPACT_CONTEXT + (f"\n\n{notice}" if label else "")),
-        }
-    }
-    if label and not pi:
-        payload["systemMessage"] = f"{label} is available. Run: refract update"
-
-print(json.dumps(payload, indent=2))
+parts = [COMPACT_CONTEXT, SKILLS_OFF_NOTICE]
+old_daemon = old_daemon_notice()
+if old_daemon:
+    parts.append(old_daemon)
+if label:
+    parts.append(f"{label} is available; run refract update. Tell the user once. Do not run refract update yourself.")
+emit("\n\n".join(parts), f"{label} is available. Run: refract update" if label else None)

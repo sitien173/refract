@@ -20,6 +20,7 @@ from refract.scheduling.waiting import WaitResult
 from refract.scheduling.scheduler import _Dispatch
 from refract.api.mcp.app import mcp
 from refract.api.mcp.responses import RefractError
+from refract.api.mcp.skills import DEFAULT_ROOT
 from refract.api.mcp import responses, tools
 from refract.api.mcp.tools import answer, wait
 from tests.orchestration_helpers import git, register_project
@@ -98,7 +99,9 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
     tools = {tool.name: tool for tool in await mcp.list_tools()}
 
     assert {name: set(tool.input_schema["properties"]) for name, tool in tools.items()} == expected
-    assert await mcp.list_resources() == []
+    assert {str(resource.uri).split("/", 3)[2] for resource in await mcp.list_resources()} == {
+        path.name for path in DEFAULT_ROOT.iterdir() if path.is_dir()
+    }
     assert await mcp.list_resource_templates() == []
     assert mcp.title == "Refract job queue"
     assert mcp.instructions

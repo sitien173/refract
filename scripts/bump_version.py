@@ -18,17 +18,14 @@ TARGETS = [
     ("plugin/package.json", JSON),
     (".claude-plugin/marketplace.json", JSON),
     ("plugin/.claude-plugin/plugin.json", JSON),
-    ("plugin/.codex-plugin/plugin.json", JSON),
-    ("plugin/.antigravity-plugin/plugin.json", JSON),
-    ("plugin/plugin.json", JSON),
     ("sonar-project.properties", rf"^sonar\.projectVersion={V}{EOL}"),
     ("README.md", rf"^# Refract {V}{EOL}"),
     ("server/README.md", rf"^Version {V} ·"),
     ("server/CLI_ARGUMENTS.md", rf"^Refract {V} ·"),
-    ("plugin/shared/erp.md", SHARED),
-    ("plugin/shared/journal-template.md", SHARED),
-    ("plugin/shared/notes-template.md", SHARED),
-    ("plugin/shared/worker-contract.md", SHARED),
+    ("server/src/refract/contracts/erp.md", SHARED),
+    ("server/src/refract/contracts/journal-template.md", SHARED),
+    ("server/src/refract/contracts/notes-template.md", SHARED),
+    ("server/src/refract/contracts/worker-contract.md", SHARED),
 ]
 CHANGELOG = "CHANGELOG.md"
 UNRELEASED = re.compile(r"^## Unreleased(?=\r?$)", re.M)

@@ -55,16 +55,16 @@ current phase.
    `BLOCKED` handover under the policy and continue from the current
    unfinished phase.
 3. **Run waves.** Loop waves until every phase has its `impl` ref, selecting
-   each per [waves.md](../coordinating-multi-model-work/references/waves.md).
+   each per [waves.md](skill://coordinating-multi-model-work/references/waves.md).
    A single-phase wave runs the `executing-plans` phase steps unchanged; a
    multi-phase wave runs through `waves.md`. When a wave phase fails,
    set it `requeued` and log the decision to `.handover.md` instead of blocking.
    Make card calls at the moments listed in
-   [board.md](../coordinating-multi-model-work/references/board.md).
+   [board.md](skill://coordinating-multi-model-work/references/board.md).
 4. **Final audit.** After the final phase closes, check every plan acceptance
    criterion and run every verification command at HEAD. Fix regressions; log
    unresolvable environment items as debt.
 5. **Consolidate** through the sole
-   [consolidation procedure](../coordinating-multi-model-work/references/git-anchors.md#consolidation).
+   [consolidation procedure](skill://coordinating-multi-model-work/references/git-anchors.md#consolidation).
    It owns the `DONE` status, the plan commit, the plan `impl` ref, and final
    verification.

@@ -25,7 +25,6 @@ class Env:
         self.home = root / "home"
         self.refract_home = root / "refract-home"
         self.claude_dir = root / "claude-config"
-        self.pi_dir = root / "pi-agent"
         self.stubs = root / "stubs"
         self.calls = root / "calls.log"
         self.home.mkdir()

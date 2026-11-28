@@ -10,13 +10,11 @@ nav_order: 3
 
 | Command | Purpose |
 | --- | --- |
-| `/refract:brainstorm <idea>` | Clarify intent and trade-offs; write `DESIGN.md`. |
-| `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
-| `/refract:execute-plan [target]` | Run or resume one wave of phases through all three gates. |
-| `/refract:execute-plan-all [target]` | Autonomously execute all waves through final audit and consolidation. |
-| `/refract:debug <symptom>` | Diagnose a bug from runtime evidence before fixing it. |
-
-In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`, `/execute-plan`, `/execute-plan-all`, `/debug`.
+| `/plugin_refract_refract:brainstorming <idea>` | Clarify intent and trade-offs, then write a design. |
+| `/plugin_refract_refract:writing-plans <design>` | Turn a confirmed design into a phase plan. |
+| `/plugin_refract_refract:executing-plans [target]` | Run one wave of phases through all three gates. |
+| `/plugin_refract_refract:executing-plans-autonomously [target]` | Run every wave through final audit without pausing. |
+| `/plugin_refract_refract:debugging-with-runtime-evidence <symptom>` | Diagnose a bug from runtime evidence before fixing it. |
 
 ## Job workflows
 

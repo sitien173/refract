@@ -31,7 +31,7 @@ Jobs are admitted first in, first out, up to `max_jobs` across all projects. Sev
 - An open circuit skips a target until its cooldown ends. When no target is available, the error is `targets_unavailable` with `retry_after_s`.
 - Errors return `code`, `message`, and `next_action`. `invalid_request` means the arguments did not match the schema or named an unknown target.
 
-The full contract for Coordinator agents is in [`tool-contract.md`](https://github.com/sitien173/refract/blob/main/plugin/skills/coordinating-multi-model-work/references/tool-contract.md).
+The full contract for Coordinator agents is in [`tool-contract.md`](https://github.com/sitien173/refract/blob/main/server/src/refract/skills/coordinating-multi-model-work/references/tool-contract.md).
 
 ## Worker questions
 

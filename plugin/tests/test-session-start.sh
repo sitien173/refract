@@ -8,7 +8,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 validate_output() {
-    HOOK_OUTPUT="$1" EXPECTED_ROOT="$2" python3 - <<'PY'
+    HOOK_OUTPUT="$1" python3 - <<'PY'
 import json
 import os
 
@@ -16,33 +16,17 @@ payload = json.loads(os.environ["HOOK_OUTPUT"])
 specific = payload["hookSpecificOutput"]
 assert specific["hookEventName"] == "SessionStart"
 context = specific["additionalContext"]
-assert os.environ["EXPECTED_ROOT"] in context
-assert "coordinating-multi-model-work" in context
+assert "Load plugin_refract_refract:using-refract skill" in context
+assert "Read plugin_refract_refract:coordinating-multi-model-work skill" in context
 assert "the `refract` `list` tool" in context
+assert (
+    "If no plugin_refract_refract: skills are listed, MCP skills are off for this account. "
+    "Tell the user once to read https://github.com/sitien173/refract#enable-mcp-skills."
+) in context
+assert "Bundled worker contracts" not in context
+assert "/shared/" not in context
 assert "mcp__" not in context
-assert "Do not treat" not in context
-PY
-}
-
-validate_antigravity_output() {
-    HOOK_OUTPUT="$1" EXPECTED_ROOT="$2" python3 - <<'PY'
-import json
-import os
-import pathlib
-
-payload = json.loads(os.environ["HOOK_OUTPUT"])
-steps = payload["injectSteps"]
-assert len(steps) == 1
-context = steps[0]["systemMessage"]["systemMessage"]
-expected_root = os.environ["EXPECTED_ROOT"]
-expected_repo_root = str(pathlib.Path(expected_root).parent)
-assert expected_root in context
-assert "refract:using-refract" in context
-assert "coordinating-multi-model-work" in context
-assert f"reference {expected_root} only to invoke plugin skills" in context
-assert f"Do not treat {expected_repo_root} or {expected_root} as a project to work on." in context
-assert "the `refract` `list` tool" in context
-assert "mcp__" not in context
+assert "older than plugin version" not in context
 PY
 }
 
@@ -81,105 +65,114 @@ PY
 # A fresh cache with no update keeps the daemon-only call log of the cases below.
 seed_cache "$REFRACT_HOME" false null 0
 
-validate_pi_output() {
-    HOOK_OUTPUT="$1" EXPECTED_ROOT="$2" python3 - <<'PY'
-import json
-import os
-
-context = json.loads(os.environ["HOOK_OUTPUT"])["hookSpecificOutput"]["additionalContext"]
-assert os.environ["EXPECTED_ROOT"] in context
-assert "Load using-refract skill" in context
-assert "Read coordinating-multi-model-work skill" in context
-assert "the `refract` `list` tool" in context
-assert "refract:" not in context
-assert "mcp__" not in context
-PY
-}
-
 mkdir -p "$tmp/repo"
 output="$(cd "$tmp/repo" && python3 "$hook")"
-validate_output "$output" "$repo_root"
-agy_output="$(cd "$tmp/repo" && python3 "$hook" --antigravity)"
-validate_antigravity_output "$agy_output" "$repo_root"
-pi_output="$(cd "$tmp/repo" && python3 "$hook" --pi)"
-validate_pi_output "$pi_output" "$repo_root"
+validate_output "$output"
 test -z "$(ls -A "$tmp/repo")"
 
 plugin_with_spaces="$tmp/plugin root"
-mkdir -p "$plugin_with_spaces/hooks" "$plugin_with_spaces/shared"
+mkdir -p "$plugin_with_spaces/hooks"
 cp "$hook" "$plugin_with_spaces/hooks/"
 output="$(python3 "$plugin_with_spaces/hooks/refract-session-start.py")"
-validate_output "$output" "$plugin_with_spaces"
-agy_output="$(python3 "$plugin_with_spaces/hooks/refract-session-start.py" --antigravity)"
-validate_antigravity_output "$agy_output" "$plugin_with_spaces"
+validate_output "$output"
 
 # A running daemon is left alone.
 : > "$tmp/calls"
 REFRACT_STUB_STATUS=0 python3 "$hook" > /dev/null
 test "$(cat "$tmp/calls")" = "status"
 
-# A stopped daemon is started in the background, for both hook variants.
-for flag in "" --antigravity --pi; do
-    : > "$tmp/calls"
-    output="$(REFRACT_STUB_STATUS=1 python3 "$hook" $flag)"
-    case "$flag" in
-        --antigravity) validate_antigravity_output "$output" "$repo_root" ;;
-        --pi) validate_pi_output "$output" "$repo_root" ;;
-        *) validate_output "$output" "$repo_root" ;;
-    esac
-    for _ in $(seq 50); do grep -qx serve "$tmp/calls" && break; sleep 0.1; done
-    test "$(cat "$tmp/calls")" = "$(printf 'status\nserve')"
-done
+# A stopped daemon is started in the background.
+: > "$tmp/calls"
+output="$(REFRACT_STUB_STATUS=1 python3 "$hook")"
+validate_output "$output"
+for _ in $(seq 50); do grep -qx serve "$tmp/calls" && break; sleep 0.1; done
+test "$(cat "$tmp/calls")" = "$(printf 'status\nserve')"
 
 # REFRACT_DISABLE skips the daemon and tells the agent to ignore Refract.
-for flag in "" --antigravity --pi; do
-    for value in 1 TRUE yes; do
-        : > "$tmp/calls"
-        output="$(REFRACT_DISABLE=$value REFRACT_STUB_STATUS=1 python3 "$hook" $flag)"
-        HOOK_OUTPUT="$output" PI_FLAG="$flag" python3 - <<'PY'
+for value in 1 TRUE yes; do
+    : > "$tmp/calls"
+    output="$(REFRACT_DISABLE=$value REFRACT_STUB_STATUS=1 python3 "$hook")"
+    HOOK_OUTPUT="$output" python3 - <<'PY'
 import json
 import os
 
-payload = json.loads(os.environ["HOOK_OUTPUT"])
-if "injectSteps" in payload:
-    context = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
-else:
-    context = payload["hookSpecificOutput"]["additionalContext"]
+context = json.loads(os.environ["HOOK_OUTPUT"])["hookSpecificOutput"]["additionalContext"]
 assert "Refract is disabled for this session" in context
+assert "plugin_refract_refract:using-refract" in context
 assert "Coordinator" not in context
 assert "any tool of the `refract` MCP server" in context
 assert "mcp__" not in context
 PY
-        test ! -s "$tmp/calls"
-    done
+    test ! -s "$tmp/calls"
 done
 output="$(REFRACT_DISABLE=0 python3 "$hook")"
-validate_output "$output" "$repo_root"
+validate_output "$output"
 
-# Without refract on PATH the hook still emits its context.
-output="$(PATH="$(dirname "$(command -v python3)")" python3 "$hook")"
-validate_output "$output" "$repo_root"
-
-# A fresh cache with an update gives the notice: systemMessage in Claude mode only.
-check_notice() {
-    HOOK_OUTPUT="$1" MODE="$2" LABEL="$3" python3 - <<'PY'
+# Without refract on PATH the context is only the not-installed text.
+no_refract_bin="$tmp/no-refract-bin"
+mkdir -p "$no_refract_bin"
+ln -s "$(command -v python3)" "$no_refract_bin/python3"
+output="$(PATH="$no_refract_bin" python3 "$hook")"
+HOOK_OUTPUT="$output" python3 - <<'PY'
 import json
 import os
 
 payload = json.loads(os.environ["HOOK_OUTPUT"])
-mode, label = os.environ["MODE"], os.environ["LABEL"]
-if mode == "--antigravity":
-    assert len(payload["injectSteps"]) == 1
-    context = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "systemMessage" not in payload
+assert "systemMessage" not in payload
+context = payload["hookSpecificOutput"]["additionalContext"]
+assert context == (
+    "<EXTREMELY_IMPORTANT>\n"
+    "Refract is not installed: the refract command is not on PATH. Refract skills and tools are unavailable. "
+    "Tell the user once to follow the setup steps at https://github.com/sitien173/refract#quick-start.\n"
+    "</EXTREMELY_IMPORTANT>"
+), context
+PY
+
+# An older daemon.json version adds the old daemon text. Equal, newer, invalid, or missing versions do not.
+plugin_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$repo_root/.claude-plugin/plugin.json")"
+daemon_home="$tmp/daemon-home"
+seed_cache "$daemon_home" false null 0
+check_daemon_text() {
+    HOOK_OUTPUT="$1" EXPECTED="$2" PLUGIN_VERSION="$plugin_version" python3 - <<'PY'
+import json
+import os
+
+context = json.loads(os.environ["HOOK_OUTPUT"])["hookSpecificOutput"]["additionalContext"]
+expected = os.environ["EXPECTED"]
+text = (
+    f"The running Refract daemon is version {expected}, older than plugin version {os.environ['PLUGIN_VERSION']}. "
+    "It may not serve the Refract skills. Tell the user once to upgrade the daemon and run refract restart."
+)
+if expected:
+    assert text in context, context
 else:
-    context = payload["hookSpecificOutput"]["additionalContext"]
+    assert "older than plugin version" not in context, context
+PY
+}
+printf '{"version": "0.9.99"}' > "$daemon_home/daemon.json"
+check_daemon_text "$(REFRACT_HOME="$daemon_home" python3 "$hook")" "0.9.99"
+for version in "$plugin_version" 99.0.0 3.0 nope; do
+    printf '{"version": "%s"}' "$version" > "$daemon_home/daemon.json"
+    check_daemon_text "$(REFRACT_HOME="$daemon_home" python3 "$hook")" ""
+done
+printf '[1]' > "$daemon_home/daemon.json"
+check_daemon_text "$(REFRACT_HOME="$daemon_home" python3 "$hook")" ""
+rm "$daemon_home/daemon.json"
+output="$(REFRACT_HOME="$daemon_home" python3 "$hook")"
+validate_output "$output"
+
+# A fresh cache with an update gives the notice and the systemMessage.
+check_notice() {
+    HOOK_OUTPUT="$1" LABEL="$2" python3 - <<'PY'
+import json
+import os
+
+payload = json.loads(os.environ["HOOK_OUTPUT"])
+label = os.environ["LABEL"]
+context = payload["hookSpecificOutput"]["additionalContext"]
 line = f"{label} is available; run refract update. Tell the user once. Do not run refract update yourself."
 assert context.endswith(f"{line}\n</EXTREMELY_IMPORTANT>"), context
-if mode == "":
-    assert payload["systemMessage"] == f"{label} is available. Run: refract update", payload
-else:
-    assert "systemMessage" not in payload
+assert payload["systemMessage"] == f"{label} is available. Run: refract update", payload
 PY
 }
 check_no_notice() {
@@ -195,25 +188,23 @@ PY
 }
 
 notice_home="$tmp/notice-home"
-for flag in "" --antigravity --pi; do
-    seed_cache "$notice_home" true '"2.6.0"' 10
-    output="$(REFRACT_HOME="$notice_home" python3 "$hook" $flag)"
-    check_notice "$output" "$flag" "Refract 2.6.0"
-done
+seed_cache "$notice_home" true '"2.6.0"' 10
+output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
+check_notice "$output" "Refract 2.6.0"
 
 # Label rules: valid version, then missing or invalid version.
 seed_cache "$notice_home" true null 10
 output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
-check_notice "$output" "" "A Refract update"
+check_notice "$output" "A Refract update"
 seed_cache "$notice_home" true '"2.6"' 10
 output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
-check_notice "$output" "" "A Refract update"
+check_notice "$output" "A Refract update"
 
 # Remote text never reaches the output.
 for bad in '"2.6.0\n$(touch pwned)"' '"2.6.0;rm -rf /"' '"`id`"'; do
     seed_cache "$notice_home" true "$bad" 10
     output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
-    check_notice "$output" "" "A Refract update"
+    check_notice "$output" "A Refract update"
     case "$output" in *pwned*|*rm\ -rf*|*UPDATE*|*'`id`'*) exit 1 ;; esac
 done
 
@@ -281,7 +272,7 @@ for case_name in stale future missing corrupt symlink badtime; do
     esac
     : > "$tmp/calls"
     output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
-    validate_output "$output" "$repo_root"
+    validate_output "$output"
     spawns_check
 done
 
@@ -295,7 +286,7 @@ PY
 : > "$tmp/calls"
 output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
 check_no_notice "$output"
-validate_output "$output" "$repo_root"
+validate_output "$output"
 spawns_check
 
 # A fresh cache does not spawn a check.
@@ -312,7 +303,7 @@ mkfifo "$fifo_home/update-check.json"
 : > "$tmp/calls"
 output="$(REFRACT_HOME="$fifo_home" timeout 5 python3 "$hook")"
 check_no_notice "$output"
-validate_output "$output" "$repo_root"
+validate_output "$output"
 spawns_check
 
 # REFRACT_HOME is stripped and expanded like server config.refract_home().
@@ -320,7 +311,7 @@ fake_home="$tmp/fake-home"
 seed_cache "$fake_home/notice-home" true '"2.6.0"' 10
 : > "$tmp/calls"
 output="$(HOME="$fake_home" REFRACT_HOME=' ~/notice-home ' python3 "$hook")"
-check_notice "$output" "" "Refract 2.6.0"
+check_notice "$output" "Refract 2.6.0"
 sleep 0.5
 test "$(cat "$tmp/calls")" = "status"
 
