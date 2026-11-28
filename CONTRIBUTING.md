@@ -158,6 +158,12 @@ Colocate unit tests: `Foo.test.tsx` beside `Foo.tsx`.
 
 Follow section 2. Guard entry points with `if __name__ == "__main__":`.
 
+### Pi extension
+
+`plugin/pi/extensions/refract.ts` follows the dashboard formatting: 2 spaces,
+double quotes, semicolons, `node:` import specifiers. Run processes with
+`execFileSync` and an argv array.
+
 ## 5. Markdown and skills
 
 - Use `-` bullets and one H1 per file. Give every code fence a language;
@@ -173,6 +179,8 @@ Follow section 2. Guard entry points with `if __name__ == "__main__":`.
 - Link files with relative paths.
 - Skill files have line caps checked by `plugin/tests/test-contracts.sh`.
   Read its assertions before editing a pinned file.
+- Command files in `plugin/commands/` hold frontmatter and a single
+  "Invoke `<skill>`" line.
 
 ## 6. Commits and changelog
 
@@ -206,6 +214,7 @@ already editing nearby code. Do not open changes only to fix them.
 | Biome config | `biome.json` uses the deprecated `recommended` key |
 | Scripts | `scripts/bump_version.py` lacks the exec bit |
 | Hook | `refract-session-start.py` runs at module level, without a `__main__` guard |
+| Skill frontmatter | `setting-up-refract/SKILL.md` has an unquoted `description` |
 | Plugin portability | Plugin tests run only on Ubuntu and use GNU `date +%s%N` and `timeout` |
 
 ## 8. Changing this guide

@@ -14,8 +14,8 @@ Refract runs coding work through three gates: **Plan, Execute, Review**. Your in
 
 Refract has two parts:
 
-- **Plugin** in [`plugin/`](https://github.com/sitien173/refract/blob/main/plugin): a SessionStart hook and the MCP connection for Claude Code.
-- **Server** in [`server/`](https://github.com/sitien173/refract/blob/main/server): a local daemon that queues jobs, routes them to worker CLIs, exposes them over MCP with the Refract skills, and runs a web dashboard.
+- **Plugin** in [`plugin/`](https://github.com/sitien173/refract/blob/main/plugin): skills, slash commands, and a SessionStart hook for Claude Code, Antigravity, Codex, and Pi.
+- **Server** in [`server/`](https://github.com/sitien173/refract/blob/main/server): a local daemon that queues jobs, routes them to worker CLIs, and exposes them over MCP and a web dashboard.
 
 ## Architecture
 
@@ -38,6 +38,6 @@ Refract has two parts:
 - [uv](https://docs.astral.sh/uv/)
 - Git
 - At least one worker CLI on `PATH`: `codex`, `claude`, `pi`, or `agy`
-- Claude Code, the only host agent for the plugin
+- A host agent for the plugin: Claude Code, Antigravity, Codex, or Pi
 
 Source: [README.md](https://github.com/sitien173/refract/blob/main/README.md)

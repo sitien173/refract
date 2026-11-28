@@ -174,6 +174,10 @@ def test_release_cross_host_redirect_fails(monkeypatch: pytest.MonkeyPatch) -> N
 EXPECTED_COMMANDS = [
     'server: uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"',
     "claude: claude plugin marketplace update refract && claude plugin update refract@refract",
+    "codex: codex plugin marketplace upgrade && codex plugin add refract@refract",
+    "agy: agy plugin install https://github.com/sitien173/refract",
+    "agy-ide: refract uninstall -p agy-ide && refract install -p agy-ide",
+    "pi: pi update https://github.com/sitien173/refract",
 ]
 
 
@@ -184,7 +188,7 @@ def _run_cli(argv: list[str]) -> int:
     return exc_info.value.code
 
 
-def test_update_prints_status_line_and_two_commands(
+def test_update_prints_status_line_and_six_commands(
     env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     seen = release(monkeypatch, {"tag_name": "v2.6.0"})
@@ -192,7 +196,7 @@ def test_update_prints_status_line_and_two_commands(
     assert code == 0
     assert len(seen) == 1
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 7
     assert "2.6.0" in lines[0]
     assert lines[1:] == EXPECTED_COMMANDS
     cache = json.loads((env.refract_home / updater.CACHE_NAME).read_text())
@@ -202,14 +206,14 @@ def test_update_prints_status_line_and_two_commands(
     assert cache["update_available"] is True
 
 
-def test_update_check_failed_still_prints_two_commands_and_exits_0(
+def test_update_check_failed_still_prints_six_commands_and_exits_0(
     env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     release(monkeypatch, exc=URLError("offline"))
     code = _run_cli(["update"])
     assert code == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 7
     assert "failed" in lines[0].lower()
     assert lines[1:] == EXPECTED_COMMANDS
 
@@ -300,7 +304,7 @@ def test_incomplete_read_returns_failed_and_keeps_check_silent(
     monkeypatch.setattr(updater, "_open_release", lambda _req, _timeout: BrokenResponse())
     assert _run_cli(["update"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 7
     assert "failed" in lines[0].lower()
     assert lines[1:] == EXPECTED_COMMANDS
 

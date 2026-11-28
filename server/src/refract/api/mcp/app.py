@@ -19,7 +19,6 @@ from starlette.routing import Mount
 from refract.api.http.common import DashboardState
 from refract.api.http.routes import register_dashboard_routes
 from refract.api.mcp.responses import _error_boundary
-from refract.api.mcp.skills import SkillsExtension
 from refract.api.mcp.tools import tool_definitions
 from refract.config import DaemonConfig, load_config, refract_home
 from refract.logging_setup import configure as configure_logging, get_logger
@@ -41,8 +40,6 @@ Rules:
 - To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies workflow, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, workflow, profile, and session.
 - Record orchestrated work as cards: card_create(path, title) -> card; card_move(card_id, state, job_ids) moves it through todo, in_progress, in_review, done, cancelled and links jobs; card_list(path) -> cards.
 - On targets_unavailable, wait retry_after_s seconds before submitting again. Follow each error next_action."""
-CONTRACTS_DIR = Path(__file__).resolve().parents[2] / "contracts"
-INSTRUCTIONS += f"\n\nWorker contracts: {CONTRACTS_DIR}"
 
 
 def create_mcp(
@@ -87,7 +84,6 @@ def create_mcp(
         middleware=[error_boundary],
         subscriptions=False,
         cache_hints={"tools/list": CacheHint(ttl_ms=300_000)},
-        extensions=[SkillsExtension()],
     )
     for function, options in tool_definitions():
         instance.tool(**options)(function)

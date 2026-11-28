@@ -2,9 +2,9 @@
 
 This file owns the phase prompt (`phase-<NN>/prompt.md`) and the Gate 2 `submit.prompt` envelope. Fill the phase prompt from `PLAN.md`, `DESIGN.md`, `.handover.md`, and current code so it is self-contained: the worker reads nothing else to learn the end state, invariants, and file boundaries.
 
-Write `<contracts-root>`, `<code-root>`, and `<records-root>` as absolute paths. `<contracts-root>` is the folder on the `Worker contracts:` line of the `refract` server instructions. Workers run without the plugin loaded and can mis-resolve relative paths. `<code-root>` is where the worker edits and runs code; `<records-root>` holds `docs/plans/<slug>/`.
+Write `<plugin-root>`, `<code-root>`, and `<records-root>` as absolute paths. Workers run without the plugin loaded and can mis-resolve relative paths. `<code-root>` is where the worker edits and runs code; `<records-root>` holds `docs/plans/<slug>/`.
 Outside a wave, `<code-root>` and `<records-root>` are both `<repo-root>`.
-In a [wave](skill://coordinating-multi-model-work/references/waves.md), `<code-root>` is the phase worktree and `<records-root>` is the main checkout.
+In a [wave](../coordinating-multi-model-work/references/waves.md), `<code-root>` is the phase worktree and `<records-root>` is the main checkout.
 
 ## Phase Prompt (`docs/plans/<slug>/phase-<NN>/prompt.md`)
 
@@ -46,10 +46,10 @@ Read-only / Forbidden:
 
 ## Rules
 Read and follow these bundled contracts:
-- Contract: `<contracts-root>/worker-contract.md`
-- Response: `<contracts-root>/erp.md`
-- Notes: `<contracts-root>/notes-template.md`
-- Journal: `<contracts-root>/journal-template.md`
+- Contract: `<plugin-root>/shared/worker-contract.md`
+- Response: `<plugin-root>/shared/erp.md`
+- Notes: `<plugin-root>/shared/notes-template.md`
+- Journal: `<plugin-root>/shared/journal-template.md`
 
 Role boundary: You are the phase implementer, not Coordinator. Edit code only in `<code-root>`; write phase records only under `<records-root>`. Leave Coordinator skills and Refract job submission to the Coordinator.
 
@@ -63,7 +63,7 @@ Pass a self-contained prompt to `submit(path="<code-root>", workflow="implement"
 
 ```text
 You are the Phase <N> Implementer for plan `<slug>` in `<code-root>`.
-1. Read `<contracts-root>/worker-contract.md` and `<contracts-root>/erp.md`.
+1. Read `<plugin-root>/shared/worker-contract.md` and `<plugin-root>/shared/erp.md`.
 2. Read and execute `<records-root>/docs/plans/<slug>/phase-<NN>/prompt.md` completely.
 3. Stay strictly within the declared file set, record RED->GREEN evidence per task in `notes.md`, append `# EXTERNAL RESPONSE` to `journal.md`, and return the ERP block plus status line.
 ```

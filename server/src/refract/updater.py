@@ -34,6 +34,10 @@ _VERSION_RE = re.compile(r"^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z")
 UPDATE_COMMANDS: tuple[tuple[str, str], ...] = (
     ("server", 'uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"'),
     ("claude", "claude plugin marketplace update refract && claude plugin update refract@refract"),
+    ("codex", "codex plugin marketplace upgrade && codex plugin add refract@refract"),
+    ("agy", "agy plugin install https://github.com/sitien173/refract"),
+    ("agy-ide", "refract uninstall -p agy-ide && refract install -p agy-ide"),
+    ("pi", "pi update https://github.com/sitien173/refract"),
 )
 
 

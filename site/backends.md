@@ -243,4 +243,4 @@ Each job stores six nullable token counters. Values a backend does not report re
 - **Observation and presentation timing:** Backends send `telemetry.updated` events with the known counters during a run. The final counters are stored in the job's `tok_*` columns when it finishes.
 - **Unknown values:** A counter no attempt reported stays null. Missing counts are never filled with zero.
 
-Source: [server/CLI_ARGUMENTS.md](https://github.com/sitien173/refract/blob/main/server/CLI_ARGUMENTS.md)
+Source: [server/CLI_ARGUMENTS.md](https://github.com/sitien173/refract/blob/main/server/CLI_ARGUMENTS.md), [plugin/setup/backends.md](https://github.com/sitien173/refract/blob/main/plugin/setup/backends.md)

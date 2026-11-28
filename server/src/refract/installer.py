@@ -1,7 +1,10 @@
-"""Install and remove the Refract plugin by driving the Claude Code CLI.
+"""Install and remove the Refract plugin by driving each host's own CLI.
 
-The Claude host is probed read-only, turned into an ordered list of argv lists, and then
-executed or, with ``--dry-run``, printed. Refract never writes host files itself.
+Each host is probed read-only, turned into an ordered list of argv lists, and then
+executed or, with ``--dry-run``, printed. Refract never writes host files itself,
+with one exception: ``agy-ide``. The standalone Antigravity IDE exposes no plugin CLI,
+so Refract copies the plugin directory into place and removes only a directory it
+copied, which it recognises by an ownership marker written at install.
 """
 
 from __future__ import annotations
@@ -11,13 +14,16 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -33,13 +39,22 @@ DEFAULT_SOURCE = "https://github.com/sitien173/refract"
 MARKETPLACE_REPO = "sitien173/refract"
 MARKETPLACE = "refract"
 PLUGIN_ID = "refract@refract"
-HOSTS = ("claude",)
-# Removed in this release. Naming one exits 2 and points to Refract 3.0.10.
-_REMOVED_HOSTS = ("codex", "agy", "agy-ide", "pi")
+HOSTS = ("claude", "codex", "agy", "agy-ide", "pi")
+SCOPES = ("user", "project", "local")
+_SCOPES_BY_HOST = {
+    "claude": SCOPES,
+    "pi": ("user", "project"),
+    "codex": ("user",),
+    "agy": ("user",),
+    "agy-ide": ("user", "project"),
+}
+# Written into the copied tree so a removal can tell a Refract copy from the `agy` CLI's own
+# install at the same path. The dotted, Refract-specific name is not an Antigravity file.
+_AGY_IDE_MARKER = ".refract-agy-ide-install.json"
 _MARKETPLACE_KEYS = ("path", "url", "source")
 _SOURCE_KEYS = ("repo", *_MARKETPLACE_KEYS)
 # Verbs for `<host> plugin <verb>` on the hosts that use a marketplace.
-_VERBS = {"claude": ("install", "uninstall")}
+_VERBS = {"claude": ("install", "uninstall"), "codex": ("add", "remove")}
 
 SUBPROCESS_TIMEOUT_S = 15.0
 APPLY_TIMEOUT_S = 300.0
@@ -51,6 +66,7 @@ _GITHUB_RE = re.compile(
 )
 _UNTRUSTED = "untrusted source"
 _NOT_A_GIT_CLONE = "not a git clone"
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
@@ -78,8 +94,18 @@ class _Step:
 
 
 @dataclass(frozen=True, slots=True)
+class _FileStep:
+    """A file operation: ``copy`` the tree at ``src`` (or cloned from ``url``) to ``dst``, or ``remove`` ``dst``."""
+
+    kind: Literal["copy", "remove"]
+    src: Path | None
+    dst: Path
+    url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class _Plan:
-    steps: list[_Step]
+    steps: list[_Step | _FileStep]
     noop: str = ""
     done: str = ""
     error: str | None = None
@@ -100,8 +126,93 @@ def resolve_source(value: str | None) -> str:
 
 
 def marketplace_arg(source: str) -> str:
-    """The Claude marketplace argument: the short repo name for the default source."""
+    """The Claude and Codex marketplace argument: the short repo name for the default source."""
     return MARKETPLACE_REPO if source == DEFAULT_SOURCE else source
+
+
+# --- agy-ide ------------------------------------------------------------------
+
+
+def _agy_ide_present() -> bool:
+    """Whether the Antigravity IDE has left its config directories under the home directory."""
+    gemini = Path.home() / ".gemini"
+    return (gemini / "antigravity-ide").exists() or (gemini / "config").exists()
+
+
+def _agy_ide_destination(scope: str) -> Path:
+    if scope == "user":
+        return Path.home() / ".gemini" / "config" / "plugins" / "refract"
+    return Path.cwd() / ".agents" / "plugins" / "refract"
+
+
+def _agy_ide_plugin_root(source: str) -> Path | None:
+    """The directory holding ``.antigravity-plugin/plugin.json``: the source or its ``plugin/``."""
+    base = Path(source)
+    for root in (base, base / "plugin"):
+        if (root / ".antigravity-plugin" / "plugin.json").is_file():
+            return root
+    return None
+
+
+def _agy_ide_has_refract_manifest(dst: Path) -> bool:
+    for manifest in (dst / ".antigravity-plugin" / "plugin.json", dst / "plugin.json"):
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("name") == "refract":
+            return True
+    return False
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def _agy_ide_owned(dst: Path) -> bool:
+    """Whether Refract copied ``dst``: a regular marker file that names ``dst`` itself.
+
+    A marker without a ``path`` key, or naming another location, travelled with a copy of the
+    tree and proves nothing.
+    """
+    marker_path = dst / _AGY_IDE_MARKER
+    if marker_path.is_symlink() or not marker_path.is_file():
+        return False
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(marker, dict) or marker.get("owner") != "refract":
+        return False
+    return marker.get("path") == str(dst.resolve())
+
+
+def _plan_agy_ide(action: str, source: str, scope: str) -> _Plan:
+    dst = _agy_ide_destination(scope)
+    installed = _agy_ide_has_refract_manifest(dst)
+    if action == "uninstall":
+        if _is_link(dst):
+            return _Plan([], error=f"{dst} is a link; not removing it")
+        if not dst.exists():
+            return _Plan([], noop="not installed")
+        if not installed:
+            return _Plan([], error=f"{dst} is not a Refract plugin; not removing it")
+        if not _agy_ide_owned(dst):
+            reason = "has no Refract install marker for this location, so it belongs to another tool"
+            return _Plan([], error=f"{dst} {reason}; not removing it")
+        return _Plan([_FileStep("remove", None, dst)], done="removed")
+    if _is_remote(source):
+        if installed:
+            return _Plan([], noop="already installed")
+        return _Plan([_FileStep("copy", None, dst, url=source)], done="installed")
+    root = _agy_ide_plugin_root(source)
+    if root is None:
+        return _Plan([], error=f"no .antigravity-plugin/plugin.json in {source} or its plugin/")
+    if installed:
+        return _Plan([], noop="already installed")
+    if dst.resolve().is_relative_to(root.resolve()):
+        return _Plan([], error=f"destination {dst} is inside the source {root}; copy would recurse")
+    return _Plan([_FileStep("copy", root, dst)], done="installed")
 
 
 # --- host selection -----------------------------------------------------------
@@ -113,18 +224,26 @@ def _usage(message: str) -> int:
 
 
 def _expand_hosts(values: Sequence[str]) -> list[str] | None:
-    """Split comma lists and dedupe in first-seen order; None for an unsupported name."""
+    """Split comma lists, expand ``all`` to the hosts on PATH, dedupe in first-seen order."""
     hosts: list[str] = []
     for token in (part.strip() for value in values for part in value.split(",")):
-        if token not in HOSTS:
+        if token == "all":
+            names = [host for host in HOSTS if _host_present(host)]
+        elif token in HOSTS:
+            names = [token]
+        else:
             return None
-        if token not in hosts:
-            hosts.append(token)
+        hosts.extend(name for name in names if name not in hosts)
     return hosts
 
 
 def _host_present(host: str) -> bool:
-    return shutil.which(host) is not None
+    return _agy_ide_present() if host == "agy-ide" else shutil.which(host) is not None
+
+
+def _scope_error(hosts: Sequence[str], scope: str) -> str | None:
+    bad = [host for host in hosts if scope not in _SCOPES_BY_HOST[host]]
+    return f"--scope {scope} is not supported for {', '.join(bad)}" if bad else None
 
 
 # --- subprocess & discovery helpers -------------------------------------------
@@ -204,7 +323,7 @@ def _host_json(executable: str, *args: str) -> tuple[str, Any]:
         return "failed", "malformed output"
 
 
-def _parse_source(value: object) -> tuple[str, Path | None] | None:
+def _parse_source(value: object, base: Path | None) -> tuple[str, Path | None] | None:
     """Return ("github", None), ("clone", path), or None when the source is untrusted."""
     if not isinstance(value, str):
         return None
@@ -215,10 +334,17 @@ def _parse_source(value: object) -> tuple[str, Path | None] | None:
         return "github", None
     if text.startswith("file://"):
         text = _file_url_path(text)
-    if not (text.startswith(("/", "./", "../", "~")) or Path(text).is_absolute()):
+    local = text.startswith(("/", "./", "../", "~")) or Path(text).is_absolute()
+    if not local and base is not None and ":" not in text and (base / text).exists():
+        local = True
+    if not local:
         return None
     path = Path(text).expanduser()
-    return ("clone", path) if path.is_absolute() else None
+    if not path.is_absolute():
+        if base is None:
+            return None
+        path = base / path
+    return "clone", path
 
 
 def _file_url_path(url: str) -> str:
@@ -285,10 +411,10 @@ def _item_marketplace(item: dict[str, Any]) -> str:
 def _marketplace_source(entry: dict[str, Any]) -> tuple[str, Path | None] | None:
     repo = entry.get("repo")
     if isinstance(repo, str) and repo.strip() and not repo.strip().startswith("-"):
-        return _parse_source(f"github.com/{repo.strip()}")
+        return _parse_source(f"github.com/{repo.strip()}", None)
     for key in _MARKETPLACE_KEYS:
         if key in entry:
-            parsed = _parse_source(entry[key])
+            parsed = _parse_source(entry[key], None)
             if parsed is not None or key != "source":
                 return parsed
     return None
@@ -350,6 +476,67 @@ def _is_refract_package(path: Path) -> bool:
     return False
 
 
+def _package_version(path: Path) -> str | None:
+    try:
+        version = json.loads((path / "package.json").read_text()).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return version if isinstance(version, str) and _VERSION_RE.match(version) else None
+
+
+def _pi_install(entry: Any, base: Path) -> Install | None:
+    source = entry.get("source") if isinstance(entry, dict) else entry
+    if not isinstance(source, str):
+        return None
+    parsed = _parse_source(source, base)
+    if parsed is None:
+        if source.strip().startswith("-") or "refract" in source.lower():
+            return Install("pi", "unknown", "skipped", _UNTRUSTED, ref=source)
+        return None
+    if parsed[0] == "github":
+        # Pi clones user-scope git packages to <agent dir>/git/<host>/<path>.
+        checkout = base / "git" / "github.com" / "sitien173" / "refract"
+        return Install("pi", "github", None, "github package", ref=source, version=_package_version(checkout / "plugin"))
+    if not _is_refract_package(parsed[1]):
+        return None
+    root = _git_root(parsed[1])
+    if root is None:
+        return Install("pi", "clone", "skipped", _NOT_A_GIT_CLONE, ref=source)
+    return Install("pi", "clone", None, "local package", path=root, ref=source)
+
+
+def _pi_agent_dir() -> Path:
+    override = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".pi" / "agent"
+
+
+def discover_pi_at(base: Path) -> list[Install]:
+    """Pi installs recorded in ``base/settings.json``; the installer reads ``<cwd>/.pi`` for ``-l``."""
+    try:
+        data = json.loads((base / "settings.json").read_text())
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return [Install("pi", "unknown", "failed", "cannot read settings")]
+    packages = data.get("packages") if isinstance(data, dict) else None
+    entries = packages if isinstance(packages, list) else []
+    return [install for install in (_pi_install(entry, base) for entry in entries) if install is not None]
+
+
+def discover_detect_only(host: str) -> list[Install]:
+    """Codex and agy: detect a Refract plugin and classify it as manual."""
+    status, data = _host_json(host, "plugin", "list", "--json")
+    if status == "missing":
+        return []
+    if status == "failed":
+        return [Install(host, "unknown", "failed", f"cannot list plugins: {data}")]
+    mine = [item for item in _plugin_items(data) if _item_name(item) == "refract"]
+    if not mine:
+        return []
+    plugin_id = str(mine[0].get("id") or "")
+    return [Install(host, "unknown", "manual", "manual update required", ref=plugin_id if _ID_RE.match(plugin_id) else None)]
+
+
 @contextmanager
 def _file_lock(path: Path) -> Iterator[bool]:
     """Hold an exclusive non-blocking lock on ``path``; yield False when another process holds it.
@@ -396,13 +583,38 @@ def _probe(host: str, *args: str) -> list[dict[str, Any]] | None:
 
 def _installed(host: str, scope: str) -> tuple[list[Install], str | None]:
     """Existing installs of the plugin in ``scope``, and the reason discovery failed, if it did."""
-    found = discover_claude()
+    if host == "claude":
+        found = discover_claude()
+    elif host == "pi":
+        base = _pi_agent_dir() if scope == "user" else Path.cwd() / ".pi"
+        found = discover_pi_at(base)
+    elif host == "codex":
+        found = _codex_installs()
+    else:
+        found = discover_detect_only(host)
     failed = next((item.detail for item in found if item.state == "failed"), None)
     if failed:
         # A launch failure reads "cannot list plugins: cannot run"; report the host failing to run.
         return [], f"cannot run {host}" if failed.endswith("cannot run") else failed
     mine = [item for item in found if item.scope in (None, scope)]
-    return [item for item in mine if _is_refract_plugin(item)], None
+    if host in _VERBS:
+        mine = [item for item in mine if _is_refract_plugin(item)]
+    return mine, None
+
+
+def _codex_installs() -> list[Install]:
+    """Codex installs read from the raw plugin list, which discovery trims to its first item."""
+    status, data = _host_json("codex", "plugin", "list", "--json")
+    if status == "failed":
+        return [Install("codex", "unknown", "failed", f"cannot list plugins: {data}")]
+    items = _plugin_items(data) if status == "ok" else []
+    # A bare name or an empty marketplace is accepted; refract@other is another plugin.
+    mine = any(
+        _item_name(item) == "refract"
+        and _item_marketplace(item) in (MARKETPLACE, "")
+        for item in items
+    )
+    return [Install("codex", "unknown", "manual", "", ref=PLUGIN_ID)] if mine else []
 
 
 def _is_refract_plugin(item: Install) -> bool:
@@ -415,7 +627,7 @@ def _source_text(entry: dict[str, Any]) -> str:
 
 
 def _same_source(entry: dict[str, Any], source: str) -> bool:
-    have, want = _marketplace_source(entry), _parse_source(source)
+    have, want = _marketplace_source(entry), _parse_source(source, None)
     if have is None or want is None:
         wanted = (source, marketplace_arg(source))
         return any(entry.get(key) in wanted for key in _SOURCE_KEYS)
@@ -428,8 +640,8 @@ def _same_source(entry: dict[str, Any], source: str) -> bool:
 
 
 def _cmd(host: str, *words: str, flag: str = "", scope: str = "user") -> list[str]:
-    """``<host> plugin <words>``, with the scope after ``flag`` when one is given."""
-    return [host, "plugin", *words, *([flag, scope] if flag else [])]
+    """``<host> plugin <words>``; Claude takes the scope through ``flag``, the others take none."""
+    return [host, "plugin", *words, *([flag, scope] if flag and host == "claude" else [])]
 
 
 def _find_marketplace(markets: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -460,14 +672,14 @@ def _plan_market_install(host: str, source: str, scope: str) -> _Plan:
     return _Plan(steps, done="installed")
 
 
-def _is_target(item: dict[str, Any], scope: str) -> bool:
+def _is_target(item: dict[str, Any], host: str, scope: str) -> bool:
     market = _item_marketplace(item)
     plugin = _item_name(item) == "refract" and market == MARKETPLACE
-    return plugin and item.get("scope") in (None, scope)
+    return plugin and (host != "claude" or item.get("scope") in (None, scope))
 
 
-def _is_other_plugin(item: dict[str, Any], scope: str) -> bool:
-    return _item_marketplace(item) == MARKETPLACE and not _is_target(item, scope)
+def _is_other_plugin(item: dict[str, Any], host: str, scope: str) -> bool:
+    return _item_marketplace(item) == MARKETPLACE and not _is_target(item, host, scope)
 
 
 def _is_refract_source(entry: dict[str, Any]) -> bool:
@@ -488,7 +700,7 @@ def _marketplace_removal(host: str, scope: str) -> tuple[list[_Step], tuple[str,
         return [], ()
     if not _is_refract_source(entry):
         reason = f"source {_source_text(entry)} is not a Refract source"
-    elif any(_is_other_plugin(p, scope) for p in plugins):
+    elif any(_is_other_plugin(p, host, scope) for p in plugins):
         reason = "another plugin from it is still installed"
     else:
         remove = _cmd(host, "marketplace", "remove", MARKETPLACE, flag="--scope", scope=scope)
@@ -508,7 +720,42 @@ def _plan_market_uninstall(host: str, scope: str) -> _Plan:
     return _Plan([_Step(remove_plugin, reinstall), *steps], done="removed", notes=notes)
 
 
+def _plan_agy(action: str, source: str, scope: str) -> _Plan:
+    installed, failure = _installed("agy", scope)
+    if failure:
+        return _Plan([], error=failure)
+    if action == "install":
+        if installed:
+            return _Plan([], noop="already installed")
+        return _Plan([_Step(["agy", "plugin", "install", source])], done="installed")
+    if not installed:
+        return _Plan([], noop="not installed")
+    return _Plan([_Step(["agy", "plugin", "uninstall", "refract"])], done="removed")
+
+
+def _plan_pi(action: str, source: str, scope: str) -> _Plan:
+    installed, failure = _installed("pi", scope)
+    if failure:
+        return _Plan([], error=failure)
+    flag = ["-l"] if scope == "project" else []
+    if action == "install":
+        if installed:
+            return _Plan([], noop="already installed")
+        return _Plan([_Step(["pi", "install", source, *flag])], done="installed")
+    # The stored string is passed back unchanged; Pi matches packages on it.
+    refs = list(dict.fromkeys(item.ref for item in installed if item.ref))
+    if not refs:
+        return _Plan([], noop="not installed")
+    return _Plan([_Step(["pi", "remove", ref, *flag]) for ref in refs], done="removed")
+
+
 def _plan(host: str, action: str, source: str, scope: str) -> _Plan:
+    if host == "agy":
+        return _plan_agy(action, source, scope)
+    if host == "agy-ide":
+        return _plan_agy_ide(action, source, scope)
+    if host == "pi":
+        return _plan_pi(action, source, scope)
     if action == "install":
         return _plan_market_install(host, source, scope)
     return _plan_market_uninstall(host, scope)
@@ -533,14 +780,104 @@ def _apply(argv: list[str]) -> str | None:
 
 
 def _report_failure(
-    host: str, reason: str, applied: list[_Step], out: Callable[[str], None]
+    host: str, reason: str, applied: list[_Step | _FileStep], out: Callable[[str], None]
 ) -> None:
     out(f"{host}: failed: {reason}")
     for step in applied:
-        out(f"{host}: applied: {shlex.join(step.argv)}")
+        text = _file_step_text(step) if isinstance(step, _FileStep) else shlex.join(step.argv)
+        out(f"{host}: applied: {text}")
     for step in reversed(applied):
-        if step.undo:
+        if isinstance(step, _Step) and step.undo:
             out(f"{host}: undo: {shlex.join(step.undo)}")
+
+
+def _clear_readonly_and_retry(func: Callable[..., Any], path: str, exc: BaseException) -> None:
+    """``rmtree`` error handler: make the entry and its parent writable, then retry once."""
+    if not isinstance(exc, PermissionError):
+        raise exc
+    for target in (Path(path).parent, Path(path)):
+        if not _is_link(target):
+            target.chmod(target.lstat().st_mode | stat.S_IRWXU)
+    func(path)
+
+
+def _rmtree(path: Path) -> None:
+    shutil.rmtree(path, onexc=_clear_readonly_and_retry)
+
+
+def _remove_owned(dst: Path) -> str | None:
+    """Rename ``dst`` aside, which either fully happens or changes nothing, then delete it."""
+    if _is_link(dst):
+        return f"{dst} is a link; not removing it"
+    if not _agy_ide_owned(dst):
+        return f"{dst} has no Refract install marker for this location; not removing it"
+    aside = dst.parent / f".refract-removing-{uuid.uuid4().hex}"
+    try:
+        dst.rename(aside)
+    except OSError as exc:
+        return f"cannot remove {dst}: {exc}"
+    try:
+        _rmtree(aside)
+    except OSError as exc:
+        return f"removed {dst} from the plugin path but cannot delete {aside}: {exc}"
+    return None
+
+
+def _copy_owned(src: Path, dst: Path) -> str | None:
+    """Copy ``src`` to a sibling staging directory, mark it, and rename it to ``dst``."""
+    if dst.exists() or _is_link(dst):
+        return f"{dst} already exists; not replacing it"
+    staging: Path | None = None
+    renamed = False
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".refract-staging-", dir=dst.parent))
+        shutil.copytree(src, staging, dirs_exist_ok=True)
+        # copystat mirrors a read-only source root onto staging; the marker write needs it writable.
+        staging.chmod(staging.stat().st_mode | stat.S_IRWXU)
+        marker = {"owner": "refract", "path": str(dst.resolve())}
+        (staging / _AGY_IDE_MARKER).write_text(json.dumps(marker), encoding="utf-8")
+        staging.rename(dst)
+        renamed = True
+    except OSError as exc:
+        return f"cannot copy {src} to {dst}: {exc}"
+    finally:
+        if staging is not None and not renamed:
+            try:
+                _rmtree(staging)
+            except OSError:
+                pass
+    return None
+
+
+def _clone_and_copy(url: str, dst: Path) -> str | None:
+    """Shallow-clone ``url`` to a temporary directory, copy its plugin to ``dst``, delete the clone."""
+    with tempfile.TemporaryDirectory(prefix="refract-clone-", ignore_cleanup_errors=True) as tmp:
+        if reason := _apply(["git", "clone", "--depth", "1", "--", url, tmp]):
+            return reason
+        root = _agy_ide_plugin_root(tmp)
+        if root is None:
+            return f"no .antigravity-plugin/plugin.json in {url} or its plugin/"
+        return _copy_owned(root, dst)
+
+
+def _apply_file(step: _FileStep) -> str | None:
+    """Run one file step; return the failure reason, or None on success."""
+    if step.kind == "remove":
+        return _remove_owned(step.dst)
+    if step.url is not None:
+        return _clone_and_copy(step.url, step.dst)
+    if step.src is None:
+        return "copy has no source"
+    return _copy_owned(step.src, step.dst)
+
+
+def _file_step_text(step: _FileStep) -> str:
+    if step.kind == "remove":
+        return f"remove {step.dst}"
+    if step.url is not None:
+        return f"clone {step.url} and copy its plugin -> {step.dst}"
+    return f"copy {step.src} -> {step.dst}"
 
 
 def _execute(host: str, plan: _Plan, dry_run: bool, out: Callable[[str], None]) -> bool:
@@ -554,12 +891,15 @@ def _execute(host: str, plan: _Plan, dry_run: bool, out: Callable[[str], None]) 
         return True
     if dry_run:
         for step in plan.steps:
-            out(f"{host}: would run: {shlex.join(step.argv)}")
+            if isinstance(step, _FileStep):
+                out(f"{host}: would {_file_step_text(step)}")
+            else:
+                out(f"{host}: would run: {shlex.join(step.argv)}")
         out(f"{host}: skipped (dry run)")
         return True
-    applied: list[_Step] = []
+    applied: list[_Step | _FileStep] = []
     for step in plan.steps:
-        reason = _apply(step.argv)
+        reason = _apply_file(step) if isinstance(step, _FileStep) else _apply(step.argv)
         if reason:
             _report_failure(host, reason, applied, out)
             return False
@@ -582,7 +922,11 @@ def _run_hosts(
     failed = False
     for host in hosts:
         if not _host_present(host):
-            out(f"{host}: failed: not on PATH")
+            out(
+                f"{host}: failed: Antigravity IDE not found"
+                if host == "agy-ide"
+                else f"{host}: failed: not on PATH"
+            )
             failed = True
             continue
         failed |= not _execute(host, _plan(host, action, source, scope), dry_run, out)
@@ -599,15 +943,14 @@ def run(
     out: Callable[[str], None] = print,
 ) -> int:
     """Install or uninstall the plugin on each requested host. Returns 0, 1, or 2."""
-    names = [part.strip() for value in host_args for part in value.split(",")]
-    if removed := next((name for name in names if name in _REMOVED_HOSTS), None):
-        return _usage(
-            f"-p {removed}: this Refract release supports only {', '.join(HOSTS)}. "
-            f"Use Refract 3.0.10 for {removed}."
-        )
     hosts = _expand_hosts(host_args)
+    if hosts is None:
+        return _usage(f"-p takes {', '.join(HOSTS)}, or all")
+    if (error := _scope_error(hosts, scope)) is not None:
+        return _usage(error)
     if not hosts:
-        return _usage(f"-p takes {', '.join(HOSTS)}")
+        out("No host CLI found on PATH.")
+        return 1
     lock_path = refract_home() / "update.lock"
     with ExitStack() as stack:
         try:

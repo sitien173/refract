@@ -140,7 +140,7 @@ resolved path above.
 
 ## Wave Mode
 
-[waves.md](skill://coordinating-multi-model-work/references/waves.md) invokes this
+[waves.md](../coordinating-multi-model-work/references/waves.md) invokes this
 mode for a multi-phase wave. The Coordinator already chose isolation, so skip
 the Step 0 question and Step 1a: a native tool moves the session into one
 worktree, while a wave needs several side by side. For each wave phase:

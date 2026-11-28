@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-- Breaking: the Refract skills now come from the daemon over MCP instead of the plugin. Claude Code lists them as `plugin_refract_refract:<skill>`. Upgrade the plugin and the daemon together, then run `refract restart` after each upgrade.
-- Breaking: removed the `/refract:<command>` plugin commands. Use the typed skills, such as `/plugin_refract_refract:brainstorming`, instead.
-- Breaking: removed the Codex, Antigravity CLI and IDE, and Pi hosts. `refract install` and `refract uninstall` accept only `claude`, and `refract update` prints only the server and Claude Code commands. Use Refract 3.0.10 for those hosts.
-- Removed the `setting-up-refract` skill and `plugin/setup/backends.md`. Follow the manual setup steps in `README.md`.
-- Added the `Enable MCP skills` section to `README.md`, which covers the admin setting for Claude Code MCP skills.
-
 ## 3.0.9 - 2026-11-22
 
 - Every stored stream event now carries `ts`, an integer in epoch milliseconds. Transcript reads at a cursor seek to the cursor instead of scanning from the first line. The dashboard events stream now emits a `running` signal when a job starts.
