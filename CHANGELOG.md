@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `refract tui`, a terminal UI in the optional `tui` extra. The Config tab edits the global config and project `.refract/config.toml` files, keeps comments and formatting, validates the result, shows a diff, and saves with a revision check, a lock, a `.bak` backup, and an atomic replace. It flags keys that need a daemon restart. The Jobs tab lists and filters jobs, shows the detail and live transcript, and cancels, retries, and answers jobs. The Targets tab shows target health, and the Daemon tab shows doctor output and starts, stops, and restarts the daemon. `refract doctor` and `refract status` output is unchanged.
+
 ## 3.0.9 - 2026-11-22
 
 - Every stored stream event now carries `ts`, an integer in epoch milliseconds. Transcript reads at a cursor seek to the cursor instead of scanning from the first line. The dashboard events stream now emits a `running` signal when a job starts.

@@ -39,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser("doctor", help="Inspect daemon prerequisites")
     commands.add_parser("status", help="Report whether the daemon is running")
+    commands.add_parser("tui", help="Open the terminal UI for config and jobs")
     for name in ("stop", "restart"):
         command = commands.add_parser(name, help=f"{name.capitalize()} the local daemon")
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
@@ -120,6 +121,20 @@ def _doctor(config: DaemonConfig | None = None) -> int:
             _report_config_error(exc)
             return 1
     configure_logging(config.logging)
+    payload, code = doctor_report(config)
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    log.info(
+        "Prerequisite check completed",
+        extra={
+            "event": "doctor.completed",
+            "target_count": len(config.targets),
+        },
+    )
+    return code
+
+
+def doctor_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
+    """Build the doctor payload and exit code. Writes nothing and does not configure logging."""
     logging_config = resolve_config(config.logging)
     writable_path = config.home
     while not writable_path.exists() and writable_path != writable_path.parent:
@@ -141,15 +156,8 @@ def _doctor(config: DaemonConfig | None = None) -> int:
         },
         "targets": targets,
     }
-    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
-    log.info(
-        "Prerequisite check completed",
-        extra={
-            "event": "doctor.completed",
-            "target_count": len(config.targets),
-        },
-    )
-    return 0 if home_writable and all(target["executable"] for target in targets.values()) else 1
+    ok = home_writable and all(target["executable"] for target in targets.values())
+    return payload, 0 if ok else 1
 
 
 def _stop_daemon(
@@ -202,28 +210,39 @@ def _stop_daemon(
     return True
 
 
+def stop_daemon(force: bool, out: Callable[[str], object]) -> bool:
+    return _stop_daemon(force, out)
+
+
 def _stop(args: argparse.Namespace) -> int:
     return 0 if _stop_daemon(args.force, print) else 1
 
 
 def _restart(args: argparse.Namespace) -> int:
+    return 0 if restart_daemon(args.force, print) else 1
+
+
+def start_daemon(out: Callable[[str], object]) -> bool:
+    """Start the daemon in the background and wait until it answers."""
     from refract import daemon_control
 
-    if not _stop_daemon(args.force, print, quiet_missing=True):
-        return 1
     try:
         daemon_control.spawn_serve()
     except OSError:
-        print("Failed: could not start the Refract daemon.")
-        return 1
+        out("Failed: could not start the Refract daemon.")
+        return False
     host, port = daemon_control.configured_endpoint()
     if not daemon_control.wait_until_answers(
         host, port, daemon_control.START_WAIT_S, daemon_control.POLL_S
     ):
-        print("Failed: the Refract daemon did not start in time.")
-        return 1
-    print("Started the Refract daemon.")
-    return 0
+        out("Failed: the Refract daemon did not start in time.")
+        return False
+    out("Started the Refract daemon.")
+    return True
+
+
+def restart_daemon(force: bool, out: Callable[[str], object]) -> bool:
+    return _stop_daemon(force, out, quiet_missing=True) and start_daemon(out)
 
 
 def _status() -> int:
@@ -232,6 +251,13 @@ def _status() -> int:
     except ValueError as exc:
         sys.stderr.write(f"Configuration error: {exc}\n")
         return 1
+    payload, code = status_report(config)
+    sys.stdout.write(json.dumps(payload) + "\n")
+    return code
+
+
+def status_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
+    """Probe the configured endpoint. Returns the status payload and exit code."""
     url = f"http://{config.host}:{config.port}"
     # Any HTTP reply means the port is served; only a failed connection means stopped.
     try:
@@ -253,8 +279,7 @@ def _status() -> int:
             _token, host, port, file_pid = daemon_info
             if host == config.host and port == config.port:
                 pid = file_pid
-    sys.stdout.write(json.dumps({"running": running, "url": url, "pid": pid}) + "\n")
-    return 0 if running else 1
+    return {"running": running, "url": url, "pid": pid}, 0 if running else 1
 
 
 def _stats(args: argparse.Namespace) -> int:
@@ -304,6 +329,20 @@ def _stats(args: argparse.Namespace) -> int:
             return 1
         sys.stdout.write("".join(lines))
     return 0
+
+
+TUI_INSTALL = (
+    'uv tool install "refract[tui] @ git+https://github.com/sitien173/refract#subdirectory=server"'
+)
+
+
+def _tui() -> int:
+    try:
+        from refract.tui.app import run
+    except ImportError:
+        sys.stderr.write(f"refract tui needs the tui extra. Install it with:\n  {TUI_INSTALL}\n")
+        return 1
+    return run()
 
 
 def _update(args: argparse.Namespace) -> int:
@@ -359,6 +398,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_doctor())
     if args.command == "status":
         raise SystemExit(_status())
+    if args.command == "tui":
+        raise SystemExit(_tui())
     if args.command == "stop":
         raise SystemExit(_stop(args))
     if args.command == "restart":
@@ -409,4 +450,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise
 
 
-__all__ = ["main"]
+__all__ = [
+    "doctor_report", "main", "restart_daemon", "start_daemon", "status_report", "stop_daemon",
+]

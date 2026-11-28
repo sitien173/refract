@@ -1,0 +1,255 @@
+"""Tests for in-place TOML edits of Refract config files."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("tomlkit")
+
+from refract.config.edit import (  # noqa: E402
+    ConfigDocument,
+    DocumentError,
+    EditError,
+    literal,
+    parse_literal,
+)
+from refract.config.load import load_config_bytes  # noqa: E402
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "config.v3.toml"
+
+SMALL = """\
+# top comment
+schema_version = 1
+
+[daemon]
+default_profile = "base" # keep me
+port = 8765
+
+[[targets]]
+id = "a"
+backend = "codex"
+model = "m"
+env = { K = "v" }
+
+[[targets]]
+id = "b"
+backend = "codex"
+model = "m"
+
+[profiles."base"]
+implement = ["a"] # list comment
+consult = "a"
+review = { targets = ["a"], timeout_s = 60 }
+other = ["a"]
+
+[profiles.quoted."dotted.key"]
+review = ["b"]
+"""
+
+
+def doc(text: str = SMALL) -> ConfigDocument:
+    return ConfigDocument.parse(text.encode())
+
+
+def test_example_config_round_trips_byte_for_byte() -> None:
+    raw = EXAMPLE.read_bytes()
+
+    assert ConfigDocument.parse(raw).dumps() == raw
+
+
+@pytest.mark.parametrize(
+    ("prefix", "newline"),
+    [(b"", b"\n"), (b"\xef\xbb\xbf", b"\n"), (b"", b"\r\n"), (b"\xef\xbb\xbf", b"\r\n")],
+    ids=["plain", "bom", "crlf", "bom-crlf"],
+)
+def test_bom_and_line_endings_survive_an_edit(prefix: bytes, newline: bytes) -> None:
+    raw = prefix + SMALL.encode().replace(b"\n", newline)
+    document = ConfigDocument.parse(raw)
+    assert document.dumps() == raw
+
+    document.add_target({"id": "c", "backend": "codex", "model": "m"})
+    out = document.dumps()
+
+    assert out.startswith(prefix)
+    assert out.replace(b"\r\n", b"").count(b"\n") == (
+        0 if newline == b"\r\n" else out.count(b"\n")
+    )
+
+
+def test_syntax_error_reports_line_and_column() -> None:
+    with pytest.raises(DocumentError) as caught:
+        ConfigDocument.parse(b"a = 1\nb = [\n")
+
+    assert caught.value.line is not None
+    assert caught.value.col is not None
+
+
+def test_invalid_utf8_is_a_document_error() -> None:
+    with pytest.raises(DocumentError):
+        ConfigDocument.parse(b"a = '\xff'\n")
+
+
+def test_target_edit_changes_only_the_edited_value() -> None:
+    document = doc()
+
+    document.set_target_value("b", "model", "n")
+
+    assert document.dumps().decode() == SMALL.replace(
+        'model = "m"\n\n[profiles', 'model = "n"\n\n[profiles'
+    )
+
+
+def test_target_value_none_removes_the_key() -> None:
+    document = doc()
+
+    document.set_target_value("a", "env", None)
+
+    assert "env" not in document.get_target("a")
+    assert "K = " not in document.dumps().decode()
+
+
+def test_inline_env_table_edits_in_place() -> None:
+    document = doc()
+
+    document.set_target_value("a", "env", {"K": "w", "L": "x"})
+
+    assert document.get_target("a")["env"] == {"K": "w", "L": "x"}
+
+
+def test_clone_and_delete_target_keep_comments() -> None:
+    document = doc()
+
+    document.clone_target("a", "a2")
+    document.delete_target("b")
+
+    text = document.dumps().decode()
+    assert document.target_ids() == ["a", "a2"]
+    assert document.get_target("a2")["env"] == {"K": "v"}
+    assert "# top comment" in text
+    assert "# keep me" in text
+    assert "# list comment" in text
+
+
+def test_duplicate_target_id_is_refused() -> None:
+    document = doc()
+
+    with pytest.raises(EditError):
+        document.clone_target("a", "b")
+    with pytest.raises(EditError):
+        document.set_target_value("a", "id", "b")
+
+
+def test_targets_as_array_of_inline_tables_are_supported() -> None:
+    document = doc('targets = [{ id = "a", backend = "codex", model = "m" }]\n')
+
+    document.add_target({"id": "b", "backend": "codex", "model": "m"})
+    document.set_target_value("a", "model", "n")
+    document.delete_target("b")
+
+    assert document.target_ids() == ["a"]
+    assert document.get_target("a")["model"] == "n"
+
+
+def test_first_target_creates_an_array_of_tables() -> None:
+    document = doc("schema_version = 1\n")
+
+    document.add_target({"id": "a", "backend": "codex", "model": "m", "env": {"K": "v"}})
+
+    assert "[[targets]]" in document.dumps().decode()
+    assert document.get_target("a")["env"] == {"K": "v"}
+
+
+@pytest.mark.parametrize(
+    ("workflow", "targets", "timeout_s", "expected"),
+    [
+        ("consult", ["b"], None, 'consult = "b"'),
+        ("consult", ["a", "b"], None, 'consult = ["a", "b"]'),
+        ("implement", ["b"], None, 'implement = ["b"] # list comment'),
+        ("review", ["b"], 90, 'review = { targets = ["b"], timeout_s = 90 }'),
+        ("review", ["b"], None, 'review = { targets = ["b"]  }'),
+        ("other", ["a"], 30, 'other = {targets = ["a"], timeout_s = 30}'),
+    ],
+    ids=[
+        "string-stays-string",
+        "string-grows-to-list",
+        "list-in-place",
+        "table-in-place",
+        "table-drops-timeout",
+        "list-becomes-table",
+    ],
+)
+def test_profile_workflow_keeps_its_shape(
+    workflow: str, targets: list[str], timeout_s: int | None, expected: str
+) -> None:
+    document = doc()
+
+    document.set_profile_workflow("base", workflow, targets, timeout_s)
+
+    assert expected in document.dumps().decode()
+
+
+def test_profile_workflow_none_removes_it() -> None:
+    document = doc()
+
+    document.set_profile_workflow("base", "other", None)
+
+    assert "other" not in document.get_profile("base")
+
+
+def test_quoted_and_dotted_profile_keys_are_listed_and_kept() -> None:
+    document = doc()
+
+    assert document.profile_ids() == ["base", "quoted"]
+    document.clone_profile("base", "copy")
+    document.delete_profile("copy")
+
+    assert document.dumps().decode() == SMALL
+
+
+def test_add_profile_with_extends_is_valid_config() -> None:
+    document = ConfigDocument.parse(EXAMPLE.read_bytes())
+
+    document.add_profile("mine")
+    document.set_profile_extends("mine", "base")
+    document.set_profile_workflow("mine", "review", ["codex/sol-high"])
+
+    config = load_config_bytes(document.dumps(), EXAMPLE)
+    assert "mine" in config.profiles
+
+
+def test_section_values_set_and_remove() -> None:
+    document = doc()
+
+    document.set_section_value("daemon", "port", 9000)
+    document.set_section_value("logging", "level", "DEBUG")
+    document.set_section_value("daemon", "port", None)
+
+    assert document.get_section("daemon") == {"default_profile": "base"}
+    assert document.get_section("logging") == {"level": "DEBUG"}
+    assert "# keep me" in document.dumps().decode()
+
+
+def test_references_find_profiles_and_default_profile() -> None:
+    document = doc()
+
+    document.add_profile("child", {"extends": "base"})
+
+    assert document.target_references("a") == [
+        "profiles.base.consult",
+        "profiles.base.implement",
+        "profiles.base.review",
+        "profiles.base.other",
+    ]
+    assert document.profile_references("base") == [
+        "profiles.child.extends",
+        "daemon.default_profile",
+    ]
+
+
+def test_literals_round_trip() -> None:
+    assert parse_literal(literal(["a", "b"])) == ["a", "b"]
+    assert parse_literal(literal({"K": "v"})) == {"K": "v"}
+    with pytest.raises(EditError):
+        parse_literal("[unclosed")

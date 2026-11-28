@@ -12,8 +12,8 @@ from refract.models import OrchestrationError, ProjectView
 from refract.store.database import Database
 
 
-def resolve_project(database: Database, config: DaemonConfig, path: str) -> ProjectView:
-    """Resolve the canonical Git root idempotently."""
+def git_root(path: str | Path) -> Path:
+    """Resolve the canonical Git root of a path. Needs no database."""
     try:
         completed = subprocess.run(
             ["git", "-C", str(Path(path).expanduser()), "rev-parse", "--show-toplevel"],
@@ -27,7 +27,12 @@ def resolve_project(database: Database, config: DaemonConfig, path: str) -> Proj
             code="invalid_path",
             next_action="Pass a path inside the project's Git repository.",
         )
-    resolved = Path(completed.stdout.strip()).resolve()
+    return Path(completed.stdout.strip()).resolve()
+
+
+def resolve_project(database: Database, config: DaemonConfig, path: str) -> ProjectView:
+    """Resolve the canonical Git root idempotently."""
+    resolved = git_root(path)
     config_path = getattr(config, "config_path", None)
     if config_path is not None and (
         resolved / ".refract" / "config.toml"

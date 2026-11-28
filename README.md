@@ -91,6 +91,13 @@ refract serve
 
 `refract doctor` exits 0 when the state directory is writable and every target executable resolves. The daemon listens on `http://127.0.0.1:8765/mcp`.
 
+To edit the config and watch jobs in the terminal, install the `tui` extra and run `refract tui`:
+
+```bash
+uv tool install "refract[tui] @ git+https://github.com/sitien173/refract#subdirectory=server"
+refract tui
+```
+
 ### 4. Install the plugin
 
 Run `refract install` with the host you use:
