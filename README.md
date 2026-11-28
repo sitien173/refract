@@ -104,13 +104,13 @@ claude plugin install refract@refract
 
 When the daemon is not running, the plugin's SessionStart hook starts `refract serve` in the background.
 
-Refract 3.0.9 is the last release that supports Codex, the Antigravity CLI and IDE, and Pi. Users of those hosts stay on v3.0.9. Pin the server to that tag:
+Refract 3.0.10 is the last release that supports Codex, the Antigravity CLI and IDE, and Pi. Users of those hosts stay on v3.0.10. Pin the server to that tag:
 
 ```bash
-uv tool install "refract @ git+https://github.com/sitien173/refract@v3.0.9#subdirectory=server"
+uv tool install "refract @ git+https://github.com/sitien173/refract@v3.0.10#subdirectory=server"
 ```
 
-Then remove the plugin from each of those hosts with the 3.0.9 CLI, for example `refract uninstall -p codex`.
+Then remove the plugin from each of those hosts with the 3.0.10 CLI, for example `refract uninstall -p codex`.
 
 ### 5. Run the workflow
 
