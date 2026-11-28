@@ -74,7 +74,7 @@ class SkillsExtension(Extension):
         self.root = Path(root) if root is not None else DEFAULT_ROOT
         self.files: dict[str, bytes] = {}
         self.entries: dict[str, dict[str, Any]] = {}
-        skill_dirs = sorted(p.parent for p in self.root.glob("*/SKILL.md"))
+        skill_dirs = sorted((p.parent for p in self.root.glob("*/SKILL.md")), key=lambda p: p.name)
         for skill_dir in skill_dirs:
             self._load_skill(skill_dir)
         for uri, data in self.files.items():
@@ -88,7 +88,8 @@ class SkillsExtension(Extension):
             raise ValueError(f"{skill_md}: frontmatter name {frontmatter.get('name')!r} must equal folder name {name!r}")
         resources = []
         total = 0
-        for path in sorted(p for p in skill_dir.rglob("*") if p.is_file()):
+        files = (p for p in skill_dir.rglob("*") if p.is_file())
+        for path in sorted(files, key=lambda p: p.relative_to(skill_dir).as_posix()):
             data = path.read_bytes()
             if len(data) > MAX_FILE_BYTES:
                 raise ValueError(f"{path}: file is {len(data)} bytes, over the {MAX_FILE_BYTES} byte limit")
