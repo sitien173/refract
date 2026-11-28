@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.0.0 - 2026-11-28
+
 - Breaking: the Refract skills now come from the daemon over MCP instead of the plugin. Claude Code lists them as `plugin_refract_refract:<skill>`. Upgrade the plugin and the daemon together, then run `refract restart` after each upgrade.
 - Breaking: removed the `/refract:<command>` plugin commands. Use the typed skills, such as `/plugin_refract_refract:brainstorming`, instead.
 - Breaking: removed the Codex, Antigravity CLI and IDE, and Pi hosts. `refract install` and `refract uninstall` accept only `claude`, and `refract update` prints only the server and Claude Code commands. Use Refract 3.0.10 for those hosts.
