@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed the skill file order on Windows. The daemon now lists the files of each skill in the same order on every platform. Release 4.0.0 failed its Windows tests because of this.
+
 ## 4.0.0 - 2026-11-28
 
 - Breaking: the Refract skills now come from the daemon over MCP instead of the plugin. Claude Code lists them as `plugin_refract_refract:<skill>`. Upgrade the plugin and the daemon together, then run `refract restart` after each upgrade.
