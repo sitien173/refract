@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Updated locked dependencies to fix open security advisories: `pyjwt` 2.13.0 to 2.15.1, `anyio` 4.14.0 to 4.16.0, `cryptography` 49.0.0 to 50.0.2, `opentelemetry-api` 1.45.1 to 1.45.2, and the dashboard dev dependency `source-map-js` 1.2.1 to 1.2.4.
 - Added `refract tui`, a terminal UI in the optional `tui` extra. The Config tab edits the global config and project `.refract/config.toml` files, keeps comments and formatting, validates the result, shows a diff, and saves with a revision check, a lock, a `.bak` backup, and an atomic replace. It flags keys that need a daemon restart. The Jobs tab lists and filters jobs, shows the detail and live transcript, and cancels, retries, and answers jobs. The Targets tab shows target health, and the Daemon tab shows doctor output and starts, stops, and restarts the daemon. `refract doctor` and `refract status` output is unchanged.
 
 ## 3.0.9 - 2026-11-22
