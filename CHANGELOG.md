@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 4.1.0 - 2026-12-02
+
+- Added the MCP tools `target`, `profile`, and `agent`. Each lists, gets, adds, edits, and deletes targets, profiles, or agent files. They write through the same strict path as the TUI: a revision check, a lock, a `.bak` backup, and an atomic replace. The server now has 11 tools. `target` returns `env` values into the model context, so keep credentials in the CLI login where possible.
+- Added `scope=project` to the config tools. It writes only `<repo>/.refract/config.toml` and `<repo>/.refract/agents/*.md`. These are the only writes that Refract makes into the project checkout.
+- Added the error codes `already_exists`, `in_use`, and `revision_conflict`.
+- Added the agent frontmatter key `fallback`. When the profile does not map an agent, `submit` uses the route of its fallback agent. The job keeps the original agent, and `wait` returns `route_agent`. If neither agent has a route, `submit` returns `agent_unrouted` and names both.
+- Changed profile loading to tolerate errors. An invalid agent entry removes only that entry. A profile with a cycle, an unknown parent, or no content is removed with each profile that extends it. `list` shows each issue under `profiles.issues`, and `refract doctor` reports `profile_issues` and exits 1. `default_profile` loads when the profile is declared, and `submit` for a removed profile returns `config_invalid`.
+- `tomlkit` is now a core dependency of the server, because the config tools need it in the daemon.
+- Added the plugin references `config-tools.md` and `writing-agents.md`.
+
 ## 4.0.0 - 2026-12-02
 
 - Breaking: agents replace workflows. `submit` takes `agent` instead of `workflow`, and a call that passes `workflow` returns `invalid_request`. The starter agents `worker-implement`, `code-review`, `adviser`, and `general` replace `implement`, `review`, `consult`, and `other`. The `JobSummary` field `workflow` is now `agent`. Update the plugin and the server together: a 3.x plugin cannot submit jobs to a 4.0 server.

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from refract.config.inspection import ConfigIssue, ConfigurationLoadError, make_issue, sha256_bytes
 from refract.config.load import load_config, load_config_bytes, load_project_config
-from refract.config.models import CONFIG_FILE, REFRACT_DIR
+from refract.config.models import CONFIG_FILE, REFRACT_DIR, DaemonConfig
 
 LOCK_TIMEOUT_S = 2.0
 LOCK_POLL_S = 0.05
@@ -56,18 +56,25 @@ def validate_global(data: bytes, path: Path, project_roots: Iterable[Path]) -> l
         base = load_config_bytes(data, path)
     except ConfigurationLoadError as exc:
         return list(exc.issues)
-    issues: list[ConfigIssue] = []
+    issues = _profile_issues(base, None)
     for root in project_roots:
         project_path = project_config_path(root)
         if not project_path.is_file() or project_path.resolve() == path.resolve():
             continue
         try:
-            load_project_config(root, base, None)
+            merged = load_project_config(root, base, None)
+            issues += [_project_issue(root, issue) for issue in _profile_issues(merged, base)]
         except ConfigurationLoadError as exc:
             issues += [_project_issue(root, issue) for issue in exc.issues]
         except OSError:
             issues.append(_project_issue(root, make_issue("unreadable_file", scope="project")))
     return issues
+
+
+def _profile_issues(config: DaemonConfig, base: DaemonConfig | None) -> list[ConfigIssue]:
+    """Each profile issue of the config that the base config does not already have, once."""
+    known = set(base.profile_issues.values()) if base else set()
+    return [issue for issue in dict.fromkeys(config.profile_issues.values()) if issue not in known]
 
 
 def _project_issue(root: Path, issue: ConfigIssue) -> ConfigIssue:
@@ -79,10 +86,10 @@ def _project_issue(root: Path, issue: ConfigIssue) -> ConfigIssue:
 def validate_project(root: Path, data: bytes) -> list[ConfigIssue]:
     """Validate candidate project bytes against the global config on disk."""
     try:
-        load_project_config(root, load_config(), data)
+        base = load_config()
+        return _profile_issues(load_project_config(root, base, data), base)
     except ConfigurationLoadError as exc:
         return list(exc.issues)
-    return []
 
 
 def commit_global(
@@ -251,12 +258,21 @@ else:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+# Agent file writes reuse the same lock and atomic replace.
+locked = _locked
+replace_file = _replace
+create_file = _create_new
+
+
 __all__ = [
     "CommitError",
     "commit",
     "commit_global",
     "commit_project",
+    "create_file",
+    "locked",
     "project_config_path",
+    "replace_file",
     "revision",
     "validate_global",
     "validate_project",

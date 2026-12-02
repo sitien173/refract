@@ -6,7 +6,7 @@ nav_order: 5
 
 # MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP tools cover the job lifecycle and the config:
 
 | Tool | Purpose |
 | --- | --- |
@@ -16,10 +16,31 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP 
 | `answer` | Reply to a worker's pending question |
 | `list` | Active and recent jobs, agents, and profiles for a project |
 | `card_create`, `card_move`, `card_list` | Track work on a per-repository board |
+| `target`, `profile`, `agent` | List, get, add, edit, and delete targets, profiles, and agent files. See [Config tools](#config-tools) |
 
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, agent, and target run one at a time.
 
 `wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`; `timeout_s=0` reads a job at once. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+
+## Config tools
+
+The `target`, `profile`, and `agent` tools read and change the config and the agent files. Each takes `path` (a directory in the repository), `action` (`list`, `get`, `add`, `edit`, or `delete`), and `scope` (`global` by default, or `project`).
+
+| Tool | Changes | Main arguments |
+| --- | --- | --- |
+| `target` | `[[targets]]` in `~/.refract/config.toml` | `id`, `values` |
+| `profile` | `[profiles.*]` | `id`, `extends`, `agents` |
+| `agent` | `<scope>/agents/<name>.md` | `name`, `description`, `body` or `body_path`, `rules`, `fallback` |
+
+- Writes use the same path as the TUI: the revision check, a lock, a `.bak` backup, and an atomic replace. Comments in the TOML file stay. A write that makes the config invalid returns `config_invalid` and changes nothing. A file that changed during the call returns `revision_conflict`.
+- With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout.
+- A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
+- `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
+- Target data includes `env` values. The tools return them, so they enter the model context and can appear in transcripts. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
+- `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
+- `agent` `get` returns the start of a long body with `body_truncated`. A list that does not fit the 9,000-byte limit returns `truncated` and `omitted`.
+- The tools are not read-only and not idempotent. Their annotations say so.
+- The tools need `tomlkit`, which is now a core dependency.
 
 ## Recovery and Routing
 

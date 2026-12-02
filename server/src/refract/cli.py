@@ -156,12 +156,21 @@ def doctor_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
             "file": logging_config.file.as_posix() if logging_config.file else "",
         },
         "targets": targets,
+        "profile_issues": [
+            {
+                "profile": profile,
+                "agent": agent or "",
+                "loc": ".".join(str(part) for part in issue.loc),
+                "message": issue.msg,
+            }
+            for (profile, agent), issue in config.profile_issues.items()
+        ],
         "agent_issues": [
             {"path": issue.path.as_posix(), "loc": ".".join(str(part) for part in issue.loc[1:]), "message": issue.msg}
             for issue in load_catalog(config.home).issues
         ],
     }
-    ok = home_writable and all(target["executable"] for target in targets.values()) and not payload["agent_issues"]
+    ok = home_writable and all(target["executable"] for target in targets.values()) and not payload["agent_issues"] and not payload["profile_issues"]
     return payload, 0 if ok else 1
 
 

@@ -75,7 +75,7 @@ for kind, paths in pi_manifest["pi"].items():
 
 contract = (root / "skills/coordinating-multi-model-work/references/tool-contract.md").read_text()
 contract_flat = " ".join(contract.split())
-tool_table = contract.split("## Eight tools", 1)[1].split("## ", 1)[0]
+tool_table = contract.split("## Eight job tools", 1)[1].split("## ", 1)[0]
 tool_rows = re.findall(r"^\| `([a-z_]+)` \| (.*?) \| (.*?) \|$", tool_table, re.M)
 assert [row[0] for row in tool_rows] == [
     "submit", "wait", "cancel", "answer", "list",
@@ -92,7 +92,7 @@ assert [row[1:] for row in tool_rows] == [
     ("`path`", "`{cards, truncated, omitted}`"),
 ], tool_rows
 for detail in (
-    "Call only these tools with only these parameters",
+    "Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters.",
     "`job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`.",
     "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.",
     "`cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.",
@@ -208,7 +208,7 @@ assert "submit(from_job=<job id>, target=X)" in review
 assert "tool-contract.md#recovery" in review
 
 readme = (repository / "server/README.md").read_text()
-assert "Eight self-describing MCP tools" in readme
+assert "Eleven self-describing MCP tools" in readme
 assert "### Recovery and Routing" in readme
 assert "### Diagnostic Reporting" not in readme
 assert "`result_path`" in readme

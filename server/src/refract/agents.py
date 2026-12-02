@@ -36,6 +36,7 @@ class AgentDefinition:
     rules: tuple[str, ...] | None
     body: str
     path: Path
+    fallback: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -157,7 +158,7 @@ def _parse_frontmatter_mapping(
     path: Path,
 ) -> tuple[dict[str, str | list[str]], AgentIssue | None]:
     data: dict[str, str | list[str]] = {}
-    allowed_keys = {"name", "description", "rules"}
+    allowed_keys = {"name", "description", "rules", "fallback"}
     index = 0
     while index < len(lines):
         raw_line = lines[index]
@@ -283,6 +284,18 @@ def _load_agent(
     content = _read_utf8(path)
     if isinstance(content, AgentIssue):
         return None, content
+    return parse_agent(content, stem, path, source, rules, invalid_rules)
+
+
+def parse_agent(
+    content: str,
+    stem: str,
+    path: Path,
+    source: Source,
+    rules: Mapping[str, RuleDefinition],
+    invalid_rules: Mapping[str, AgentIssue],
+) -> tuple[AgentDefinition | None, AgentIssue | None]:
+    """Run every agent file check on text that is not yet on disk."""
     fm_lines, body, unclosed = _split_frontmatter(content)
     if fm_lines is None or unclosed:
         return None, _make_issue(
@@ -330,6 +343,16 @@ def _load_agent(
             "Agent frontmatter requires a non-empty 'description'.",
         )
 
+    fallback = data.get("fallback")
+    if fallback is not None and (
+        not isinstance(fallback, str) or not is_valid_agent_name(fallback) or fallback == name
+    ):
+        return None, _make_issue(
+            path,
+            (str(path), "fallback"),
+            "Agent fallback must name another valid agent.",
+        )
+
     raw_rules = data.get("rules")
     resolved_rules: tuple[str, ...] | None = None
     if raw_rules is not None:
@@ -369,6 +392,7 @@ def _load_agent(
             rules=resolved_rules,
             body=body.strip(),
             path=path,
+            fallback=fallback,
         ),
         None,
     )

@@ -278,3 +278,38 @@ worker-implement = "a"
     assert 'custom-agent = ["a"]' in document.dumps().decode()
     with pytest.raises(EditError, match="agent"):
         document.set_profile_agent("base", "BadAgent", ["a"])
+
+
+def test_agent_references_find_each_profile_key_that_names_the_agent() -> None:
+    document = doc()
+
+    document.add_profile("child", {"extends": "base", "code-review": "b"})
+
+    assert document.agent_references("code-review") == ["profiles.base.code-review", "profiles.child.code-review"]
+    assert document.agent_references("general") == ["profiles.base.general"]
+    assert document.agent_references("missing") == []
+
+
+def test_profile_extends_none_removes_the_parent_and_keeps_comments() -> None:
+    document = doc()
+    document.add_profile("child", {"extends": "base", "adviser": "b"})
+
+    document.set_profile_extends("child", None)
+
+    assert "extends" not in document.get_profile("child")
+    assert document.get_profile("child") == {"adviser": "b"}
+    assert "# keep me" in document.dumps().decode()
+
+
+def test_target_env_and_optional_keys_set_and_remove_without_touching_other_lines() -> None:
+    document = doc()
+
+    document.set_target_value("b", "env", {"TOKEN": "replace-me"})
+    document.set_target_value("b", "model", None)
+    document.set_target_value("a", "env", None)
+
+    config = load_config_bytes(document.dumps(), EXAMPLE)
+    assert {target.id: dict(target.env) for target in config.targets} == {"a": {}, "b": {"TOKEN": "replace-me"}}
+    assert config.targets[1].model == ""
+    assert "# keep me" in document.dumps().decode()
+    assert "# list comment" in document.dumps().decode()

@@ -122,3 +122,97 @@ def test_doctor_reports_invalid_agent_files(tmp_path: Path, capsys: pytest.Captu
         {"path": bad.as_posix(), "loc": "frontmatter", "message": "Agent file must start with a closed '---' YAML frontmatter block."}
     ]
     json.dumps(payload)
+
+
+def _write_agent(runtime: Runtime, name: str, extra: str = "") -> None:
+    (runtime.config.home / "agents" / f"{name}.md").write_text(
+        f"---\nname: {name}\ndescription: Custom agent.\n{extra}---\nBody for {name}.\n", encoding="utf-8"
+    )
+
+
+def _admit_job(runtime: Runtime, project, agent: str) -> str:
+    job_id = str(uuid.uuid4())
+    runtime.admission.prepare(job_id, project.id, agent, "Do the task.")
+    return job_id
+
+
+def test_agent_routes_through_its_fallback_and_keeps_its_own_text(runtime: Runtime, project) -> None:
+    _write_agent(runtime, "frontend", "fallback: worker-implement\n")
+
+    job_id = _admit_job(runtime, project, "frontend")
+
+    job = runtime.database.job(job_id)
+    assert (job.agent, job.route_agent) == ("frontend", "worker-implement")
+    plan = json.loads(runtime.database.job_record(job_id)["plan_json"])
+    assert (plan["agent"], plan["route_agent"]) == ("frontend", "worker-implement")
+
+
+def test_direct_profile_route_wins_over_the_fallback_at_submit(runtime: Runtime, project) -> None:
+    _write_agent(runtime, "frontend", "fallback: worker-implement\n")
+    selection = runtime.config.profiles["balanced"]["worker-implement"]
+    current = runtime.catalogs.current
+    runtime.catalogs.current = replace(
+        current, profiles={"balanced": {**current.profiles["balanced"], "frontend": selection}}
+    )
+
+    job = runtime.database.job(_admit_job(runtime, project, "frontend"))
+
+    assert job.route_agent == "frontend"
+
+
+def test_agent_without_a_fallback_has_its_own_route_agent(runtime: Runtime, project) -> None:
+    job = runtime.database.job(_admit_job(runtime, project, "code-review"))
+
+    assert (job.agent, job.route_agent) == ("code-review", "code-review")
+
+
+def test_unrouted_agent_with_a_fallback_names_both(runtime: Runtime, project) -> None:
+    _write_agent(runtime, "other-custom")
+    _write_agent(runtime, "frontend", "fallback: other-custom\n")
+
+    error = _error(runtime, project, "frontend")
+
+    assert error.code == "agent_unrouted"
+    assert "'frontend'" in str(error) and "'other-custom'" in str(error)
+
+
+def test_missing_fallback_agent_is_config_invalid_at_the_fallback_loc(runtime: Runtime, project) -> None:
+    _write_agent(runtime, "frontend", "fallback: ghost\n")
+
+    error = _error(runtime, project, "frontend")
+
+    assert error.code == "config_invalid"
+    assert "loc=fallback" in str(error)
+
+
+def test_agent_file_with_a_self_fallback_is_config_invalid_at_the_fallback_loc(runtime: Runtime, project) -> None:
+    _write_agent(runtime, "frontend", "fallback: frontend\n")
+
+    error = _error(runtime, project, "frontend")
+
+    assert error.code == "config_invalid"
+    assert "loc=fallback" in str(error)
+
+
+def test_profile_issue_is_config_invalid_with_its_loc(runtime: Runtime, project) -> None:
+    from refract.config.inspection import make_issue
+
+    issue = make_issue("unknown_target", ("profiles", "balanced", "adviser", "targets", 0))
+    runtime.catalogs.current = replace(runtime.catalogs.current, profile_issues={("balanced", "adviser"): issue})
+
+    error = _error(runtime, project, "adviser")
+
+    assert error.code == "config_invalid"
+    assert "loc=profiles.balanced.adviser.targets.0" in str(error)
+    assert error.next_action == "Fix the config entry named in loc."
+    _admit(runtime, project, "code-review")
+
+
+def test_stored_plan_without_route_agent_reads_as_empty_route_for_the_job_view(runtime: Runtime, project) -> None:
+    job_id = _admit_job(runtime, project, "code-review")
+    record = dict(runtime.database.job_record(job_id))
+    plan = json.loads(record["plan_json"])
+    del plan["route_agent"]
+    record["plan_json"] = json.dumps(plan)
+
+    assert runtime.database.job_view(record).route_agent == ""

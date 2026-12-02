@@ -282,3 +282,152 @@ adviser = "primary"
         parse_execution_plan(data)
 
 
+def _agent(name: str, fallback: str | None = None):
+    from pathlib import Path
+
+    from refract.agents import AgentDefinition
+
+    return AgentDefinition(name, "Agent.", "global", None, "Body.", Path(f"/agents/{name}.md"), fallback)
+
+
+def _issue(code: str, loc: tuple[str, ...]):
+    from refract.config.inspection import make_issue
+
+    return make_issue(code, loc)
+
+
+def test_agent_without_a_route_uses_its_fallback_route(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    agents = {"frontend": _agent("frontend", "worker-implement"), "worker-implement": _agent("worker-implement")}
+
+    plan = resolve_execution_plan("frontend", catalog, "balanced", agents)
+
+    assert (plan.agent, plan.route_agent) == ("frontend", "worker-implement")
+    assert plan.selection == catalog.profiles["balanced"]["worker-implement"]
+    assert execution_plan_data(plan)["route_agent"] == "worker-implement"
+    assert parse_execution_plan(execution_plan_data(plan)) == plan
+
+
+def test_direct_route_wins_over_the_fallback(tmp_path) -> None:
+    from dataclasses import replace
+
+    from refract.config import TargetSelection
+
+    catalog = config(tmp_path / "home")
+    own = TargetSelection(("primary",), 7)
+    catalog = replace(catalog, profiles={"balanced": {**catalog.profiles["balanced"], "frontend": own}})
+    agents = {"frontend": _agent("frontend", "worker-implement"), "worker-implement": _agent("worker-implement")}
+
+    plan = resolve_execution_plan("frontend", catalog, "balanced", agents)
+
+    assert (plan.route_agent, plan.selection) == ("frontend", own)
+
+
+def test_unrouted_agent_names_the_agent_and_its_fallback(tmp_path) -> None:
+    from refract.runner.planning import AgentUnroutedError
+
+    catalog = config(tmp_path / "home")
+    agents = {"frontend": _agent("frontend", "other-agent"), "other-agent": _agent("other-agent")}
+
+    with pytest.raises(AgentUnroutedError) as raised:
+        resolve_execution_plan("frontend", catalog, "balanced", agents)
+
+    assert "'frontend'" in str(raised.value)
+    assert "'other-agent'" in str(raised.value)
+
+
+def test_fallback_goes_one_level_only(tmp_path) -> None:
+    from refract.runner.planning import AgentUnroutedError
+
+    catalog = config(tmp_path / "home")
+    agents = {
+        "frontend": _agent("frontend", "middle"),
+        "middle": _agent("middle", "worker-implement"),
+        "worker-implement": _agent("worker-implement"),
+    }
+
+    with pytest.raises(AgentUnroutedError):
+        resolve_execution_plan("frontend", catalog, "balanced", agents)
+
+
+def test_agent_without_a_fallback_is_unrouted_as_before(tmp_path) -> None:
+    from refract.runner.planning import AgentUnroutedError
+
+    catalog = config(tmp_path / "home")
+
+    with pytest.raises(AgentUnroutedError, match="does not map agent 'frontend'"):
+        resolve_execution_plan("frontend", catalog, "balanced", {"frontend": _agent("frontend")})
+
+
+def test_undefined_fallback_agent_is_a_config_error_at_the_fallback_loc(tmp_path) -> None:
+    from refract.runner.planning import PlanConfigError
+
+    catalog = config(tmp_path / "home")
+
+    with pytest.raises(PlanConfigError) as raised:
+        resolve_execution_plan("frontend", catalog, "balanced", {"frontend": _agent("frontend", "ghost")})
+
+    assert "loc=fallback" in str(raised.value)
+    assert "/agents/frontend.md" in str(raised.value)
+
+
+def test_unknown_profile_still_reports_unknown_profile(tmp_path) -> None:
+    with pytest.raises(ValueError, match="Unknown profile: nope"):
+        resolve_execution_plan("worker-implement", config(tmp_path / "home"), "nope", {})
+
+
+@pytest.mark.parametrize(
+    ("issue_key", "agent"),
+    [
+        (None, "worker-implement"),
+        ("frontend", "frontend"),
+        ("worker-implement", "frontend"),
+        ("worker-implement", "worker-implement"),
+    ],
+    ids=["profile-issue", "entry-issue-for-the-agent", "entry-issue-for-the-fallback", "entry-issue-beats-a-direct-route"],
+)
+def test_profile_and_entry_issues_stop_routing_with_their_loc(tmp_path, issue_key, agent) -> None:
+    from dataclasses import replace
+
+    from refract.runner.planning import PlanConfigError
+
+    loc = ("profiles", "balanced", issue_key or "extends")
+    catalog = replace(
+        config(tmp_path / "home"), profile_issues={("balanced", issue_key): _issue("unknown_target", loc)}
+    )
+    agents = {"frontend": _agent("frontend", "worker-implement"), "worker-implement": _agent("worker-implement")}
+
+    with pytest.raises(PlanConfigError) as raised:
+        resolve_execution_plan(agent, catalog, "balanced", agents)
+
+    assert f"loc={'.'.join(loc)}" in str(raised.value)
+
+
+def test_profile_issue_for_an_unmapped_profile_is_not_unknown_profile(tmp_path) -> None:
+    from dataclasses import replace
+
+    from refract.runner.planning import PlanConfigError
+
+    issue = _issue("unknown_parent", ("profiles", "broken", "extends"))
+    catalog = replace(config(tmp_path / "home"), profile_issues={("broken", None): issue})
+
+    with pytest.raises(PlanConfigError, match="loc=profiles.broken.extends"):
+        resolve_execution_plan("worker-implement", catalog, "broken", {})
+
+
+def test_stored_plan_without_route_agent_reads_as_the_agent(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    plan = resolve_execution_plan("worker-implement", catalog, "balanced")
+    data = execution_plan_data(plan)
+    del data["route_agent"]
+
+    assert parse_execution_plan(data).route_agent == "worker-implement"
+
+
+def test_plan_rejects_an_invalid_route_agent(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("worker-implement", catalog, "balanced"))
+    data["route_agent"] = "../x"
+
+    with pytest.raises(ValueError):
+        parse_execution_plan(data)

@@ -1,4 +1,4 @@
-"""Core imports must not load the optional TUI dependencies."""
+"""Startup imports must not load textual or tomlkit."""
 
 from __future__ import annotations
 

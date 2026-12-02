@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "refract"
-version = "4.0.0"
+version = "4.1.0"
 description = "Durable local orchestration for coding-agent CLI backends."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,6 +19,7 @@ dependencies = [
     "uvicorn>=0.49.0",
     "notify-py>=0.3.43,<0.4",
     "coding-agent-cli==0.2.3",
+    "tomlkit>=0.15.2,<0.16",
 ]
 
 [project.optional-dependencies]
@@ -29,7 +30,6 @@ dev = [
 ]
 tui = [
     "textual>=8.2,<9",
-    "tomlkit>=0.15.2,<0.16",
 ]
 
 [dependency-groups]

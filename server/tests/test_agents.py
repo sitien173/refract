@@ -469,3 +469,33 @@ def test_invalid_rule_file_invalidates_agents_that_use_it(tmp_path: Path) -> Non
     for issue in by_agent.values():
         assert issue.loc[1:] == ("rules", "broken")
         assert "broken.md is invalid" in issue.msg
+
+
+def test_load_catalog_reads_a_fallback_agent_name(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write(home / "agents" / "frontend.md", "---\nname: frontend\ndescription: UI work.\nfallback: worker-implement\n---\n\nBody.\n")
+    _write(home / "agents" / "plain.md", "---\nname: plain\ndescription: No fallback.\n---\n\nBody.\n")
+
+    catalog = load_catalog(home)
+
+    assert catalog.issues == ()
+    assert catalog.agents["frontend"].fallback == "worker-implement"
+    assert catalog.agents["plain"].fallback is None
+
+
+@pytest.mark.parametrize(
+    "fallback",
+    ["frontend", "Bad_Name", "implement", '""', "a" * 65],
+    ids=["self", "invalid-name", "removed-workflow-name", "empty", "too-long"],
+)
+def test_load_catalog_rejects_an_invalid_fallback(tmp_path: Path, fallback: str) -> None:
+    home = tmp_path / "home"
+    path = _write(
+        home / "agents" / "frontend.md",
+        f"---\nname: frontend\ndescription: UI work.\nfallback: {fallback}\n---\n\nBody.\n",
+    )
+
+    catalog = load_catalog(home)
+
+    assert catalog.agents == {}
+    assert [(issue.path, issue.loc[1:]) for issue in catalog.issues] == [(path, ("fallback",))]

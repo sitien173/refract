@@ -163,11 +163,11 @@ async def test_submit_rejects_removed_workflow_argument(daemon: ContractDaemon) 
 
 @pytest.mark.asyncio
 async def test_list_returns_agents_from_catalog(daemon: ContractDaemon) -> None:
-    """list returns the starter agents with name, description, source, and rules."""
+    """list returns the starter agents with name, description, source, rules, and fallback."""
     async with daemon.mcp_session() as session:
         listed = await call_tool_json(session, "list", {"path": str(daemon.repo)})
         assert set(listed) == {"active", "recent", "agents", "profiles"}
         names = [agent["name"] for agent in listed["agents"]]
         assert names == ["adviser", "code-review", "general", "worker-implement"]
-        assert all(set(agent) == {"name", "description", "source", "rules"} for agent in listed["agents"])
+        assert all(set(agent) == {"name", "description", "source", "rules", "fallback"} for agent in listed["agents"])
         assert {agent["source"] for agent in listed["agents"]} == {"global"}

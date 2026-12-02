@@ -60,3 +60,10 @@ async def test_http_emits_only_declared_error_codes_and_no_bad_request(
     missing_job = await daemon.async_http_request("GET", "/dashboard/api/jobs/does-not-exist")
     assert missing_job.status == 404
     assert missing_job.json()["code"] in declared
+
+
+def test_config_tool_error_codes_are_declared() -> None:
+    """The config tools use only declared codes, including the three new ones."""
+    declared = _declared_error_codes()
+    used = {"invalid_request", "not_found", "already_exists", "in_use", "config_invalid", "revision_conflict"}
+    assert used <= declared

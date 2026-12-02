@@ -222,11 +222,11 @@ def test_deep_profile_cycle_reports_ordered_closed_cycle(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(_deep_profile_config(1100, cycle=True), encoding="utf-8")
 
-    with pytest.raises(ValueError) as raised:
-        load_config(path)
+    catalog = load_config(path)
 
-    message = str(raised.value)
-    assert message == "Profile inheritance cycle"
+    assert catalog.profiles == {}
+    assert {issue.msg for issue in catalog.profile_issues.values()} == {"Profile inheritance cycle"}
+    assert len(catalog.profile_issues) == 1100
 
 
 def test_extends_only_profile_loads(tmp_path) -> None:
@@ -263,26 +263,30 @@ def test_extends_must_be_non_empty_string(tmp_path, profile, expected) -> None:
         load_config(path)
 
 
-def test_empty_no_parent_profile_is_rejected(tmp_path) -> None:
+def test_empty_no_parent_profile_becomes_a_profile_issue(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(_profile_chain_config("[profiles.child]\n"), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="declare extends or an agent"):
-        load_config(path)
+    catalog = load_config(path)
+
+    assert "child" not in catalog.profiles
+    assert "declare extends or an agent" in catalog.profile_issues[("child", None)].msg
 
 
-def test_unknown_profile_parent_names_child_and_parent(tmp_path) -> None:
+def test_unknown_profile_parent_becomes_a_profile_issue(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
         _profile_chain_config("[profiles.child]\nextends = \"missing\"\n"),
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="Profile extends unknown parent"):
-        load_config(path)
+    catalog = load_config(path)
+
+    assert "child" not in catalog.profiles
+    assert catalog.profile_issues[("child", None)].msg == "Profile extends unknown parent"
 
 
-def test_unknown_profile_workflow_key_is_rejected(tmp_path) -> None:
+def test_unknown_profile_workflow_key_becomes_an_entry_issue(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
         _profile_chain_config(
@@ -291,11 +295,12 @@ def test_unknown_profile_workflow_key_is_rejected(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="Profile key must be a valid agent name$"):
-        load_config(path)
+    catalog = load_config(path)
+
+    assert catalog.profile_issues[("balanced", "Unknown")].msg == "Profile key must be a valid agent name"
 
 
-def test_profile_inheritance_cycle_names_ordered_closed_cycle(tmp_path) -> None:
+def test_profile_inheritance_cycle_removes_each_profile_in_it(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
         _profile_chain_config(
@@ -309,12 +314,15 @@ extends = "c"
 [profiles.c]
 extends = "a"
 """
-        ),
+        ).replace('default_profile = "child"', 'default_profile = "a"'),
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="Profile inheritance cycle"):
-        load_config(path)
+    catalog = load_config(path)
+
+    assert catalog.profiles == {}
+    assert {name for name, agent in catalog.profile_issues if agent is None} == {"a", "b", "c"}
+    assert {issue.msg for issue in catalog.profile_issues.values()} == {"Profile inheritance cycle"}
 
 
 def _layered_base_config(tmp_path):
@@ -391,7 +399,7 @@ adviser = "primary"
     assert set(resolved.profiles["base"]) == {"worker-implement", "code-review", "adviser"}
 
 
-def test_project_self_extends_without_base_parent_is_unknown(tmp_path) -> None:
+def test_project_self_extends_without_base_parent_becomes_a_profile_issue(tmp_path) -> None:
     root = tmp_path / "project"
     (root / ".refract").mkdir(parents=True)
     (root / ".refract" / "config.toml").write_text(
@@ -403,8 +411,10 @@ adviser = "primary"
     )
     base = _layered_base_config(tmp_path)
 
-    with pytest.raises(ValueError, match="Profile extends unknown parent"):
-        load_project_config(root, base)
+    resolved = load_project_config(root, base)
+
+    assert "missing" not in resolved.profiles
+    assert resolved.profile_issues[("missing", None)].msg == "Profile extends unknown parent"
 
 
 def test_project_child_inherits_project_shadow_not_base_snapshot(tmp_path) -> None:
@@ -447,7 +457,7 @@ worker-implement = { targets = ["primary"], timeout_s = 3 }
     assert catalog.profiles["child"]["worker-implement"].timeout_s == 3
 
 
-def test_global_self_extends_remains_a_cycle(tmp_path) -> None:
+def test_global_self_extends_is_a_cycle_issue(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
         _profile_chain_config(
@@ -459,11 +469,12 @@ adviser = "primary"
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="Profile inheritance cycle"):
-        load_config(path)
+    catalog = load_config(path)
+
+    assert catalog.profile_issues[("self", None)].msg == "Profile inheritance cycle"
 
 
-def test_project_cycles_remain_cycles_with_base_snapshots(tmp_path) -> None:
+def test_project_cycles_are_profile_issues_with_base_snapshots(tmp_path) -> None:
     root = tmp_path / "project"
     (root / ".refract").mkdir(parents=True)
     (root / ".refract" / "config.toml").write_text(
@@ -477,8 +488,10 @@ extends = "a"
     )
     base = _layered_base_config(tmp_path)
 
-    with pytest.raises(ValueError, match="Profile inheritance cycle"):
-        load_project_config(root, base)
+    resolved = load_project_config(root, base)
+
+    assert {name for name, agent in resolved.profile_issues if agent is None} == {"a", "b"}
+    assert set(resolved.profiles) == set(base.profiles)
 
 
 def test_project_load_does_not_mutate_base_declarations(tmp_path) -> None:
@@ -842,8 +855,23 @@ def test_profile_selection_shapes_load(tmp_path, value, expected) -> None:
     ],
 )
 def test_profile_selection_errors_carry_code_and_loc(tmp_path, value, code, loc) -> None:
+    catalog = _load_text(tmp_path, _selection_config(value))
+    assert list(catalog.profile_issues) == [("p", loc[2])]
+    issue = catalog.profile_issues[("p", loc[2])]
+    assert (issue.code, issue.loc) == (code, loc)
+    assert loc[2] not in catalog.profiles["p"]
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "loc"),
+    [
+        ('extends = ""', "empty_string", ("profiles", "q", "extends")),
+        ("extends = 3", "string_type", ("profiles", "q", "extends")),
+    ],
+)
+def test_profile_declaration_errors_carry_code_and_loc(tmp_path, body, code, loc) -> None:
     with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, _selection_config(value))
+        _load_text(tmp_path, _selection_config('worker-implement = "a"', f"\n[profiles.q]\n{body}\n"))
     assert [(issue.code, issue.loc) for issue in caught.value.issues] == [(code, loc)]
 
 
@@ -851,15 +879,14 @@ def test_profile_selection_errors_carry_code_and_loc(tmp_path, value, code, loc)
     ("body", "code", "loc"),
     [
         ("", "empty_profile", ("profiles", "q")),
-        ('extends = ""', "empty_string", ("profiles", "q", "extends")),
-        ("extends = 3", "string_type", ("profiles", "q", "extends")),
         ('extends = "missing"', "unknown_parent", ("profiles", "q", "extends")),
     ],
 )
-def test_profile_declaration_errors_carry_code_and_loc(tmp_path, body, code, loc) -> None:
-    with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, _selection_config('worker-implement = "a"', f"\n[profiles.q]\n{body}\n"))
-    assert [(issue.code, issue.loc) for issue in caught.value.issues] == [(code, loc)]
+def test_profile_issues_carry_code_and_loc(tmp_path, body, code, loc) -> None:
+    catalog = _load_text(tmp_path, _selection_config('worker-implement = "a"', f"\n[profiles.q]\n{body}\n"))
+    issue = catalog.profile_issues[("q", None)]
+    assert (issue.code, issue.loc) == (code, loc)
+    assert set(catalog.profiles) == {"p"}
 
 
 @pytest.mark.parametrize(
@@ -887,12 +914,12 @@ def test_target_env_errors_carry_code(tmp_path, env, code) -> None:
 
 def test_every_load_error_maps_to_config_invalid_payload(tmp_path) -> None:
     with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, _selection_config('worker-implement = "zzz"'))
+        _load_text(tmp_path, _selection_config('worker-implement = "a"').replace('"p"', '"zzz"', 1))
     payload = caught.value.payload()
     assert payload["code"] == "config_invalid"
     assert all(set(entry) == {"code", "loc", "msg", "hint"} for entry in payload["errors"])
     assert [(entry["code"], entry["loc"]) for entry in payload["errors"]] == [
-        ("unknown_target", ["profiles", "p", "worker-implement", "targets", 0])
+        ("unknown_default_profile", ["daemon", "default_profile"])
     ]
 
 
@@ -1222,16 +1249,14 @@ def test_load_config_accepts_permitted_non_codex_args(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("timeout", ["true", "1.5", '"5"'])
-def test_load_config_rejects_non_integer_workflow_timeouts(tmp_path, timeout) -> None:
+def test_load_config_records_issue_for_non_integer_workflow_timeouts(tmp_path, timeout) -> None:
     text = _selection_config(f'worker-implement = {{ targets = ["a"], timeout_s = {timeout} }}')
-    with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, text)
-    assert [issue.loc for issue in caught.value.issues] == [("profiles", "p", "worker-implement", "timeout_s")]
+    catalog = _load_text(tmp_path, text)
+    assert [issue.loc for issue in catalog.profile_issues.values()] == [("profiles", "p", "worker-implement", "timeout_s")]
 
 
-def test_load_config_rejects_empty_target_list_in_table_form(tmp_path) -> None:
-    with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, _selection_config("worker-implement = { targets = [] }"))
-    assert [(i.code, i.loc) for i in caught.value.issues] == [
+def test_load_config_records_issue_for_empty_target_list_in_table_form(tmp_path) -> None:
+    catalog = _load_text(tmp_path, _selection_config("worker-implement = { targets = [] }"))
+    assert [(i.code, i.loc) for i in catalog.profile_issues.values()] == [
         ("too_short", ("profiles", "p", "worker-implement", "targets"))
     ]

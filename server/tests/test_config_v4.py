@@ -89,9 +89,6 @@ _REMOVED = [
      _global(target_extra=f"{_WINDOW} = 1000")),
     ("targets[].profile", "Unsupported target settings", "global",
      _global(target_extra='profile = "work"')),
-    ("profiles workflow max_attempts", "Profile agent has unsupported settings", "global",
-     _global().replace('worker-implement = "primary"',
-                       'worker-implement = { targets = ["primary"], max_attempts = 2 }')),
     ("${NAME} in targets[].env", "Environment values cannot contain '${'; write the literal value", "global",
      _global(target_extra='env = { A = "${HOME}" }')),
     ("[logging].format", "Unsupported logging settings", "global", _global(sections='[logging]\nformat = "json"\n')),
@@ -584,13 +581,12 @@ worker-implement = "primary"
     ["BadAgent", "_leading", "has_underscore", '""', "a" * 65],
     ids=["uppercase", "leading-underscore", "underscore", "empty", "too-long"],
 )
-def test_invalid_agent_key_in_profile_fails_at_loc(tmp_path, bad_key: str) -> None:
+def test_invalid_agent_key_in_profile_is_an_entry_issue_at_loc(tmp_path, bad_key: str) -> None:
     key_toml = bad_key if bad_key.startswith('"') else f'"{bad_key}"'
     expected_key = "" if bad_key == '""' else bad_key
-    with pytest.raises(ValueError) as caught:
-        _load_global(
-            tmp_path,
-            f"""schema_version = 4
+    catalog = _load_global(
+        tmp_path,
+        f"""schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -602,12 +598,10 @@ backend = "codex"
 [profiles.balanced]
 {key_toml} = "primary"
 """,
-        )
-    assert caught.value.payload()["code"] == "config_invalid"
-    assert any(
-        issue.code == "invalid_agent_name" and issue.loc == ("profiles", "balanced", expected_key)
-        for issue in caught.value.issues
     )
+    issue = catalog.profile_issues[("balanced", expected_key)]
+    assert issue.code == "invalid_agent_name"
+    assert issue.loc == ("profiles", "balanced", expected_key)
 
 
 def test_extends_inherits_and_overrides_dynamic_agent_keys(tmp_path) -> None:
@@ -658,11 +652,10 @@ def test_guidance_and_removed_example_absent() -> None:
 
 
 @pytest.mark.parametrize("legacy_key", ["implement", "review", "consult", "other"])
-def test_legacy_workflow_keys_in_v4_profile_rejected_with_rename_hint(tmp_path, legacy_key: str) -> None:
-    with pytest.raises(ValueError) as caught:
-        _load_global(
-            tmp_path,
-            f"""schema_version = 4
+def test_legacy_workflow_keys_in_v4_profile_are_entry_issues_with_rename_hint(tmp_path, legacy_key: str) -> None:
+    catalog = _load_global(
+        tmp_path,
+        f"""schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -674,9 +667,8 @@ backend = "codex"
 [profiles.balanced]
 {legacy_key} = "primary"
 """,
-        )
-    assert caught.value.payload()["code"] == "config_invalid"
-    issue = caught.value.issues[0]
+    )
+    issue = catalog.profile_issues[("balanced", legacy_key)]
     assert issue.code == "invalid_agent_name"
     assert issue.loc == ("profiles", "balanced", legacy_key)
     for token in (

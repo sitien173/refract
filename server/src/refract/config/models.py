@@ -18,8 +18,9 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_core import InitErrorDetails, PydanticCustomError
+from pydantic_core import PydanticCustomError
 
+from refract.config.inspection import ConfigIssue
 from refract.logging_setup import is_log_file_disabled
 
 DEFAULT_PORT = 8765
@@ -104,6 +105,8 @@ class DaemonConfig:
     targets: tuple[TargetConfig, ...] = field(default_factory=tuple)
     profiles: dict[str, dict[str, TargetSelection]] = field(default_factory=dict)
     profile_declarations: dict[str, ProfileDeclaration] = field(default_factory=dict)
+    # Keyed by (profile, agent) for an entry issue and (profile, None) for a profile issue.
+    profile_issues: dict[tuple[str, str | None], ConfigIssue] = field(default_factory=dict)
     config_path: Path | None = None
     config_revision: str = ""
     config_modification_time: str = ""
@@ -199,6 +202,7 @@ class ProfileFile(_Model):
 
     extends: str | None = None
     _selections: dict[str, SelectionFile] = PrivateAttr(default_factory=dict)
+    _entry_errors: dict[str, tuple[str, tuple[str | int, ...]]] = PrivateAttr(default_factory=dict)
 
     @field_validator("extends")
     @classmethod
@@ -206,39 +210,32 @@ class ProfileFile(_Model):
         return None if value is None else _stripped(value)
 
     @model_validator(mode="after")
-    def _validate_agents_and_nonempty(self) -> ProfileFile:
-        errors: list[InitErrorDetails] = []
+    def _split_agents(self) -> ProfileFile:
+        """Keep each valid entry and record the first error of each bad one."""
         selections: dict[str, SelectionFile] = {}
+        errors: dict[str, tuple[str, tuple[str | int, ...]]] = {}
         for key, value in (self.model_extra or {}).items():
             if not is_valid_agent_name(key):
-                errors.append(
-                    InitErrorDetails(
-                        type=PydanticCustomError("invalid_agent_name", "must be a valid agent name"),
-                        loc=(key,),
-                        input=value,
-                    )
-                )
+                errors[key] = ("invalid_agent_name", (key,))
                 continue
             try:
                 selections[key] = SelectionFile.model_validate(value)
             except ValidationError as exc:
-                for item in exc.errors(include_url=False, include_context=False, include_input=False):
-                    errors.append(
-                        InitErrorDetails(
-                            type=PydanticCustomError(item["type"], item["msg"]),
-                            loc=(key, *item["loc"]),
-                            input=value,
-                        )
-                    )
-        if errors:
-            raise ValidationError.from_exception_data(self.__class__.__name__, errors)
-        if self.extends is None and not selections:
-            raise PydanticCustomError("empty_profile", "must declare extends or an agent")
+                item = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+                errors[key] = (item["type"], (key, *item["loc"]))
         object.__setattr__(self, "_selections", selections)
+        object.__setattr__(self, "_entry_errors", errors)
         return self
 
     def agents(self) -> dict[str, SelectionFile]:
         return dict(self._selections)
+
+    def entry_errors(self) -> dict[str, tuple[str, tuple[str | int, ...]]]:
+        """Per agent key, the error code and the loc below the profile."""
+        return dict(self._entry_errors)
+
+    def is_empty(self) -> bool:
+        return self.extends is None and not self.model_extra
 
 
 def _check_env(value: Any) -> Any:

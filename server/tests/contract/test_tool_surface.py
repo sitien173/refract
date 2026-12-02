@@ -16,13 +16,16 @@ EXPECTED_TOOLS = frozenset(
         "card_create",
         "card_move",
         "card_list",
+        "target",
+        "profile",
+        "agent",
     }
 )
 
 
 @pytest.mark.asyncio
-async def test_mcp_exposes_exact_eight_tools_and_annotations(daemon: ContractDaemon) -> None:
-    """MCP exposes exactly the 8 v4 tools and card_move is non-destructive."""
+async def test_mcp_exposes_exact_eleven_tools_and_annotations(daemon: ContractDaemon) -> None:
+    """MCP exposes exactly the 11 tools, card_move is non-destructive, and the config tools are destructive."""
     async with daemon.mcp_session() as session:
         listing = await session.list_tools()
         tools = {tool.name: tool for tool in listing.tools}
@@ -33,6 +36,11 @@ async def test_mcp_exposes_exact_eight_tools_and_annotations(daemon: ContractDae
         card_move = tools["card_move"]
         destructive = card_move.annotations.destructive_hint if card_move.annotations else None
         assert destructive in (False, None)
+        for name in ("target", "profile", "agent"):
+            hints = tools[name].annotations
+            assert (hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint, hints.open_world_hint) == (
+                False, True, False, False,
+            )
 
 
 @pytest.mark.asyncio

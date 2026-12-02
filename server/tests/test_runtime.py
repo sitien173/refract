@@ -511,7 +511,7 @@ async def test_configuration_identifiers_do_not_leak_from_errors(tmp_path, inval
     project = register_project(runtime, str(project_root))
     content = path.read_text(encoding="utf-8")
     if invalid_kind == "profile":
-        content += '[profiles."SECRET_PROFILE"]\n'
+        content += '[profiles."SECRET_PROFILE"]\nextends = 5\n'
     else:
         content = content.replace(
             'adviser = "primary"', 'SECRET_WORKFLOW = "primary"'

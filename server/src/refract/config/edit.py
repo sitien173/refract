@@ -1,8 +1,8 @@
 """Edit Refract config TOML in place with tomlkit.
 
-The TUI imports this module. Core code never imports it, because tomlkit is in the
-optional `tui` extra. Edits change values in place where they can, so comments and
-layout outside an edited value stay as they are.
+The TUI and the config tools import this module. Startup code never imports it, so tomlkit
+loads only when a config edit runs. Edits change values in place where they can, so comments
+and layout outside an edited value stay as they are.
 """
 
 from __future__ import annotations
@@ -241,6 +241,10 @@ class ConfigDocument:
                 if agent_name != "extends" and target_id in _selection_targets(selection):
                     found.append(f"profiles.{profile_id}.{agent_name}")
         return found
+
+    def agent_references(self, agent: str) -> list[str]:
+        """Each `profiles.<id>.<agent>` key that names the agent."""
+        return [f"profiles.{profile_id}.{agent}" for profile_id in self.profile_ids() if agent in self.get_profile(profile_id)]
 
     def profile_references(self, profile_id: str) -> list[str]:
         """Each `profiles.<id>.extends` and `daemon.default_profile` that names the profile."""
