@@ -139,6 +139,8 @@ elif mode == "ask_then_fail_transient":
     _fail("rate_limit")
 elif mode == "long":
     output = "X" * 112640
+elif mode == "unicode":
+    output = "Phase \u2192 done \u2014 \"quoted\" \\ path\n" * 400
 elif mode == "codex_fail_once_transient":
     attempt = _next_attempt_count(prompt)
     if attempt == 1:

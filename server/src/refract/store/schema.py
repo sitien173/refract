@@ -1,7 +1,8 @@
-"""Schema v1: one DDL, `open` for a fresh file, and the rename of any other schema to `.bak`."""
+"""Schema v2: one DDL, `open` for a fresh file, v1->v2 migration, and `.bak` retire for others."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
@@ -12,10 +13,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import get_args
 
-from refract.models import FAILURE_KINDS, JobState
+from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback")
 QUESTION_STATES = ("open", "answered", "expired")
 CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
@@ -41,7 +42,7 @@ CREATE TABLE projects (
 CREATE TABLE jobs (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id),
-    workflow TEXT NOT NULL,
+    agent TEXT NOT NULL,
     profile TEXT NOT NULL,
     target_pin TEXT NOT NULL DEFAULT '',
     session TEXT NOT NULL,
@@ -97,19 +98,19 @@ CREATE TABLE questions (
 CREATE TABLE session_routes (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session TEXT NOT NULL,
-    workflow TEXT NOT NULL,
+    agent TEXT NOT NULL,
     sticky_target TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (project_id, session, workflow)
+    PRIMARY KEY (project_id, session, agent)
 );
 CREATE TABLE backend_sessions (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session TEXT NOT NULL,
-    workflow TEXT NOT NULL,
+    agent TEXT NOT NULL,
     target_key TEXT NOT NULL,
     backend_session_id TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    PRIMARY KEY (project_id, session, workflow, target_key)
+    PRIMARY KEY (project_id, session, agent, target_key)
 );
 CREATE TABLE target_health (
     target_id TEXT PRIMARY KEY,
@@ -155,10 +156,13 @@ COMMIT;
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v1 database; rename a database on any other user_version first."""
+    """Make `path` a schema v2 database; migrate v1 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     if version == SCHEMA_VERSION:
+        return
+    if version == 1:
+        _migrate_v1_to_v2(path)
         return
     if version is not None:
         _retire(path, version)
@@ -197,13 +201,12 @@ def _probe_scratch_copy(path: Path) -> int:
             return int(probe.execute("PRAGMA user_version").fetchone()[0])
 
 
-def _retire(path: Path, version: int) -> None:
-    """Back up the database and its -wal and -shm to `<name>.<version>.bak*`, then unlink the originals.
+def _backup_files(path: Path, version: int) -> tuple[str, list[str]]:
+    """Copy the database and its -wal and -shm to `<name>.<version>.bak*` using exclusive create.
 
     Every name in SIDECARS is claimed for the backup with mode "xb", an empty file standing in for an absent source
     sidecar. Any existing entry, even a dangling symlink, fails with FileExistsError; the copies this attempt made are
-    removed and the whole set retries under the next counter. Originals are unlinked only after every copy and the
-    parent directory are fsynced. No existing file is overwritten.
+    removed and the whole set retries under the next counter. No existing file is overwritten.
     """
     present = [suffix for suffix in SIDECARS if os.path.lexists(f"{path}{suffix}")]
     counter = 0
@@ -222,12 +225,70 @@ def _retire(path: Path, version: int) -> None:
             raise
         break
     _fsync_directory(path.parent)
+    return backup, present
+
+
+def _retire(path: Path, version: int) -> None:
+    """Back up the database and its -wal and -shm to `<name>.<version>.bak*`, then unlink the originals."""
+    backup, present = _backup_files(path, version)
     # A crash between unlinks leaves the main file beside a complete durable backup; a later backup of it loses nothing.
     for suffix in reversed(present):
         os.unlink(f"{path}{suffix}")
     log.warning(
         "Backed up database with schema %s to %s and replaced it with a new database", version, backup,
         extra={"event": "database.retired", "database": path.as_posix(), "schema_version": version, "backup": backup},
+    )
+
+
+def _map_legacy_agent_names(connection: sqlite3.Connection, table: str) -> None:
+    for old_name, new_name in LEGACY_AGENT_NAMES.items():
+        connection.execute(
+            f"UPDATE {table} SET agent = ? WHERE agent = ?",
+            (new_name, old_name),
+        )
+
+
+def _rewrite_plan_json(connection: sqlite3.Connection) -> None:
+    rows = connection.execute("SELECT id, plan_json FROM jobs").fetchall()
+    for job_id, raw_plan in rows:
+        try:
+            data = json.loads(raw_plan)
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict) or "workflow" not in data:
+            continue
+        legacy = str(data.pop("workflow"))
+        data["agent"] = LEGACY_AGENT_NAMES.get(legacy, legacy)
+        connection.execute(
+            "UPDATE jobs SET plan_json = ? WHERE id = ?",
+            (json.dumps(data), job_id),
+        )
+
+
+def _migrate_v1_to_v2(path: Path) -> None:
+    """Back up a v1 database to `<name>.1.bak*` and migrate it to v2 in one transaction."""
+    backup, _ = _backup_files(path, 1)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("ALTER TABLE jobs RENAME COLUMN workflow TO agent")
+            connection.execute("ALTER TABLE session_routes RENAME COLUMN workflow TO agent")
+            connection.execute("ALTER TABLE backend_sessions RENAME COLUMN workflow TO agent")
+            _map_legacy_agent_names(connection, "jobs")
+            _map_legacy_agent_names(connection, "session_routes")
+            _map_legacy_agent_names(connection, "backend_sessions")
+            _rewrite_plan_json(connection)
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v1 to v2 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 1 to %s (backup at %s)", SCHEMA_VERSION, backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 
 

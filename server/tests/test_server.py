@@ -33,7 +33,7 @@ class _WaitShim:
 
 
 def _serve_config(host: str = "127.0.0.1", port: int = 8765) -> str:
-    return f"""schema_version = 1
+    return f"""schema_version = 4
 
 [daemon]
 host = "{host}"
@@ -45,10 +45,10 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
-other = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
+general = "primary"
 """
 
 
@@ -85,8 +85,7 @@ async def _connected_client(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_tool_surface_lists_exact_v3_contract() -> None:
     expected = {
-        "submit": {"path", "workflow", "prompt", "profile", "session", "fresh", "from_job", "target"},
-        "get": {"job_id"},
+        "submit": {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target"},
         "wait": {"job_ids", "timeout_s"},
         "answer": {"job_id", "answer"},
         "cancel": {"job_id"},
@@ -250,12 +249,9 @@ def test_serve_refuses_non_loopback_host(tmp_path, monkeypatch, capsys) -> None:
 async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert set(tools) == {
-        "submit", "get", "wait", "answer", "cancel", "list", "card_create", "card_move", "card_list",
+        "submit", "wait", "answer", "cancel", "list", "card_create", "card_move", "card_list",
     }
-    from refract.workflows import BUILTIN_WORKFLOWS
-
-    workflow_description = tools["submit"].input_schema["properties"]["workflow"]["description"]
-    assert all(name in workflow_description for name in BUILTIN_WORKFLOWS)
+    assert "list" in tools["submit"].input_schema["properties"]["agent"]["description"]
     assert tools["wait"].input_schema["properties"]["timeout_s"]["minimum"] == 0
     assert tools["wait"].input_schema["properties"]["timeout_s"]["maximum"] == 3600
     assert tools["submit"].input_schema["properties"]["fresh"]["default"] is None
@@ -264,10 +260,8 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     assert tools["cancel"].annotations.idempotent_hint is True
     assert tools["wait"].annotations.read_only_hint is True
     assert tools["submit"].annotations.destructive_hint is True
-    assert tools["get"].annotations.read_only_hint is True
     expected_annotations = {
         "submit": (False, True, False, True),
-        "get": (True, False, True, False),
         "wait": (True, False, True, False),
         "answer": (False, False, False, False),
         "cancel": (False, True, True, False),
@@ -287,7 +281,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         assert annotations.title == tools[name].title
         assert all(prop.get("description") for prop in tools[name].input_schema["properties"].values())
     assert set(JobSummary.model_fields) == {
-        "id", "project", "workflow", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at",
+        "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at",
     }
     assert "resource_uri" not in SubmissionResult.model_fields
 
@@ -338,39 +332,18 @@ async def test_inprocess_client_sanitizes_unexpected_tool_exception(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_list_guidance_overflow_returns_actionable_error(tmp_path, monkeypatch) -> None:
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        root = tmp_path / "guide-project"
-        root.mkdir()
-        git(root, "init", "-q")
-        (runtime.config.home / "task_guide.json").write_text(
-            json.dumps({"guidance": "g" * 12000}), encoding="utf-8"
-        )
-        result = await client.call_tool("list", {"path": str(root)})
-
-        assert result.is_error
-        payload = json.loads(result.content[0].text)
-        assert payload["code"] == "response_too_large"
-        assert payload["next_action"]
-        wire = json.dumps(result.model_dump(by_alias=True, mode="json", exclude_none=True), separators=(",", ":"))
-        assert len(wire.encode("utf-8")) < 9000
-
-
-@pytest.mark.asyncio
 async def test_mcp_client_completes_v3_cycle_in_three_calls(tmp_path, monkeypatch) -> None:
     from tests.orchestration_helpers import FakeDrivers, repository
 
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         root = repository(tmp_path)
-        guide_path = runtime.config.home / "task_guide.json"
-        guide_path.write_text(json.dumps({"guidance": []}), encoding="utf-8")
         runtime.drivers = FakeDrivers()
 
         listed = await client.call_tool("list", {"path": str(root)})
         assert json.loads(listed.content[0].text)["profiles"]["default"] == "balanced"
         submitted = await client.call_tool(
             "submit",
-            {"path": str(root), "workflow": "consult", "prompt": "inspect"},
+            {"path": str(root), "agent": "adviser", "prompt": "inspect"},
         )
         job_id = json.loads(submitted.content[0].text)["job"]["id"]
         waited = await client.call_tool("wait", {"job_ids": [job_id], "timeout_s": 5})
@@ -390,8 +363,8 @@ async def test_actual_client_rejects_sdk_coercions_before_dispatch(tmp_path, mon
         invalid_calls = [
             ("wait", {"job_ids": ["missing"], "timeout_s": True}),
             ("wait", {"job_ids": ["missing"], "timeout_s": "0"}),
-            ("submit", {"path": str(root), "workflow": "implement", "prompt": "must not queue", "fresh": 1}),
-            ("submit", {"path": str(root), "workflow": "implement", "prompt": "must not queue", "fresh": "false"}),
+            ("submit", {"path": str(root), "agent": "worker-implement", "prompt": "must not queue", "fresh": 1}),
+            ("submit", {"path": str(root), "agent": "worker-implement", "prompt": "must not queue", "fresh": "false"}),
         ]
         for name, arguments in invalid_calls:
             response = await client.call_tool(name, arguments)
@@ -439,27 +412,27 @@ async def test_expected_runtime_error_families_are_compact_json(tmp_path, monkey
         await check("list", {"path": str(root / "missing")}, "invalid_path")
         await check("wait", {"job_ids": ["missing-job"], "timeout_s": 0}, "unknown_job")
         await check("cancel", {"job_id": "missing-job"}, "unknown_job")
-        await check("submit", {"path": str(root), "workflow": "implement", "prompt": "x", "profile": "missing-profile"}, "unknown_profile")
+        await check("submit", {"path": str(root), "agent": "worker-implement", "prompt": "x", "profile": "missing-profile"}, "unknown_profile")
 
         runtime.database.create_job(
-            job_id="failed-parent", project_id=project.id, workflow="review", profile="balanced",
+            job_id="failed-parent", project_id=project.id, agent="review", profile="balanced",
             prompt="parent", plan_json="{}", session="parent",
         )
         runtime.database.finish_job("failed-parent", "failed")
         await check("submit", {"path": str(root), "from_job": "missing-job"}, "unknown_job")
 
         runtime.database.create_job(
-            job_id="queued-invalid-retry", project_id=project.id, workflow="review", profile="balanced",
+            job_id="queued-invalid-retry", project_id=project.id, agent="review", profile="balanced",
             prompt="queued", plan_json="{}", session="queued",
         )
         await check("submit", {"path": str(root), "from_job": "queued-invalid-retry"}, "invalid_state")
-        (runtime.config.home / "task_guide.json").write_text("{invalid", encoding="utf-8")
+        (root / ".refract").mkdir(parents=True, exist_ok=True)
+        (root / ".refract" / "config.toml").write_text("{invalid", encoding="utf-8")
         await check("list", {"path": str(root)}, "config_invalid")
-        (runtime.config.home / "task_guide.json").write_text(json.dumps({"guidance": "g" * 12000}), encoding="utf-8")
-        await check("list", {"path": str(root)}, "response_too_large")
+        (root / ".refract" / "config.toml").unlink()
 
         runtime._closing = True
-        await check("submit", {"path": str(root), "workflow": "implement", "prompt": "stopping"}, "daemon_stopping")
+        await check("submit", {"path": str(root), "agent": "worker-implement", "prompt": "stopping"}, "daemon_stopping")
         runtime._closing = False
 
 
@@ -478,7 +451,7 @@ async def test_mcp_submit_all_open_returns_retry_delay(tmp_path, monkeypatch) ->
             (target_execution_key(target),),
         )
         runtime.database._connection.commit()
-        response = await client.call_tool("submit", {"path": str(root), "workflow": "consult", "prompt": "blocked"})
+        response = await client.call_tool("submit", {"path": str(root), "agent": "adviser", "prompt": "blocked"})
         assert response.is_error
         payload = json.loads(response.content[0].text)
         assert payload["code"] == "targets_unavailable"
@@ -496,21 +469,20 @@ async def test_all_tool_success_payloads_are_private_and_single_text_content(tmp
         git(root, "init", "-q")
         project = register_project(runtime, str(root))
         responses = []
-        (runtime.config.home / "task_guide.json").write_text(json.dumps({"guidance": []}), encoding="utf-8")
         responses.append(await client.call_tool("list", {"path": str(root)}))
         runtime.drivers = FakeDrivers()
-        submitted = await client.call_tool("submit", {"path": str(root), "workflow": "consult", "prompt": "inspect"})
+        submitted = await client.call_tool("submit", {"path": str(root), "agent": "adviser", "prompt": "inspect"})
         responses.append(submitted)
         submitted_id = json.loads(submitted.content[0].text)["job"]["id"]
         responses.append(await client.call_tool("wait", {"job_ids": [submitted_id], "timeout_s": 5}))
         responses.append(await client.call_tool("list", {"path": str(root)}))
         runtime.database.create_job(
-            job_id="privacy-cancel", project_id=project.id, workflow="review", profile="balanced",
+            job_id="privacy-cancel", project_id=project.id, agent="review", profile="balanced",
             prompt="cancel", plan_json="{}", session="cancel",
         )
         responses.append(await client.call_tool("cancel", {"job_id": "privacy-cancel"}))
         runtime.database.create_job(
-            job_id="privacy-retry", project_id=project.id, workflow="review", profile="balanced",
+            job_id="privacy-retry", project_id=project.id, agent="review", profile="balanced",
             prompt="retry", plan_json="{}", session="retry",
         )
         runtime.database.finish_job("privacy-retry", "failed")
@@ -531,7 +503,10 @@ async def test_all_tool_success_payloads_are_private_and_single_text_content(tmp
             assert response.content[0].type == "text"
             wire = response.model_dump(by_alias=True, mode="json", exclude_none=True)
             assert "structuredContent" not in wire
-            visit(json.loads(response.content[0].text))
+            payload = json.loads(response.content[0].text)
+            for attempt in payload.get("attempts", []):
+                attempt.pop("backend")  # wait attempts name the backend by design
+            visit(payload)
 
 
 @pytest.mark.asyncio
@@ -543,7 +518,7 @@ async def test_submit_from_job_cancel_overflow_reports_applied_root_ids(tmp_path
         project = register_project(runtime, str(root))
 
         submitted = await client.call_tool("submit", {
-            "path": str(root), "workflow": "implement", "prompt": "submit",
+            "path": str(root), "agent": "worker-implement", "prompt": "submit",
             "session": "s" * 10000,
         })
         assert submitted.is_error
@@ -554,7 +529,7 @@ async def test_submit_from_job_cancel_overflow_reports_applied_root_ids(tmp_path
         assert runtime.database.job(submitted_id) is not None
 
         runtime.database.create_job(
-            job_id="retry-overflow", project_id=project.id, workflow="review", profile="balanced",
+            job_id="retry-overflow", project_id=project.id, agent="review", profile="balanced",
             prompt="retry", plan_json="{}", session="r" * 10000,
         )
         runtime.database.finish_job("retry-overflow", "failed")
@@ -568,7 +543,7 @@ async def test_submit_from_job_cancel_overflow_reports_applied_root_ids(tmp_path
         assert runtime.database.job("retry-overflow").state == "failed"
 
         runtime.database.create_job(
-            job_id="cancel-overflow", project_id=project.id, workflow="review", profile="balanced",
+            job_id="cancel-overflow", project_id=project.id, agent="review", profile="balanced",
             prompt="cancel", plan_json="{}", session="c" * 10000,
         )
         cancelled = await client.call_tool("cancel", {"job_id": "cancel-overflow"})
@@ -606,7 +581,7 @@ async def test_failed_driver_diagnostic_is_private_but_remains_in_operator_recor
         git(root, "init", "-q")
         runtime.drivers = PrivateFailureDrivers()
         submitted = await client.call_tool("submit", {
-            "path": str(root), "workflow": "implement", "prompt": "fail safely",
+            "path": str(root), "agent": "worker-implement", "prompt": "fail safely",
         })
         job_id = json.loads(submitted.content[0].text)["job"]["id"]
         response = await client.call_tool("wait", {"job_ids": [job_id], "timeout_s": 10})
@@ -629,7 +604,7 @@ def _job_view(state: str) -> JobView:
     return JobView(
         id="job-1",
         project_id="project-1",
-        workflow="implement",
+        agent="implement",
         profile="balanced",
         state=state,
         session="implement",
@@ -668,6 +643,9 @@ async def test_wait_uses_timeout_and_returns_result_shape(timeout_s: int) -> Non
     state = {"job": initial}
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         def job(self, job_id: str) -> JobView:
             assert job_id == initial.id
             return state["job"]
@@ -716,6 +694,9 @@ async def test_wait_heartbeat_loop_reports_progress_until_terminal(monkeypatch) 
     progress_reports: list[tuple[float, float | None, str]] = []
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         def job(self, job_id: str) -> JobView:
             assert job_id == current_job.id
             return current_job
@@ -777,6 +758,9 @@ async def test_wait_non_terminal_timeout(monkeypatch) -> None:
     timeout_event = asyncio.Event()
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         def job(self, job_id: str) -> JobView:
             assert job_id == current_job.id
             return current_job
@@ -818,6 +802,9 @@ async def test_wait_cancellation_cleanup() -> None:
     wait_cancelled = asyncio.Event()
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         def job(self, job_id: str) -> JobView:
             assert job_id == current_job.id
             return current_job
@@ -862,6 +849,9 @@ async def test_wait_propagates_cancellation_during_child_cleanup(monkeypatch) ->
     cleanup_started = asyncio.Event()
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         def job(self, job_id: str) -> JobView:
             return current_job
 
@@ -907,6 +897,9 @@ async def test_wait_response_truncates_long_text_and_keeps_result_path() -> None
     terminal = _job_view("succeeded").model_copy(update={"result": JobResult(text="x" * 200_000)})
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         project = staticmethod(_stub_project)
         results_dir = _STUB_RESULTS_DIR
 
@@ -928,6 +921,9 @@ async def test_wait_returns_terminal_job_without_waiting() -> None:
     progress_messages: list[str] = []
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         @staticmethod
         def job(job_id: str) -> JobView:
             return terminal
@@ -987,6 +983,9 @@ async def test_wait_logs_progress_token_presence(caplog, wire_meta, expected_pre
     terminal = _job_view("succeeded")
 
     class Database:
+        def job_attempts(self, job_id):
+            return []
+
         @staticmethod
         def job(job_id: str) -> JobView:
             return terminal
@@ -1136,7 +1135,7 @@ async def test_runtime_wait_and_wait_tool_wake_early_with_pending_question(tmp_p
         runtime.database.create_job(
             job_id="job-q-1",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1199,7 +1198,7 @@ async def test_answer_errors(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-running",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1208,7 +1207,7 @@ async def test_answer_errors(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-succeeded",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1253,7 +1252,7 @@ async def test_wait_nonterminal_without_question(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-running-no-q",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1284,7 +1283,7 @@ async def test_connected_client_answer_and_wait(tmp_path, monkeypatch) -> None:
         runtime.database.create_job(
             job_id="job-client-test",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1325,7 +1324,7 @@ async def test_answer_bounds_and_unicode_acceptance(tmp_path, monkeypatch) -> No
         runtime.database.create_job(
             job_id="job-bounds-test",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1376,7 +1375,7 @@ async def test_wait_oversized_pending_question_raises_response_too_large(tmp_pat
         runtime.database.create_job(
             job_id="job-oversized-q",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1421,7 +1420,7 @@ async def test_real_asgi_ask_and_mcp_wait_answer_integration(tmp_path, monkeypat
         runtime.database.create_job(
             job_id="job-asgi-1",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1496,7 +1495,7 @@ async def test_runtime_wait_scheduler_exception_and_task_cleanup(tmp_path) -> No
         runtime.database.create_job(
             job_id="job-err-1",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1531,7 +1530,7 @@ async def test_runtime_wait_indefinite_on_timeout_zero_until_question(tmp_path) 
         runtime.database.create_job(
             job_id="job-t0-1",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1572,7 +1571,7 @@ async def test_wait_subscriber_cleanup_on_timeout_and_cancellation(tmp_path) -> 
         runtime.database.create_job(
             job_id="job-waiter-1",
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1603,12 +1602,13 @@ async def test_list_recovery_string_names_config_toml(tmp_path, monkeypatch) -> 
         root = tmp_path / "proj"
         root.mkdir()
         git(root, "init", "-q")
-        (runtime.config.home / "task_guide.json").write_text("{invalid", encoding="utf-8")
+        (root / ".refract").mkdir(parents=True, exist_ok=True)
+        (root / ".refract" / "config.toml").write_text("{invalid", encoding="utf-8")
         response = await client.call_tool("list", {"path": str(root)})
         assert response.is_error
         payload = json.loads(response.content[0].text)
         assert payload["code"] == "config_invalid"
-        assert payload["next_action"] == "Fix the project guidance or configuration in .refract/config.toml."
+        assert payload["next_action"] == "Fix the configuration in .refract/config.toml."
 
 
 
@@ -1645,7 +1645,7 @@ def _project(tmp_path, name: str = "card-project"):
 def _linkable_job(runtime, path, job_id: str) -> str:
     project = register_project(runtime, str(path))
     runtime.database.create_job(
-        job_id=job_id, project_id=project.id, workflow="implement", profile="default",
+        job_id=job_id, project_id=project.id, agent="implement", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
     return job_id
@@ -1971,15 +1971,15 @@ def test_v2026_http_discover_lists_protocol_version(v2026_http) -> None:
     assert _V2026_VERSION in _v2026_messages(response)[-1]["result"]["supportedVersions"]
 
 
-def test_v2026_http_tools_list_returns_the_nine_tools(v2026_http) -> None:
+def test_v2026_http_tools_list_returns_the_eight_tools(v2026_http) -> None:
     client, _runtime = v2026_http
     response = _v2026_post(client, "tools/list")
     assert response.status_code == 200, response.text
     tools = _v2026_messages(response)[-1]["result"]["tools"]
     assert {tool["name"] for tool in tools} == {
-        "submit", "get", "wait", "answer", "cancel", "list", "card_create", "card_move", "card_list",
+        "submit", "wait", "answer", "cancel", "list", "card_create", "card_move", "card_list",
     }
-    assert len(tools) == 9
+    assert len(tools) == 8
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
@@ -1991,7 +1991,7 @@ def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkey
     runtime.drivers = BlockingDrivers()
     root = repository(tmp_path)
 
-    submitted = _v2026_call(client, "submit", {"path": str(root), "workflow": "consult", "prompt": "inspect"})[-1]
+    submitted = _v2026_call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "inspect"})[-1]
     job_id = json.loads(submitted["result"]["content"][0]["text"])["job"]["id"]
 
     messages = _v2026_call(client, "wait", {"job_ids": [job_id], "timeout_s": 1}, progress_token="p1")
@@ -2071,4 +2071,4 @@ def test_2025_http_session_round_trip(v2026_http) -> None:
 
     listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
     assert listed.status_code == 200, listed.text
-    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 9
+    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 8

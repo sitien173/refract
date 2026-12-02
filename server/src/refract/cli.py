@@ -13,6 +13,7 @@ from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from refract.agents import load_catalog
 from refract.config import DEFAULT_ASK_TIMEOUT_S, ConfigurationLoadError, DaemonConfig, load_config
 from refract.logging_setup import configure as configure_logging, get_logger, resolve_config
 
@@ -155,8 +156,12 @@ def doctor_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
             "file": logging_config.file.as_posix() if logging_config.file else "",
         },
         "targets": targets,
+        "agent_issues": [
+            {"path": issue.path.as_posix(), "loc": ".".join(str(part) for part in issue.loc[1:]), "message": issue.msg}
+            for issue in load_catalog(config.home).issues
+        ],
     }
-    ok = home_writable and all(target["executable"] for target in targets.values())
+    ok = home_writable and all(target["executable"] for target in targets.values()) and not payload["agent_issues"]
     return payload, 0 if ok else 1
 
 

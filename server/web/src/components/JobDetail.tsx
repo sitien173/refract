@@ -29,7 +29,7 @@ function metadataRows(detail: Detail): [string, string | number | null | undefin
     ["State", detail.state],
     ["Project", detail.project_id],
     ["Project root", detail.project_root],
-    ["Workflow", detail.workflow],
+    ["Agent", detail.agent],
     ["Profile", detail.profile],
     ["Target", detail.target],
     ["Session", detail.session],
@@ -84,8 +84,8 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
       <h2 className="text-xl font-semibold tracking-tight break-all">Job {detail.id}</h2>
       <p className="text-sm font-medium text-muted-foreground">{detail.state}</p>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-muted-foreground">Workflow</dt>
-        <dd>{detail.workflow ?? "Not specified"}</dd>
+        <dt className="text-muted-foreground">Agent</dt>
+        <dd>{detail.agent ?? "Not specified"}</dd>
         <dt className="text-muted-foreground">Target</dt>
         <dd>{detail.target ?? "Not specified"}</dd>
       </dl>

@@ -18,7 +18,7 @@ const choose = (option: HTMLElement) => {
   fireEvent.mouseUp(option);
   fireEvent.click(option);
 };
-const options = { states: ["all"], projects: [{ id: "all", root: "/workspace/all" }], workflows: [], targets: [] };
+const options = { states: ["all"], projects: [{ id: "all", root: "/workspace/all" }], agents: [], targets: [] };
 
 it("shows project roots while submitting their IDs and keeps an ID of all distinct from the null item", async () => {
   const onChange = vi.fn();
@@ -46,7 +46,7 @@ it("shows the root as the label of the selected project ID and clears with the n
 });
 it("submits search and state filter changes", () => {
   const onChange = vi.fn();
-  render(<JobFilters filters={{}} options={{ states: ["running"], projects: [], workflows: [], targets: [] }} onChange={onChange} />);
+  render(<JobFilters filters={{}} options={{ states: ["running"], projects: [], agents: [], targets: [] }} onChange={onChange} />);
   fireEvent.change(screen.getByLabelText("Search jobs"), { target: { value: "needle" } });
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   expect(onChange).toHaveBeenCalledWith("q", "needle");

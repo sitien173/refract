@@ -5,7 +5,7 @@ export const JobSummarySchema = z.object({
   state: z.string(),
   project_id: z.string().nullable(),
   project_root: z.string().nullable(),
-  workflow: z.string().nullable(),
+  agent: z.string().nullable(),
   profile: z.string().nullable(),
   target: z.string().nullable(),
   session: z.string().nullable(),
@@ -19,7 +19,7 @@ export type JobSummary = z.infer<typeof JobSummarySchema>;
 export const JobOptionsSchema = z.object({
   states: z.array(z.string()),
   projects: z.array(z.object({ id: z.string(), root: z.string() })),
-  workflows: z.array(z.string()),
+  agents: z.array(z.string()),
   targets: z.array(z.string()),
 });
 export type JobOptions = z.infer<typeof JobOptionsSchema>;
@@ -148,7 +148,7 @@ export type CardMove = z.infer<typeof CardMoveSchema>;
 
 export const CardJobSchema = z.object({
   id: z.string(),
-  workflow: z.string().nullable(),
+  agent: z.string().nullable(),
   state: z.string().nullable(),
   target: z.string().nullable(),
   available: z.boolean(),
@@ -181,12 +181,12 @@ export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
 export const StatsResponseSchema = z.object({
   days: z.number(),
   work_delegated: z.object({
-    by_workflow: z.record(z.string(), z.record(z.string(), z.number())),
+    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
     by_state: z.record(z.string(), z.number()),
     breakdown: z.array(
       z.object({
         profile: z.string(),
-        workflow: z.string(),
+        agent: z.string(),
         target: z.string(),
         state: z.string(),
         jobs: z.number(),

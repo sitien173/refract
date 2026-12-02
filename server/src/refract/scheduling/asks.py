@@ -66,13 +66,13 @@ class AskRegistry:
         self._accept_lock = threading.Lock()
 
     def issue_token(
-        self, job_id: str, *, workflow_timeout_s: float = 0, started_at: float | None = None
+        self, job_id: str, *, agent_timeout_s: float = 0, started_at: float | None = None
     ) -> str:
-        """Issue a fresh token bound to job_id and its optional workflow deadline."""
+        """Issue a fresh token bound to job_id and its optional agent deadline."""
         token = secrets.token_urlsafe(32)
         deadline = None
-        if workflow_timeout_s > 0:
-            deadline = (started_at if started_at is not None else self._clock()) + workflow_timeout_s
+        if agent_timeout_s > 0:
+            deadline = (started_at if started_at is not None else self._clock()) + agent_timeout_s
         with self._token_lock:
             self._tokens[job_id] = _Token(token, deadline)
         return token

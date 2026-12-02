@@ -62,7 +62,7 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
         "Project",
         options.projects.map((p) => ({ value: p.id, label: p.root })),
       )}
-      {renderFilter("workflow", "Workflow", same(options.workflows))}
+      {renderFilter("agent", "Agent", same(options.agents))}
       {renderFilter("target", "Target", same(options.targets))}
     </div>
   );

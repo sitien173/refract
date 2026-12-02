@@ -11,30 +11,74 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from refract.agents import AgentRenderError, load_catalog, render_agent
 from refract.config.catalog import Catalog
 from refract.config.inspection import sanitize_config_error
-from refract.models import LIST_JOB_ID_ACTION, UNKNOWN_JOB_MESSAGE, OrchestrationError, ProjectView
+from refract.config.models import NAME_PATTERN
+from refract.models import LIST_JOB_ID_ACTION, UNKNOWN_JOB_MESSAGE, LEGACY_AGENT_NAMES, OrchestrationError, ProjectView
 from refract.runner.attempts import TargetExecutor
-from refract.runner.planning import ExecutionPlan, execution_plan_data, resolve_execution_plan, target_execution_key
+from refract.runner.planning import (
+    AgentUnroutedError,
+    ExecutionPlan,
+    execution_plan_data,
+    resolve_execution_plan,
+    target_execution_key,
+)
 from refract.store.database import Database
-from refract.workflows import get_workflow, validate_request
 
 COPYABLE_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 
 
-def validate_workflow_request(workflow_name: str, prompt: str) -> tuple[str, str]:
-    try:
-        workflow = get_workflow(workflow_name)
-        return workflow, validate_request(workflow, prompt)
-    except ValueError as exc:
+def validate_agent_request(agent_name: str, prompt: str) -> tuple[str, str]:
+    agent = agent_name.strip()
+    if NAME_PATTERN.fullmatch(agent) is None:
         raise OrchestrationError(
-            str(exc),
+            f"Invalid agent name {agent_name!r}",
             code="invalid_request",
-            next_action="Correct the workflow or prompt and call submit again.",
+            next_action="Correct the agent or prompt and call submit again.",
+        )
+    resolved_prompt = prompt.strip()
+    if not resolved_prompt:
+        raise OrchestrationError(
+            "Prompt must contain text",
+            code="invalid_request",
+            next_action="Correct the agent or prompt and call submit again.",
+        )
+    return agent, resolved_prompt
+
+
+AGENT_FILE_ACTION = "Fix the file named in loc."
+
+
+def check_agent(home: Path, project_root: Path, name: str) -> None:
+    """Fail unless `name` is a valid agent whose instruction text renders within the limit."""
+    catalog = load_catalog(home, project_root)
+    agent = catalog.agents.get(name)
+    if agent is None:
+        issue = next(
+            (item for item in catalog.issues if item.path.parent.name == "agents" and item.path.stem == name), None
+        )
+        if issue is not None:
+            loc = ".".join(str(part) for part in issue.loc[1:])
+            raise OrchestrationError(
+                f"{issue.msg} file={issue.path.as_posix()} loc={loc}", code="config_invalid", next_action=AGENT_FILE_ACTION
+            )
+        raise OrchestrationError(
+            f"Unknown agent {name!r}.", code="unknown_agent", next_action="Call list and choose a listed agent."
+        )
+    try:
+        render_agent(agent, catalog.rules)
+    except AgentRenderError as exc:
+        raise OrchestrationError(
+            f"{exc} file={agent.path.as_posix()}", code="config_invalid", next_action="Shorten the agent or its rules."
         ) from exc
 
 
 def plan_error(exc: ValueError) -> OrchestrationError:
+    if isinstance(exc, AgentUnroutedError):
+        return OrchestrationError(
+            str(exc), code="agent_unrouted", next_action="Choose another profile, or add the agent to the profile."
+        )
     code = "unknown_profile" if "Unknown profile" in str(exc) else "config_invalid"
     action = (
         "Call list and choose an available profile."
@@ -59,14 +103,14 @@ class Admission:
         self.lock = lock
         self.is_closing = is_closing
 
-    def prepare(self, job_id: str, project_id: str, workflow_name: str, prompt: str, **options: Any) -> tuple[ProjectView, str, str]:
+    def prepare(self, job_id: str, project_id: str, agent_name: str, prompt: str, **options: Any) -> tuple[ProjectView, str, str]:
         # One critical section from the closing check to the job row, so that
         # shutdown_if_idle can never latch between admission and create_job.
         with self.lock:
-            return self.admit(job_id, project_id, workflow_name, prompt, **options)
+            return self.admit(job_id, project_id, agent_name, prompt, **options)
 
     def admit(
-        self, job_id: str, project_id: str, workflow_name: str, prompt: str, *,
+        self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
@@ -82,12 +126,14 @@ class Admission:
                 code="unknown_project",
                 next_action="Call submit with a path inside a Git repository.",
             )
-        workflow, resolved_prompt = validate_workflow_request(workflow_name, prompt)
+        agent, resolved_prompt = validate_agent_request(agent_name, prompt)
+        agent = LEGACY_AGENT_NAMES.get(agent, agent)
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
+                check_agent(catalog.home, Path(project.root), agent)
                 selected_profile = profile.strip() or catalog.default_profile
-                plan = resolve_execution_plan(workflow, catalog, selected_profile)
+                plan = resolve_execution_plan(agent, catalog, selected_profile)
                 if from_job:
                     plan = self._pin_target(plan, selected_profile, target, after)
                 self.ensure_candidates_available(plan)
@@ -98,15 +144,15 @@ class Admission:
         self.database.create_job(
             job_id=job_id,
             project_id=project.id,
-            workflow=workflow,
+            agent=plan.agent,
             profile=selected_profile,
             prompt=resolved_prompt,
             plan_json=json.dumps(execution_plan_data(plan), ensure_ascii=False),
-            session=session.strip() or workflow,
+            session=session.strip() or plan.agent,
             fresh=fresh,
             from_job=from_job,
         )
-        return project, workflow, selected_profile
+        return project, plan.agent, selected_profile
 
     def prepare_from_job(self, new_id: str, job_id: str, project_id: str, target: str, fresh: bool | None) -> None:
         """Write a queued copy of a terminal job; only `target` and `fresh` may differ from the source."""
@@ -127,7 +173,7 @@ class Admission:
                 next_action="Call submit with a new prompt.",
             )
         self.prepare(
-            new_id, job.project_id, job.workflow, str(record.get("prompt") or ""),
+            new_id, job.project_id, job.agent, str(record.get("prompt") or ""),
             session=job.session, profile=job.profile,
             fresh=bool(record.get("fresh", 0)) if fresh is None else fresh,
             from_job=job_id, target=target.strip(), after=job.target_id,

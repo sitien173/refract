@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import tomllib
@@ -59,26 +58,6 @@ class ProfileResolutionError(ValueError):
 def refract_home() -> Path:
     override = os.environ.get("REFRACT_HOME", "").strip()
     return Path(override).expanduser() if override else Path.home() / REFRACT_DIR
-
-
-def load_guidance(
-    home: Path,
-    project_root: Path | None = None,
-) -> dict[str, Any] | None:
-    path = home / "task_guide.json"
-    if project_root is not None:
-        project_path = project_root / REFRACT_DIR / "task_guide.json"
-        if project_path.exists():
-            path = project_path
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid task guide: {path}: {exc.msg}") from exc
-    if not isinstance(value, dict) or not value:
-        raise ValueError("Task guide must be a non-empty JSON object")
-    return value
 
 
 def validate_target_args(
@@ -167,7 +146,7 @@ def _resolve_profile_maps(
         path, resolved = _walk_profile_chain(start_profile, declarations, snapshots, memo)
         for profile_id in reversed(path):
             resolved = dict(resolved)
-            resolved.update(declarations[profile_id].workflows)
+            resolved.update(declarations[profile_id].agents)
             memo[profile_id] = resolved
     return memo
 
@@ -177,8 +156,8 @@ def _declarations(profiles: dict[str, ProfileFile]) -> dict[str, ProfileDeclarat
         profile_id: ProfileDeclaration(
             profile.extends,
             {
-                workflow: TargetSelection(tuple(selection.targets), selection.timeout_s)
-                for workflow, selection in profile.workflows().items()
+                agent: TargetSelection(tuple(selection.targets), selection.timeout_s)
+                for agent, selection in profile.agents().items()
             },
         )
         for profile_id, profile in profiles.items()
@@ -190,8 +169,8 @@ def _selection_issues(
 ) -> list[ConfigIssue]:
     issues: list[ConfigIssue] = []
     for profile_id, profile in profiles.items():
-        for workflow, selection in profile.workflows().items():
-            base = ("profiles", profile_id, workflow, "targets")
+        for agent, selection in profile.agents().items():
+            base = ("profiles", profile_id, agent, "targets")
             seen: set[str] = set()
             for index, target_id in enumerate(selection.targets):
                 if target_id not in target_ids:

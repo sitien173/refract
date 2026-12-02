@@ -51,7 +51,6 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
     from refract.runner.drivers import DriverResult
     from refract.runner.planning import resolve_execution_plan
     from refract.runtime import Runtime
-    from refract.workflows import get_workflow
     from tests.orchestration_helpers import FakeDrivers, config, repository, register_project
 
     root = repository(tmp_path)
@@ -60,7 +59,7 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
     selection = TargetSelection((first.id, second.id))
     catalog = replace(
         config(tmp_path / "home"), targets=(first, second),
-        profiles={"balanced": {"implement": selection, "review": selection, "consult": selection}},
+        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
     )
     runtime = Runtime(catalog)
 
@@ -71,7 +70,7 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
 
     runtime.drivers = SelectedTargetDrivers()
     runtime.target_executor._target_active[first.id] = 1
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("worker-implement", catalog, "balanced")
     selected, rejected = runtime.target_executor._select_target(selection.targets, plan)
     assert selected is second
     assert rejected == 0
@@ -96,7 +95,6 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
     from refract.runner.drivers import DriverResult
     from refract.runner.planning import resolve_execution_plan, target_execution_key
     from refract.runtime import Runtime
-    from refract.workflows import get_workflow
     from tests.orchestration_helpers import FakeDrivers, config, repository, register_project
 
     root = repository(tmp_path)
@@ -106,7 +104,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     concurrent_admitted = []
@@ -124,7 +122,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
         async def execute(self, *, target, **kwargs):
             self.attempt += 1
             if self.attempt == 1:
-                plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+                plan = resolve_execution_plan("worker-implement", catalog, "balanced")
                 admitted = self.runtime.target_executor._select_target(
                     ("primary",),
                     plan,

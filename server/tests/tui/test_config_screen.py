@@ -136,7 +136,7 @@ async def test_missing_global_file_is_read_only_with_a_hint(global_path: Path) -
 
 @pytest.mark.asyncio
 async def test_toml_syntax_error_shows_line_and_column(global_path: Path) -> None:
-    global_path.write_text("schema_version = 1\nbroken = [\n", encoding="utf-8")
+    global_path.write_text("schema_version = 4\nbroken = [\n", encoding="utf-8")
     app = make_app()
     async with app.run_test(size=SIZE) as pilot:
         await settle(pilot)
@@ -155,7 +155,7 @@ async def test_delete_lists_the_entries_that_name_the_target(global_path: Path) 
         await pilot.press("d")
         await settle(pilot)
         assert isinstance(app.screen, ConfirmScreen)
-        assert "profiles.base.implement" in app.screen.question
+        assert "profiles.base.worker-implement" in app.screen.question
         await pilot.press("y")
         await settle(pilot)
         assert "a" not in pane.document.target_ids()
@@ -206,7 +206,7 @@ async def test_first_project_save_creates_the_file(global_path: Path, tmp_path: 
         await pilot.press("n")
         await pilot.press(*"base", "enter")
         await settle(pilot)
-        await set_field(pilot, "implement", '["b"]')
+        await set_field(pilot, "worker-implement", '["b"]')
         await pilot.press("s")
         await settle(pilot)
         assert isinstance(app.screen, DiffScreen)
@@ -216,7 +216,7 @@ async def test_first_project_save_creates_the_file(global_path: Path, tmp_path: 
     path = root / ".refract" / "config.toml"
     merged = load_project_config(root, load_config(global_path))
     assert path.is_file()
-    assert merged.profiles["base"]["implement"].targets == ("b",)
+    assert merged.profiles["base"]["worker-implement"].targets == ("b",)
 
 
 @pytest.mark.asyncio

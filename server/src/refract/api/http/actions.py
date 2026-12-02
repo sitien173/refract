@@ -23,7 +23,7 @@ from refract.api.http.common import (
 from refract.models import OrchestrationError
 
 _DAEMON_NOT_STOPPED = "The daemon was not stopped."
-_FROM_JOB_CONFLICTS = ("prompt", "workflow", "profile", "session")
+_FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session")
 _FROM_JOB_FIELDS = frozenset({"from_job", "target", "fresh"})
 
 
@@ -63,12 +63,17 @@ async def _submit_from_job(state: DashboardState, request: Request) -> Response:
         return preamble
     runtime, body = preamble
 
+    if "workflow" in body:
+        return api_error(
+            "The retry action no longer accepts workflow.", 400, code="invalid_request",
+            recovery="Pass agent instead of workflow.",
+        )
     # Same rule as the MCP `submit` tool: an empty string counts as unset.
     given = [name for name in _FROM_JOB_CONFLICTS if body.get(name, "") != ""]
     if given:
         return api_error(
             f"from_job cannot be combined with {', '.join(given)}.", 400, code="invalid_request",
-            recovery="Pass either from_job, with optional target and fresh, or workflow and prompt.",
+            recovery="Pass either from_job, with optional target and fresh, or agent and prompt.",
         )
     unknown = sorted(set(body) - _FROM_JOB_FIELDS - set(_FROM_JOB_CONFLICTS))
     if unknown:

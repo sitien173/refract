@@ -28,7 +28,7 @@ def _strip_provider_prefix(raw: str) -> str:
 
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
 _ROWS = (
-    "SELECT j.id AS job_id, COALESCE(j.finished_at, j.updated_at) AS finished_at, j.profile, j.workflow, j.state,"
+    "SELECT j.id AS job_id, COALESCE(j.finished_at, j.updated_at) AS finished_at, j.profile, j.agent, j.state,"
     f" j.failure_kind, {DERIVED},"
     " COALESCE((SELECT a.backend FROM attempts a WHERE a.job_id=j.id ORDER BY a.seq DESC LIMIT 1), '') AS backend,"
     " (SELECT COUNT(*) FROM attempts a WHERE a.job_id=j.id) AS attempt_count,"
@@ -51,7 +51,7 @@ def get_stats(database: Any, days: int = 7,
     connection = database._connection
     records = [dict(row) for row in connection.execute(_ROWS, (*_TERMINAL, start.isoformat()))]
     by_reason = attempt_rows.counts_by_reason(connection, start.isoformat())
-    by_workflow: dict[str, dict[str, int]] = {}
+    by_agent: dict[str, dict[str, int]] = {}
     by_state: dict[str, int] = {}
     breakdown: dict[tuple[str, str, str, str], int] = {}
     daily: dict[str, dict[str, int]] = {}
@@ -68,10 +68,10 @@ def get_stats(database: Any, days: int = 7,
 
     for row in records:
         state = row["state"]
-        workflow = row["workflow"]
-        by_workflow.setdefault(workflow, {})[state] = by_workflow.setdefault(workflow, {}).get(state, 0) + 1
+        agent = row["agent"]
+        by_agent.setdefault(agent, {})[state] = by_agent.setdefault(agent, {}).get(state, 0) + 1
         by_state[state] = by_state.get(state, 0) + 1
-        key = (row["profile"] or "unknown", workflow, row["target"] or "unknown", state)
+        key = (row["profile"] or "unknown", agent, row["target"] or "unknown", state)
         breakdown[key] = breakdown.get(key, 0) + 1
         total_duration += row["duration_ms"] or 0
         if state == "succeeded":
@@ -119,9 +119,9 @@ def get_stats(database: Any, days: int = 7,
 
     return {
         "days": days,
-        "work_delegated": {"by_workflow": by_workflow, "by_state": by_state,
-            "breakdown": [{"profile": profile, "workflow": workflow, "target": target, "state": state, "jobs": jobs}
-                          for (profile, workflow, target, state), jobs in sorted(breakdown.items())],
+        "work_delegated": {"by_agent": by_agent, "by_state": by_state,
+            "breakdown": [{"profile": profile, "agent": agent, "target": target, "state": state, "jobs": jobs}
+                          for (profile, agent, target, state), jobs in sorted(breakdown.items())],
             "worker_hours": total_duration / 3_600_000,
             "success_rate": succeeded / (succeeded + failures) if succeeded + failures else 0.0,
             "daily": dict(sorted(daily.items()))},

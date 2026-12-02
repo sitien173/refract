@@ -14,9 +14,9 @@ plan_impl_ref: <refs/plans/<slug>/impl|null>
 phase_base: <commit|null>
 phase_base_ref: <refs/plans/...|null>
 session: <plan-slug>
-guidance:
-  implement: { workflow: implement, profile: <name|null> }
-  review: { workflow: review, profile: <name|null> }
+routes:
+  implement: { agent: worker-implement, profile: <name|null> }
+  review: { agent: code-review, profile: <name|null> }
 job_refs: { phase: <N>, latest_implementation: <id|null>, latest_review: <id|null> }
 wave_base: <commit|null>
 wave: [{ phase, state: implementing|implemented|integrating|integrated|requeued, worktree, branch, implementation_job }, ...]
@@ -45,7 +45,7 @@ card_refs: [{ phase, card_id }, ...]
 - Set `implementation_job` immediately after `submit` returns, before waiting.
 - `current_phase` and `job_refs` describe the phase running gates on the main
   checkout.
-- `job_refs` names the latest job per workflow for `job_refs.phase`. Set it
+- `job_refs` names the latest job per gate for `job_refs.phase`. Set it
   immediately after `submit` returns, before waiting.
 - `phase_base` and other commit fields are advisory caches. Refs win.
 - `phase_base_ref` names the current phase `base` ref, never an `impl` ref.

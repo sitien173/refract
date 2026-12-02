@@ -1,4 +1,4 @@
-"""The 9 MCP tools: submit, get, wait, cancel, answer, list, card_create, card_move, card_list."""
+"""The 8 MCP tools: submit, wait, cancel, answer, list, card_create, card_move, card_list."""
 
 from __future__ import annotations
 
@@ -25,15 +25,15 @@ from refract.api.mcp.responses import (
     _request_id,
     render_result,
 )
-from refract.config import load_guidance
 from refract.store.cards import CardError
 from refract.logging_setup import get_logger, log_context
+from refract.agents import load_catalog
 from refract.models import TERMINAL_STATES, JobSummary, JobView
 from refract.models import UNKNOWN_JOB_MESSAGE, OrchestrationError
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
 from refract.store.pool import run_db, run_sync
-from refract.workflows import BUILTIN_WORKFLOWS
+
 
 log = get_logger("server")
 _MCP_WAIT_TIMEOUT_S = 3600
@@ -45,14 +45,13 @@ _CARD_NEXT_ACTIONS = {
     "unknown_job": "Check each job ID with list before retrying.",
     "invalid_request": "Correct the card input and retry.",
 }
-_FROM_JOB_CONFLICTS = ("prompt", "workflow", "profile", "session")
+_FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session")
 _TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read", "cache_write")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
-_SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass workflow and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, workflow, profile, and session; with it only target and fresh may be set. Without target, the new job uses the target after the source job's last attempt. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
-_GET_DESCRIPTION = "Read a job without waiting. Returns {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts}. Errors: unknown_job, response_too_large."
-_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question. Nonterminal timeouts are normal; repeat with the same job_ids. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens}. result is text; when truncated is true the full text is at result_path. Errors: unknown_job, invalid_request, response_too_large."
-_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its workflows, profiles, and guidance. Returns {active,recent,workflows,profiles,guidance}. Errors: invalid_path, config_invalid, response_too_large."
+_SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, and session; with it only target and fresh may be set. Without target, the new job uses the target after the source job's last attempt. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
+_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts}. result is text; when truncated is true the full text is at result_path. Errors: unknown_job, invalid_request, response_too_large."
+_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each agent has name, description, source (global or project), and rules (null means all rules). Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
 _ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
 _CARD_CREATE_DESCRIPTION = "Create a card in the todo state for the Git repository that contains path. Optional job_ids link existing jobs. Returns {card}. Errors: invalid_path, unknown_job, invalid_request, response_too_large."
@@ -153,7 +152,7 @@ def _unknown_job() -> OrchestrationError:
 
 def _summary(job: JobView, project_root: str) -> dict[str, Any]:
     return JobSummary(
-        id=job.id, project=project_root, workflow=job.workflow, profile=job.profile, target_id=job.target_id,
+        id=job.id, project=project_root, agent=job.agent, profile=job.profile, target_id=job.target_id,
         session=job.session, state=job.state, from_job=job.from_job, created_at=job.created_at, updated_at=job.updated_at,
     ).model_dump(mode="json")
 
@@ -173,7 +172,7 @@ def _attempt(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = False) -> str:
-    """The flat `wait` and `get` payload, truncated to the byte limit with the full text in `result_path`."""
+    """The flat `wait` payload, truncated to the byte limit with the full text in `result_path`."""
     full = job.result.text if job.state in TERMINAL_STATES else ""
     pending = await runtime.ask_registry.pending(job.id)
     payload: dict[str, Any] = {
@@ -203,22 +202,22 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
 async def submit(
     path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
     ctx: Context,
-    workflow: Annotated[str, Field(description=f"Workflow name: {', '.join(sorted(BUILTIN_WORKFLOWS))}. Required without from_job.")] = "",
+    agent: Annotated[str, Field(description="Agent name from list. Required without from_job.")] = "",
     prompt: Annotated[str, Field(description="Self-contained instructions visible to the worker. Required without from_job.")] = "",
     profile: Annotated[str, Field(description="Profile name; empty uses the project's default.")] = "",
-    session: Annotated[str, Field(description="Session scope; empty uses the workflow name.")] = "",
+    session: Annotated[str, Field(description="Session scope; empty uses the agent name.")] = "",
     fresh: Annotated[bool | None, Field(description="Start a new worker session instead of reusing the session. With from_job, empty copies the source job.")] = None,
-    from_job: Annotated[str, Field(description="Terminal job ID to copy; excludes prompt, workflow, profile, and session.")] = "",
+    from_job: Annotated[str, Field(description="Terminal job ID to copy; excludes prompt, agent, profile, and session.")] = "",
     target: Annotated[str, Field(description="With from_job, the target to pin; empty uses the target after the source job's last attempt.")] = "",
 ) -> str:
     runtime = _runtime(ctx)
     if from_job:
-        given = [name for name, value in zip(_FROM_JOB_CONFLICTS, (prompt, workflow, profile, session)) if value]
+        given = [name for name, value in zip(_FROM_JOB_CONFLICTS, (prompt, agent, profile, session)) if value]
         if given:
             raise OrchestrationError(
                 f"from_job cannot be combined with {', '.join(given)}.",
                 code="invalid_request",
-                next_action="Pass either from_job, with optional target and fresh, or workflow and prompt.",
+                next_action="Pass either from_job, with optional target and fresh, or agent and prompt.",
             )
     elif target:
         raise OrchestrationError(
@@ -229,7 +228,7 @@ async def submit(
     if from_job:
         submission = await runtime.submit_from_job(from_job, project_id=project.id, target=target, fresh=fresh)
     else:
-        submission = await runtime.submit(project.id, workflow, prompt, profile=profile, session=session, fresh=bool(fresh))
+        submission = await runtime.submit(project.id, agent, prompt, profile=profile, session=session, fresh=bool(fresh))
     job = await run_db(runtime.database.job, submission.job_id)
     if job is None:
         raise _internal_error(_request_id(ctx))
@@ -237,24 +236,6 @@ async def submit(
         {"job": _summary(job, project.root)},
         applied=("Job submission", job.id, f"Use job ID {job.id} with wait or list; do not submit the same work again."),
     )
-
-
-@_tool(
-    title="Get Job",
-    description=_GET_DESCRIPTION,
-    annotations=_annotations("Get Job", read_only=True, destructive=False, idempotent=True, open_world=False),
-    structured_output=False,
-)
-@_logged_request("get")
-async def get(
-    job_id: Annotated[str, Field(description="Job ID returned by submit.", min_length=1)],
-    ctx: Context,
-) -> str:
-    runtime = _runtime(ctx)
-    job = await run_db(runtime.database.job, job_id)
-    if job is None:
-        raise _unknown_job()
-    return await _job_response(runtime, job, attempts=True)
 
 
 async def _report_progress(ctx: Context, job: JobView, progress: float) -> None:
@@ -317,7 +298,7 @@ async def wait(
     current = await run_db(runtime.database.job, job.id)
     if current is None:
         raise _unknown_job()
-    return await _job_response(runtime, current)
+    return await _job_response(runtime, current, attempts=True)
 
 
 @_tool(
@@ -338,7 +319,7 @@ async def cancel(
         raise _internal_error(_request_id(ctx))
     return _render_payload(
         {"job": await _job_payload(runtime, current), "cancel_status": status},
-        applied=("Job cancellation", job_id, f"Inspect job {job_id} with get; cancellation was applied and must not be repeated blindly."),
+        applied=("Job cancellation", job_id, f"Inspect job {job_id} with wait and timeout_s=0; cancellation was applied and must not be repeated blindly."),
     )
 
 
@@ -382,19 +363,27 @@ async def list_jobs(
     active, recent, _more_recent = await run_db(runtime.database.job_overview, project.id)
     try:
         catalog = await run_sync(runtime.catalog_for_project_cached, project.id)
-        guide = await run_sync(load_guidance, runtime.config.home, Path(project.root))
     except ValueError as exc:
         raise OrchestrationError(
-            "Project task guidance or configuration is unavailable.", code="config_invalid",
-            next_action="Fix the project guidance or configuration in .refract/config.toml.",
+            "Project configuration is unavailable.", code="config_invalid",
+            next_action="Fix the configuration in .refract/config.toml.",
         ) from exc
     return _render_payload({
         "active": [_summary(runtime.database.job_view(record), project.root) for record in active],
         "recent": [_summary(runtime.database.job_view(record), project.root) for record in recent],
-        "workflows": sorted(BUILTIN_WORKFLOWS),
+        "agents": await run_sync(_agent_catalog, catalog.home, Path(project.root)),
         "profiles": {"default": catalog.default_profile, "available": sorted(catalog.profiles)},
-        "guidance": guide,
     })
+
+
+def _agent_catalog(home: Path, project_root: Path) -> list[dict[str, Any]]:
+    """Valid agents for the project; invalid files are left out and reported by refract doctor."""
+    agents = load_catalog(home, project_root).agents
+    return [
+        {"name": agent.name, "description": agent.description, "source": agent.source,
+         "rules": list(agent.rules) if agent.rules is not None else None}
+        for agent in sorted(agents.values(), key=lambda item: item.name)
+    ]
 
 
 def _card_payload(card: Mapping[str, Any]) -> dict[str, Any]:

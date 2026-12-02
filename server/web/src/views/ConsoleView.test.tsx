@@ -9,7 +9,7 @@ it("renders job navigation, a resizable split pane, and an announcements region"
       selectedId={null}
       onSelect={() => {}}
       filters={{}}
-      options={{ states: [], projects: [], workflows: [], targets: [] }}
+      options={{ states: [], projects: [], agents: [], targets: [] }}
       onFilter={() => {}}
       detail={null}
       events={[]}

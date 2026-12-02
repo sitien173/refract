@@ -21,7 +21,7 @@ from refract.logging_setup import (
 
 
 def _strict_config(logging: str) -> str:
-    return f"""schema_version = 1
+    return f"""schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -31,9 +31,9 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 
 [logging]
 {logging}

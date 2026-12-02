@@ -16,9 +16,9 @@ from refract.models import JobState
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 
 
-def test_schema_v1_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
-    """Fresh DB has user_version=1 without job_metrics; an old DB is renamed to .<ver>.bak."""
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 1
+def test_schema_v2_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
+    """Fresh DB has user_version=2 without job_metrics; an old DB is renamed to .<ver>.bak."""
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 2
     tables = {
         r["name"]
         for r in daemon.query_db("SELECT name FROM sqlite_master WHERE type='table'")
@@ -44,7 +44,7 @@ def test_schema_v1_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon
     daemon.start()
     bak_path = daemon.home / "refract.db.21.bak"
     assert bak_path.exists()
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 1
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 2
 
 
 _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -151,7 +151,7 @@ async def test_output_route_never_reads_past_events_committed(daemon: ContractDa
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "prompt": "Cursor check"},
+            {"path": str(daemon.repo), "agent": "adviser", "prompt": "Cursor check"},
         )
         job_id = submitted["job"]["id"]
         await wait_for_job(session, job_id, timeout_s=15)
@@ -247,7 +247,7 @@ async def test_sse_events_endpoint_streams_terminal_event(daemon: ContractDaemon
             submitted = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "workflow": "consult", "prompt": "SSE check"},
+                {"path": str(daemon.repo), "agent": "adviser", "prompt": "SSE check"},
             )
             job_id = submitted["job"]["id"]
             await wait_for_job(session, job_id, timeout_s=15)

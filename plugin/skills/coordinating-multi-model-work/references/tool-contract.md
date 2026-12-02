@@ -2,25 +2,23 @@
 
 Follow these rules for every Refract MCP call. Default endpoint is `http://127.0.0.1:8765/mcp`.
 
-## Nine tools
+## Eight tools
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `submit` | `path`, `workflow`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""` | `{job}` |
-| `get` | `job_id` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}` |
-| `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens}` |
+| `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""` | `{job}` |
+| `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}` |
 | `cancel` | `job_id` | `{job, cancel_status}` |
 | `answer` | `job_id`, `answer` | `{job}` |
-| `list` | `path` | `{active, recent, workflows, profiles, guidance}` |
+| `list` | `path` | `{active, recent, agents, profiles}` |
 | `card_create` | `path`, `title`, `body=""`, `job_ids=()` | `{card}` |
 | `card_move` | `card_id`, `state`, `job_ids=()`, `note=""` | `{card, moved}` |
 | `card_list` | `path` | `{cards, truncated, omitted}` |
 
-Call only these tools with only these parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. Capture `job.id` from returned envelopes.
+Call only these tools with only these parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
-- `job`: `id, project, workflow, profile, target_id, session, state, from_job, created_at, updated_at`. `project` is the Git root path.
-- `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, and `tokens` sit beside `job` and `result`.
-- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
+- `job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`. `project` is the Git root path.
+- `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
 - `submit` with `from_job` takes only `path`, `target`, and `fresh`. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
 - `tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.
 
@@ -30,28 +28,28 @@ Call only these tools with only these parameters. They belong to the `refract` M
 2. Call `submit` with the same `path` and a self-contained `prompt`.
 3. Call `wait(job_ids)` until the job is terminal, then read `result`.
 
-## Choosing workflow and profile
+## Choosing agent and profile
 
-- `list` takes no phase argument. Put the complete request in `submit.prompt`.
-- Choose `workflow` from `workflows` and `profile` from `profiles.available`. Omit `profile` to use `profiles.default`.
-- Profiles may be partial. `other` requires an explicit mapping and never falls back. Follow returned guidance or error for unsupported mappings; never invent a replacement.
+- `list` takes no phase argument. Put the complete request in `submit.prompt`. Choose `agent` from `agents` and `profile` from `profiles.available`. Omit `profile` to use `profiles.default`.
+- Each `agents` entry has `name, description, source, rules`. `source` is `global` or `project`. `rules` is null when the agent gets all rules. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`.
+- A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. Follow the error; never invent a replacement.
 
 ## Admission
 
-Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, workflow, and target run one at a time.
+Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, agent, and target run one at a time.
 
 ## Sessions
 
 - Always start every phase with `fresh=true`, summarizing prior state and including full role contracts plus the phase prompt path. Also start with `fresh=true` after `failure_kind` `context_overflow` or when `tokens.context_used` exceeds 150,000.
-- For follow-up jobs within the same phase, workflow, and `session`: if `context_used` is below 150,000 or null, omit `fresh` and send only the delta; do not invent usage.
+- For follow-up jobs within the same phase, agent, and `session`: if `context_used` is below 150,000 or null, omit `fresh` and send only the delta; do not invent usage.
 - A fresh job runs your prompt without a stored session and replaces the stored session on success.
 - A resumed job uses the stored worker session. Refract stores no prompt or response history.
 - A successful job makes its target the session's preferred target; later jobs in that session try it first, then profile order.
-- Changing project, `session`, or workflow starts a separate session.
+- Changing project, `session`, or agent starts a separate session.
 
 ## Waiting and results
 
-- Call `wait` with its 3600-second default. `timeout_s` accepts 0..3600.
+- Call `wait` with its 3600-second default. `timeout_s` accepts 0..3600. `timeout_s=0` reads a job and its attempts at once.
 - `wait(job_ids)` takes 1 to 16 distinct IDs and returns the first ready job. Treat timeouts as normal; repeat only while nonterminal. Wait sequentially, one call per job, without polling or overlapping calls. Re-wait on the same job ID after dropped connections.
 - Exception: while more than one wave job is active, wait round-robin with `timeout_s=60` per [waves.md](waves.md#waiting).
 - When `wait` returns early with `pending_question` (`{question_id, text}`), call `answer(job_id, answer)` (max 8192 characters). For large context, write it to a file and tell the worker to read the path. `answer` without a pending question, after the question expired, or on a terminal job returns `invalid_state`.
@@ -69,7 +67,7 @@ Responses stay below 30,000 characters and 9,000 UTF-8 bytes. If a mutation resp
 
 ## Listing and lost jobs
 
-`list` returns active jobs and the newest terminal jobs. If a saved job is absent from the list, call `get(saved_id)` before treating it as unknown. Absence never authorizes duplicate submission.
+`list` returns active jobs and the newest terminal jobs. If a saved job is absent from the list, call `wait(job_ids=[saved_id], timeout_s=0)` before treating it as unknown. Absence never authorizes duplicate submission.
 
 ## Errors
 
@@ -80,8 +78,10 @@ Expected failures return compact JSON with `isError: true` and `code`, `message`
 | `invalid_path` | Supply a directory inside a Git repository. |
 | `unknown_job` | Reconcile with `list`; do not duplicate. |
 | `unknown_profile` | Call `list` and select a listed profile. |
-| `invalid_state` | Inspect with `get`; submit a new job if needed. |
-| `config_invalid` | Report for correction in the dashboard. |
+| `unknown_agent` | Call `list` and select a listed agent. |
+| `agent_unrouted` | Choose another profile, or add the agent to the profile. |
+| `invalid_state` | Inspect with `wait` and `timeout_s=0`; submit a new job if needed. |
+| `config_invalid` | Report for correction. For an agent or rule file, fix the file named in the message. |
 | `daemon_stopping` | Wait, then call `list` again. |
 | `invalid_request` | Match the schema; pick a listed target. |
 | `targets_unavailable` | Wait at least `retry_after_s` seconds before retrying. |

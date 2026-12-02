@@ -14,7 +14,7 @@ from refract.tui.client import ApiError, DaemonUnavailable
 
 GLOBAL = """\
 # Global config
-schema_version = 1
+schema_version = 4
 
 [daemon]
 default_profile = "base"
@@ -30,16 +30,16 @@ backend = "codex"
 model = "m"
 
 [profiles.base]
-implement = ["a"]
-consult = ["a"]
-review = ["a"]
-other = ["a"]
+worker-implement = ["a"]
+adviser = ["a"]
+code-review = ["a"]
+general = ["a"]
 """
 
 JOB = {
     "id": "job-1",
     "state": "running",
-    "workflow": "implement",
+    "agent": "worker-implement",
     "profile": "base",
     "target": "a",
     "project_root": "/p",

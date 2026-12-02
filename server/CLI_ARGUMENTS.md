@@ -1,6 +1,6 @@
 # Non-interactive backend CLI arguments
 
-Refract 3.0.9 · [Repository](https://github.com/sitien173/refract)
+Refract 4.0.0 · [Repository](https://github.com/sitien173/refract)
 
 Flags were last checked on 2026-10-26 against:
 
@@ -34,16 +34,16 @@ resolve under the state directory. Logs are text in a private rotating file;
 when file logging is disabled or fails, they go to stderr.
 
 Profiles may declare one explicit parent with `extends`. A profile can map only
-some workflows. Missing workflow mappings fail during execution-plan
-resolution, not configuration loading.
+some agents. `submit` fails with `agent_unrouted` when the profile chain does
+not map the agent.
 
 ```toml
 [profiles.base]
-implement = "codex-audit"
+worker-implement = "codex-audit"
 
-[profiles.consult-only]
+[profiles.adviser-only]
 extends = "base"
-consult = "pi-offline"
+adviser = "pi-offline"
 ```
 
 ## Worker coordinator questions
@@ -118,6 +118,24 @@ Refract adds these flags to every job:
 | `claude` | `--permission-mode bypassPermissions` | Before target `args` |
 | `agy` | `--dangerously-skip-permissions` | Before target `args` |
 | `pi` | `--approve` | After target `args`, so a target cannot disable it |
+
+When the job agent has text, Refract also adds the agent instructions after
+the target `args`:
+
+| `backend` | Refract adds |
+|---|---|
+| `claude` | `--append-system-prompt-file <run folder>/instructions.md` |
+| `codex` | `-c developer_instructions=<agent text>` |
+| `pi` | `--append-system-prompt <run folder>/instructions.md` |
+| `agy` | `--add-dir <run folder>/agy`, a folder that holds `AGENTS.md` |
+
+The run folder is `<state>/runs/<job>/<seq>`. Refract removes it when the
+attempt ends. A target whose `args` already set `--append-system-prompt-file`
+for Claude Code, `--append-system-prompt` for Pi, or `developer_instructions`
+for Codex fails as target fatal. A target may pass its own `--add-dir` to Agy.
+When the Codex override is longer than 28,000 characters after TOML escaping,
+the attempt fails as request fatal with `agent_invalid`, because Windows limits
+one command line to 32,767 characters.
 
 Refract rejects these target `args` when it loads the config and when a target
 is constructed programmatically:

@@ -110,7 +110,8 @@ async def test_from_job_error_codes_match_submit(tmp_path) -> None:
     ("extra", "message"),
     [
         ({"prompt": "new work"}, "prompt"),
-        ({"workflow": "consult"}, "workflow"),
+        ({"agent": "adviser"}, "agent"),
+        ({"workflow": "consult"}, "no longer accepts workflow"),
         ({"profile": "fast"}, "profile"),
         ({"session": "s"}, "session"),
         ({"prompt": "p", "session": "s"}, "prompt, session"),
@@ -131,7 +132,7 @@ async def test_from_job_rejects_conflicting_and_unknown_fields(extra, message) -
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["prompt", "workflow", "profile", "session"])
+@pytest.mark.parametrize("field", ["prompt", "agent", "profile", "session"])
 async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, field) -> None:
     from starlette.applications import Starlette
 
@@ -144,7 +145,7 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
         git(root, "init", "-q")
         project = register_project(runtime, str(root))
         runtime.database.create_job(
-            job_id="parity-src", project_id=project.id, workflow="review", profile="balanced",
+            job_id="parity-src", project_id=project.id, agent="code-review", profile="balanced",
             prompt="src", plan_json="{}", session="src",
         )
         runtime.database.finish_job("parity-src", "failed")

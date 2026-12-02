@@ -111,14 +111,14 @@ class JobRunner:
         if project is None:
             return
         root = Path(project.root)
-        log.info("Job started", extra={"event": "job.started", "job_id": job_id, "project_id": project.id, "workflow": record["workflow"]})
+        log.info("Job started", extra={"event": "job.started", "job_id": job_id, "project_id": project.id, "agent": record["agent"]})
         final_state = "failed"
         committed_state: str | None = None
         outcome: dict[str, Any] | None = None
         # Held for the whole job and released after the terminal commit, before the terminal signal.
         session_scope = AsyncExitStack()
         try:
-            hold = self.targets.hold_session(project.id, record["session"], record["workflow"], cancel_event)
+            hold = self.targets.hold_session(project.id, record["session"], record["agent"], cancel_event)
             if not await session_scope.enter_async_context(hold):
                 # Cancelled or shut down while queued behind the session; the job keeps its queued row.
                 return
@@ -131,7 +131,7 @@ class JobRunner:
             execution = await self.targets.execute(
                 job_id=job_id,
                 project=project,
-                workflow=record["workflow"],
+                agent=record["agent"],
                 session=record["session"],
                 plan=plan,
                 prompt=record["prompt"],
@@ -193,7 +193,7 @@ class JobRunner:
                 job_id=job_id,
                 project_id=project.id,
                 session=execution.scoped_session or record["session"],
-                workflow=record["workflow"],
+                agent=record["agent"],
                 target=execution.target_id,
                 target_key=execution.session_key or execution.target_key,
                 backend_session_id=execution.result.session_id,

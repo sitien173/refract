@@ -14,8 +14,9 @@ from refract.config import (
     TargetSelection,
     validate_target_args,
 )
+from refract.config.models import NAME_PATTERN
+from refract.models import LEGACY_AGENT_NAMES
 from refract.runner.drivers import DriverRegistry
-from refract.workflows import get_workflow
 
 
 def _target_identity_data(target: TargetConfig) -> dict[str, Any]:
@@ -149,7 +150,7 @@ def _parse_targets(raw: Any) -> tuple[TargetConfig, ...]:
 @dataclass(slots=True, frozen=True)
 class ExecutionPlan:
     profile: str
-    workflow: str
+    agent: str
     selection: TargetSelection
     targets: tuple[TargetConfig, ...]
     environment_targets: tuple[str, ...] = ()
@@ -161,7 +162,7 @@ class ExecutionPlan:
 def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
     data: dict[str, Any] = {
         "profile": plan.profile,
-        "workflow": plan.workflow,
+        "agent": plan.agent,
         "selection": _selection_data(plan.selection),
         "targets": [_target_data(target) for target in plan.targets],
     }
@@ -174,8 +175,10 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
     if not isinstance(data, dict):
         raise ValueError("Execution plan must be a mapping")
     if "selection" not in data:
-        raise ValueError("Execution plan requires one workflow selection")
-    workflow = get_workflow(str(data.get("workflow", "")))
+        raise ValueError("Execution plan requires one agent selection")
+    agent = str(data.get("agent", ""))
+    if NAME_PATTERN.fullmatch(agent) is None:
+        raise ValueError(f"Unknown agent {agent!r}")
     selection = _parse_selection(data["selection"])
     targets = _parse_targets(data.get("targets"))
     if set(selection.targets) - {target.id for target in targets}:
@@ -190,29 +193,34 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
         raise ValueError("Execution plan has invalid environment metadata")
     return ExecutionPlan(
         str(data.get("profile", "")),
-        workflow,
+        agent,
         selection,
         targets,
         tuple(raw_environment_targets),
     )
 
 
+class AgentUnroutedError(ValueError):
+    """The selected profile maps no targets for the agent."""
+
+
 def resolve_execution_plan(
-    workflow: str,
+    agent: str,
     config: DaemonConfig,
     profile: str,
 ) -> ExecutionPlan:
     mapping = config.profiles.get(profile)
     if mapping is None:
         raise ValueError(f"Unknown profile: {profile}")
-    selection = mapping.get(workflow)
+    agent_key = LEGACY_AGENT_NAMES.get(agent, agent)
+    selection = mapping.get(agent_key)
     if selection is None:
-        raise ValueError(f"Profile {profile!r} does not map workflow {workflow!r}")
+        raise AgentUnroutedError(f"Profile {profile!r} does not map agent {agent!r}")
     target_by_id = {target.id: target for target in config.targets}
     targets = tuple(target_by_id[value] for value in selection.targets)
     return ExecutionPlan(
         profile,
-        workflow,
+        agent_key,
         selection,
         targets,
         tuple(target.id for target in targets if target.env),
@@ -227,6 +235,7 @@ def target_execution_key(target: TargetConfig) -> str:
 
 
 __all__ = [
+    "AgentUnroutedError",
     "ExecutionPlan",
     "execution_plan_data",
     "parse_execution_plan",

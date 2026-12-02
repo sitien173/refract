@@ -15,14 +15,14 @@ from textual.widgets import DataTable, Input, RichLog, Static
 from refract.tui.client import ApiError, DaemonUnavailable
 from refract.tui.screens import PromptScreen
 
-FILTER_KEYS = ("state", "project", "workflow", "target")
+FILTER_KEYS = ("state", "project", "agent", "target")
 POLL_S = 1.0
 DOWN = "The Refract daemon is not running. Start it on the Daemon tab."
 DISCONNECTED = "Disconnected from the daemon. The data on screen is the last data received."
 
 
 def parse_filter(text: str) -> dict[str, str]:
-    """Read `key=value` tokens for state, project, workflow, and target. Other words go to q."""
+    """Read `key=value` tokens for state, project, agent, and target. Other words go to q."""
     filters: dict[str, str] = {}
     words = []
     for token in text.split():
@@ -69,7 +69,7 @@ class JobsPane(Vertical):
     def compose(self) -> ComposeResult:
         yield Static("", id="jobs-notice", markup=False)
         yield Input(
-            placeholder="Filter: state=running workflow=implement or text", id="jobs-filter"
+            placeholder="Filter: state=running agent=worker-implement or text", id="jobs-filter"
         )
         with Horizontal():
             yield DataTable(id="jobs-table", cursor_type="row")
@@ -79,7 +79,7 @@ class JobsPane(Vertical):
         yield Static("", id="jobs-message", markup=False)
 
     def on_mount(self) -> None:
-        columns = ("ID", "State", "Workflow", "Target", "Project", "Updated")
+        columns = ("ID", "State", "Agent", "Target", "Project", "Updated")
         self.query_one("#jobs-table", DataTable).add_columns(*columns)
         self.refetch()
 
@@ -127,7 +127,7 @@ class JobsPane(Vertical):
             table.add_row(
                 str(job.get("id", ""))[:12],
                 job.get("state", ""),
-                job.get("workflow", ""),
+                job.get("agent", ""),
                 job.get("target") or "",
                 job.get("project_root") or "",
                 job.get("updated_at") or "",
@@ -194,7 +194,7 @@ class JobsPane(Vertical):
         question = job.get("pending_question")
         lines = [
             f"Job {job.get('id')}  state {job.get('state')}",
-            f"Workflow {job.get('workflow')}  profile {job.get('profile')}  "
+            f"Agent {job.get('agent')}  profile {job.get('profile')}  "
             f"target {job.get('target') or '-'}",
             f"Project {job.get('project_root') or '-'}",
             f"Created {job.get('created_at')}  updated {job.get('updated_at')}",

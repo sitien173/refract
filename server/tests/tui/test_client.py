@@ -42,7 +42,7 @@ def daemon(tmp_path: Path) -> Iterator[Runtime]:
     db.create_job(
         job_id="job-1",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="base",
         prompt="hello",
         plan_json="{}",

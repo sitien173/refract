@@ -12,14 +12,14 @@ from refract.config import (
 
 _PROFILES = """
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 """
 
 
 def _base_config_toml() -> str:
-    return """schema_version = 1
+    return """schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -31,7 +31,7 @@ backend = "codex"
 
 
 def _target_toml(env_line: str) -> str:
-    return f"""schema_version = 1
+    return f"""schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -145,7 +145,7 @@ def test_no_shared_mutable_defaults() -> None:
 def test_project_target_overlay_precedence_and_replacement(tmp_path) -> None:
     base, load = _overlay(
         tmp_path,
-        """schema_version = 1
+        """schema_version = 4
 
 [daemon]
 default_profile = "balanced"

@@ -6,21 +6,20 @@ nav_order: 5
 
 # MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Nine self-describing MCP tools cover the job lifecycle:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle:
 
 | Tool | Purpose |
 | --- | --- |
-| `submit` | Queue a job with a workflow and prompt, or pass `from_job` to copy a finished job. With `from_job`, only `target` and `fresh` may be set. |
-| `get` | Read a job without waiting: its result, pending question, and attempts |
+| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, only `target` and `fresh` may be set. |
 | `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question |
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
-| `list` | Active and recent jobs, workflows, profiles, and guidance for a project |
+| `list` | Active and recent jobs, agents, and profiles for a project |
 | `card_create`, `card_move`, `card_list` | Track work on a per-repository board |
 
-Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, workflow, and target run one at a time.
+Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, agent, and target run one at a time.
 
-`wait` and `get` return `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens}`; `get` adds `attempts`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`; `timeout_s=0` reads a job at once. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
 
 ## Recovery and Routing
 

@@ -155,7 +155,7 @@ async def test_a_running_rival_job_keeps_its_probe_when_the_other_job_fails(tmp_
     selection = TargetSelection((a.id,))
     catalog = replace(
         config(tmp_path / "home"), targets=(a,),
-        profiles={"balanced": {name: selection for name in ("implement", "review", "consult", "other")}},
+        profiles={"balanced": {name: selection for name in ("worker-implement", "code-review", "adviser", "general")}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = drivers

@@ -14,7 +14,7 @@ uv tool install "refract @ git+https://github.com/sitien173/refract#subdirectory
 
 ## 2. Configure targets and profiles
 
-Create `~/.refract/config.toml`. Start from [`server/config.v3.toml`](https://github.com/sitien173/refract/blob/main/server/config.v3.toml), which shows every supported key:
+Create `~/.refract/config.toml`. Start from [`server/config.v4.toml`](https://github.com/sitien173/refract/blob/main/server/config.v4.toml), which shows every supported key:
 
 ```toml
 [daemon]
@@ -32,9 +32,9 @@ model = "sonnet"
 args = ["--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 
 [profiles.base]
-implement = "codex-code"
-review = "claude-review"
-consult = ["claude-review", "codex-code"]
+worker-implement = "codex-code"
+code-review = "claude-review"
+adviser = ["claude-review", "codex-code"]
 ```
 
 > In Claude Code, run `/refract:setting-up-refract` after installing the plugin. It scans your worker CLIs and writes this file with you.

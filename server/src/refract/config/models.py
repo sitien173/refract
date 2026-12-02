@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationInfo, field_validator, model_validator
-from pydantic_core import PydanticCustomError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from refract.logging_setup import is_log_file_disabled
 
@@ -15,7 +26,7 @@ DEFAULT_PORT = 8765
 DEFAULT_ASK_TIMEOUT_S = 300
 REFRACT_DIR = ".refract"
 CONFIG_FILE = "config.toml"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 4
 
 RetryCode = Literal[
     "timeout", "service_error", "execution_error", "stdin_failed", "no_output",
@@ -52,7 +63,7 @@ class TargetConfig:
 
 @dataclass(slots=True, frozen=True)
 class TargetSelection:
-    """Targets and timeout for one workflow inside a profile."""
+    """Targets and timeout for one agent inside a profile."""
 
     targets: tuple[str, ...]
     timeout_s: int = 0
@@ -63,7 +74,7 @@ class ProfileDeclaration:
     """Normalized raw declaration for one profile."""
 
     extends: str | None = None
-    workflows: dict[str, TargetSelection] = field(default_factory=dict)
+    agents: dict[str, TargetSelection] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -174,12 +185,20 @@ class SelectionFile(_Model):
         return [item.strip() for item in value]
 
 
+NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_LEGACY_AGENT_KEYS = frozenset({"implement", "review", "consult", "other"})
+
+
+def is_valid_agent_name(name: str) -> bool:
+    """True when ``name`` matches the agent name pattern and is not a legacy v3 name."""
+    return name not in _LEGACY_AGENT_KEYS and NAME_PATTERN.fullmatch(name) is not None
+
+
 class ProfileFile(_Model):
+    model_config = ConfigDict(extra="allow", strict=True, frozen=True)
+
     extends: str | None = None
-    consult: SelectionFile | None = None
-    implement: SelectionFile | None = None
-    other: SelectionFile | None = None
-    review: SelectionFile | None = None
+    _selections: dict[str, SelectionFile] = PrivateAttr(default_factory=dict)
 
     @field_validator("extends")
     @classmethod
@@ -187,17 +206,39 @@ class ProfileFile(_Model):
         return None if value is None else _stripped(value)
 
     @model_validator(mode="after")
-    def _declares_something(self) -> ProfileFile:
-        if self.extends is None and not self.workflows():
-            raise PydanticCustomError("empty_profile", "must declare extends or a workflow")
+    def _validate_agents_and_nonempty(self) -> ProfileFile:
+        errors: list[InitErrorDetails] = []
+        selections: dict[str, SelectionFile] = {}
+        for key, value in (self.model_extra or {}).items():
+            if not is_valid_agent_name(key):
+                errors.append(
+                    InitErrorDetails(
+                        type=PydanticCustomError("invalid_agent_name", "must be a valid agent name"),
+                        loc=(key,),
+                        input=value,
+                    )
+                )
+                continue
+            try:
+                selections[key] = SelectionFile.model_validate(value)
+            except ValidationError as exc:
+                for item in exc.errors(include_url=False, include_context=False, include_input=False):
+                    errors.append(
+                        InitErrorDetails(
+                            type=PydanticCustomError(item["type"], item["msg"]),
+                            loc=(key, *item["loc"]),
+                            input=value,
+                        )
+                    )
+        if errors:
+            raise ValidationError.from_exception_data(self.__class__.__name__, errors)
+        if self.extends is None and not selections:
+            raise PydanticCustomError("empty_profile", "must declare extends or an agent")
+        object.__setattr__(self, "_selections", selections)
         return self
 
-    def workflows(self) -> dict[str, SelectionFile]:
-        return {
-            name: selection
-            for name in ("consult", "implement", "other", "review")
-            if (selection := getattr(self, name)) is not None
-        }
+    def agents(self) -> dict[str, SelectionFile]:
+        return dict(self._selections)
 
 
 def _check_env(value: Any) -> Any:
@@ -304,14 +345,14 @@ class NotificationsFile(_Model):
 
 
 def _check_schema_version(value: Any) -> Any:
-    """Reject booleans and floats, which ``Literal[1]`` would accept as ``1``."""
+    """Reject booleans and floats, which ``Literal[4]`` would accept as ``4``."""
     if isinstance(value, bool) or not isinstance(value, int):
-        raise PydanticCustomError("literal_error", "must be the integer 1")
+        raise PydanticCustomError("literal_error", "must be the integer 4")
     return value
 
 
 class ConfigFile(_Model):
-    schema_version: Annotated[Literal[1], BeforeValidator(_check_schema_version)]
+    schema_version: Annotated[Literal[4], BeforeValidator(_check_schema_version)]
     daemon: DaemonFile
     logging: LoggingFile = LoggingFile()
     notifications: NotificationsFile = NotificationsFile()
@@ -335,6 +376,6 @@ class ProjectTargetFile(_Model):
 
 
 class ProjectConfigFile(_Model):
-    schema_version: Annotated[Literal[1], BeforeValidator(_check_schema_version)] | None = None
+    schema_version: Annotated[Literal[4], BeforeValidator(_check_schema_version)] | None = None
     targets: list[ProjectTargetFile] | None = None
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)] | None = None

@@ -9,7 +9,7 @@ export type DashboardRoute = {
   tab: DashboardTab;
 };
 
-const FILTER_KEYS = ["state", "project", "workflow", "target", "q"];
+const FILTER_KEYS = ["state", "project", "agent", "target", "q"];
 const JOB_PATH = /^\/dashboard\/jobs\/([^/]+)\/?$/;
 
 export function readRoute(url = new URL(window.location.href)): DashboardRoute {

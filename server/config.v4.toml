@@ -1,4 +1,4 @@
-schema_version = 1
+schema_version = 4
 
 [daemon]
 host = "127.0.0.1"
@@ -292,31 +292,31 @@ env = { REFRACT_DISABLE = "1" }
 # ------------------------------- END_ANTIGRAVITY ----------------------------------------
 
 [profiles."base"]
-implement = ["cc/claude-sonnet-medium", "cc/claude-haiku-high", "agy-gemini-flash-high"]
-consult = ["cc/claude-opus-high", "agy-gemini-pro-medium", "codex/sol-high", "codex/astra-medium"]
-review = ["codex/sol-medium", "agy-gemini-hydrogen-high", "cc/claude-opus-medium"]
-other = ["agy-gemini-flash-high", "codex/luna-high"]
+worker-implement = ["cc/claude-sonnet-medium", "cc/claude-haiku-high", "agy-gemini-flash-high"]
+adviser = ["cc/claude-opus-high", "agy-gemini-pro-medium", "codex/sol-high", "codex/astra-medium"]
+code-review = ["codex/sol-medium", "agy-gemini-hydrogen-high", "cc/claude-opus-medium"]
+general = ["agy-gemini-flash-high", "codex/luna-high"]
 
 [profiles."balanced"]
 extends = "base"
-consult = ["agy-gemini-pro-medium", "codex/astra-medium", "cc/claude-opus-medium", "agy-opus"]
-implement = ["agy-gemini-hydrogen-high", "codex/luna-high", "cc/claude-sonnet-medium", "agy-gemini-flash-high"]
-review = ["codex/terra-high", "cc/claude-opus-medium"]
+adviser = ["agy-gemini-pro-medium", "codex/astra-medium", "cc/claude-opus-medium", "agy-opus"]
+worker-implement = ["agy-gemini-hydrogen-high", "codex/luna-high", "cc/claude-sonnet-medium", "agy-gemini-flash-high"]
+code-review = ["codex/terra-high", "cc/claude-opus-medium"]
 
 [profiles."google"]
 extends = "base"
-consult = ["agy-gemini-pro-medium"]
-implement = ["agy-gemini-hydrogen-medium", "agy-gemini-flash-high", "agy-sonnet"]
-review = "agy-gemini-hydrogen-high"
+adviser = ["agy-gemini-pro-medium"]
+worker-implement = ["agy-gemini-hydrogen-medium", "agy-gemini-flash-high", "agy-sonnet"]
+code-review = "agy-gemini-hydrogen-high"
 
 [profiles."openai"]
 extends = "base"
-consult = ["codex/sol-high", "codex/astra-medium"]
-implement = { targets = ["codex/luna-high"], timeout_s = 1800 }
-review = ["codex/terra-high"]
+adviser = ["codex/sol-high", "codex/astra-medium"]
+worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800 }
+code-review = ["codex/terra-high"]
 
 [profiles."anthropic"]
 extends = "base"
-consult = ["cc/claude-opus-high"]
-implement = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
-review = ["cc/claude-opus-medium"]
+adviser = ["cc/claude-opus-high"]
+worker-implement = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
+code-review = ["cc/claude-opus-medium"]

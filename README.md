@@ -1,4 +1,4 @@
-# Refract 3.0.9
+# Refract 4.0.0
 
 [![tests](https://github.com/sitien173/refract/actions/workflows/server.yml/badge.svg)](https://github.com/sitien173/refract/actions/workflows/server.yml)
 
@@ -31,7 +31,8 @@ Refract has two parts:
 
 - **Three-gate workflow.** Brainstorm a design, write a phase plan, then execute and review each phase.
 - **Four worker backends.** Route jobs to Codex, Claude Code, Pi, or Antigravity CLIs.
-- **Profiles with fallback.** Map each workflow to an ordered list of targets. A circuit breaker skips unhealthy targets.
+- **Agents and rules.** Define worker roles in `~/.refract/agents` and shared instructions in `~/.refract/rules`. Refract adds them to every backend run.
+- **Profiles with fallback.** Map each agent to an ordered list of targets. A circuit breaker skips unhealthy targets.
 - **Independent review.** Profiles can send review to a different target from implementation.
 - **Parallel waves.** Plan phases can declare dependencies. Independent phases run in separate Git worktrees.
 - **Durable jobs.** Jobs, sessions, and results persist in a local SQLite store. Jobs running during a restart are marked `interrupted` and can be retried.
@@ -56,9 +57,11 @@ uv tool install "refract @ git+https://github.com/sitien173/refract#subdirectory
 
 ### 2. Configure targets and profiles
 
-Create `~/.refract/config.toml`. Start from [`server/config.v3.toml`](server/config.v3.toml), which shows every supported key:
+Create `~/.refract/config.toml`. Start from [`server/config.v4.toml`](server/config.v4.toml), which shows every supported key:
 
 ```toml
+schema_version = 4
+
 [daemon]
 default_profile = "base"
 
@@ -74,9 +77,9 @@ model = "sonnet"
 args = ["--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 
 [profiles.base]
-implement = "codex-code"
-review = "claude-review"
-consult = ["claude-review", "codex-code"]
+worker-implement = "codex-code"
+code-review = "claude-review"
+adviser = ["claude-review", "codex-code"]
 ```
 
 > [!TIP]
@@ -154,16 +157,18 @@ When the daemon is not running, the plugin's SessionStart hook starts `refract s
 
 In Pi, drop the `refract:` prefix, for example `/brainstorm`.
 
-## Workflows
+## Agents
 
-Each job runs one workflow. A profile maps workflows to targets.
+Each job runs one agent. A profile maps agents to targets. The daemon creates these starter agents in `~/.refract/agents` on first start:
 
-| Workflow | Use |
+| Agent | Use |
 | --- | --- |
-| `implement` | Repository changes |
-| `review` | Independent verification of a change |
-| `consult` | Read-only analysis and second opinions |
-| `other` | Anything else; requires an explicit mapping and never falls back |
+| `worker-implement` | Repository changes |
+| `code-review` | Independent verification of a change |
+| `adviser` | Read-only analysis and second opinions |
+| `general` | Anything else |
+
+Add an agent as a Markdown file in `~/.refract/agents` or `<repo>/.refract/agents`, then map it in a profile. The starter rules `testing`, `coding-style`, and `security` live in `~/.refract/rules`. See [Agents and rules](server/README.md#agents-and-rules). To upgrade from 3.x, follow [Upgrading from 3.x](server/README.md#upgrading-from-3x).
 
 ## Run without Refract
 

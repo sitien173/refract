@@ -47,7 +47,7 @@ def _spawn_group(env_job_id: str | None) -> subprocess.Popen[bytes]:
 
 def _running_job(runtime: Runtime, root: Path, pgid: int, job_id: str) -> str:
     project = register_project(runtime, str(root))
-    runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="consult", profile="balanced",
+    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
                                 prompt="p", plan_json="{}", session="s")
     with runtime.database._connection:
         runtime.database._connection.execute("UPDATE jobs SET state='running', pgid=? WHERE id=?", (pgid, job_id))

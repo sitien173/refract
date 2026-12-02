@@ -32,14 +32,14 @@ const mockCardDetail: CardDetailResponse = {
   jobs: [
     {
       id: "job-11112222-aaaa",
-      workflow: "consult",
+      agent: "consult",
       state: "succeeded",
       target: "gemini-flash",
       available: true,
     },
     {
       id: "job-33334444-bbbb",
-      workflow: "exec",
+      agent: "exec",
       state: "failed",
       target: "claude-haiku",
       available: false,
@@ -82,7 +82,7 @@ describe("CardDialog", () => {
   it("renders linked jobs using jobLabel: available links to /dashboard/jobs/<id> with title, state, and meta; pruned shows unavailable without a link", () => {
     render(<CardDialog open={true} detail={mockCardDetail} onClose={vi.fn()} />);
 
-    // Available job: title is workflow ("consult"), meta is "gemini-flash · job-1111"
+    // Available job: title is agent ("consult"), meta is "gemini-flash · job-1111"
     const jobLink = screen.getByRole("link", { name: /consult/ });
     expect(jobLink).toHaveAttribute("href", "/dashboard/jobs/job-11112222-aaaa");
     expect(jobLink).toHaveTextContent("consult");

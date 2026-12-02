@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from refract.agents import seed_starter_files
 from refract.config import DaemonConfig, sanitize_config_error
 from refract.config.catalog import Catalog
 from refract.logging_setup import get_logger
@@ -45,6 +46,7 @@ class Runtime:
     def __init__(self, config: DaemonConfig, *, notifier: JobNotifier | None = None) -> None:
         self.config = config
         self.config.home.mkdir(parents=True, exist_ok=True)
+        seed_starter_files(self.config.home)
         self.database = Database(config.database_path)
         self.hub = Hub()
         self.ask_registry = AskRegistry(self.database, self.hub)
@@ -137,7 +139,7 @@ class Runtime:
         record = await run_db(self.database.job_record, job_id)
         if record is None or record["state"] != "queued":
             return
-        self.scheduler.enqueue(job_id, (str(record["project_id"]), str(record["session"]), str(record["workflow"])))
+        self.scheduler.enqueue(job_id, (str(record["project_id"]), str(record["session"]), str(record["agent"])))
         self.hub.publish(job_id, "queued")
 
     async def _job_terminal(self, job_id: str, _state: str, changed: bool = True) -> None:
@@ -168,18 +170,18 @@ class Runtime:
         project = self.resolve_project(path)
         return self.database.list_cards(project_id=project.id, limit=None)
 
-    async def submit(self, project_id: str, workflow_name: str, prompt: str, *, session: str = "", profile: str = "", fresh: bool = False) -> SubmissionResult:
+    async def submit(self, project_id: str, agent_name: str, prompt: str, *, session: str = "", profile: str = "", fresh: bool = False) -> SubmissionResult:
         job_id = str(uuid.uuid4())
         try:
-            project, workflow, selected_profile = await run_sync(
-                self.admission.prepare, job_id, project_id, workflow_name, prompt,
+            project, agent, selected_profile = await run_sync(
+                self.admission.prepare, job_id, project_id, agent_name, prompt,
                 session=session, profile=profile, fresh=fresh,
             )
         finally:
             # A cancelled request must not leave a committed job undispatched.
             await self._enqueue_record(job_id)
         await self._notify_job(job_id)
-        log.info("Job queued", extra={"event": "job.queued", "project_id": project.id, "job_id": job_id, "workflow": workflow, "profile": selected_profile})
+        log.info("Job queued", extra={"event": "job.queued", "project_id": project.id, "job_id": job_id, "agent": agent, "profile": selected_profile})
         return SubmissionResult(job_id=job_id, state="queued")
 
     async def submit_from_job(

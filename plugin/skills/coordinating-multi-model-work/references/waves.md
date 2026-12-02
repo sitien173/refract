@@ -29,7 +29,7 @@ order on the main checkout. Never review inside a phase worktree.
    wave mode, which owns directory selection and the ignore check. When any
    creation fails, remove the ones created, report once, and run the whole wave
    sequentially in the main checkout. Never share one checkout between wave jobs.
-3. **Implement in parallel.** Submit one `implement` job per worktree with
+3. **Implement in parallel.** Submit one `worker-implement` job per worktree with
    `path` set to that worktree. Set each entry's `implementation_job` and state
    `implementing`. The worker edits code only in its worktree and writes
    `notes.md` and `journal.md` to the main checkout by absolute path; each

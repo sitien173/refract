@@ -347,10 +347,10 @@ function SimpleTable({ label, headings, rows }: { label: string; headings: strin
 }
 
 function JobBreakdown({ work }: { work: StatsResponse["work_delegated"] }) {
-  const rows = work.breakdown.map((row) => [row.profile, row.workflow, row.target, row.state, count(row.jobs)]);
+  const rows = work.breakdown.map((row) => [row.profile, row.agent, row.target, row.state, count(row.jobs)]);
   return (
     <div className="flex flex-col gap-3">
-      <SimpleTable label="Jobs by profile, workflow, target, and state" headings={["Profile", "Workflow", "Target", "State", "Jobs"]} rows={rows} />
+      <SimpleTable label="Jobs by profile, agent, target, and state" headings={["Profile", "Agent", "Target", "State", "Jobs"]} rows={rows} />
     </div>
   );
 }

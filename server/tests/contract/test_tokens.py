@@ -16,7 +16,7 @@ async def test_codex_context_used_falls_back_to_input_plus_output(daemon: Contra
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "profile": "codex",
                 "prompt": "E2E_MODE=codex",
             },
@@ -53,7 +53,7 @@ async def test_codex_per_attempt_tokens_cover_only_that_attempt(daemon: Contract
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "profile": "codex-retry",
                 "prompt": "E2E_MODE=codex_fail_once_transient E2E_KEY=codex-retry-1",
             },

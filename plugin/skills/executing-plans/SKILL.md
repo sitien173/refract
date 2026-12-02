@@ -34,8 +34,8 @@ This skill owns the folder-plan phase procedure. Load
    Confirm the phase scope, its checks, and the plan-level commit message.
 4. **Reconcile.** When the handover names a job, apply the Coordinator's resume
    table before any edit.
-5. **Guidance.** Do not call `list` for guidance during an active phase; reuse
-   its saved guidance. For a new phase, run Coordinator setup and call `list`
+5. **Routes.** Do not call `list` for routes during an active phase; reuse
+   its saved routes. For a new phase, run Coordinator setup and call `list`
    once.
 6. **Prepare.** Require the plan `base` anchor. When it is missing, set
    `STALE_ANCHOR` and stop; an anchor comes only from its ref. Create missing

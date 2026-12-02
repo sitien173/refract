@@ -4,7 +4,7 @@ import type { JobPage, JobSummary } from "../api";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
 import { useJobPages } from "./useJobPages";
 
-const options = { states: [], projects: [], workflows: [], targets: [] };
+const options = { states: [], projects: [], agents: [], targets: [] };
 const job = (id: string) => ({ id, state: "queued" }) as JobSummary;
 const page = (ids: string[], next_cursor: string | null = null): JobPage => ({ jobs: ids.map(job), next_cursor, options });
 const ids = (jobs: JobSummary[]) => jobs.map((j) => j.id);

@@ -18,7 +18,7 @@ from refract.scheduling.asks import PendingQuestion
 from refract.store.database import Database
 from tests.test_dashboard_api import api_request, valid_headers
 
-JOB_ROW = {"id", "state", "workflow", "target", "project_root", "updated_at"}
+JOB_ROW = {"id", "state", "agent", "target", "project_root", "updated_at"}
 JOB_DETAIL = JOB_ROW | {
     "profile",
     "created_at",
@@ -80,7 +80,7 @@ def app(tmp_path) -> Any:
     db.create_job(
         job_id="job-1",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="base",
         prompt="hello",
         plan_json="{}",

@@ -16,7 +16,7 @@ The `coding_agent_cli` library builds each backend command line, runs the proces
 
 ## Profile fields
 
-A profile maps workflows `implement`, `review`, `consult`, and `other` to a target id or an ordered list of ids; later ids are fallbacks. `extends` inherits another profile. `other` never falls back and needs an explicit mapping. `[daemon].default_profile` must name a declared profile.
+A profile maps agent names such as `worker-implement`, `code-review`, `adviser`, and `general` to a target id or an ordered list of ids; later ids are fallbacks. `extends` inherits another profile. An agent that no profile in the chain maps fails with `agent_unrouted`. `[daemon].default_profile` must name a declared profile.
 
 See [Configuration]({% link configuration.md %}) for the full key tables.
 

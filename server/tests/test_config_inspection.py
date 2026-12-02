@@ -10,7 +10,7 @@ from refract.config.inspection import ConfigurationLoadError, make_issue
 
 
 def _config() -> str:
-    return '''schema_version = 1
+    return '''schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -20,9 +20,9 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 '''
 
 
@@ -57,7 +57,7 @@ def test_sanitizer_ignores_message_text_of_plain_errors() -> None:
 @pytest.mark.parametrize(
     ("code", "loc", "expected"),
     [
-        ("extra_forbidden", ("profiles", "SECRET_PROFILE", "SECRET_WORKFLOW"), "Unknown workflow"),
+        ("extra_forbidden", ("profiles", "SECRET_PROFILE", "SECRET_WORKFLOW"), "Unknown agent"),
         ("profile_cycle", ("profiles", "SECRET_PROFILE"), "Profile inheritance cycle"),
         ("unknown_parent", ("profiles", "SECRET_PROFILE", "extends"), "Profile extends unknown parent"),
     ],
@@ -115,7 +115,7 @@ def test_sanitizer_does_not_expose_retry_settings(code, loc, expected) -> None:
         ("extra_forbidden", ("targets", 0, "SECRET_FIELD"), "project", "Unsupported project target settings"),
         ("project_unknown_target", ("targets", 0), "project", "Project config cannot add targets"),
         ("project_duplicate_target", ("targets", 0), "project", "Duplicate project target override"),
-        ("unknown_target", ("profiles", "SECRET_PROFILE", "implement", "targets", 0), "global", "Profile workflow has invalid targets"),
+        ("unknown_target", ("profiles", "SECRET_PROFILE", "implement", "targets", 0), "global", "Profile agent has invalid targets"),
     ],
 )
 def test_sanitizer_does_not_expose_environment_details(code, loc, scope, expected) -> None:
@@ -126,11 +126,11 @@ def test_sanitizer_does_not_expose_environment_details(code, loc, scope, expecte
 
 def test_missing_schema_version_message_says_how_to_fix(tmp_path) -> None:
     path = tmp_path / "config.toml"
-    path.write_text(_config().replace("schema_version = 1\n", ""), encoding="utf-8")
+    path.write_text(_config().replace("schema_version = 4\n", ""), encoding="utf-8")
 
     with pytest.raises(ConfigurationLoadError) as raised:
         load_config(path)
 
     issue = raised.value.issues[0]
     assert (issue.code, issue.loc) == ("missing", ("schema_version",))
-    assert "schema_version = 1" in issue.hint
+    assert "schema_version = 4" in issue.hint

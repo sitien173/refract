@@ -32,10 +32,10 @@ async def open_jobs(pilot, job_id: str = "job-1") -> JobsPane:
     [
         ("", {}),
         ("state=running", {"state": "running"}),
-        ("workflow=review fix login", {"workflow": "review", "q": "fix login"}),
+        ("agent=code-review fix login", {"agent": "code-review", "q": "fix login"}),
         ("other=x target=a", {"target": "a", "q": "other=x"}),
     ],
-    ids=["empty", "state", "workflow-and-text", "unknown-key-is-text"],
+    ids=["empty", "state", "agent-and-text", "unknown-key-is-text"],
 )
 def test_parse_filter_splits_known_keys_from_text(raw, expected) -> None:
     assert parse_filter(raw) == expected

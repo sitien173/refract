@@ -51,7 +51,7 @@ def _jobs(state: DashboardState, request: Request) -> Response:
         jobs, next_cursor = runtime.database.job_summaries(
             state=query.get("state") or None,
             project_id=query.get("project") or None,
-            workflow=query.get("workflow") or None,
+            agent=query.get("agent") or None,
             target=query.get("target") or None,
             q=query.get("q") or None,
             cursor=query.get("cursor") or None,
@@ -60,10 +60,11 @@ def _jobs(state: DashboardState, request: Request) -> Response:
     except ValueError as exc:
         return api_error(str(exc), 400, code="invalid_request", unchanged=NOTHING_MODIFIED)
 
+    options = runtime.database.job_filter_options()
     return api_json_response({
         "jobs": jobs,
         "next_cursor": next_cursor,
-        "options": runtime.database.job_filter_options(),
+        "options": options,
     })
 
 
@@ -91,7 +92,8 @@ def _card(state: DashboardState, request: Request) -> Response:
         return api_error("Card not found", 404, code="unknown_card", unchanged=NOTHING_MODIFIED)
 
     jobs = [
-        {key: job[key] for key in ("workflow", "state", "target", "available")} | {"id": job["job_id"]}
+        {"agent": job["agent"], "state": job["state"], "target": job["target"],
+         "available": job["available"], "id": job["job_id"]}
         for job in detail["jobs"]
     ]
     return api_json_response({

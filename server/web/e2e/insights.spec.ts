@@ -8,7 +8,7 @@ test("insights shows seeded job metrics and switches the window", async ({ page 
   await expect(page.getByText("Jobs finished", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("group", { name: /^Daily jobs finished/ })).toBeVisible();
-  const breakdownTable = page.getByRole("table", { name: "Jobs by profile, workflow, target, and state" });
+  const breakdownTable = page.getByRole("table", { name: "Jobs by profile, agent, target, and state" });
   await expect(breakdownTable).toBeVisible();
   const seededJobs = breakdownTable
     .getByRole("row")
@@ -16,7 +16,7 @@ test("insights shows seeded job metrics and switches the window", async ({ page 
     .getByRole("cell")
     .last();
   await expect(seededJobs).toHaveText("101");
-  for (const heading of ["Profile", "Workflow", "Target", "State", "Jobs"]) {
+  for (const heading of ["Profile", "Agent", "Target", "State", "Jobs"]) {
     await expect(breakdownTable.getByRole("columnheader", { name: heading })).toBeVisible();
   }
   await expect(page.getByRole("table", { name: "Tokens by model" }).getByRole("row", { name: /^e2e / })).toBeVisible();

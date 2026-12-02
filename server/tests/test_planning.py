@@ -4,16 +4,15 @@ import pytest
 
 from refract.config import load_config
 from refract.runner.planning import execution_plan_data, parse_execution_plan, resolve_execution_plan
-from refract.workflows import get_workflow
 from tests.orchestration_helpers import config
 
 
 def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     data = execution_plan_data(plan)
     assert data["profile"] == "balanced"
-    assert data["workflow"] == "implement"
+    assert data["agent"] == "worker-implement"
     assert data["selection"] == {"targets": ["primary"], "timeout_s": 0}
     assert "capabilities" not in data["targets"][0]
     assert parse_execution_plan(data) == plan
@@ -21,7 +20,7 @@ def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
 
 def test_plan_ignores_legacy_persisted_context_window(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     data = execution_plan_data(plan)
     assert "context_window" not in data["targets"][0]
     data["targets"][0]["context_window"] = 200000
@@ -30,16 +29,16 @@ def test_plan_ignores_legacy_persisted_context_window(tmp_path) -> None:
 
 def test_other_plan_snapshot_round_trips(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan(get_workflow("other"), catalog, "balanced")
+    plan = resolve_execution_plan("other", catalog, "balanced")
     data = execution_plan_data(plan)
 
-    assert data["workflow"] == "other"
+    assert data["agent"] == "general"
     assert parse_execution_plan(data) == plan
 
 
 def test_legacy_plan_target_capabilities_still_parse(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     data = execution_plan_data(plan)
     data["targets"][0]["capabilities"] = ["code"]
 
@@ -52,7 +51,7 @@ def test_plan_environment_marker_is_structural_and_legacy_absence_is_empty(tmp_p
     catalog = config(tmp_path / "home")
     target = replace(catalog.targets[0], env={"LOCAL": "SYNTHETIC_TEMPLATE"})
     catalog = replace(catalog, targets=(target,))
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     data = execution_plan_data(plan)
 
     assert data["environment_targets"] == [target.id]
@@ -66,14 +65,14 @@ def test_plan_environment_marker_is_structural_and_legacy_absence_is_empty(tmp_p
 
 @pytest.mark.parametrize("marker", ["primary", ["primary", "primary"], ["unknown"], [1]])
 def test_plan_rejects_invalid_environment_marker(tmp_path, marker) -> None:
-    data = execution_plan_data(resolve_execution_plan(get_workflow("review"), config(tmp_path / "home"), "balanced"))
+    data = execution_plan_data(resolve_execution_plan("review", config(tmp_path / "home"), "balanced"))
     data["environment_targets"] = marker
     with pytest.raises(ValueError, match="environment metadata"):
         parse_execution_plan(data)
 
 
 def test_plan_rejects_legacy_multi_workflow_shape(tmp_path) -> None:
-    data = execution_plan_data(resolve_execution_plan(get_workflow("review"), config(tmp_path / "home"), "balanced"))
+    data = execution_plan_data(resolve_execution_plan("review", config(tmp_path / "home"), "balanced"))
     data.pop("selection")
     data["workflows"] = {"review": "primary"}
     with pytest.raises(ValueError, match="selection"):
@@ -92,7 +91,7 @@ def test_plan_rejects_legacy_multi_workflow_shape(tmp_path) -> None:
 )
 def test_plan_rejects_invalid_persisted_targets(tmp_path, field, value) -> None:
     data = execution_plan_data(
-        resolve_execution_plan(get_workflow("review"), config(tmp_path / "home"), "balanced")
+        resolve_execution_plan("review", config(tmp_path / "home"), "balanced")
     )
     data["targets"][0][field] = value
 
@@ -102,7 +101,7 @@ def test_plan_rejects_invalid_persisted_targets(tmp_path, field, value) -> None:
 
 def test_plan_rejects_duplicate_target_identifiers(tmp_path) -> None:
     data = execution_plan_data(
-        resolve_execution_plan(get_workflow("review"), config(tmp_path / "home"), "balanced")
+        resolve_execution_plan("review", config(tmp_path / "home"), "balanced")
     )
     data["targets"].append(dict(data["targets"][0]))
 
@@ -113,7 +112,7 @@ def test_plan_rejects_duplicate_target_identifiers(tmp_path) -> None:
 def test_partial_profile_rejects_only_unmapped_workflow_at_plan_resolution(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
-        """schema_version = 1
+        """schema_version = 4
 
 [daemon]
 default_profile = "consult-only"
@@ -123,18 +122,18 @@ id = "primary"
 backend = "codex"
 
 [profiles.consult-only]
-consult = "primary"
+adviser = "primary"
 """,
         encoding="utf-8",
     )
     catalog = load_config(path)
 
-    assert resolve_execution_plan(get_workflow("consult"), catalog, "consult-only")
-    implement = get_workflow("implement")
-    other = get_workflow("other")
-    with pytest.raises(ValueError, match="does not map workflow 'implement'"):
+    assert resolve_execution_plan("consult", catalog, "consult-only")
+    implement = "implement"
+    other = "other"
+    with pytest.raises(ValueError, match="does not map agent 'implement'"):
         resolve_execution_plan(implement, catalog, "consult-only")
-    with pytest.raises(ValueError, match="does not map workflow 'other'"):
+    with pytest.raises(ValueError, match="does not map agent 'other'"):
         resolve_execution_plan(other, catalog, "consult-only")
 
 
@@ -149,7 +148,7 @@ def test_custom_target_args_round_trip_in_plan() -> None:
     )
     plan = ExecutionPlan(
         profile="balanced",
-        workflow=get_workflow("review"),
+        agent="review",
         selection=TargetSelection((target.id,)),
         targets=(target,),
     )
@@ -176,7 +175,7 @@ def test_pi_native_args_round_trip_in_plan(native_args: tuple[str, ...]) -> None
     )
     plan = ExecutionPlan(
         profile="balanced",
-        workflow=get_workflow("review"),
+        agent="review",
         selection=TargetSelection((target.id,)),
         targets=(target,),
     )
@@ -188,7 +187,7 @@ def test_plan_snapshots_retry_policy_and_survives_config_edits(tmp_path) -> None
     from refract.config import RetryPolicy
     path = tmp_path / "config.toml"
     path.write_text(
-        """schema_version = 1
+        """schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -199,14 +198,14 @@ backend = "codex"
 retry = { attempts = 2, codes = ["service_error"], patterns = ["temporarily unavailable"] }
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 """,
         encoding="utf-8",
     )
     catalog = load_config(path)
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     policy = plan.target("primary").retry
     assert policy == RetryPolicy(2, ("service_error",), ("temporarily unavailable",))
 
@@ -231,7 +230,7 @@ consult = "primary"
 def test_plan_without_retry_defaults_to_no_retry(tmp_path) -> None:
     from refract.config import RetryPolicy
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     data = execution_plan_data(plan)
     data["targets"][0].pop("retry", None)
 
@@ -258,7 +257,7 @@ def test_plan_without_retry_defaults_to_no_retry(tmp_path) -> None:
 def test_plan_rejects_malformed_persisted_retry_data(tmp_path, mutate) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
-        """schema_version = 1
+        """schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -269,14 +268,14 @@ backend = "codex"
 retry = { attempts = 2, codes = ["service_error"] }
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 """,
         encoding="utf-8",
     )
     catalog = load_config(path)
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     data = execution_plan_data(plan)
     mutate(data)
     with pytest.raises(ValueError):

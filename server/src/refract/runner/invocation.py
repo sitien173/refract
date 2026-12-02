@@ -39,7 +39,7 @@ class Invocation:
     async def _run_target_invocation(
         self, *, job_id: str, attempt: int, attempt_tokens: list[TokenCounters], target: TargetConfig, prompt: str,
         session_id: str, cwd: Path, timeout_s: float, cancel_event: threading.Event, supports_streaming: bool,
-        env: dict[str, str] | None = None,
+        env: dict[str, str] | None = None, instructions: str = "", run_dir: Path | None = None,
     ) -> tuple[DriverResult, bool]:
         attempt_tokens.append(TokenCounters())
         consumed_tool_activity = False
@@ -105,6 +105,7 @@ class Invocation:
                     target=target, prompt=prompt, cwd=cwd, session_id=session_id, timeout_s=timeout_s,
                     cancel_event=cancel_event, on_event=consume if supports_streaming else None, env=env,
                     on_spawn=lambda pid: self._record_process_group(job_id, pid),
+                    instructions=instructions, run_dir=run_dir,
                 )
         except BaseException as exc:
             driver_exc = exc

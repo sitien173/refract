@@ -16,7 +16,7 @@ from refract.config.write import CommitError, commit_global, commit_project, rev
 
 GLOBAL = """\
 # Global config
-schema_version = 1
+schema_version = 4
 
 [daemon]
 default_profile = "base"
@@ -32,17 +32,17 @@ backend = "codex"
 model = "m"
 
 [profiles.base]
-implement = ["a"]
-consult = ["a"]
-review = ["a"]
-other = ["a"]
+worker-implement = ["a"]
+adviser = ["a"]
+code-review = ["a"]
+general = ["a"]
 """
 
 WITHOUT_B = GLOBAL.replace('[[targets]]\nid = "b"\nbackend = "codex"\nmodel = "m"\n\n', "")
 
 PROJECT = """\
 [profiles.base]
-implement = ["b"]
+worker-implement = ["b"]
 """
 
 

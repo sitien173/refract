@@ -34,7 +34,7 @@ def seed(home: Path) -> None:
             database.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                workflow="consult",
+                agent="consult",
                 profile="seed",
                 prompt=f"Seeded dashboard job {number}",
                 plan_json=_PLAN,
@@ -65,7 +65,7 @@ def seed(home: Path) -> None:
         database.create_job(
             job_id=old,
             project_id=project.id,
-            workflow="consult",
+            agent="consult",
             profile="seed",
             prompt="Seeded old job",
             plan_json=_PLAN,
@@ -90,7 +90,7 @@ def seed(home: Path) -> None:
 def write_config(home: Path) -> Path:
     config = home / "config.toml"
     config.write_text(
-        f"""schema_version = 1\n\n[daemon]\nhost = "127.0.0.1"\nport = {PORT}\nmax_jobs = 2\ndefault_profile = "e2e"\nask_timeout_s = 30\n\n[logging]\nlevel = "WARNING"\n\n[[targets]]\nid = "e2e"\nbackend = "claude"\nmodel = "e2e"\n\n[[targets]]\nid = "e2e-next"\nbackend = "claude"\nmodel = "e2e"\n\n[profiles.seed]\nconsult = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n\n[profiles.e2e]\nconsult = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\nimplement = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\nreview = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\nother = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n""",
+        f"""schema_version = 4\n\n[daemon]\nhost = "127.0.0.1"\nport = {PORT}\nmax_jobs = 2\ndefault_profile = "e2e"\nask_timeout_s = 30\n\n[logging]\nlevel = "WARNING"\n\n[[targets]]\nid = "e2e"\nbackend = "claude"\nmodel = "e2e"\n\n[[targets]]\nid = "e2e-next"\nbackend = "claude"\nmodel = "e2e"\n\n[profiles.seed]\nadviser = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n\n[profiles.e2e]\nadviser = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\nworker-implement = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\ncode-review = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\ngeneral = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n""",
         encoding="utf-8",
     )
 

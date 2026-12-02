@@ -34,7 +34,7 @@ def _free_loopback_port() -> int:
 
 
 def _render_config(port: int, *, schema_version: bool, extra_toml: str) -> str:
-    header = "schema_version = 1\n\n" if schema_version else ""
+    header = "schema_version = 4\n\n" if schema_version else ""
     content = header + f"""[daemon]
 host = "127.0.0.1"
 port = {port}
@@ -76,34 +76,34 @@ model = "fake-codex"
 retry = {{ attempts = 2, codes = ["service_error"] }}
 
 [profiles.contract]
-consult = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
-implement = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
-review = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
-other = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+adviser = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+worker-implement = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+code-review = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+general = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
 
 [profiles.nonstream]
-consult = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
-implement = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
-review = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
-other = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+adviser = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+worker-implement = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+code-review = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+general = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
 
 [profiles.codex]
-consult = {{ targets = ["codex-primary"], timeout_s = 30 }}
-implement = {{ targets = ["codex-primary"], timeout_s = 30 }}
-review = {{ targets = ["codex-primary"], timeout_s = 30 }}
-other = {{ targets = ["codex-primary"], timeout_s = 30 }}
+adviser = {{ targets = ["codex-primary"], timeout_s = 30 }}
+worker-implement = {{ targets = ["codex-primary"], timeout_s = 30 }}
+code-review = {{ targets = ["codex-primary"], timeout_s = 30 }}
+general = {{ targets = ["codex-primary"], timeout_s = 30 }}
 
 [profiles.codex-retry]
-consult = {{ targets = ["codex-retry"], timeout_s = 30 }}
-implement = {{ targets = ["codex-retry"], timeout_s = 30 }}
-review = {{ targets = ["codex-retry"], timeout_s = 30 }}
-other = {{ targets = ["codex-retry"], timeout_s = 30 }}
+adviser = {{ targets = ["codex-retry"], timeout_s = 30 }}
+worker-implement = {{ targets = ["codex-retry"], timeout_s = 30 }}
+code-review = {{ targets = ["codex-retry"], timeout_s = 30 }}
+general = {{ targets = ["codex-retry"], timeout_s = 30 }}
 
 [profiles.fallback]
-consult = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
-implement = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
-review = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
-other = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+adviser = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+worker-implement = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+code-review = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+general = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
 """
     if extra_toml:
         content += "\n" + extra_toml
@@ -138,7 +138,7 @@ def write_config(
 ) -> Path:
     """Write the daemon config.toml in one place.
 
-    schema_version = 1 is written unless with_schema_version=False; only the
+    schema_version = 4 is written unless with_schema_version=False; only the
     missing-version test passes False.
     """
     config_path = home / "config.toml"

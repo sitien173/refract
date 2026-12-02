@@ -13,7 +13,7 @@ def send_job_notification(job: JobView, project_name: str) -> bool:
     notification.application_name = "Refract"
     notification.title = f"Refract job {job.state}"
     target = job.target_id or "-"
-    notification.message = f"{project_name} / {job.session} / {job.workflow} / {target}"
+    notification.message = f"{project_name} / {job.session} / {job.agent} / {target}"
     return bool(notification.send(block=True))
 
 

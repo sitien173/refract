@@ -33,7 +33,7 @@ async def test_mcp_emits_only_declared_error_codes(daemon: ContractDaemon) -> No
         bad_submit = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "prompt": "x", "from_job": "y"},
+            {"path": str(daemon.repo), "agent": "adviser", "prompt": "x", "from_job": "y"},
         )
         assert bad_submit["code"] == "invalid_request"
         assert bad_submit["code"] in declared

@@ -75,32 +75,33 @@ for kind, paths in pi_manifest["pi"].items():
 
 contract = (root / "skills/coordinating-multi-model-work/references/tool-contract.md").read_text()
 contract_flat = " ".join(contract.split())
-tool_table = contract.split("## Nine tools", 1)[1].split("## ", 1)[0]
+tool_table = contract.split("## Eight tools", 1)[1].split("## ", 1)[0]
 tool_rows = re.findall(r"^\| `([a-z_]+)` \| (.*?) \| (.*?) \|$", tool_table, re.M)
 assert [row[0] for row in tool_rows] == [
-    "submit", "get", "wait", "cancel", "answer", "list",
+    "submit", "wait", "cancel", "answer", "list",
     "card_create", "card_move", "card_list",
 ], tool_rows
 assert [row[1:] for row in tool_rows] == [
-    ("`path`, `workflow`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`", "`{job}`"),
-    ("`job_id`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`"),
-    ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens}`"),
+    ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`", "`{job}`"),
+    ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`"),
     ("`job_id`", "`{job, cancel_status}`"),
     ("`job_id`, `answer`", "`{job}`"),
-    ("`path`", "`{active, recent, workflows, profiles, guidance}`"),
+    ("`path`", "`{active, recent, agents, profiles}`"),
     ("`path`, `title`, `body=\"\"`, `job_ids=()`", "`{card}`"),
     ("`card_id`, `state`, `job_ids=()`, `note=\"\"`", "`{card, moved}`"),
     ("`path`", "`{cards, truncated, omitted}`"),
 ], tool_rows
 for detail in (
     "Call only these tools with only these parameters",
-    "`job`: `id, project, workflow, profile, target_id, session, state, from_job, created_at, updated_at`.",
-    "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, and `tokens` sit beside `job` and `result`.",
+    "`job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`.",
+    "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.",
     "`cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.",
     "`tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.",
     "Unknown tool arguments return `invalid_request`.",
     "`path` is any directory inside the project; Refract resolves its Git root. A path outside Git returns `invalid_path`.",
-    "Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, workflow, and target run one at a time.",
+    "Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, agent, and target run one at a time.",
+    "An agent that the profile does not map returns `agent_unrouted`.",
+    "A `submit` call with the removed `workflow` argument also returns `invalid_request`.",
     "`timeout_s` accepts 0..3600.",
     "`pending_question` (`{question_id, text}`)",
     "`answer` without a pending question, after the question expired, or on a terminal job returns `invalid_state`.",
@@ -125,7 +126,7 @@ for removed in (
 approved_errors = {
     "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
     "daemon_stopping", "invalid_request", "targets_unavailable", "response_too_large", "internal_error",
-    "unknown_card",
+    "unknown_card", "unknown_agent", "agent_unrouted",
 }
 error_section = contract.split("## Errors", 1)[1].split("## ", 1)[0]
 error_codes = set(re.findall(r"^\| `([a-z_]+)` \|", error_section, re.M))
@@ -150,7 +151,7 @@ assert "If unavailable, report it once" in setup
 assert "planning continues" in setup and "Execute and Review stop" in setup
 assert coordinator.index("After submission, do not edit the root") >= 0
 assert "temporary checkpoint commit only after it passes" in coordinator
-assert "`other` requires an explicit mapping" in contract
+assert "An agent that the profile does not map returns `agent_unrouted`" in contract
 
 agy_description = documents[root / ".antigravity-plugin/plugin.json"]["description"]
 plugin_description = documents[root / ".claude-plugin/plugin.json"]["description"]
@@ -207,7 +208,7 @@ assert "submit(from_job=<job id>, target=X)" in review
 assert "tool-contract.md#recovery" in review
 
 readme = (repository / "server/README.md").read_text()
-assert "Nine self-describing MCP tools" in readme
+assert "Eight self-describing MCP tools" in readme
 assert "### Recovery and Routing" in readme
 assert "### Diagnostic Reporting" not in readme
 assert "`result_path`" in readme
@@ -357,7 +358,7 @@ assert "card_refs: []" in handover, "handover missing card_refs initial value"
 assert "A missing `card_refs` key reads as `[]`." in handover, "handover missing card_refs rule"
 assert "card_refs: []" in writing, "skills/writing-plans/SKILL.md missing card_refs: []"
 PY
-grep -q 'Do not call `list` for guidance during an active phase' skills/executing-plans/SKILL.md
+grep -q 'Do not call `list` for routes during an active phase' skills/executing-plans/SKILL.md
 for skill in skills/executing-plans/SKILL.md skills/executing-plans-autonomously/SKILL.md; do
     grep -qF '(../coordinating-multi-model-work/references/waves.md)' "$skill"
     grep -qF 'single-phase wave runs' "$skill"
@@ -391,7 +392,7 @@ grep -qF 'all waves' commands/execute-plan-all.md
 grep -q 'owns routing, admission' skills/coordinating-multi-model-work/SKILL.md
 grep -q 'Canonical gates use' skills/coordinating-multi-model-work/SKILL.md
 grep -q 'sequential jobs one at a time' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'Profiles may be' skills/coordinating-multi-model-work/references/tool-contract.md
+grep -q 'A profile must map the agent' skills/coordinating-multi-model-work/references/tool-contract.md
 grep -q '`list` takes no phase argument' skills/coordinating-multi-model-work/references/tool-contract.md
 if grep -R -E '^[[:space:]]*capabilities[[:space:]]*=' \
     commands hooks shared skills; then
@@ -412,7 +413,7 @@ if grep -q -E 'depends_on|cancelled_dependents|invalid_dependency|dependency_fai
     exit 1
 fi
 grep -qF 'when `truncated` is true, read the full text from `result_path`.' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -q '`other` requires an explicit mapping' skills/coordinating-multi-model-work/references/tool-contract.md
+grep -q 'returns `agent_unrouted`' skills/coordinating-multi-model-work/references/tool-contract.md
 # Preserve source-freeze and temporary-checkpoint policy guards.
 grep -q 'After submission, do not edit the root until that job is terminal.' skills/coordinating-multi-model-work/SKILL.md
 grep -q 'Create a temporary checkpoint commit only after it passes.' skills/coordinating-multi-model-work/SKILL.md

@@ -62,7 +62,7 @@ async def test_row3_context_overflow_starts_fresh_session(tmp_path) -> None:
     def prepare(runtime, project):
         from refract.runner.planning import target_execution_key
         runtime.database.store_session(
-            project_id=project.id, session="s", workflow="implement",
+            project_id=project.id, session="s", agent="worker-implement",
             target_key=target_execution_key(runtime.config.targets[0]), backend_session_id="old",
         )
 
@@ -167,7 +167,7 @@ async def test_row5_no_next_target_when_none_remains(tmp_path) -> None:
 def _make_b_sticky(runtime, project) -> None:
     from refract.store import sessions
     with runtime.database._connection:
-        sessions.set_sticky_target(runtime.database._connection, project.id, "s", "implement", "b")
+        sessions.set_sticky_target(runtime.database._connection, project.id, "s", "worker-implement", "b")
 
 
 @pytest.mark.asyncio
@@ -197,7 +197,7 @@ async def test_row5_reported_next_target_ignores_a_config_change_after_submissio
         assert runtime.live_routing(job)["retry"]["next_target"] == "b"
         reordered = TargetSelection(("b", "a"))
         runtime.catalogs.current = replace(runtime.catalogs.current, profiles={"balanced": {
-            name: reordered for name in ("implement", "review", "consult", "other")}})
+            name: reordered for name in ("worker-implement", "code-review", "adviser", "general")}})
         again = runtime.database.job(job.id)
         assert runtime.live_routing(again)["retry"]["next_target"] == "b"
         assert again.result.next_target == "b"

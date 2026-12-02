@@ -23,7 +23,7 @@ def pool(tmp_path):
 
 
 def make_job(conn, job_id="j", **extra):
-    jobs.create(conn, job_id=job_id, project_id="p", workflow="consult", profile="prof",
+    jobs.create(conn, job_id=job_id, project_id="p", agent="consult", profile="prof",
                 prompt="hello", plan_json="{}", session="s", **extra)
 
 
@@ -286,7 +286,7 @@ def test_pruned_job_never_returns_a_leftover_result_file(tmp_path):
     database = Database(tmp_path / "refract.db")
     try:
         database.upsert_project(project_id="p", root="/p")
-        database.create_job(job_id="j", project_id="p", workflow="consult", profile="prof", prompt="hello",
+        database.create_job(job_id="j", project_id="p", agent="consult", profile="prof", prompt="hello",
                             plan_json="{}", session="s")
         database.start_job("j")
         database.finish_job("j", "succeeded", text="secret", target="t")

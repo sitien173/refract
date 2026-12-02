@@ -31,7 +31,7 @@ def _registry(tmp_path: Path, job_id: str = "job-1", *, start: bool = True, **kw
     db = Database(tmp_path / "refract.db")
     db.upsert_project(project_id="proj", root=str(tmp_path))
     db.create_job(
-        job_id=job_id, project_id="proj", session=job_id, workflow="implement", profile="balanced",
+        job_id=job_id, project_id="proj", session=job_id, agent="implement", profile="balanced",
         prompt="work", plan_json="{}", fresh=True,
     )
     if start:

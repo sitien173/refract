@@ -19,7 +19,6 @@ from textual.widgets.tree import TreeNode
 
 from refract.config.edit import (
     SECTIONS,
-    WORKFLOWS,
     ConfigDocument,
     DocumentError,
     EditError,
@@ -82,12 +81,12 @@ SECTION_KEYS = {
     "logging": ("level", "file", "max_bytes", "backup_count"),
     "notifications": ("enabled",),
 }
-PROFILE_KEYS = ("extends", *WORKFLOWS)
+STARTER_AGENT_KEYS = ("worker-implement", "code-review", "adviser", "general")
 RESTART_DAEMON_KEYS = ("host", "port", "max_jobs", "ask_timeout_s")
 NEW_TARGET = {"backend": "claude", "model": "sonnet"}
 MISSING_HINT = (
     "The global config file does not exist: {path}. Run /refract:setting-up-refract, or copy "
-    "server/config.v3.toml to that path, then press r."
+    "server/config.v4.toml to that path, then press r."
 )
 
 Entry = tuple[str, str]
@@ -136,7 +135,7 @@ def _display(key: str, value: Any) -> str:
 
 
 def _selection(text: str) -> tuple[list[str] | None, int | None]:
-    """Read a workflow field: a TOML string, list, or table, or bare comma-separated ids."""
+    """Read an agent field: a TOML string, list, or table, or bare comma-separated ids."""
     if not text:
         return None, None
     try:
@@ -333,7 +332,9 @@ class ConfigPane(Vertical):
         if kind == "target":
             keys = TARGET_KEYS if self.root is None else PROJECT_TARGET_KEYS
             return keys, self.document.get_target(ident)
-        return PROFILE_KEYS, self.document.get_profile(ident)
+        profile = self.document.get_profile(ident)
+        extra = [key for key in profile if key != "extends" and key not in STARTER_AGENT_KEYS]
+        return ("extends", *STARTER_AGENT_KEYS, *extra), profile
 
     async def show_form(self, entry: Entry) -> None:
         form = self.query_one("#config-form", VerticalScroll)
@@ -383,7 +384,7 @@ class ConfigPane(Vertical):
                     targets, timeout = _selection(text)
                     current = document.get_profile(ident).get(key)
                     if _selection(_display(key, current)) != (targets, timeout):
-                        document.set_profile_workflow(ident, key, targets, timeout)
+                        document.set_profile_agent(ident, key, targets, timeout)
         except EditError as exc:
             self.message(str(exc))
             return False

@@ -8,7 +8,7 @@ const makeJob = (overrides: Partial<JobSummary>): JobSummary => ({
   state: "running",
   project_id: "p1",
   project_root: "/path/to/project-alpha",
-  workflow: "consult",
+  agent: "consult",
   profile: "default",
   target: "local",
   session: "ses-1",
@@ -30,10 +30,10 @@ it("shows loading and fetch errors without claiming the list is empty", () => {
 
 it("renders project groups with details open, summary name, path, and count", () => {
   const jobs: JobSummary[] = [
-    makeJob({ id: "job-1111111111", project_root: "/path/to/alpha", workflow: "consult", session: "s1" }),
-    makeJob({ id: "job-2222222222", project_root: "/path/to/beta", workflow: "review", session: "s2" }),
-    makeJob({ id: "job-3333333333", project_root: "/path/to/alpha", workflow: "plan", session: "s3" }),
-    makeJob({ id: "job-4444444444", project_root: null, workflow: "code", session: "s4" }),
+    makeJob({ id: "job-1111111111", project_root: "/path/to/alpha", agent: "consult", session: "s1" }),
+    makeJob({ id: "job-2222222222", project_root: "/path/to/beta", agent: "review", session: "s2" }),
+    makeJob({ id: "job-3333333333", project_root: "/path/to/alpha", agent: "plan", session: "s3" }),
+    makeJob({ id: "job-4444444444", project_root: null, agent: "code", session: "s4" }),
   ];
 
   const { container } = render(<JobList jobs={jobs} selectedId="job-1111111111" onSelect={vi.fn()} />);
@@ -83,7 +83,7 @@ it("renders job rows with title and meta, omitting full job ID and exposing stat
   const onSelect = vi.fn();
   const job = makeJob({
     id: "abcdef1234567890",
-    workflow: "consult",
+    agent: "consult",
     session: "ses-42",
     target: "backend-1",
     state: "running",
@@ -107,10 +107,10 @@ it("renders job rows with title and meta, omitting full job ID and exposing stat
   expect(onSelect).toHaveBeenCalledWith("abcdef1234567890");
 });
 
-it("renders workflow only when session is null", () => {
+it("renders agent only when session is null", () => {
   const job = makeJob({
     id: "j-null-session",
-    workflow: "consult",
+    agent: "consult",
     session: null,
     state: "succeeded",
   });

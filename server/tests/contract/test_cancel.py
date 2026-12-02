@@ -17,7 +17,7 @@ async def test_cancel_queued_returns_terminated(daemon: ContractDaemon) -> None:
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "session": "serial-session",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=queue_head.ready",
             },
@@ -30,7 +30,7 @@ async def test_cancel_queued_returns_terminated(daemon: ContractDaemon) -> None:
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "session": "serial-session",
                 "prompt": "Should stay queued",
             },
@@ -54,7 +54,7 @@ async def test_cancel_running_returns_requested(daemon: ContractDaemon) -> None:
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=cancel_run.ready",
             },
         )
@@ -74,7 +74,7 @@ async def test_cancel_terminal_returns_already_terminal_and_never_overwrites(
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "prompt": "Finish fast"},
+            {"path": str(daemon.repo), "agent": "adviser", "prompt": "Finish fast"},
         )
         job_id = submitted["job"]["id"]
         await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})

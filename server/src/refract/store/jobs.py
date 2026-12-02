@@ -76,14 +76,14 @@ def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 @writes
 def create(
-    conn: sqlite3.Connection, *, job_id: str, project_id: str, workflow: str, profile: str, prompt: str,
+    conn: sqlite3.Connection, *, job_id: str, project_id: str, agent: str, profile: str, prompt: str,
     plan_json: str, session: str, fresh: bool = False, from_job: str = "", target_pin: str = "",
 ) -> None:
     now = utc_now()
     conn.execute(
-        """INSERT INTO jobs(id, project_id, workflow, profile, target_pin, session, fresh, from_job, prompt,
+        """INSERT INTO jobs(id, project_id, agent, profile, target_pin, session, fresh, from_job, prompt,
            state, plan_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
-        (job_id, project_id, workflow, profile, target_pin, session, 1 if fresh else 0, from_job, prompt,
+        (job_id, project_id, agent, profile, target_pin, session, 1 if fresh else 0, from_job, prompt,
          plan_json, now, now),
     )
 
@@ -137,7 +137,7 @@ def finish(
         if state == "succeeded":
             row = conn.execute(f"{RECORD} WHERE j.id=?", (job_id,)).fetchone()
             if row["target"]:
-                sessions.set_sticky_target(conn, row["project_id"], row["session"], row["workflow"], row["target"])
+                sessions.set_sticky_target(conn, row["project_id"], row["session"], row["agent"], row["target"])
         return True
 
 
@@ -191,14 +191,14 @@ def overview(
 
 
 def summaries(
-    conn: sqlite3.Connection, *, state: str | None, project_id: str | None, workflow: str | None,
+    conn: sqlite3.Connection, *, state: str | None, project_id: str | None, agent: str | None,
     target: str | None, q: str | None, cursor: str | None, limit: int,
 ) -> tuple[list[dict[str, Any]], str | None]:
     if limit <= 0 or limit > 200:
         raise ValueError("limit must be between 1 and 200")
     clauses: list[str] = []
     params: list[Any] = []
-    for column, value in (("j.state", state), ("j.project_id", project_id), ("j.workflow", workflow), (_TARGET, target)):
+    for column, value in (("j.state", state), ("j.project_id", project_id), ("j.agent", agent), (_TARGET, target)):
         if value is not None:
             clauses.append(f"{column} = ?")
             params.append(value)
@@ -211,7 +211,7 @@ def summaries(
         clauses.append("(j.created_at < ? OR (j.created_at = ? AND j.id < ?))")
         params.extend([created_at, created_at, cursor_id])
     sql = (
-        f"SELECT j.id, j.state, j.project_id, COALESCE(p.root, '') AS project_root, j.workflow, j.profile, "
+        f"SELECT j.id, j.state, j.project_id, COALESCE(p.root, '') AS project_root, j.agent, j.profile, "
         f"{_TARGET} AS target, j.session, j.from_job, j.failure_kind, j.created_at, j.updated_at "
         "FROM jobs j LEFT JOIN projects p ON j.project_id = p.id"
         + (" WHERE " + " AND ".join(clauses) if clauses else "")
@@ -233,8 +233,8 @@ def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:
                 "SELECT DISTINCT p.id, p.root FROM jobs j JOIN projects p ON j.project_id = p.id ORDER BY p.root, p.id"
             )
         ],
-        "workflows": [
-            row[0] for row in conn.execute("SELECT DISTINCT workflow FROM jobs WHERE workflow != '' ORDER BY workflow")
+        "agents": [
+            row[0] for row in conn.execute("SELECT DISTINCT agent FROM jobs WHERE agent != '' ORDER BY agent")
         ],
         "targets": [
             row[0] for row in conn.execute("SELECT DISTINCT target FROM attempts WHERE target != '' ORDER BY target")

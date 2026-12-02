@@ -17,7 +17,7 @@ from tests.orchestration_helpers import git
 @pytest.mark.asyncio
 async def test_runtime_tools_and_runner_never_query_sqlite_on_loop(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
-    path.write_text('''schema_version = 1
+    path.write_text('''schema_version = 4
 
 [daemon]
 default_profile = "test"
@@ -25,10 +25,9 @@ default_profile = "test"
 id = "a"
 backend = "codex"
 [profiles.test]
-consult = ["a"]
+adviser = ["a"]
 ''')
     runtime = Runtime(load_config(path))
-    (runtime.config.home / "task_guide.json").write_text('{"recommendations": []}')
     root = tmp_path / "project"
     root.mkdir()
     git(root, "init", "-q")
@@ -63,7 +62,7 @@ consult = ["a"]
         await runtime.start()
         assert probes == ["a"]
         assert json.loads(await list_jobs(str(root), ctx))["profiles"]["default"] == "test"
-        submitted = json.loads(await submit(str(root), ctx, workflow="consult", prompt="hello"))["job"]
+        submitted = json.loads(await submit(str(root), ctx, agent="adviser", prompt="hello"))["job"]
         completed = await runtime.wait(submitted["id"], 5)
         assert completed.state == "succeeded"
         assert json.loads(await wait([submitted["id"]], ctx))["result"] == "done"

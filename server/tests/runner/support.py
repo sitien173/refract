@@ -57,7 +57,7 @@ async def run_job(
     selection = TargetSelection(tuple(target.id for target in targets))
     catalog = replace(
         config(tmp_path / "home"), targets=targets,
-        profiles={"balanced": {name: selection for name in ("implement", "review", "consult", "other")}},
+        profiles={"balanced": {name: selection for name in ("worker-implement", "code-review", "adviser", "general")}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = drivers

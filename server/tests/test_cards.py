@@ -41,7 +41,7 @@ def project_id(database: Database, tmp_path: Path) -> str:
 def _job(database: Database, project_id: str) -> str:
     job_id = str(uuid.uuid4())
     database.create_job(
-        job_id=job_id, project_id=project_id, workflow="implement", profile="default",
+        job_id=job_id, project_id=project_id, agent="implement", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
     return job_id
@@ -79,7 +79,7 @@ def test_create_card_starts_in_todo_with_initial_move_and_links(database: Databa
     assert detail["card"]["body"] == "b"
     assert detail["card"]["project_root"] == database.project(project_id).root
     assert [(m["from_state"], m["to_state"]) for m in detail["moves"]] == [(None, "todo")]
-    assert [(j["job_id"], j["available"], j["workflow"], j["state"]) for j in detail["jobs"]] == [(job_id, True, "implement", "queued")]
+    assert [(j["job_id"], j["available"], j["agent"], j["state"]) for j in detail["jobs"]] == [(job_id, True, "implement", "queued")]
 
 
 @pytest.mark.parametrize(("source", "target"), list(itertools.product(STATES, STATES)))
@@ -197,7 +197,7 @@ def test_links_survive_pruning_and_report_unavailable(database: Database, projec
     (job,) = database.card_detail("c1")["jobs"]
     assert job["job_id"] == job_id
     assert job["available"] is False
-    assert (job["workflow"], job["state"], job["target"]) == (None, None, None)
+    assert (job["agent"], job["state"], job["target"]) == (None, None, None)
 
 
 def test_job_from_another_project_links(database: Database, project_id: str, tmp_path: Path) -> None:
@@ -280,7 +280,7 @@ def test_unknown_project_is_rejected(database: Database) -> None:
 
 def _named_job(database: Database, project_id: str, job_id: str) -> str:
     database.create_job(
-        job_id=job_id, project_id=project_id, workflow="implement", profile="default",
+        job_id=job_id, project_id=project_id, agent="implement", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
     return job_id

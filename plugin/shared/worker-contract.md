@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 3.0.9 -->
+<!-- refract-shared-version: 4.0.0 -->
 # Worker Contract
 
 Execution process for the phase implementer. The phase `prompt.md` lists the

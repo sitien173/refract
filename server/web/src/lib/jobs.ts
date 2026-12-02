@@ -2,7 +2,7 @@ import { formatRelativeTime, getProjectName, shortCardId } from "./board";
 
 export type JobLike = {
   id: string;
-  workflow: string | null;
+  agent: string | null;
   session?: string | null;
   target: string | null;
   updated_at?: string;
@@ -21,8 +21,8 @@ export type ProjectGroup<T> = {
 };
 
 export function jobLabel(job: JobLike, now?: number): JobLabelResult {
-  const workflow = job.workflow || "job";
-  const title = job.session ? `${workflow} · ${job.session}` : workflow;
+  const agent = job.agent || "job";
+  const title = job.session ? `${agent} · ${job.session}` : agent;
 
   const parts: string[] = [];
   if (job.target) parts.push(job.target);

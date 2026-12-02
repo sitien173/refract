@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -57,11 +58,11 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_fresh_database_is_schema_v1_with_foreign_keys(tmp_path):
+def test_fresh_database_is_schema_v2_with_foreign_keys(tmp_path):
     pool = open_pool(tmp_path)
     try:
         connection = pool.connection
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tables(connection) == V1_TABLES
         indexes = {row["name"] for row in connection.execute("PRAGMA index_list(card_jobs)")}
@@ -73,7 +74,7 @@ def test_fresh_database_is_schema_v1_with_foreign_keys(tmp_path):
         pool.close()
 
 
-def test_reopening_a_v1_database_keeps_it(tmp_path):
+def test_reopening_a_v2_database_keeps_it(tmp_path):
     pool = open_pool(tmp_path)
     pool.connection.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
     pool.connection.commit()
@@ -89,8 +90,8 @@ def test_reopening_a_v1_database_keeps_it(tmp_path):
 def seed_job(connection: sqlite3.Connection, job_id: str = "j", state: str = "queued") -> None:
     connection.execute("INSERT OR IGNORE INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
     connection.execute(
-        "INSERT INTO jobs(id, project_id, workflow, profile, session, prompt, state, plan_json, created_at, updated_at) "
-        "VALUES (?, 'p', 'consult', 'x', 's', 'hi', ?, '{}', 'now', 'now')",
+        "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
+        "VALUES (?, 'p', 'adviser', 'x', 's', 'hi', ?, '{}', 'now', 'now')",
         (job_id, state),
     )
 
@@ -98,7 +99,7 @@ def seed_job(connection: sqlite3.Connection, job_id: str = "j", state: str = "qu
 @pytest.mark.parametrize(
     ("sql", "params"),
     [
-        ("INSERT INTO jobs(id, project_id, workflow, profile, session, prompt, state, plan_json, created_at, updated_at) "
+        ("INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
          "VALUES ('b', 'p', 'w', 'x', 's', 'hi', 'bogus', '{}', 'now', 'now')", ()),
         ("INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j', 1, 'bogus', 't', 'running', 'now')", ()),
         ("INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j', 1, 'initial', 't', 'bogus', 'now')", ()),
@@ -140,7 +141,7 @@ def test_attempts_and_questions_cascade_with_the_job_and_seq_is_unique(tmp_path)
         pool.close()
 
 
-@pytest.mark.parametrize("version", [21, 2, 0])
+@pytest.mark.parametrize("version", [21, 3, 0])
 def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplog):
     path = tmp_path / "refract.db"
     make_legacy(path, version, wal=True)
@@ -151,7 +152,7 @@ def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplo
         backup = tmp_path / f"refract.db.{version}.bak"
         for suffix in ("", "-wal", "-shm"):
             assert digest(Path(f"{backup}{suffix}")) == before[suffix]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
         assert tables(pool.connection) == V1_TABLES
     finally:
         pool.close()
@@ -172,7 +173,7 @@ def test_missing_wal_and_shm_are_fine(tmp_path):
         assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("refract.db.21.bak")) == [
             "refract.db.21.bak", "refract.db.21.bak-shm", "refract.db.21.bak-wal",
         ]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
     finally:
         pool.close()
 
@@ -197,7 +198,7 @@ def test_empty_database_file_is_used_without_a_backup(tmp_path):
     (tmp_path / "refract.db").touch()
     pool = open_pool(tmp_path)
     try:
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
         assert not [p for p in tmp_path.iterdir() if ".bak" in p.name]
     finally:
         pool.close()
@@ -292,7 +293,7 @@ def test_retire_leaves_a_dangling_symlink_backup_intact_and_uses_the_next_name(t
     with closing(sqlite3.connect(tmp_path / "refract.db.21.bak.1")) as backup:
         assert backup.execute("SELECT note FROM legacy").fetchone()[0] == "kept"
     with closing(sqlite3.connect(path)) as fresh:
-        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 def test_retire_retries_the_whole_set_and_removes_partial_copies_when_a_name_is_taken_mid_set(tmp_path, monkeypatch):
@@ -405,3 +406,158 @@ def test_retire_fsyncs_the_directory_after_the_backups_and_before_any_unlink(tmp
     assert events.index("fsync-dir") < events.index("unlink-original")
     assert events.count("fsync-dir") >= 1
     assert len(Path(f"{path}.21.bak").read_bytes()) > 0
+
+
+def _make_v1_db(path: Path, *, wal: bool) -> None:
+    """Create a v1 database with rows for all four workflows in jobs and sessions."""
+    scratch = path.parent / ".scratch-v1"
+    scratch.mkdir()
+    db_file = scratch / "refract.db"
+    with closing(sqlite3.connect(db_file)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(
+            """
+            CREATE TABLE projects (id TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                workflow TEXT NOT NULL, profile TEXT NOT NULL, target_pin TEXT NOT NULL DEFAULT '',
+                session TEXT NOT NULL, fresh INTEGER NOT NULL DEFAULT 0, from_job TEXT NOT NULL DEFAULT '',
+                prompt TEXT, state TEXT NOT NULL, failure_kind TEXT, error TEXT NOT NULL DEFAULT '',
+                next_target TEXT NOT NULL DEFAULT '', result TEXT, events_committed INTEGER NOT NULL DEFAULT 0,
+                content_pruned INTEGER NOT NULL DEFAULT 0, pgid INTEGER, plan_json TEXT NOT NULL,
+                created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE attempts (
+                id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL, reason TEXT NOT NULL, target TEXT NOT NULL,
+                backend TEXT NOT NULL DEFAULT '', model TEXT, state TEXT NOT NULL,
+                failure_kind TEXT, replay_safe INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL, finished_at TEXT, duration_ms INTEGER,
+                tok_context_used INTEGER, tok_context_window INTEGER, tok_input INTEGER,
+                tok_output INTEGER, tok_cache_read INTEGER, tok_cache_write INTEGER,
+                UNIQUE (job_id, seq)
+            );
+            CREATE TABLE questions (
+                id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                attempt_id INTEGER REFERENCES attempts(id) ON DELETE SET NULL,
+                text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
+                asked_at TEXT NOT NULL, answered_at TEXT
+            );
+            CREATE TABLE session_routes (
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                session TEXT NOT NULL, workflow TEXT NOT NULL, sticky_target TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL, PRIMARY KEY (project_id, session, workflow)
+            );
+            CREATE TABLE backend_sessions (
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                session TEXT NOT NULL, workflow TEXT NOT NULL, target_key TEXT NOT NULL,
+                backend_session_id TEXT NOT NULL, updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, session, workflow, target_key)
+            );
+            CREATE TABLE target_health (
+                target_id TEXT PRIMARY KEY, consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                circuit_open_until TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '',
+                cooldown_s INTEGER NOT NULL DEFAULT 0, probe_job_id TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE cards (
+                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
+                title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE card_jobs (
+                card_id TEXT NOT NULL REFERENCES cards(id), job_id TEXT NOT NULL,
+                linked_at TEXT NOT NULL, PRIMARY KEY (card_id, job_id)
+            );
+            CREATE TABLE card_moves (
+                id INTEGER PRIMARY KEY, card_id TEXT NOT NULL REFERENCES cards(id),
+                from_state TEXT, to_state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                at TEXT NOT NULL
+            );
+            PRAGMA user_version=1;
+            """
+        )
+        conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
+        for idx, wf in enumerate(("implement", "review", "consult", "other"), start=1):
+            plan = json.dumps({"profile": "default", "workflow": wf, "selection": {"targets": ["t1"]}, "targets": []})
+            conn.execute(
+                "INSERT INTO jobs(id, project_id, workflow, profile, session, prompt, state, plan_json, created_at, updated_at) "
+                "VALUES (?, 'p1', ?, 'default', 's1', 'do work', 'succeeded', ?, 'now', 'now')",
+                (f"j{idx}", wf, plan),
+            )
+            conn.execute(
+                "INSERT INTO session_routes(project_id, session, workflow, sticky_target, updated_at) "
+                "VALUES ('p1', 's1', ?, 't1', 'now')",
+                (wf,),
+            )
+            conn.execute(
+                "INSERT INTO backend_sessions(project_id, session, workflow, target_key, backend_session_id, updated_at) "
+                "VALUES ('p1', 's1', ?, 't1', ?, 'now')",
+                (wf, f"bs-{wf}"),
+            )
+        conn.commit()
+        if wal:
+            for suffix in ("", "-wal", "-shm"):
+                shutil.copyfile(scratch / f"refract.db{suffix}", Path(f"{path}{suffix}"))
+    if not wal:
+        with closing(sqlite3.connect(db_file)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+        shutil.copyfile(db_file, path)
+    shutil.rmtree(scratch)
+
+
+def test_v1_database_migrates_to_v2_with_mapped_values_and_backup(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v1_db(path, wal=True)
+    before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
+
+    schema.initialize(path)
+
+    backup = tmp_path / "refract.db.1.bak"
+    for suffix in ("", "-wal", "-shm"):
+        assert digest(Path(f"{backup}{suffix}")) == before[suffix]
+
+    with closing(sqlite3.connect(path)) as conn:
+        conn.row_factory = sqlite3.Row
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        expected = {
+            "j1": "worker-implement",
+            "j2": "code-review",
+            "j3": "adviser",
+            "j4": "general",
+        }
+        job_rows = {row["id"]: row for row in conn.execute("SELECT id, agent, plan_json FROM jobs")}
+        assert {jid: row["agent"] for jid, row in job_rows.items()} == expected
+        for jid, expected_agent in expected.items():
+            plan = json.loads(job_rows[jid]["plan_json"])
+            assert "workflow" not in plan
+            assert plan["agent"] == expected_agent
+
+        sr_agents = {row["agent"] for row in conn.execute("SELECT agent FROM session_routes")}
+        bs_agents = {row["agent"] for row in conn.execute("SELECT agent FROM backend_sessions")}
+        assert sr_agents == set(expected.values())
+        assert bs_agents == set(expected.values())
+
+        sr_pk = [row["name"] for row in conn.execute("PRAGMA table_info(session_routes)") if row["pk"]]
+        bs_pk = [row["name"] for row in conn.execute("PRAGMA table_info(backend_sessions)") if row["pk"]]
+        assert sr_pk == ["project_id", "session", "agent"]
+        assert bs_pk == ["project_id", "session", "agent", "target_key"]
+
+
+def test_v1_migration_failure_rolls_back_and_names_backup(tmp_path, monkeypatch):
+    path = tmp_path / "refract.db"
+    _make_v1_db(path, wal=False)
+    before = digest(path)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("injected migration failure")
+
+    monkeypatch.setattr(schema, "_rewrite_plan_json", boom)
+    with pytest.raises(RuntimeError, match=r"refract\.db\.1\.bak"):
+        schema.initialize(path)
+
+    assert digest(path) == before
+    assert (tmp_path / "refract.db.1.bak").exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)")]
+        assert "workflow" in cols and "agent" not in cols
