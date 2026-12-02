@@ -82,6 +82,14 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
+# Windows limits one command line to 32,767 characters. The Codex instruction override must leave room for the rest.
+CODEX_INSTRUCTION_MAX_CHARS = 28_000
+
+
+class InstructionTooLongError(ValueError):
+    """The escaped agent text does not fit on the backend command line."""
+
+
 # The flag that carries agent and rule text for each backend; Refract owns it when a job has instruction text.
 _INSTRUCTION_FLAGS = {"claude": "--append-system-prompt-file", "pi": "--append-system-prompt", "agy": "--add-dir"}
 
@@ -89,7 +97,13 @@ _INSTRUCTION_FLAGS = {"claude": "--append-system-prompt-file", "pi": "--append-s
 def instruction_args(backend: str, text: str, run_dir: Path) -> tuple[str, ...]:
     """Write the instruction text under `run_dir` as the backend needs it and return the argv that loads it."""
     if backend == "codex":
-        return ("-c", f"developer_instructions={_toml_string(text)}")
+        value = f"developer_instructions={_toml_string(text)}"
+        if len(value) > CODEX_INSTRUCTION_MAX_CHARS:
+            raise InstructionTooLongError(
+                f"The agent text is {len(value)} characters after TOML escaping; "
+                f"the Codex limit is {CODEX_INSTRUCTION_MAX_CHARS}. Shorten the agent or its rules."
+            )
+        return ("-c", value)
     run_dir.mkdir(parents=True, exist_ok=True)
     if backend == "agy":
         folder = run_dir / "agy"
@@ -288,6 +302,10 @@ class DriverRegistry:
                 if run_dir is None:
                     raise ValueError("Instruction text needs a run directory")
                 args = (*args, *instruction_args(target.backend, instructions, run_dir))
+        except InstructionTooLongError as exc:
+            return DriverResult(
+                outcome="REQUEST_FATAL", session_id=session_id, text="", error=str(exc), error_code="agent_invalid",
+            )
         except ValueError as exc:
             return DriverResult(
                 outcome="TARGET_FATAL",

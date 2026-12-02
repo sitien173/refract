@@ -133,6 +133,9 @@ The run folder is `<state>/runs/<job>/<seq>`. Refract removes it when the
 attempt ends. A target whose `args` already set `--append-system-prompt-file`
 for Claude Code, `--append-system-prompt` for Pi, or `developer_instructions`
 for Codex fails as target fatal. A target may pass its own `--add-dir` to Agy.
+When the Codex override is longer than 28,000 characters after TOML escaping,
+the attempt fails as request fatal with `agent_invalid`, because Windows limits
+one command line to 32,767 characters.
 
 Refract rejects these target `args` when it loads the config and when a target
 is constructed programmatically:

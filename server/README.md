@@ -160,7 +160,8 @@ Review instructions in Markdown.
 - `name` and `description` are required. Names use lowercase letters, digits, and hyphens. The v3 names `implement`, `review`, `consult`, and `other` are not valid agent names.
 - Without `rules`, the agent gets every rule. `rules: []` gives the agent no rules. An unknown rule name makes the agent invalid.
 - A rule file has no frontmatter. Its name is the file name without `.md`.
-- The agent text and its rules together must stay at or below 24,000 bytes.
+- An invalid rule file makes each agent that uses it invalid. An agent without `rules` uses every rule, so any invalid rule file makes that agent invalid.
+- The agent text and its rules together must stay at or below 24,000 bytes. For Codex, the text after TOML escaping must also stay at or below 28,000 characters, so the command line fits on Windows.
 - Do not put credentials in agent or rule text.
 
 On every attempt, Refract adds the agent text and its rules after the default system prompt of the backend:

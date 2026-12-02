@@ -451,3 +451,21 @@ def test_load_catalog_rejects_duplicate_rule_names(tmp_path: Path) -> None:
 def test_name_pattern_rejects_trailing_newline() -> None:
     assert NAME_PATTERN.fullmatch("valid-name") is not None
     assert NAME_PATTERN.fullmatch("valid-name\n") is None
+
+
+def test_invalid_rule_file_invalidates_agents_that_use_it(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    _write(home / "rules" / "testing.md", "Write tests.\n")
+    _write(home / "rules" / "broken.md", "---\nname: broken\n")
+    _write(home / "agents" / "all-rules.md", "---\nname: all-rules\ndescription: All\n---\n\nBody.\n")
+    _write(home / "agents" / "picks-broken.md", "---\nname: picks-broken\ndescription: Broken\nrules: [broken]\n---\n\nBody.\n")
+    _write(home / "agents" / "picks-valid.md", "---\nname: picks-valid\ndescription: Valid\nrules: [testing]\n---\n\nBody.\n")
+
+    catalog = load_catalog(home)
+
+    assert set(catalog.agents) == {"picks-valid"}
+    by_agent = {issue.path.stem: issue for issue in catalog.issues if issue.path.parent.name == "agents"}
+    assert set(by_agent) == {"all-rules", "picks-broken"}
+    for issue in by_agent.values():
+        assert issue.loc[1:] == ("rules", "broken")
+        assert "broken.md is invalid" in issue.msg

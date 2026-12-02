@@ -11,7 +11,14 @@ import pytest
 from refract.agents import seed_starter_files
 from refract.config import TargetConfig
 from refract.runner import drivers
-from refract.runner.drivers import DriverRegistry, DriverResult, _toml_string, instruction_args
+from refract.runner.drivers import (
+    CODEX_INSTRUCTION_MAX_CHARS,
+    DriverRegistry,
+    DriverResult,
+    InstructionTooLongError,
+    _toml_string,
+    instruction_args,
+)
 from refract.runner.instructions import agent_instructions, remove_run_dir
 from refract.scheduling.cancel import CancelEvent
 
@@ -117,3 +124,19 @@ def test_remove_run_dir_removes_the_attempt_and_empty_job_folder(tmp_path: Path)
     remove_run_dir(run_dir)
     assert not (tmp_path / "runs" / "job").exists()
     assert (tmp_path / "runs").is_dir()
+
+
+def test_codex_instruction_text_too_long_for_the_command_line_is_request_fatal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = _capture(monkeypatch)
+    text = "\\" * 20_000  # 20,000 bytes that TOML escaping doubles
+    with pytest.raises(InstructionTooLongError):
+        instruction_args("codex", text, tmp_path / "run")
+    result = asyncio.run(DriverRegistry().execute(
+        target=TargetConfig(id="c", backend="codex"), prompt="p", cwd=tmp_path, session_id="", timeout_s=0,
+        cancel_event=CancelEvent(), instructions=text, run_dir=tmp_path / "run",
+    ))
+    assert (result.outcome, result.error_code) == ("REQUEST_FATAL", "agent_invalid")
+    assert str(CODEX_INSTRUCTION_MAX_CHARS) in result.error
+    assert seen == []

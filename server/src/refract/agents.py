@@ -278,6 +278,7 @@ def _load_agent(
     path: Path,
     source: Source,
     rules: Mapping[str, RuleDefinition],
+    invalid_rules: Mapping[str, AgentIssue],
 ) -> tuple[AgentDefinition | None, AgentIssue | None]:
     content = _read_utf8(path)
     if isinstance(content, AgentIssue):
@@ -347,6 +348,8 @@ def _load_agent(
                     f"Duplicate rule '{rule_name}'.",
                 )
             seen_rules.add(rule_name)
+            if rule_name in invalid_rules:
+                return None, _invalid_rule_issue(path, invalid_rules[rule_name])
             if rule_name not in rules:
                 return None, _make_issue(
                     path,
@@ -354,6 +357,9 @@ def _load_agent(
                     f"Unknown rule '{rule_name}'.",
                 )
         resolved_rules = tuple(raw_rules)
+    elif invalid_rules:
+        # An agent without `rules` gets every rule, so a broken rule file must not drop out silently.
+        return None, _invalid_rule_issue(path, next(iter(invalid_rules.values())))
 
     return (
         AgentDefinition(
@@ -368,6 +374,15 @@ def _load_agent(
     )
 
 
+def _invalid_rule_issue(agent_path: Path, rule_issue: AgentIssue) -> AgentIssue:
+    return _make_issue(
+        agent_path,
+        (str(agent_path), "rules", rule_issue.path.stem),
+        f"Rule file {rule_issue.path.as_posix()} is invalid: {rule_issue.msg}",
+        "Fix the rule file, or list only valid rules in the agent's rules.",
+    )
+
+
 def load_catalog(
     home: Path,
     project_root: Path | None = None,
@@ -375,12 +390,14 @@ def load_catalog(
     """Load and validate global and project agents and rules."""
     issues: list[AgentIssue] = []
     rules: dict[str, RuleDefinition] = {}
+    invalid_rules: dict[str, AgentIssue] = {}
     for stem, (path, source) in sorted(
         _collect_md_files(home, project_root, "rules").items()
     ):
         rule, issue = _load_rule(stem, path, source)
         if issue is not None:
             issues.append(issue)
+            invalid_rules[stem] = issue
         elif rule is not None:
             rules[stem] = rule
 
@@ -388,7 +405,7 @@ def load_catalog(
     for stem, (path, source) in sorted(
         _collect_md_files(home, project_root, "agents").items()
     ):
-        agent, issue = _load_agent(stem, path, source, rules)
+        agent, issue = _load_agent(stem, path, source, rules, invalid_rules)
         if issue is not None:
             issues.append(issue)
         elif agent is not None:
