@@ -17,7 +17,6 @@ from refract.config import (
     resolve_target_environment,
 )
 from refract.runner.planning import resolve_execution_plan
-from refract.workflows import get_workflow
 
 
 _BASE = """{schema}[daemon]
@@ -29,9 +28,9 @@ backend = "codex"
 {target_extra}
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 {profile_extra}
 {sections}
 """
@@ -41,7 +40,7 @@ def _global(
     target_extra: str = "",
     profile_extra: str = "",
     sections: str = "",
-    schema: str = "schema_version = 1\n\n",
+    schema: str = "schema_version = 4\n\n",
 ) -> str:
     return _BASE.format(
         target_extra=target_extra, profile_extra=profile_extra, sections=sections, schema=schema
@@ -90,9 +89,9 @@ _REMOVED = [
      _global(target_extra=f"{_WINDOW} = 1000")),
     ("targets[].profile", "Unsupported target settings", "global",
      _global(target_extra='profile = "work"')),
-    ("profiles workflow max_attempts", "Profile workflow has unsupported settings", "global",
-     _global().replace('implement = "primary"',
-                       'implement = { targets = ["primary"], max_attempts = 2 }')),
+    ("profiles workflow max_attempts", "Profile agent has unsupported settings", "global",
+     _global().replace('worker-implement = "primary"',
+                       'worker-implement = { targets = ["primary"], max_attempts = 2 }')),
     ("${NAME} in targets[].env", "Environment values cannot contain '${'; write the literal value", "global",
      _global(target_extra='env = { A = "${HOME}" }')),
     ("[logging].format", "Unsupported logging settings", "global", _global(sections='[logging]\nformat = "json"\n')),
@@ -200,14 +199,14 @@ def test_project_overlay_adds_profile_and_merges_existing_target_env(tmp_path) -
     base = _load_global(tmp_path, _global(target_extra='env = { A = "global", B = "global" }'))
     resolved = _load_project(tmp_path, base, """[profiles.fast]
 extends = "balanced"
-review = "primary"
+code-review = "primary"
 
 [[targets]]
 id = "primary"
 env = { B = "project", C = "project" }
 """)
 
-    assert resolve_execution_plan(get_workflow("implement"), resolved, "fast").selection.targets == ("primary",)
+    assert resolve_execution_plan("worker-implement", resolved, "fast").selection.targets == ("primary",)
     assert resolved.targets[0].env == {"A": "global", "B": "project", "C": "project"}
     assert base.targets[0].env == {"A": "global", "B": "global"}
 
@@ -250,14 +249,14 @@ def test_project_overlay_rejects_global_pricing(tmp_path) -> None:
         _load_project(tmp_path, base, "[pricing]\ncurrency = 'USD'\n")
 
 
-def test_example_v3_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> None:
+def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> None:
     import tomllib
     from pathlib import Path
 
     from refract.config.models import TargetFile
 
     monkeypatch.setenv("REFRACT_HOME", str(tmp_path))
-    path = Path(__file__).resolve().parents[1] / "config.v3.toml"
+    path = Path(__file__).resolve().parents[1] / "config.v4.toml"
     config = load_config(path)
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
 
@@ -313,7 +312,7 @@ def test_missing_schema_version_reports_code_loc_and_fix(tmp_path) -> None:
     with pytest.raises(ValueError) as caught:
         _load_global(tmp_path, _global(schema=""))
     assert _issues(caught) == [("missing", ("schema_version",))]
-    assert "schema_version = 1" in caught.value.issues[0].hint
+    assert "schema_version = 4" in caught.value.issues[0].hint
 
 
 def test_wrong_schema_version_reports_literal_error(tmp_path) -> None:
@@ -377,26 +376,26 @@ def test_logging_retention_rejects_coerced_values(tmp_path, setting) -> None:
 
 # Schema version type strictness, both loaders.
 
-@pytest.mark.parametrize("value", ["true", "1.0", '"1"', "2"])
-def test_global_schema_version_requires_integer_one(tmp_path, value) -> None:
+@pytest.mark.parametrize("value", ["true", "4.0", '"4"', "2"])
+def test_global_schema_version_requires_integer_four(tmp_path, value) -> None:
     with pytest.raises(ValueError) as caught:
         _load_global(tmp_path, _global(schema=f"schema_version = {value}\n\n"))
     assert _issues(caught) == [("literal_error", ("schema_version",))]
-    assert "schema_version = 1" in caught.value.issues[0].hint
+    assert "schema_version = 4" in caught.value.issues[0].hint
 
 
-@pytest.mark.parametrize("value", ["true", "1.0", '"1"', "2"])
-def test_project_schema_version_requires_integer_one(tmp_path, value) -> None:
+@pytest.mark.parametrize("value", ["true", "4.0", '"4"', "2"])
+def test_project_schema_version_requires_integer_four(tmp_path, value) -> None:
     base = _load_global(tmp_path, _global())
     with pytest.raises(ValueError) as caught:
         _load_project(tmp_path, base, f"schema_version = {value}\n")
     assert _issues(caught) == [("literal_error", ("schema_version",))]
-    assert "schema_version = 1" in caught.value.issues[0].hint
+    assert "schema_version = 4" in caught.value.issues[0].hint
 
 
-def test_project_schema_version_one_loads(tmp_path) -> None:
+def test_project_schema_version_four_loads(tmp_path) -> None:
     base = _load_global(tmp_path, _global())
-    assert _load_project(tmp_path, base, "schema_version = 1\n") == base
+    assert _load_project(tmp_path, base, "schema_version = 4\n") == base
 
 
 # Target identity and type validation through the public loader.
@@ -518,3 +517,172 @@ def test_malformed_project_target_container_is_rejected(tmp_path, text, code, lo
     with pytest.raises(ValueError) as caught:
         _load_project(tmp_path, base, text)
     assert _issues(caught) == [(code, loc)]
+
+
+def test_schema_version_4_loads_with_dynamic_agent_keys(tmp_path) -> None:
+    catalog = _load_global(
+        tmp_path,
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = "primary"
+code-review = ["primary"]
+custom-agent = { targets = ["primary"], timeout_s = 30 }
+""",
+    )
+    assert catalog.profiles["balanced"] == {
+        "worker-implement": TargetSelection(("primary",), 0),
+        "code-review": TargetSelection(("primary",), 0),
+        "custom-agent": TargetSelection(("primary",), 30),
+    }
+
+
+@pytest.mark.parametrize("version", ["1", "3", "5", '"4"', "true"])
+def test_non_v4_schema_version_fails_with_rename_hint(tmp_path, version: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        _load_global(
+            tmp_path,
+            f"""schema_version = {version}
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = "primary"
+""",
+        )
+    assert caught.value.payload()["code"] == "config_invalid"
+    issue = caught.value.issues[0]
+    assert issue.loc == ("schema_version",)
+    for token in (
+        "schema_version = 4",
+        "implement",
+        "worker-implement",
+        "review",
+        "code-review",
+        "consult",
+        "adviser",
+        "other",
+        "general",
+    ):
+        assert token in issue.hint
+
+
+@pytest.mark.parametrize(
+    "bad_key",
+    ["BadAgent", "_leading", "has_underscore", '""', "a" * 65],
+    ids=["uppercase", "leading-underscore", "underscore", "empty", "too-long"],
+)
+def test_invalid_agent_key_in_profile_fails_at_loc(tmp_path, bad_key: str) -> None:
+    key_toml = bad_key if bad_key.startswith('"') else f'"{bad_key}"'
+    expected_key = "" if bad_key == '""' else bad_key
+    with pytest.raises(ValueError) as caught:
+        _load_global(
+            tmp_path,
+            f"""schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+{key_toml} = "primary"
+""",
+        )
+    assert caught.value.payload()["code"] == "config_invalid"
+    assert any(
+        issue.code == "invalid_agent_name" and issue.loc == ("profiles", "balanced", expected_key)
+        for issue in caught.value.issues
+    )
+
+
+def test_extends_inherits_and_overrides_dynamic_agent_keys(tmp_path) -> None:
+    catalog = _load_global(
+        tmp_path,
+        """schema_version = 4
+
+[daemon]
+default_profile = "child"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[[targets]]
+id = "secondary"
+backend = "codex"
+
+[profiles.base]
+worker-implement = "primary"
+adviser = "primary"
+
+[profiles.child]
+extends = "base"
+adviser = "secondary"
+my-custom-agent = "secondary"
+""",
+    )
+    assert catalog.profiles["child"] == {
+        "worker-implement": TargetSelection(("primary",), 0),
+        "adviser": TargetSelection(("secondary",), 0),
+        "my-custom-agent": TargetSelection(("secondary",), 0),
+    }
+
+
+def test_guidance_and_removed_example_absent() -> None:
+    from pathlib import Path
+
+    import refract.config as config_pkg
+    import refract.config.load as config_load
+
+    removed_fn = "load_" + "guidance"
+    removed_example = "task_" + "guide.json.example"
+    assert not hasattr(config_pkg, removed_fn)
+    assert not hasattr(config_load, removed_fn)
+    assert not (Path(__file__).resolve().parents[1] / removed_example).exists()
+    assert not (Path(__file__).resolve().parents[1] / "config.v3.toml").exists()
+
+
+@pytest.mark.parametrize("legacy_key", ["implement", "review", "consult", "other"])
+def test_legacy_workflow_keys_in_v4_profile_rejected_with_rename_hint(tmp_path, legacy_key: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        _load_global(
+            tmp_path,
+            f"""schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+{legacy_key} = "primary"
+""",
+        )
+    assert caught.value.payload()["code"] == "config_invalid"
+    issue = caught.value.issues[0]
+    assert issue.code == "invalid_agent_name"
+    assert issue.loc == ("profiles", "balanced", legacy_key)
+    for token in (
+        "implement -> worker-implement",
+        "review -> code-review",
+        "consult -> adviser",
+        "other -> general",
+    ):
+        assert token in issue.hint

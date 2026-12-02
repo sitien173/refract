@@ -18,16 +18,18 @@ nav_order: 3
 
 In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`, `/execute-plan`, `/execute-plan-all`, `/debug`.
 
-## Job workflows
+## Agents
 
-Each job runs one workflow. A profile maps workflows to targets.
+Each job runs one agent. A profile maps agents to targets. The daemon creates these starter agents in `~/.refract/agents` on first start:
 
-| Workflow | Use |
+| Agent | Use |
 | --- | --- |
-| `implement` | Repository changes |
-| `review` | Independent verification of a change |
-| `consult` | Read-only analysis and second opinions |
-| `other` | Anything else; requires an explicit mapping and never falls back |
+| `worker-implement` | Repository changes |
+| `code-review` | Independent verification of a change |
+| `adviser` | Read-only analysis and second opinions |
+| `general` | Anything else |
+
+Add an agent as a Markdown file in `~/.refract/agents` or `<repo>/.refract/agents`, then map it in a profile. See [Agents and rules](configuration.html#agents-and-rules).
 
 ## Run without Refract
 

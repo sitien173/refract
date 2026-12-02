@@ -16,7 +16,7 @@ async def test_wait_long_result_truncates_with_result_path(daemon: ContractDaemo
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "prompt": "E2E_MODE=long"},
+            {"path": str(daemon.repo), "agent": "adviser", "prompt": "E2E_MODE=long"},
         )
         job_id = submitted["job"]["id"]
         waited = await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})
@@ -29,6 +29,22 @@ async def test_wait_long_result_truncates_with_result_path(daemon: ContractDaemo
 
 
 @pytest.mark.asyncio
+async def test_wait_multibyte_result_fits_without_response_too_large(daemon: ContractDaemon) -> None:
+    """A result of about 13 KB with multibyte text and escapes is truncated, never rejected."""
+    async with daemon.mcp_session() as session:
+        submitted = await call_tool_json(
+            session,
+            "submit",
+            {"path": str(daemon.repo), "agent": "adviser", "prompt": "E2E_MODE=unicode"},
+        )
+        job_id = submitted["job"]["id"]
+        waited = await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})
+        assert waited.get("code") != "response_too_large"
+        assert waited["truncated"] is True
+        assert Path(waited["result_path"]).read_text(encoding="utf-8").count("\u2192") == 400
+
+
+@pytest.mark.asyncio
 async def test_wait_multi_job_ids_returns_first_ready(daemon: ContractDaemon) -> None:
     """wait(job_ids) returns as soon as any listed job reaches a terminal state."""
     ready_file = daemon.ready_file("block.ready")
@@ -38,7 +54,7 @@ async def test_wait_multi_job_ids_returns_first_ready(daemon: ContractDaemon) ->
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "session": "slow-session",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=block.ready",
             },
@@ -49,7 +65,7 @@ async def test_wait_multi_job_ids_returns_first_ready(daemon: ContractDaemon) ->
         fast = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "session": "fast-session", "prompt": "Fast job"},
+            {"path": str(daemon.repo), "agent": "adviser", "session": "fast-session", "prompt": "Fast job"},
         )
         fast_id = fast["job"]["id"]
 
@@ -103,7 +119,7 @@ async def test_wait_after_restart_mid_job_sees_interrupted(daemon: ContractDaemo
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=restart.ready",
             },
         )

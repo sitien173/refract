@@ -25,6 +25,7 @@ from refract.models import ProjectView
 from refract.runner.drivers import DriverRegistry, DriverResult
 from refract.runner.planning import ExecutionPlan, target_execution_key
 from refract.runner.replay import Attempt, next_step, replay_safe
+from refract.runner.instructions import agent_instructions, remove_run_dir
 from refract.runner.invocation import Invocation
 from refract.runner.targets import TargetPool
 from refract.runner.tokens import TokenCounters, attempt_tokens as tokens_of
@@ -54,7 +55,7 @@ class _Job:
 
     id: str
     project: ProjectView
-    workflow: str
+    agent: str
     session: str
     plan: ExecutionPlan
     prompt: str
@@ -103,7 +104,7 @@ class TargetExecutor(Invocation, TargetPool):
         self.environment_resolver = environment_resolver
 
     async def execute(
-        self, *, job_id: str, project: ProjectView, workflow: str, session: str, plan: ExecutionPlan, prompt: str,
+        self, *, job_id: str, project: ProjectView, agent: str, session: str, plan: ExecutionPlan, prompt: str,
         cwd: Path, cancel_event: CancelEvent, fresh: bool = False,
     ) -> TargetExecutionResult:
         if not plan.selection.targets:
@@ -111,10 +112,10 @@ class TargetExecutor(Invocation, TargetPool):
         if cancel_event.is_set():
             return TargetExecutionResult(_CANCELLED, "", outcome=self._outcome(_CANCELLED, None, None))
         order = plan.selection.targets
-        sticky = await run_db(self.database.sticky_target, project.id, session, workflow)
+        sticky = await run_db(self.database.sticky_target, project.id, session, agent)
         if sticky in order:
             order = (sticky, *(target_id for target_id in order if target_id != sticky))
-        job = _Job(job_id, project, workflow, session, plan, prompt, cwd, cancel_event, fresh, order,
+        job = _Job(job_id, project, agent, session, plan, prompt, cwd, cancel_event, fresh, order,
                    time.monotonic(), fresh_used=fresh)
         while True:
             remaining = tuple(target_id for target_id in order if target_id not in job.tried)
@@ -191,7 +192,7 @@ class TargetExecutor(Invocation, TargetPool):
         async with AsyncExitStack() as target_scope:
             target_scope.push_async_callback(release_probe)
             session_id = await self._prepare_session(
-                job.project, scoped_session, job.workflow, session_target_key, job.fresh,
+                job.project, scoped_session, job.agent, session_target_key, job.fresh,
             )
             while True:
                 async with AsyncExitStack() as attempt_scope:
@@ -244,11 +245,11 @@ class TargetExecutor(Invocation, TargetPool):
                 reason = step
 
     async def _prepare_session(
-        self, project: ProjectView, session: str, workflow: str, target_key: str, fresh: bool,
+        self, project: ProjectView, session: str, agent: str, target_key: str, fresh: bool,
     ) -> str:
         if fresh:
             return ""
-        return await run_db(self.database.session, project.id, session, workflow, target_key)
+        return await run_db(self.database.session, project.id, session, agent, target_key)
 
     def _last_result(
         self, job: _Job, segment: _Segment, finished: _Finished, next_target: str | None,
@@ -272,7 +273,7 @@ class TargetExecutor(Invocation, TargetPool):
             if not job.fresh:
                 await run_db(
                     self.database.store_session, project_id=job.project.id, session=segment.scoped_session,
-                    workflow=job.workflow, target_key=segment.session_target_key, backend_session_id=result.session_id,
+                    agent=job.agent, target_key=segment.session_target_key, backend_session_id=result.session_id,
                 )
         elif not finished.tool_started:
             # A failure after a tool ran says nothing about the target's health.
@@ -299,12 +300,12 @@ class TargetExecutor(Invocation, TargetPool):
             self._target_active[target_id] -= 1
 
     async def _start_attempt(
-        self, job_id: str, target: TargetConfig, plan: ExecutionPlan, workflow: str, session_id: str,
+        self, job_id: str, target: TargetConfig, plan: ExecutionPlan, agent: str, session_id: str,
         attempt_number: int, cancel_event: CancelEvent, reason: str = "initial",
     ) -> tuple[int | None, float, bool]:
         attempt_id = await run_db(self.database.begin_attempt, job_id, target.id, reason)
         started_at = time.monotonic()
-        log.info("Target attempt started", extra={"event": "target.attempt_started", "job_id": job_id, "target_id": target.id, "profile": plan.profile, "workflow": workflow, "attempt": attempt_number, "reason": reason, "timeout_s": plan.selection.timeout_s, "resumed_session": bool(session_id)})
+        log.info("Target attempt started", extra={"event": "target.attempt_started", "job_id": job_id, "target_id": target.id, "profile": plan.profile, "agent": agent, "attempt": attempt_number, "reason": reason, "timeout_s": plan.selection.timeout_s, "resumed_session": bool(session_id)})
         probed = await self.drivers.supports_structured_streaming(target, cancel_event)
         return attempt_id, started_at, probed
 
@@ -317,7 +318,7 @@ class TargetExecutor(Invocation, TargetPool):
         number = job.attempts
         try:
             attempt_id, started_at, streams = await self._start_attempt(
-                job.id, target, job.plan, job.workflow, session_id, number, job.cancel_event, reason,
+                job.id, target, job.plan, job.agent, session_id, number, job.cancel_event, reason,
             )
         except BaseException as exc:
             self._attach_outcome(exc, target, int((time.monotonic() - job.started_at) * 1000))
@@ -328,15 +329,23 @@ class TargetExecutor(Invocation, TargetPool):
         driver_exc: BaseException | None = None
         try:
             ask_env = self._issue_ask_env(job.id, job.plan, started_at)
+            instructions = await run_sync(agent_instructions, self.config.home, Path(job.project.root), job.agent)
             if job.cancel_event.is_set():
                 result = _CANCELLED
+            elif isinstance(instructions, DriverResult):
+                result = instructions
             else:
-                result, tool_started = await self._run_target_invocation(
-                    job_id=job.id, attempt=number, attempt_tokens=counters, target=target, prompt=job.prompt,
-                    session_id=session_id, cwd=job.cwd, timeout_s=job.plan.selection.timeout_s,
-                    cancel_event=job.cancel_event, supports_streaming=streams,
-                    env={**segment.bound_env, **(ask_env or {}), "REFRACT_JOB_ID": job.id},
-                )
+                run_dir = self.config.home / "runs" / job.id / str(number)
+                try:
+                    result, tool_started = await self._run_target_invocation(
+                        job_id=job.id, attempt=number, attempt_tokens=counters, target=target, prompt=job.prompt,
+                        session_id=session_id, cwd=job.cwd, timeout_s=job.plan.selection.timeout_s,
+                        cancel_event=job.cancel_event, supports_streaming=streams,
+                        env={**segment.bound_env, **(ask_env or {}), "REFRACT_JOB_ID": job.id},
+                        instructions=instructions, run_dir=run_dir,
+                    )
+                finally:
+                    remove_run_dir(run_dir)
         except BaseException as exc:
             driver_exc = exc
         finally:
@@ -373,7 +382,7 @@ class TargetExecutor(Invocation, TargetPool):
     def _issue_ask_env(self, job_id: str, plan: ExecutionPlan, started_at: float) -> dict[str, str] | None:
         if self.ask_registry is None:
             return None
-        token = self.ask_registry.issue_token(job_id, workflow_timeout_s=plan.selection.timeout_s, started_at=started_at)
+        token = self.ask_registry.issue_token(job_id, agent_timeout_s=plan.selection.timeout_s, started_at=started_at)
         return {
             "REFRACT_ASK_URL": f"http://{self.config.host}:{self.config.port}/ask",
             "REFRACT_ASK_TOKEN": token,
@@ -394,7 +403,7 @@ class TargetExecutor(Invocation, TargetPool):
         if result is not None:
             log.info("Target attempt finished", extra={
                 "event": "target.attempt_finished", "job_id": job.id, "target_id": target.id,
-                "workflow": job.workflow, "attempt": attempt_number, "outcome": result.outcome,
+                "agent": job.agent, "attempt": attempt_number, "outcome": result.outcome,
                 "error_code": result.error_code, "duration_ms": int((time.monotonic() - started_at) * 1000),
             })
 

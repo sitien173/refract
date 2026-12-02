@@ -20,7 +20,6 @@ MAX_CONFIG_ERROR_LENGTH = 512
 Scope = Literal["global", "project"]
 Loc = tuple[str | int, ...]
 
-_WORKFLOWS = frozenset({"consult", "implement", "other", "review"})
 _TARGET_TEXT = frozenset({"model", "reasoning", "system_prompt"})
 _TARGET_NUMBERS = frozenset({"max_concurrency"})
 _TYPE_CODES = frozenset({
@@ -38,7 +37,8 @@ _ENV_MESSAGES = {
 }
 _FIXED_MESSAGES = {
     **_ENV_MESSAGES,
-    "empty_profile": "Profile declaration must declare extends or a workflow",
+    "empty_profile": "Profile declaration must declare extends or an agent",
+    "invalid_agent_name": "Profile key must be a valid agent name",
     "breaker_order": "[daemon].breaker_max_cooldown_s must be >= breaker_base_cooldown_s",
     "log_level": "Invalid logging level",
     "log_file_type": "logging.file must be a path string or false",
@@ -47,8 +47,8 @@ _FIXED_MESSAGES = {
     "args_workspace_override": "Codex target args cannot override the workspace root",
     "unknown_default_profile": "Unknown [daemon].default_profile",
     "duplicate_target": "Target identifiers must be unique",
-    "unknown_target": "Profile workflow has invalid targets",
-    "duplicate_selection_target": "Profile workflow has invalid targets",
+    "unknown_target": "Profile agent has invalid targets",
+    "duplicate_selection_target": "Profile agent has invalid targets",
     "unknown_parent": "Profile extends unknown parent",
     "profile_cycle": "Profile inheritance cycle",
     "project_unknown_target": "Project config cannot add targets",
@@ -57,14 +57,21 @@ _FIXED_MESSAGES = {
 _HINTS = {
     "missing": "Add the required key.",
     "extra_forbidden": "Remove the unknown key or correct its spelling.",
+    "invalid_agent_name": (
+        "Use lowercase letters, digits, and hyphens; rename legacy workflow keys: "
+        "implement -> worker-implement, review -> code-review, consult -> adviser, other -> general."
+    ),
     "literal_error": "Use one of the supported values.",
     "toml_syntax": "Fix the TOML syntax at the reported line and column.",
     "invalid_utf8": "Save the config file as UTF-8.",
-    "missing_file": "Create the config file; see server/config.v3.toml for an example.",
+    "missing_file": "Create the config file; see server/config.v4.toml for an example.",
     "unreadable_file": "Check that the config file is readable.",
 }
 _DEFAULT_HINT = "Correct the value at this location in the config file."
-_SCHEMA_HINT = "Add schema_version = 1 at the top level of the config file."
+_SCHEMA_HINT = (
+    "Add schema_version = 4 at the top level of the config file and rename profile keys: "
+    "implement -> worker-implement, review -> code-review, consult -> adviser, other -> general."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +96,7 @@ def _extra_forbidden(loc: Loc, scope: Scope) -> str:
             return "Unsupported project target settings"
         return "Target has invalid retry settings" if len(loc) > 3 else "Unsupported target settings"
     if section == "profiles":
-        return "Unknown workflow" if len(loc) == 3 else "Profile workflow has unsupported settings"
+        return "Unknown agent" if len(loc) == 3 else "Profile agent has unsupported settings"
     return f"Unsupported {section} settings"
 
 
@@ -107,7 +114,7 @@ def _missing(loc: Loc, scope: Scope) -> str:
 
 def _literal(loc: Loc) -> str:
     if loc == ("schema_version",):
-        return "Unsupported schema_version; expected 1"
+        return "Unsupported schema_version; expected 4"
     if "codes" in loc:
         return "Unknown retry code"
     return "Invalid target declaration" if loc[-1] == "backend" else "Invalid configuration"
@@ -126,7 +133,7 @@ def _too_short(loc: Loc) -> str:
         return "[targets] must contain at least one target"
     if loc == ("profiles",):
         return "[profiles] must contain at least one profile"
-    return "Profile workflow has invalid targets"
+    return "Profile agent has invalid targets"
 
 
 def _target_type(loc: Loc, code: str) -> str:
@@ -152,14 +159,14 @@ def _profile_type(loc: Loc) -> str:
     if len(loc) == 1:
         return "[profiles] must contain at least one profile"
     if len(loc) == 2:
-        return "Profile declaration must declare extends or a workflow"
+        return "Profile declaration must declare extends or an agent"
     if loc[2] == "extends":
         return "Profile declaration must use a non-empty string"
     if loc[-1] == "timeout_s":
         return "timeout_s must be a non-negative integer"
     if isinstance(loc[-1], int):
-        return "Profile workflow targets must contain only strings"
-    return "Profile workflow has invalid targets"
+        return "Profile agent targets must contain only strings"
+    return "Profile agent has invalid targets"
 
 
 def _section_type(loc: Loc, code: str) -> str:
@@ -185,7 +192,7 @@ def _type_error(code: str, loc: Loc) -> str:
     if not loc:
         return "Invalid configuration"
     if loc == ("schema_version",):
-        return "Unsupported schema_version; expected 1"
+        return "Unsupported schema_version; expected 4"
     if loc == ("targets",):
         return "[targets] must be a TOML array of tables"
     if loc[0] == "targets":

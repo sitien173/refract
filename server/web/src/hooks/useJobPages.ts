@@ -6,7 +6,7 @@ import { FALLBACK_POLL_MS } from "./queries";
 type Filters = Record<string, string | undefined>;
 type LoadJobs = (filters: Filters, signal?: AbortSignal) => Promise<JobPage>;
 
-const EMPTY_OPTIONS: JobPage["options"] = { states: [], projects: [], workflows: [], targets: [] };
+const EMPTY_OPTIONS: JobPage["options"] = { states: [], projects: [], agents: [], targets: [] };
 
 const messageOf = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback);
 

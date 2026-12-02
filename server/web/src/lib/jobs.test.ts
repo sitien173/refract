@@ -5,11 +5,11 @@ describe("jobs logic", () => {
   describe("jobLabel", () => {
     const fixedNow = new Date("2026-11-08T12:00:00Z").getTime();
 
-    it("formats full job label with workflow, session, target, relative time, and short id", () => {
+    it("formats full job label with agent, session, target, relative time, and short id", () => {
       const label = jobLabel(
         {
           id: "1234567890abcdef",
-          workflow: "consult",
+          agent: "consult",
           session: "s1",
           target: "local",
           updated_at: "2026-11-08T11:55:00Z",
@@ -24,7 +24,7 @@ describe("jobs logic", () => {
     it("omits session when session is null or empty", () => {
       const withNullSession = jobLabel({
         id: "12345678",
-        workflow: "plan",
+        agent: "plan",
         session: null,
         target: "local",
       });
@@ -32,17 +32,17 @@ describe("jobs logic", () => {
 
       const withEmptySession = jobLabel({
         id: "12345678",
-        workflow: "plan",
+        agent: "plan",
         session: "",
         target: "local",
       });
       expect(withEmptySession.title).toBe("plan");
     });
 
-    it("falls back to 'job' when workflow is null or empty", () => {
+    it("falls back to 'job' when agent is null or empty", () => {
       const nullWfWithSession = jobLabel({
         id: "12345678",
-        workflow: null,
+        agent: null,
         session: "s1",
         target: null,
       });
@@ -50,7 +50,7 @@ describe("jobs logic", () => {
 
       const nullWfNoSession = jobLabel({
         id: "12345678",
-        workflow: null,
+        agent: null,
         session: null,
         target: null,
       });
@@ -58,7 +58,7 @@ describe("jobs logic", () => {
 
       const emptyWfNoSession = jobLabel({
         id: "12345678",
-        workflow: "",
+        agent: "",
         session: "",
         target: null,
       });
@@ -68,7 +68,7 @@ describe("jobs logic", () => {
     it("skips missing parts in meta", () => {
       const onlyId = jobLabel({
         id: "1234567890",
-        workflow: "run",
+        agent: "run",
         target: null,
       });
       expect(onlyId.meta).toBe("12345678");
@@ -76,7 +76,7 @@ describe("jobs logic", () => {
       const onlyTime = jobLabel(
         {
           id: "",
-          workflow: "run",
+          agent: "run",
           target: null,
           updated_at: "2026-11-08T11:55:00Z",
         },
@@ -86,7 +86,7 @@ describe("jobs logic", () => {
 
       const allMissing = jobLabel({
         id: "",
-        workflow: null,
+        agent: null,
         target: null,
       });
       expect(allMissing.meta).toBe("");
@@ -98,7 +98,7 @@ describe("jobs logic", () => {
         vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
         const label = jobLabel({
           id: "12345678",
-          workflow: "consult",
+          agent: "consult",
           target: null,
           updated_at: "2026-11-08T11:55:00Z",
         });
@@ -111,7 +111,7 @@ describe("jobs logic", () => {
     it("skips relative time part when updated_at is an invalid date string", () => {
       const label = jobLabel({
         id: "12345678",
-        workflow: "consult",
+        agent: "consult",
         target: "local",
         updated_at: "invalid-date",
       });

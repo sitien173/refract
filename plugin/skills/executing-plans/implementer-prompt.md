@@ -59,7 +59,7 @@ Append the complete `# EXTERNAL RESPONSE` block to `<records-root>/docs/plans/<s
 
 ## Gate 2 Dispatch Envelope (`submit.prompt`)
 
-Pass a self-contained prompt to `submit(path="<code-root>", workflow="implement", fresh=true, ...)`:
+Pass a self-contained prompt to `submit(path="<code-root>", agent="worker-implement", fresh=true, ...)`:
 
 ```text
 You are the Phase <N> Implementer for plan `<slug>` in `<code-root>`.

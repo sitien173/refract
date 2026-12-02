@@ -9,7 +9,7 @@ from refract.store.schema import DDL
 
 
 _METRIC_COLUMNS = (
-    "job_id", "finished_at", "workflow", "target", "backend", "model", "state", "failure_kind", "duration_ms",
+    "job_id", "finished_at", "agent", "target", "backend", "model", "state", "failure_kind", "duration_ms",
     "tok_input", "tok_output", "tok_cache_read", "tok_cache_write", "attempts", "skipped_targets", "retry_of",
 )
 
@@ -27,9 +27,9 @@ def _add_job(connection, row, profile=""):
     """Insert one terminal job and its attempt rows; totals sit on the last attempt, as the runtime reports them."""
     r = dict(zip(_METRIC_COLUMNS, row))
     connection.execute(
-        "INSERT INTO jobs(id, project_id, workflow, profile, session, from_job, state, failure_kind, plan_json,"
+        "INSERT INTO jobs(id, project_id, agent, profile, session, from_job, state, failure_kind, plan_json,"
         " created_at, finished_at, updated_at) VALUES (?, 'p', ?, ?, 's', ?, ?, ?, '{}', ?, ?, ?)",
-        (r["job_id"], r["workflow"], profile, r["retry_of"], r["state"], r["failure_kind"], r["finished_at"],
+        (r["job_id"], r["agent"], profile, r["retry_of"], r["state"], r["failure_kind"], r["finished_at"],
          r["finished_at"], r["finished_at"]),
     )
     count = r["attempts"] if r["attempts"] is not None else 0
@@ -66,7 +66,7 @@ def metrics_db():
 def test_stats_aggregates_work_failover_tokens_and_normalizes_codex(metrics_db):
     result = get_stats(metrics_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=timezone.utc))
     work = result["work_delegated"]
-    assert work["by_workflow"] == {"implement": {"failed": 1, "succeeded": 1}, "review": {"succeeded": 1}}
+    assert work["by_agent"] == {"implement": {"failed": 1, "succeeded": 1}, "review": {"succeeded": 1}}
     assert work["by_state"] == {"failed": 1, "succeeded": 2}
     assert work["worker_hours"] == pytest.approx(1.5)  # the job without attempt rows carries no duration
     assert work["success_rate"] == pytest.approx(2 / 3)
@@ -226,8 +226,8 @@ def breakdown_db():
         ("a1", "alpha", "review", "t1", "succeeded"),
         ("u1", "", "implement", "", "succeeded"),
     ]
-    for job_id, profile, workflow, target, state in rows:
-        _add_job(connection, (job_id, "2026-01-02T00:30:00+00:00", workflow, target, "claude", "m", state,
+    for job_id, profile, agent, target, state in rows:
+        _add_job(connection, (job_id, "2026-01-02T00:30:00+00:00", agent, target, "claude", "m", state,
                               None, None, None, None, None, None, 1, 0, ""), profile)
     _add_job(connection, ("old", "2025-01-01T00:00:00+00:00", "review", "t1", "claude", "m", "succeeded",
                           None, None, None, None, None, None, 1, 0, ""), "alpha")
@@ -238,17 +238,17 @@ def breakdown_db():
 def test_breakdown_counts_rows_sorted_with_unknown_fallbacks(breakdown_db):
     result = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=timezone.utc))
     assert result["work_delegated"]["breakdown"] == [
-        {"profile": "alpha", "workflow": "review", "target": "t1", "state": "succeeded", "jobs": 1},
-        {"profile": "balanced", "workflow": "implement", "target": "t1", "state": "failed", "jobs": 1},
-        {"profile": "balanced", "workflow": "implement", "target": "t1", "state": "succeeded", "jobs": 2},
-        {"profile": "balanced", "workflow": "review", "target": "t2", "state": "failed", "jobs": 1},
-        {"profile": "unknown", "workflow": "implement", "target": "unknown", "state": "succeeded", "jobs": 1},
+        {"profile": "alpha", "agent": "review", "target": "t1", "state": "succeeded", "jobs": 1},
+        {"profile": "balanced", "agent": "implement", "target": "t1", "state": "failed", "jobs": 1},
+        {"profile": "balanced", "agent": "implement", "target": "t1", "state": "succeeded", "jobs": 2},
+        {"profile": "balanced", "agent": "review", "target": "t2", "state": "failed", "jobs": 1},
+        {"profile": "unknown", "agent": "implement", "target": "unknown", "state": "succeeded", "jobs": 1},
     ]
 
 
-def test_breakdown_leaves_by_workflow_and_by_state_unchanged(breakdown_db):
+def test_breakdown_leaves_by_agent_and_by_state_unchanged(breakdown_db):
     work = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=timezone.utc))["work_delegated"]
-    assert work["by_workflow"] == {
+    assert work["by_agent"] == {
         "implement": {"failed": 1, "succeeded": 3},
         "review": {"failed": 1, "succeeded": 1},
     }

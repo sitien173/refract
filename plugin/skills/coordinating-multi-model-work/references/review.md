@@ -17,7 +17,7 @@ the review-fix loop as blocking findings.
 
 ## Independent quality review
 
-Review only what this phase changed. Submit the first `review` job for a plan
+Review only what this phase changed. Submit the first `code-review` job for a plan
 with `fresh=true` and a full reviewer contract. Submit later review jobs
 prompt-only, scoped to the phase delta with:
 
@@ -43,7 +43,7 @@ excludes main-checkout `.handover.md`; see [waves.md](waves.md).
 When specification or quality review returns blocking findings:
 
 1. Collect every blocking finding into one fix batch.
-2. Submit one `FIX:` `implement` job on the plan `session`, listing only the
+2. Submit one `FIX:` `worker-implement` job on the plan `session`, listing only the
    findings, allowed paths, and affected checks.
 3. Run the affected checks fresh and create a temporary checkpoint commit.
 4. Read the fix delta against each finding and act on the first matching rule:

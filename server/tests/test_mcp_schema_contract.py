@@ -42,8 +42,7 @@ async def test_pinned_sdk_tool_error_prefix():
 
 
 TOOL_SCHEMAS = {
-    "submit": ({"path", "workflow", "prompt", "profile", "session", "fresh", "from_job", "target"}, {"path"}),
-    "get": ({"job_id"}, {"job_id"}),
+    "submit": ({"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target"}, {"path"}),
     "wait": ({"job_ids", "timeout_s"}, {"job_ids"}),
     "answer": ({"job_id", "answer"}, {"job_id", "answer"}),
     "cancel": ({"job_id"}, {"job_id"}),
@@ -76,10 +75,10 @@ def _bare(schema):
     if isinstance(schema, dict):
         return {key: _bare(value) for key, value in schema.items() if key not in {"description", "title"} or isinstance(value, dict)}
     return schema
-JOB_KEYS = {"id", "project", "workflow", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at"}
+JOB_KEYS = {"id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at"}
 WAIT_KEYS = {
     "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
-    "duration_ms", "tokens",
+    "duration_ms", "tokens", "attempts",
 }
 TOKEN_KEYS = {"context_used", "context_window", "input", "output", "cache_read", "cache_write"}
 ERROR_KEYS = {"code", "message", "next_action", "retry_after_s"}
@@ -100,7 +99,8 @@ def _keys(value) -> set[str]:
 async def _call(client, name: str, arguments: dict) -> dict:
     response = await client.call_tool(name, arguments)
     payload = json.loads(response.content[0].text)
-    assert not (_keys(payload) & REMOVED_KEYS), name
+    checked = {key: value for key, value in payload.items() if key != "agents"}  # v4 agents carry source
+    assert not (_keys(checked) & REMOVED_KEYS), name
     if response.is_error:
         assert set(payload) <= ERROR_KEYS
         assert {"code", "message", "next_action"} <= set(payload)
@@ -153,10 +153,10 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers()
         listed = await _call(client, "list", {"path": str(subdirectory)})
-        assert set(listed) == {"active", "recent", "workflows", "profiles", "guidance"}
+        assert set(listed) == {"active", "recent", "agents", "profiles"}
         assert listed["active"] == []
         assert listed["recent"] == []
-        submitted = await _call(client, "submit", {"path": str(subdirectory), "workflow": "consult", "prompt": "hello"})
+        submitted = await _call(client, "submit", {"path": str(subdirectory), "agent": "adviser", "prompt": "hello"})
         assert set(submitted) == {"job"}
         job = submitted["job"]
         assert set(job) == JOB_KEYS
@@ -184,7 +184,7 @@ async def test_submit_outside_git_is_invalid_path(tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
     async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        submitted = await _call(client, "submit", {"path": str(plain), "workflow": "consult", "prompt": "hello"})
+        submitted = await _call(client, "submit", {"path": str(plain), "agent": "adviser", "prompt": "hello"})
         assert submitted["error"]["code"] == "invalid_path"
         listed = await _call(client, "list", {"path": str(plain)})
         assert listed["error"]["code"] == "invalid_path"
@@ -196,7 +196,7 @@ async def test_long_result_is_truncated_with_full_text_at_result_path(tmp_path, 
     full = "x" * 100_000
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(full)
-        job = (await _call(client, "submit", {"path": str(root), "workflow": "consult", "prompt": "long"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "long"}))["job"]
         waited = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert waited["truncated"] is True
         assert 0 < len(waited["result"]) < len(full)
@@ -209,7 +209,7 @@ async def test_failed_job_reports_transient_kind_and_submit_from_job_returns_new
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(outcome="RETRYABLE")
-        source = (await _call(client, "submit", {"path": str(root), "workflow": "consult", "prompt": "fail"}))["job"]
+        source = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
         failed = await _call(client, "wait", {"job_ids": [source["id"]], "timeout_s": 10})
         assert failed["job"]["state"] == "failed"
         assert failed["failure_kind"] == "transient"
@@ -232,7 +232,7 @@ async def test_cancel_and_answer_return_job_or_compact_error(tmp_path, monkeypat
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers()
-        job = (await _call(client, "submit", {"path": str(root), "workflow": "consult", "prompt": "hi"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "hi"}))["job"]
         await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         cancelled = await _call(client, "cancel", {"job_id": job["id"]})
         assert set(cancelled) == {"job", "cancel_status"}

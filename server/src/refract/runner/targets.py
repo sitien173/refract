@@ -28,7 +28,7 @@ class TargetPool:
         self._target_semaphores: dict[str, asyncio.Semaphore] = {}
         self._target_active: dict[str, int] = {}
         self._target_users: dict[str, int] = {}
-        # Jobs of one (project, session, workflow) run one at a time, across all attempts and targets.
+        # Jobs of one (project, session, agent) run one at a time, across all attempts and targets.
         self._session_locks: dict[tuple[str, str, str], asyncio.Semaphore] = {}
         self._session_users: dict[tuple[str, str, str], int] = {}
 
@@ -89,10 +89,10 @@ class TargetPool:
 
     @asynccontextmanager
     async def hold_session(
-        self, project_id: str, session: str, workflow: str, cancel_event: CancelEvent,
+        self, project_id: str, session: str, agent: str, cancel_event: CancelEvent,
     ) -> AsyncIterator[bool]:
         """Hold the session lock for a whole job; yields False when cancelled before it was taken."""
-        key = (project_id, session, workflow)
+        key = (project_id, session, agent)
         lock = self._session_locks.setdefault(key, asyncio.Semaphore(1))
         self._session_users[key] = self._session_users.get(key, 0) + 1
         locked = False

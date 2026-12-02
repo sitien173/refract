@@ -9,7 +9,6 @@ from tests.contract.conftest import ContractDaemon, call_tool_json
 EXPECTED_TOOLS = frozenset(
     {
         "submit",
-        "get",
         "wait",
         "cancel",
         "answer",
@@ -22,13 +21,14 @@ EXPECTED_TOOLS = frozenset(
 
 
 @pytest.mark.asyncio
-async def test_mcp_exposes_exact_nine_tools_and_annotations(daemon: ContractDaemon) -> None:
-    """MCP exposes exactly the 9 redesigned tools and card_move is non-destructive."""
+async def test_mcp_exposes_exact_eight_tools_and_annotations(daemon: ContractDaemon) -> None:
+    """MCP exposes exactly the 8 v4 tools and card_move is non-destructive."""
     async with daemon.mcp_session() as session:
         listing = await session.list_tools()
         tools = {tool.name: tool for tool in listing.tools}
         assert set(tools) == EXPECTED_TOOLS
         assert "retry" not in tools
+        assert "get" not in tools
 
         card_move = tools["card_move"]
         destructive = card_move.annotations.destructive_hint if card_move.annotations else None

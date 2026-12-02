@@ -41,10 +41,11 @@ Each step ends on its stated completion criterion.
    targets to the isolation and read-only `args` in `backends.md` where
    supported. Done
    when the user confirms the target list.
-5. **Profiles.** Propose `[profiles.base]` mapping `implement`, `review`, and
-   `consult`. Review uses a target other than the implement target when one
-   exists, so review stays independent. Offer extra profiles that `extends =
-   "base"` and override one workflow. Add `other` only on request. Set
+5. **Profiles.** Propose `[profiles.base]` mapping the agents `worker-implement`,
+   `code-review`, and `adviser`. Review uses a target other than the implement
+   target when one exists, so review stays independent. Offer extra profiles
+   that `extends = "base"` and override one agent. Add `general` or a user
+   agent only on request. Set
    `[daemon].default_profile = "base"`. Done when the user confirms.
 6. **Write.** Assemble `[daemon]`, `[[targets]]`, and `[profiles.*]`. Keep
    daemon defaults unless the user asked otherwise. Done when the approved

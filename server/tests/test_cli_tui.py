@@ -11,7 +11,7 @@ import pytest
 from refract import cli
 
 CONFIG = """\
-schema_version = 1
+schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -26,7 +26,7 @@ id = "other"
 backend = "claude"
 
 [profiles.balanced]
-implement = "primary"
+worker-implement = "primary"
 """
 
 DOCTOR = """\
@@ -46,7 +46,8 @@ DOCTOR = """\
       "backend": "claude",
       "executable": "OTHER"
     }
-  }
+  },
+  "agent_issues": []
 }
 """
 

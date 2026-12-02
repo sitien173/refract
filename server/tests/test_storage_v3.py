@@ -21,7 +21,7 @@ V1_TABLES = {
 V1_COLUMNS = {
     "projects": {"id", "root", "created_at"},
     "jobs": {
-        "id", "project_id", "workflow", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
+        "id", "project_id", "agent", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
         "failure_kind", "error", "next_target", "result", "events_committed", "content_pruned", "pgid", "plan_json",
         "created_at", "started_at", "finished_at", "updated_at",
     },
@@ -31,8 +31,8 @@ V1_COLUMNS = {
         "tok_output", "tok_cache_read", "tok_cache_write",
     },
     "questions": {"id", "job_id", "attempt_id", "text", "state", "answer", "asked_at", "answered_at"},
-    "session_routes": {"project_id", "session", "workflow", "sticky_target", "updated_at"},
-    "backend_sessions": {"project_id", "session", "workflow", "target_key", "backend_session_id", "updated_at"},
+    "session_routes": {"project_id", "session", "agent", "sticky_target", "updated_at"},
+    "backend_sessions": {"project_id", "session", "agent", "target_key", "backend_session_id", "updated_at"},
     "target_health": {
         "target_id", "consecutive_failures", "circuit_open_until", "last_success_at", "cooldown_s", "probe_job_id",
     },
@@ -78,7 +78,7 @@ def _new_job(database: Database, tmp_path: Path) -> str:
     project = database.upsert_project(project_id=str(uuid.uuid4()), root=tmp_path.as_posix())
     job_id = str(uuid.uuid4())
     database.create_job(
-        job_id=job_id, project_id=project.id, workflow="implement", profile="default",
+        job_id=job_id, project_id=project.id, agent="implement", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
     return job_id
@@ -124,7 +124,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 1
+    assert _user_version(path) == 2
 
 
 def test_fresh_schema_has_exact_v1_tables_and_columns(tmp_path: Path) -> None:
@@ -198,11 +198,11 @@ def test_result_file_is_private_and_pruning_deletes_job_stream_and_result(tmp_pa
     assert not database.result_path(job_id).exists()
 
 
-def test_fresh_database_reports_schema_v1(tmp_path: Path) -> None:
+def test_fresh_database_reports_schema_v2(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 1
+    assert _user_version(path) == 2
 
 
 def test_cards_survive_close_and_reopen(tmp_path: Path) -> None:

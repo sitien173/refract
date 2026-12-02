@@ -82,6 +82,33 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
+# The flag that carries agent and rule text for each backend; Refract owns it when a job has instruction text.
+_INSTRUCTION_FLAGS = {"claude": "--append-system-prompt-file", "pi": "--append-system-prompt", "agy": "--add-dir"}
+
+
+def instruction_args(backend: str, text: str, run_dir: Path) -> tuple[str, ...]:
+    """Write the instruction text under `run_dir` as the backend needs it and return the argv that loads it."""
+    if backend == "codex":
+        return ("-c", f"developer_instructions={_toml_string(text)}")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if backend == "agy":
+        folder = run_dir / "agy"
+        folder.mkdir(exist_ok=True)
+        (folder / "AGENTS.md").write_text(text, encoding="utf-8")
+        return ("--add-dir", str(folder))
+    path = run_dir / "instructions.md"
+    path.write_text(text, encoding="utf-8")
+    return (_INSTRUCTION_FLAGS[backend], str(path))
+
+
+def _instruction_conflict(target: TargetConfig) -> bool:
+    """True when target args already set the instruction channel that Refract owns."""
+    if target.backend == "codex":
+        return any(value.startswith("developer_instructions=") for value in target.args)
+    flag = _INSTRUCTION_FLAGS.get(target.backend)
+    return flag is not None and flag != "--add-dir" and any(value == flag or value.startswith(f"{flag}=") for value in target.args)
+
+
 def _target_args(target: TargetConfig) -> tuple[str, ...]:
     """Compile target policy into the argv Refract owns; model, reasoning, and system prompt are Request fields."""
     validate_target_args(target.id, target.backend, target.args)
@@ -250,9 +277,17 @@ class DriverRegistry:
         on_event: EventHandler | None = None,
         env: dict[str, str] | None = None,
         on_spawn: Callable[[int], Awaitable[None]] | None = None,
+        instructions: str = "",
+        run_dir: Path | None = None,
     ) -> DriverResult:
         try:
             args = _target_args(target)
+            if instructions:
+                if _instruction_conflict(target):
+                    raise ValueError(f"Target {target.id!r} args set the agent instruction channel that Refract owns")
+                if run_dir is None:
+                    raise ValueError("Instruction text needs a run directory")
+                args = (*args, *instruction_args(target.backend, instructions, run_dir))
         except ValueError as exc:
             return DriverResult(
                 outcome="TARGET_FATAL",
@@ -296,4 +331,4 @@ class DriverRegistry:
         return _normalize(result)
 
 
-__all__ = ["DriverOutcome", "DriverRegistry", "DriverResult"]
+__all__ = ["DriverOutcome", "DriverRegistry", "DriverResult", "instruction_args"]

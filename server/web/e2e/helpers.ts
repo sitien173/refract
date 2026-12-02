@@ -39,7 +39,7 @@ export async function submitJob(request: APIRequestContext, prompt: string): Pro
       method: "tools/call",
       params: {
         name: "submit",
-        arguments: { path: resolve(process.cwd(), "../.."), workflow: "consult", prompt, profile: "e2e", session: `playwright-${randomUUID()}`, fresh: true },
+        arguments: { path: resolve(process.cwd(), "../.."), agent: "consult", prompt, profile: "e2e", session: `playwright-${randomUUID()}`, fresh: true },
       },
     },
   });

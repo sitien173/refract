@@ -134,7 +134,7 @@ def detail(conn: sqlite3.Connection, card_id: str) -> dict[str, Any] | None:
     ).fetchall()
     # A job's target is the one its latest attempt ran on.
     jobs = conn.execute(
-        "SELECT cj.job_id, cj.linked_at, j.id IS NOT NULL AS available, j.workflow, j.state, "
+        "SELECT cj.job_id, cj.linked_at, j.id IS NOT NULL AS available, j.agent, j.state, "
         "CASE WHEN j.id IS NULL THEN NULL ELSE COALESCE("
         "(SELECT a.target FROM attempts a WHERE a.job_id=j.id ORDER BY a.seq DESC LIMIT 1), '') END AS target "
         "FROM card_jobs cj LEFT JOIN jobs j ON j.id=cj.job_id WHERE cj.card_id=? ORDER BY cj.linked_at, cj.job_id",

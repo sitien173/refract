@@ -20,6 +20,8 @@ from refract.models import ERROR_CODES
 
 log = get_logger("server")
 MAX_RESPONSE_BYTES = 9_000
+# render_result leaves this room for envelope fields that the transport can add after rendering.
+ENVELOPE_MARGIN_BYTES = 512
 _INVALID_TOOL_ARGUMENTS = "Tool arguments are invalid."
 _INVALID_TOOL_ARGUMENTS_ACTION = "Correct the arguments using the tool schema and call the tool again."
 _ERROR_FIELDS = frozenset({"code", "message", "next_action"})
@@ -75,8 +77,8 @@ def envelope_bytes(text: str, *, is_error: bool = False) -> int:
     return len(_result_envelope_json(text, is_error=is_error).encode("utf-8"))
 
 
-def _fits_response(text: str, *, is_error: bool = False) -> bool:
-    return envelope_bytes(text, is_error=is_error) < MAX_RESPONSE_BYTES
+def _fits_response(text: str, *, is_error: bool = False, margin: int = 0) -> bool:
+    return envelope_bytes(text, is_error=is_error) < MAX_RESPONSE_BYTES - margin
 
 
 def _refract_error_result(error: RefractError) -> CallToolResult:
@@ -283,6 +285,14 @@ async def _dispatch_tool_request(
         return await call_next(ctx)
     request_id = _request_id(ctx)
     tool_name = _tool_name(ctx)
+    if tool_name == "submit" and isinstance(_raw_arguments(ctx), Mapping) and "workflow" in _raw_arguments(ctx):
+        return _refract_error_result(
+            RefractError(
+                "invalid_request",
+                "submit no longer accepts workflow.",
+                "Pass agent instead of workflow. Call list for the agent names.",
+            )
+        )
     if tool_name in schemas and _raw_argument_error(schemas[tool_name], _raw_arguments(ctx)):
         return _refract_error_result(
             RefractError(
@@ -347,10 +357,10 @@ def render_result(payload: dict[str, Any], full: str, results_dir: Path, job_id:
     `response_too_large` only when the metadata alone, with an empty result, exceeds the byte limit.
     """
     text = _json(payload)
-    if _fits_response(text):
+    if _fits_response(text, margin=ENVELOPE_MARGIN_BYTES):
         return text
     payload = {**payload, "result": "", "truncated": True, "result_path": str(results_dir / f"{job_id}.md")}
-    if not _fits_response(_json(payload)):
+    if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
         raise RefractError(
             "response_too_large",
             "The response metadata exceeds the supported size limit.",
@@ -362,7 +372,7 @@ def render_result(payload: dict[str, Any], full: str, results_dir: Path, job_id:
     while low < high:
         middle = (low + high + 1) // 2
         payload["result"] = _prefix(data, middle)
-        if _fits_response(_json(payload)):
+        if _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
             low = middle
         else:
             high = middle - 1

@@ -30,14 +30,14 @@ first Refract call in a session. It owns routing, admission, privacy, session
 reuse, waiting, result truncation, and recovery. Apply it to every submit,
 wait, and recovery.
 
-Canonical gates use `implement` and `review`; `brainstorming` uses `consult`.
+Canonical gates use the `worker-implement` and `code-review` agents; `brainstorming` uses `adviser`.
 Use the plan slug as `session`. Call `list(path)` once per phase.
 Put the complete phase request in a self-contained `submit.prompt`:
 
-- repository change → `implement`
-- code-quality review → `review`
-- analysis or advice → `consult`
-- other explicitly supported work → `other`
+- repository change → `worker-implement`
+- code-quality review → `code-review`
+- analysis or advice → `adviser`
+- other explicitly supported work → `general` or another agent that `list` returns
 
 Use a recommended profile or omit it for the default.
 
@@ -119,7 +119,7 @@ Emit:
 
 ```text
 # ROUTE
-- Sequence: implement -> review
+- Sequence: worker-implement -> code-review
 - Implement Profile: <name | default>
 - Review Profile: <name | default>
 - Reason: <one line>
@@ -130,7 +130,7 @@ Emit:
 
 For folder plans, `executing-plans` owns the phase-file checkpoint.
 
-1. Submit one prompt-only `implement` job with the saved route, built from
+1. Submit one prompt-only `worker-implement` job with the saved route, built from
    [implementer-prompt.md](../executing-plans/implementer-prompt.md). Its
    prompt names the absolute `phase-<NN>/prompt.md` path.
 2. Wait for the terminal result. Answer each `pending_question` from

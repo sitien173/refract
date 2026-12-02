@@ -42,7 +42,7 @@ it("renders prompt, result, and metadata tabs with the detail fields", () => {
   const detail = {
     id: "j1",
     state: "succeeded",
-    workflow: "wf",
+    agent: "wf",
     target: "pi",
     prompt: "The prompt",
     result: { text: "The answer", model: "m1", error: null },

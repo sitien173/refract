@@ -17,7 +17,7 @@ def conn(tmp_path):
     pool = Pool(path)
     connection = pool.connection
     jobs.upsert_project(connection, "p", "/p")
-    jobs.create(connection, job_id="j", project_id="p", workflow="consult", profile="prof",
+    jobs.create(connection, job_id="j", project_id="p", agent="consult", profile="prof",
                 prompt="hello", plan_json="{}", session="s")
     connection.commit()
     yield connection

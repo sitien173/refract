@@ -9,7 +9,7 @@ const sampleDetail = (id: string, state = "running"): JobDetail => ({
   state,
   project_id: null,
   project_root: null,
-  workflow: null,
+  agent: null,
   profile: null,
   target: null,
   session: null,

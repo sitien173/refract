@@ -16,9 +16,15 @@ ERROR_CODES = Literal[
     "unknown_project", "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
     "daemon_stopping", "invalid_request", "response_too_large", "internal_error", "targets_unavailable",
     "unknown_card", "csrf_rejected", "forbidden", "unauthorized", "conflict", "invalid_args", "not_found",
-    "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type",
+    "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type", "unknown_agent", "agent_unrouted",
 ]
 FAILURE_KINDS = ("cancelled", "circuit_open", "context_overflow", "request_fatal", "target_fatal", "transient")
+LEGACY_AGENT_NAMES: dict[str, str] = {
+    "implement": "worker-implement",
+    "review": "code-review",
+    "consult": "adviser",
+    "other": "general",
+}
 class ProjectView(BaseModel):
     id: str
     root: str
@@ -55,7 +61,7 @@ class ConfigHealth(BaseModel):
 class JobView(BaseModel):
     id: str
     project_id: str
-    workflow: str
+    agent: str
     profile: str
     state: JobState
     session: str
@@ -69,7 +75,7 @@ class JobView(BaseModel):
 class JobSummary(BaseModel):
     id: str
     project: str
-    workflow: str
+    agent: str
     profile: str
     target_id: str
     session: str
@@ -130,7 +136,7 @@ class DashboardOverview(BaseModel):
 class DashboardJob(BaseModel):
     id: str
     project_id: str
-    workflow: str
+    agent: str
     profile: str
     prompt: str = ""
     state: JobState
@@ -162,6 +168,7 @@ __all__ = [
     "SubmissionResult",
     "TERMINAL_STATES",
     "TargetView",
+    "LEGACY_AGENT_NAMES",
 ]
 
 

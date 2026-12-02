@@ -16,7 +16,7 @@ from refract.scheduling.cancel import CancelEvent
 from tests.orchestration_helpers import register_project, repository
 
 
-_CONFIG = '''schema_version = 1
+_CONFIG = '''schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -30,9 +30,9 @@ id = "b"
 backend = "claude"
 
 [profiles.balanced]
-consult = ["a", "b"]
-review = ["a", "b"]
-implement = ["a", "b"]
+adviser = ["a", "b"]
+code-review = ["a", "b"]
+worker-implement = ["a", "b"]
 '''
 
 
@@ -77,7 +77,7 @@ async def _run(runtime: Runtime, project, prompt: str = "x", session: str = "s")
 
 def _set_sticky(runtime: Runtime, project, target: str, session: str = "s") -> None:
     runtime.database._connection.execute(
-        "INSERT OR REPLACE INTO session_routes(project_id, session, workflow, sticky_target, updated_at) VALUES (?, ?, 'consult', ?, 'now')",
+        "INSERT OR REPLACE INTO session_routes(project_id, session, agent, sticky_target, updated_at) VALUES (?, ?, 'adviser', ?, 'now')",
         (project.id, session, target),
     )
     runtime.database._connection.commit()
@@ -148,7 +148,7 @@ async def test_success_records_sticky_target_and_next_submit_prefers_it(tmp_path
         assert job.state == "succeeded"
         assert job.target_id == "b"
         assert drivers.executed == ["b"]
-        assert runtime.database.sticky_target(project.id, "s", "consult") == "b"
+        assert runtime.database.sticky_target(project.id, "s", "adviser") == "b"
     finally:
         await runtime.close()
 
@@ -160,7 +160,7 @@ async def test_sticky_target_removed_from_profile_falls_back_to_profile_order(tm
         _set_sticky(runtime, project, "gone")
         job = await _run(runtime, project)
         assert drivers.executed == ["a"]
-        assert runtime.database.sticky_target(project.id, "s", "consult") == "a"
+        assert runtime.database.sticky_target(project.id, "s", "adviser") == "a"
         assert job.state == "succeeded"
     finally:
         await runtime.close()
@@ -175,7 +175,7 @@ async def test_sticky_target_with_open_circuit_falls_back_and_success_updates_it
         job = await _run(runtime, project)
         assert job.state == "succeeded"
         assert drivers.executed == ["a"]
-        assert runtime.database.sticky_target(project.id, "s", "consult") == "a"
+        assert runtime.database.sticky_target(project.id, "s", "adviser") == "a"
     finally:
         await runtime.close()
 
@@ -187,7 +187,7 @@ async def test_failed_job_does_not_change_sticky_target(tmp_path) -> None:
         _set_sticky(runtime, project, "a")
         job = await _run(runtime, project)
         assert job.state == "failed"
-        assert runtime.database.sticky_target(project.id, "s", "consult") == "a"
+        assert runtime.database.sticky_target(project.id, "s", "adviser") == "a"
     finally:
         await runtime.close()
 

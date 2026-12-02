@@ -29,7 +29,7 @@ log = get_logger("server")
 
 INSTRUCTIONS = """
 
-Standard cycle: list(path) -> active and recent jobs, workflows, profiles, guidance; submit(path, workflow, prompt) -> job.id; wait(job_ids) -> result. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready. Read result; when truncated is true, read the full text at result_path. get(job_id) reads a job and its attempts without waiting.
+Standard cycle: list(path) -> active and recent jobs, agents, profiles; submit(path, agent, prompt) -> job.id; wait(job_ids) -> result and attempts. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready; timeout_s=0 reads a job at once. Read result; when truncated is true, read the full text at result_path.
 
 Rules:
 - A nonterminal wait and dropped connections are normal; wait again on the same job_ids.
@@ -37,7 +37,7 @@ Rules:
 - On session resume, call list(path) and reconcile active jobs before submitting.
 - When wait returns pending_question, call answer(job_id, answer).
 - cancel(job_id) returns cancel_status: terminated for queued work, requested for running work, already_terminal for finished work.
-- To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies workflow, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, workflow, profile, and session.
+- To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies agent, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, agent, profile, and session.
 - Record orchestrated work as cards: card_create(path, title) -> card; card_move(card_id, state, job_ids) moves it through todo, in_progress, in_review, done, cancelled and links jobs; card_list(path) -> cards.
 - On targets_unavailable, wait retry_after_s seconds before submitting again. Follow each error next_action."""
 

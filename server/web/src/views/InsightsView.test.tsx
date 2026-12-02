@@ -5,7 +5,7 @@ import { DailyChart, fillDays, fixed, getXLabels, InsightsView, niceTicks } from
 
 const empty: StatsResponse = {
   days: 7,
-  work_delegated: { by_workflow: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
+  work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
   failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
   tokens: { by_backend: {}, by_model: {}, by_target: {} },
 };
@@ -27,13 +27,13 @@ const none = totals({ jobs: 1 });
 const full: StatsResponse = {
   days: 7,
   work_delegated: {
-    by_workflow: { consult: { succeeded: 1, failed: 1 }, implement: { failed: 1, succeeded: 1 } },
+    by_agent: { consult: { succeeded: 1, failed: 1 }, implement: { failed: 1, succeeded: 1 } },
     by_state: { succeeded: 2, failed: 2 },
     breakdown: [
-      { profile: "default", workflow: "consult", target: "t1", state: "succeeded", jobs: 1 },
-      { profile: "default", workflow: "consult", target: "t1", state: "failed", jobs: 1 },
-      { profile: "default", workflow: "implement", target: "t2", state: "failed", jobs: 1 },
-      { profile: "default", workflow: "implement", target: "t2", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "succeeded", jobs: 1 },
     ],
     worker_hours: 0.075,
     success_rate: 0.5,
@@ -64,7 +64,7 @@ it("shows zeros and empty messages for empty data", () => {
   expect(screen.getByRole("group", { name: /Daily jobs finished/ })).toBeInTheDocument();
   expect(screen.getByText("No token usage in this window.")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Estimated cost" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("table", { name: "Jobs by profile, workflow, target, and state" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("table", { name: "Jobs by profile, agent, target, and state" })).not.toBeInTheDocument();
 });
 
 it("shows loading and error states without stats", () => {
@@ -168,28 +168,28 @@ const withCancelled: StatsResponse = {
   ...full,
   work_delegated: {
     ...full.work_delegated,
-    by_workflow: { consult: { succeeded: 1, cancelled: 2 }, implement: { failed: 1, interrupted: 1 } },
+    by_agent: { consult: { succeeded: 1, cancelled: 2 }, implement: { failed: 1, interrupted: 1 } },
     by_state: { succeeded: 1, failed: 1, cancelled: 2, interrupted: 1 },
     breakdown: [
-      { profile: "default", workflow: "consult", target: "t1", state: "succeeded", jobs: 1 },
-      { profile: "default", workflow: "consult", target: "t1", state: "cancelled", jobs: 2 },
-      { profile: "default", workflow: "implement", target: "t2", state: "failed", jobs: 1 },
-      { profile: "default", workflow: "implement", target: "t2", state: "interrupted", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "cancelled", jobs: 2 },
+      { profile: "default", agent: "implement", target: "t2", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "interrupted", jobs: 1 },
     ],
   },
 };
 
-it("renders jobs by profile, workflow, target, and state, and omits the removed jobs by state table", () => {
+it("renders jobs by profile, agent, target, and state, and omits the removed jobs by state table", () => {
   renderView({ stats: withCancelled });
   expect(kpi("Jobs finished")).toHaveTextContent("5");
   expect(screen.queryByRole("table", { name: "Jobs by state" })).not.toBeInTheDocument();
-  const table = screen.getByRole("table", { name: "Jobs by profile, workflow, target, and state" });
+  const table = screen.getByRole("table", { name: "Jobs by profile, agent, target, and state" });
   const rows = within(table).getAllByRole("row");
   expect(
     within(rows[0])
       .getAllByRole("columnheader")
       .map((th) => th.textContent),
-  ).toEqual(["Profile", "Workflow", "Target", "State", "Jobs"]);
+  ).toEqual(["Profile", "Agent", "Target", "State", "Jobs"]);
   expect(
     rows.slice(1).map((row) =>
       within(row)
@@ -209,16 +209,16 @@ it("says no succeeded or failed jobs exist when only cancelled jobs finished", (
     ...empty,
     work_delegated: {
       ...empty.work_delegated,
-      by_workflow: { consult: { cancelled: 3 } },
+      by_agent: { consult: { cancelled: 3 } },
       by_state: { cancelled: 3 },
-      breakdown: [{ profile: "default", workflow: "consult", target: "t1", state: "cancelled", jobs: 3 }],
+      breakdown: [{ profile: "default", agent: "consult", target: "t1", state: "cancelled", jobs: 3 }],
     },
   };
   renderView({ stats: cancelledOnly });
   expect(kpi("Jobs finished")).toHaveTextContent("3");
   expect(screen.getByRole("group", { name: /Daily jobs finished/ })).toBeInTheDocument();
   expect(screen.queryByRole("table", { name: "Jobs by state" })).not.toBeInTheDocument();
-  expect(within(screen.getByRole("table", { name: "Jobs by profile, workflow, target, and state" })).getByText("cancelled")).toBeInTheDocument();
+  expect(within(screen.getByRole("table", { name: "Jobs by profile, agent, target, and state" })).getByText("cancelled")).toBeInTheDocument();
 });
 
 it("shows the empty state for a 1-day window with the 1 day button pressed", () => {

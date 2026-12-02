@@ -1,6 +1,6 @@
 # Refract server
 
-Version 3.0.9 · [Repository](https://github.com/sitien173/refract)
+Version 4.0.0 · [Repository](https://github.com/sitien173/refract)
 
 A local daemon that runs coding-agent CLIs as durable jobs. A Coordinator agent submits jobs over MCP. The daemon picks a target from a profile, runs the worker CLI in the project's Git checkout, and stores the session and result.
 
@@ -39,9 +39,9 @@ uv run refract --help
 
 ## Configuration
 
-The daemon reads `~/.refract/config.toml`. Set `REFRACT_HOME` to use another state directory. [`config.v3.toml`](config.v3.toml) is a complete example covering every key.
+The daemon reads `~/.refract/config.toml`. Set `REFRACT_HOME` to use another state directory. [`config.v4.toml`](config.v4.toml) is a complete example covering every key.
 
-The file must set `schema_version = 1` at the top level. A missing `schema_version` or an unknown key stops the daemon with `config_invalid`, a `loc`, and a fix hint.
+The file must set `schema_version = 4` at the top level. A missing `schema_version` or an unknown key stops the daemon with `config_invalid`, a `loc`, and a fix hint.
 
 The daemon reloads targets and profiles on the next tool call after the file changes. A `[daemon]` host or port change needs a restart.
 
@@ -118,46 +118,91 @@ An unknown `retry.codes` value fails config loading with `config_invalid` at the
 
 ### `[profiles.*]`
 
-A profile maps the workflows `implement`, `review`, `consult`, and `other` to targets. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets` and `timeout_s`. `timeout_s` limits each attempt in seconds; `0` means no limit.
+A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets` and `timeout_s`. `timeout_s` limits each attempt in seconds; `0` means no limit.
 
 ```toml
 [profiles.base]
-implement = "codex-high-code"
-review = ["pi-high-review", "claude-opus-code"]
-consult = { targets = ["agy-gemini-consult"], timeout_s = 1800 }
+worker-implement = "codex-high-code"
+code-review = ["pi-high-review", "claude-opus-code"]
+adviser = { targets = ["agy-gemini-consult"], timeout_s = 1800 }
 
 [profiles.claude_impl]
 extends = "base"
-implement = "claude-opus-code"
+worker-implement = "claude-opus-code"
 ```
 
-`extends` inherits one parent profile. `other` never falls back and needs an explicit mapping.
+`extends` inherits one parent profile. An agent that no profile in the chain maps fails with `agent_unrouted`.
 
 ### Project overrides
 
 A repository can add `.refract/config.toml` with its own `[profiles.*]`. Its `[[targets]]` entries may only add `env` to global targets, matched by `id`.
 
-A `task_guide.json` in `.refract/` or the state directory is returned as `guidance` from `list`. See [`task_guide.json.example`](task_guide.json.example).
+A repository can also add `.refract/agents` and `.refract/rules`. See [Agents and rules](#agents-and-rules).
+
+### Agents and rules
+
+An agent is a Markdown file that names a worker role. A rule is a Markdown file with instructions that agents share. Refract reads agents from `~/.refract/agents/*.md` and rules from `~/.refract/rules/*.md`. A file in `<repo>/.refract/agents` or `<repo>/.refract/rules` overrides the global file with the same name.
+
+When the daemon starts and the `agents` or `rules` directory does not exist, it creates the directory with the starter files. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`. The starter rules are `testing`, `coding-style`, and `security`. The daemon never changes a directory that exists.
+
+An agent file starts with frontmatter. The file name without `.md` must equal `name`:
+
+```markdown
+---
+name: code-review
+description: Review a change for correctness, security, and tests.
+rules: [testing, security]
+---
+
+Review instructions in Markdown.
+```
+
+- `name` and `description` are required. Names use lowercase letters, digits, and hyphens. The v3 names `implement`, `review`, `consult`, and `other` are not valid agent names.
+- Without `rules`, the agent gets every rule. `rules: []` gives the agent no rules. An unknown rule name makes the agent invalid.
+- A rule file has no frontmatter. Its name is the file name without `.md`.
+- The agent text and its rules together must stay at or below 24,000 bytes.
+- Do not put credentials in agent or rule text.
+
+On every attempt, Refract adds the agent text and its rules after the default system prompt of the backend:
+
+| Backend | Channel |
+| --- | --- |
+| `claude` | `--append-system-prompt-file` |
+| `codex` | `-c developer_instructions=...` |
+| `pi` | `--append-system-prompt` |
+| `agy` | `--add-dir` with a folder that holds an `AGENTS.md` file |
+
+The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed when the attempt ends. Refract writes nothing into the project checkout or into a provider home such as `~/.claude` or `~/.codex`.
+
+`submit` checks the agent before it queues a job. An agent that no file defines returns `unknown_agent`. An invalid agent or rule file returns `config_invalid` with the file path. An agent that the profile does not map returns `agent_unrouted`. `refract doctor` lists every invalid file under `agent_issues`.
+
+### Upgrading from 3.x
+
+1. Set `schema_version = 4` in `~/.refract/config.toml` and in each `<repo>/.refract/config.toml`.
+2. Rename the profile keys: `implement` to `worker-implement`, `review` to `code-review`, `consult` to `adviser`, and `other` to `general`. A config that still uses an old key or `schema_version = 1` fails with `config_invalid` and a hint that names these renames.
+3. Delete `~/.refract/task_guide.json` and any `<repo>/.refract/task_guide.json`. Refract 4 ignores these files.
+4. Update the plugin and the server together. A 3.x plugin calls `submit` with `workflow`, and Refract 4 rejects that call with `invalid_request`.
+
+On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 in place. It first copies the database to `refract.db.1.bak`. Old jobs keep their history with the new agent names.
 
 ## MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Nine self-describing MCP tools cover the job lifecycle:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle:
 
 | Tool | Purpose |
 | --- | --- |
-| `submit` | Queue a job with a workflow and prompt, or pass `from_job` to copy a finished job. With `from_job`, only `target` and `fresh` may be set. |
-| `get` | Read a job without waiting: its result, pending question, and attempts |
-| `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question |
+| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, only `target` and `fresh` may be set. |
+| `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question; `timeout_s=0` reads a job at once |
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
-| `list` | Active and recent jobs, workflows, profiles, and guidance for a project |
+| `list` | Active and recent jobs, agents, and profiles for a project |
 | `card_create`, `card_move`, `card_list` | Track work on a per-repository board |
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
-Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, workflow, and target run one at a time.
+Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, agent, and target run one at a time.
 
-`wait` and `get` return `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens}`; `get` adds `attempts`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
 
 ### Recovery and Routing
 
@@ -199,7 +244,7 @@ A window of N days covers the last N times 24 hours from the request time. It is
 
 | Group | Definition |
 | --- | --- |
-| Work delegated | Jobs by workflow and state, plus a breakdown by profile, workflow, target, and state. Worker hours are `sum(duration_ms) / 3,600,000`. Success rate is `succeeded / (succeeded + failed)`. The daily series counts succeeded and failed jobs. |
+| Work delegated | Jobs by agent and state, plus a breakdown by profile, agent, target, and state. Worker hours are `sum(duration_ms) / 3,600,000`. Success rate is `succeeded / (succeeded + failed)`. The daily series counts succeeded and failed jobs. |
 | Failover saves | `skipped_targets`: succeeded jobs that passed over at least one target. `retries`: succeeded jobs with more than one attempt. `attempts_by_reason`: attempt counts grouped by `attempts.reason`: `initial`, `retry`, `fresh_session`, and `fallback`. Succeeded jobs with unknown values count under `unknown_skipped_targets` and `unknown_attempts`, not as zero. Jobs in other states are not counted in either. |
 | Tokens | For each backend, model, and target: uncached input, output, cache read, cache write, and job count. Cache hit ratio is `cache_read / (uncached_input + cache_read)`. |
 

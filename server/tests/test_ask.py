@@ -24,7 +24,7 @@ def _make(tmp_path: Path, *job_ids: str) -> tuple[AskRegistry, Database, Hub]:
             job_id=job_id,
             project_id="proj",
             session=job_id,
-            workflow="implement",
+            agent="implement",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -140,7 +140,7 @@ async def test_ask_timeout_marks_row_expired(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_ask_timeout_is_bounded_by_workflow_deadline(tmp_path) -> None:
     registry, db, _ = _make(tmp_path, "job-deadline")
-    token = registry.issue_token("job-deadline", workflow_timeout_s=0.15)
+    token = registry.issue_token("job-deadline", agent_timeout_s=0.15)
     await asyncio.sleep(0.06)  # test setup: let part of the workflow deadline elapse
     started = asyncio.get_running_loop().time()
     answer = await registry.ask(token, "Late question", timeout_s=2.0)
@@ -153,19 +153,19 @@ async def test_ask_timeout_is_bounded_by_workflow_deadline(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_ask_timeout_preserves_unlimited_workflow_and_configured_cap(tmp_path) -> None:
     registry, db, _ = _make(tmp_path, "job-normal", "job-unlimited", "job-short")
-    normal = registry.issue_token("job-normal", workflow_timeout_s=1.0)
+    normal = registry.issue_token("job-normal", agent_timeout_s=1.0)
     task = asyncio.create_task(registry.ask(normal, "Normal question", timeout_s=0.5))
     await _wait_open(registry, "job-normal")
     registry.deliver_answer("job-normal", "normal answer")
     assert await task == "normal answer"
 
-    unlimited = registry.issue_token("job-unlimited", workflow_timeout_s=0)
+    unlimited = registry.issue_token("job-unlimited", agent_timeout_s=0)
     task = asyncio.create_task(registry.ask(unlimited, "Question", timeout_s=0.5))
     await _wait_open(registry, "job-unlimited")
     registry.deliver_answer("job-unlimited", "answered")
     assert await task == "answered"
 
-    short = registry.issue_token("job-short", workflow_timeout_s=0.03)
+    short = registry.issue_token("job-short", agent_timeout_s=0.03)
     started = asyncio.get_running_loop().time()
     assert await registry.ask(short, "Short workflow", timeout_s=1.0) == NO_ANSWER_TEXT
     assert asyncio.get_running_loop().time() - started < 0.2
@@ -211,7 +211,7 @@ async def test_answer_after_question_deadline_is_rejected(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_revoked_tokens_are_not_retained(tmp_path) -> None:
     registry, db, _ = _make(tmp_path)
-    tokens = [registry.issue_token(f"job-{index}", workflow_timeout_s=60) for index in range(20)]
+    tokens = [registry.issue_token(f"job-{index}", agent_timeout_s=60) for index in range(20)]
     tokens.append(registry.issue_token("job-0"))
     for index in range(20):
         registry.revoke_token(f"job-{index}")
@@ -261,8 +261,11 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     from tests.orchestration_helpers import config, register_project
 
     caplog.set_level(logging.DEBUG)
+    from refract.agents import seed_starter_files
+
     home = tmp_path / "home"
     home.mkdir()
+    seed_starter_files(home)
     cfg = config(home)
     db = Database(cfg.database_path)
     registry = AskRegistry(db, Hub())
@@ -276,7 +279,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
         async def supports_structured_streaming(self, target, cancel_event=None):
             return False
 
-        async def execute(self, *, target, prompt, cwd, session_id, timeout_s, cancel_event, on_event=None, env=None, on_spawn=None):
+        async def execute(self, *, target, prompt, cwd, session_id, timeout_s, cancel_event, on_event=None, env=None, on_spawn=None, instructions="", run_dir=None):
             nonlocal captured_env
             if env:
                 captured_env.update(env)
@@ -290,7 +293,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
         job_id=job_id,
         project_id="proj-1",
         session="main",
-        workflow="implement",
+        agent="implement",
         profile="balanced",
         prompt="do work",
         plan_json="{}",
@@ -303,7 +306,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     from refract.config import TargetSelection
     plan = ExecutionPlan(
         profile="balanced",
-        workflow="implement",
+        agent="implement",
         selection=TargetSelection(targets=("primary",)),
         targets=(target,),
     )
@@ -313,7 +316,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     result = await executor.execute(
         job_id=job_id,
         project=project,
-        workflow="implement",
+        agent="implement",
         session="main",
         plan=plan,
         prompt="do work",
@@ -357,7 +360,7 @@ async def test_runtime_cancel_releases_pending_ask(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-cancel-test",
             project_id="proj-c",
-            workflow="implement",
+            agent="implement",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -409,7 +412,7 @@ async def test_runtime_job_answer_with_expected_question_id(tmp_path) -> None:
         runtime.database.create_job(
             job_id=job_id,
             project_id="proj-qid",
-            workflow="implement",
+            agent="implement",
             profile="balanced",
             prompt="work",
             plan_json="{}",

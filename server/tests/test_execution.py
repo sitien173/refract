@@ -24,7 +24,6 @@ from refract.runner.planning import execution_plan_data, resolve_execution_plan,
 from refract.runtime import OrchestrationError, Runtime
 from refract.runner.attempts import TargetExecutor
 from refract.scheduling.cancel import CancelEvent
-from refract.workflows import get_workflow
 from tests.claude_cli import stub_claude
 from tests.cli_stub import stub_cli
 from tests.launchers import install_launcher
@@ -55,7 +54,7 @@ async def test_legacy_snapshot_ignores_current_target_environment(tmp_path: Path
     catalog = replace(base, targets=(target,))
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan_data = execution_plan_data(resolve_execution_plan(get_workflow("implement"), catalog, "balanced"))
+    plan_data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
     plan_data.pop("environment_targets")
     calls = []
     resolver = runtime.target_executor.environment_resolver
@@ -64,7 +63,7 @@ async def test_legacy_snapshot_ignores_current_target_environment(tmp_path: Path
         return resolver(*args)
     runtime.target_executor.environment_resolver = tracking_resolver
     runtime.database.create_job(
-        job_id="legacy-env-snapshot", project_id=project.id, workflow="implement",
+        job_id="legacy-env-snapshot", project_id=project.id, agent="worker-implement",
         profile="balanced", prompt="legacy", plan_json=json.dumps(plan_data),
         session="legacy",
     )
@@ -137,9 +136,9 @@ async def test_queued_restart_binds_current_project_environment(tmp_path: Path) 
     catalog = replace(base, targets=(target,))
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     runtime.database.create_job(
-        job_id="queued-env-restart", project_id=project.id, workflow="implement",
+        job_id="queued-env-restart", project_id=project.id, agent="worker-implement",
         profile="balanced", prompt="restart", plan_json=json.dumps(execution_plan_data(plan)),
         session="restart",
     )
@@ -211,9 +210,9 @@ async def test_cancellation_during_environment_resolution_releases_probe(tmp_pat
     runtime = Runtime(catalog)
     runtime.drivers = FakeDrivers()
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     runtime.database.create_job(
-        job_id="cancel-env-resolution", project_id=project.id, workflow="implement",
+        job_id="cancel-env-resolution", project_id=project.id, agent="worker-implement",
         profile="balanced", prompt="cancel", plan_json=json.dumps(execution_plan_data(plan)),
         session="cancel",
     )
@@ -230,7 +229,7 @@ async def test_cancellation_during_environment_resolution_releases_probe(tmp_pat
     try:
         with pytest.raises(asyncio.CancelledError):
             await runtime.target_executor.execute(
-                job_id="cancel-env-resolution", project=project, workflow="implement",
+                job_id="cancel-env-resolution", project=project, agent="worker-implement",
                 session="cancel", plan=plan, prompt="cancel", cwd=root,
                 cancel_event=cancel_event,
             )
@@ -405,16 +404,16 @@ async def _dispatch_claimed_probe(tmp_path, drivers, runtime_holder=None):
     target = catalog.targets[0]
     key = target_execution_key(target)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     job_id = "probe-job"
-    runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
+    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
     with runtime.database._connection:
         runtime.database._connection.execute(
             "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s) VALUES (?, 1, '2000-01-01T00:00:00+00:00', 77)",
             (key,),
         )
     result = await runtime.target_executor.execute(
-        job_id=job_id, project=project, workflow="implement", session="probe", plan=plan,
+        job_id=job_id, project=project, agent="worker-implement", session="probe", plan=plan,
         prompt="probe", cwd=root, cancel_event=CancelEvent(),
     )
     return runtime, key, result
@@ -431,14 +430,14 @@ async def test_driver_exception_releases_claimed_probe(tmp_path):
     project = register_project(runtime, str(root))
     catalog = runtime.config
     key = target_execution_key(catalog.targets[0])
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
-    runtime.database.create_job(job_id="probe-job", project_id=project.id, workflow="implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
+    runtime.database.create_job(job_id="probe-job", project_id=project.id, agent="worker-implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
     with runtime.database._connection:
         runtime.database._connection.execute("INSERT INTO target_health(target_id,circuit_open_until,cooldown_s) VALUES (?, '2000-01-01T00:00:00+00:00', 77)", (key,))
     runtime.drivers = Exploding()
     cancel_event = CancelEvent()
     with pytest.raises(RuntimeError, match="backend exploded"):
-        await runtime.target_executor.execute(job_id="probe-job", project=project, workflow="implement", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
+        await runtime.target_executor.execute(job_id="probe-job", project=project, agent="worker-implement", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
     assert runtime.database.target_health(key)["probe_job_id"] == ""
     runtime.database.close()
 
@@ -450,8 +449,8 @@ async def test_capacity_acquire_cancellation_releases_claimed_probe(tmp_path, mo
     root = repository(tmp_path)
     project = register_project(runtime, str(root))
     key = target_execution_key(runtime.config.targets[0])
-    plan = resolve_execution_plan(get_workflow("implement"), runtime.config, "balanced")
-    runtime.database.create_job(job_id="probe-job", project_id=project.id, workflow="implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
+    plan = resolve_execution_plan("implement", runtime.config, "balanced")
+    runtime.database.create_job(job_id="probe-job", project_id=project.id, agent="worker-implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
     with runtime.database._connection:
         runtime.database._connection.execute("INSERT INTO target_health(target_id,circuit_open_until,cooldown_s) VALUES (?, '2000-01-01T00:00:00+00:00', 77)", (key,))
 
@@ -461,7 +460,7 @@ async def test_capacity_acquire_cancellation_releases_claimed_probe(tmp_path, mo
     runtime.target_executor._acquire_target = cancelled_acquire
     cancel_event = CancelEvent()
     with pytest.raises(asyncio.CancelledError):
-        await runtime.target_executor.execute(job_id="probe-job", project=project, workflow="implement", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
+        await runtime.target_executor.execute(job_id="probe-job", project=project, agent="worker-implement", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
     assert runtime.database.target_health(key)["probe_job_id"] == ""
     runtime.database.close()
 
@@ -524,7 +523,7 @@ def test_half_open_probe_claim_is_not_leaked_when_target_at_capacity(tmp_path) -
             (probe_key,),
         )
     executor._target_active[targets[0].id] = targets[0].max_concurrency
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
 
     selected, skipped = executor._select_target(plan.selection.targets, plan, "probe-job")
 
@@ -627,15 +626,15 @@ async def test_all_open_targets_fail_dispatch_without_counting_or_invoking_drive
                     "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s) VALUES (?, 2, '2999-01-01T00:00:00+00:00', 60)",
                     (key,),
                 )
-        plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+        plan = resolve_execution_plan("implement", catalog, "balanced")
         job_id = "dispatch-all-open"
         runtime.database.create_job(
-            job_id=job_id, project_id=project.id, workflow="implement", profile="balanced",
+            job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced",
             prompt="blocked", plan_json=json.dumps(execution_plan_data(plan)),
             session="implement",
         )
         outcome = await runtime.target_executor.execute(
-            job_id=job_id, project=project, workflow="implement", session="implement",
+            job_id=job_id, project=project, agent="worker-implement", session="implement",
             plan=plan, prompt="blocked", cwd=root, cancel_event=CancelEvent(),
         )
         runtime.database.finish_job(
@@ -763,7 +762,7 @@ async def test_submission_preserves_fallback_targets_beyond_attempt_limit(tmp_pa
     selection = TargetSelection(("safe", "fallback"))
     catalog = replace(
         config(tmp_path / "home", (safe, fallback)),
-        profiles={"balanced": {workflow: selection for workflow in ("consult", "implement", "review", "other")}},
+        profiles={"balanced": {workflow: selection for workflow in ("adviser", "worker-implement", "code-review", "general")}},
     )
     runtime = Runtime(catalog)
     try:
@@ -789,11 +788,11 @@ async def test_job_runner_task_cancellation_persists_terminal_state(tmp_path) ->
     catalog = config(tmp_path / "home", (TargetConfig(id="primary", backend="codex", model="cancel-model"),))
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan(get_workflow("consult"), catalog, "balanced")
+    plan = resolve_execution_plan("consult", catalog, "balanced")
     runtime.database.create_job(
         job_id="runner-cancel",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="cancel me",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -977,9 +976,9 @@ async def test_startup_recovers_interrupted_jobs_before_admission(tmp_path) -> N
     catalog = config(tmp_path / "home")
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="p", root=root.as_posix())
-    plan = execution_plan_data(resolve_execution_plan(get_workflow("consult"), catalog, "balanced"))
+    plan = execution_plan_data(resolve_execution_plan("consult", catalog, "balanced"))
     database.create_job(
-        job_id="interrupted-job", project_id=project.id, workflow="consult", profile="balanced",
+        job_id="interrupted-job", project_id=project.id, agent="consult", profile="balanced",
         prompt="interrupted", plan_json=json.dumps(plan), session="consult",
     )
     database.start_job("interrupted-job")
@@ -1005,12 +1004,12 @@ async def test_target_semaphore_released_after_post_acquire_failures(tmp_path, m
     catalog = config(tmp_path / "home")
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan(get_workflow("consult"), catalog, "balanced")
+    plan = resolve_execution_plan("consult", catalog, "balanced")
     target = plan.target("primary")
     runtime.database.create_job(
         job_id="target-lease",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="test target lease",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -1029,7 +1028,7 @@ async def test_target_semaphore_released_after_post_acquire_failures(tmp_path, m
             await runtime.target_executor.execute(
                 job_id="target-lease",
                 project=project,
-                workflow="consult",
+                agent="consult",
                 session="consult",
                 plan=plan,
                 prompt="test target lease",
@@ -1175,14 +1174,14 @@ async def test_other_job_plan_and_context_retain_role(tmp_path) -> None:
         submitted = await runtime.submit(project.id, "other", "inspect", session="shared")
         job = await runtime.wait(submitted.job_id, 10)
         record = runtime.database.job_record(submitted.job_id)
-        assert job.workflow == "other"
+        assert job.agent == "general"
         assert job.session == "shared"
         assert record is not None
-        assert json.loads(record["plan_json"])["workflow"] == "other"
+        assert json.loads(record["plan_json"])["agent"] == "general"
         workflows = runtime.database._connection.execute(
-            "SELECT workflow FROM backend_sessions WHERE project_id=? AND session='shared'", (project.id,)
+            "SELECT agent FROM backend_sessions WHERE project_id=? AND session='shared'", (project.id,)
         ).fetchall()
-        assert [row[0] for row in workflows] == ["other"]
+        assert [row[0] for row in workflows] == ["general"]
     finally:
         await runtime.close()
 
@@ -1248,9 +1247,9 @@ async def test_transient_failure_does_not_schedule_another_attempt(tmp_path) -> 
         config(tmp_path / "home"),
         profiles={
             "balanced": {
-                "implement": selection,
-                "review": selection,
-                "consult": selection,
+                "worker-implement": selection,
+                "code-review": selection,
+                "adviser": selection,
             }
         },
     )
@@ -1299,9 +1298,9 @@ async def test_transient_failure_returns_without_retry_backoff(tmp_path) -> None
         config(tmp_path / "home"),
         profiles={
             "balanced": {
-                "implement": selection,
-                "review": selection,
-                "consult": selection,
+                "worker-implement": selection,
+                "code-review": selection,
+                "adviser": selection,
             }
         },
     )
@@ -1489,8 +1488,8 @@ async def test_startup_interrupts_persisted_running_job_without_reset(tmp_path) 
     catalog = config(home)
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="project", root=root.as_posix())
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
-    database.create_job(job_id="running", project_id=project.id, workflow="implement", profile="balanced", prompt="change", plan_json=json.dumps(execution_plan_data(plan)), session="implement")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
+    database.create_job(job_id="running", project_id=project.id, agent="worker-implement", profile="balanced", prompt="change", plan_json=json.dumps(execution_plan_data(plan)), session="implement")
     database.start_job("running")
     (root / "partial.txt").write_text("partial\n", encoding="utf-8")
     database.close()
@@ -1571,9 +1570,9 @@ async def test_retry_attempts_recompile_argv_per_backend(tmp_path) -> None:
         ),
         profiles={
             "balanced": {
-                "implement": selection,
-                "review": selection,
-                "consult": selection,
+                "worker-implement": selection,
+                "code-review": selection,
+                "adviser": selection,
             }
         },
     )
@@ -1613,7 +1612,7 @@ async def test_new_submissions_use_refreshed_catalog_while_existing_plan_stable(
     home.mkdir()
     path = home / "config.toml"
     path.write_text(
-        """schema_version = 1
+        """schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -1624,9 +1623,9 @@ backend = "codex"
 model = "old-model"
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 """,
         encoding="utf-8",
     )
@@ -1690,27 +1689,27 @@ async def test_fresh_job_bypasses_session_and_history_and_clears_prior_sessions(
         runtime.database.store_session(
             project_id=project.id,
             session="feature",
-            workflow="implement",
+            agent="worker-implement",
                         target_key=tkey,
             backend_session_id="old-session-1",
         )
         runtime.database.store_session(
             project_id=project.id,
             session="feature",
-            workflow="implement",
+            agent="worker-implement",
             target_key="secondary-key",
             backend_session_id="old-session-2",
         )
         runtime.database.store_session(
             project_id=project.id,
             session="unrelated",
-            workflow="implement",
+            agent="worker-implement",
                         target_key=tkey,
             backend_session_id="unrelated-session",
         )
 
-        assert runtime.database.session(project.id, "feature", "implement", tkey) == "old-session-1"
-        assert runtime.database.session(project.id, "feature", "implement", "secondary-key") == "old-session-2"
+        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "old-session-1"
+        assert runtime.database.session(project.id, "feature", "worker-implement", "secondary-key") == "old-session-2"
 
         # Submit fresh job
         submitted = await runtime.submit(
@@ -1728,11 +1727,11 @@ async def test_fresh_job_bypasses_session_and_history_and_clears_prior_sessions(
         assert drivers.recorded_prompts[0] == "fresh request prompt"
 
         # Old sessions for this project, session, workflow are cleared
-        assert runtime.database.session(project.id, "feature", "implement", "secondary-key") == ""
+        assert runtime.database.session(project.id, "feature", "worker-implement", "secondary-key") == ""
         # The new session is the only resumable session
-        assert runtime.database.session(project.id, "feature", "implement", tkey) == "new-session-1"
+        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "new-session-1"
         # Unrelated stream is unaffected
-        assert runtime.database.session(project.id, "unrelated", "implement", tkey) == "unrelated-session"
+        assert runtime.database.session(project.id, "unrelated", "worker-implement", tkey) == "unrelated-session"
 
         # Next standard job resumes only the newly returned session
         standard_sub = await runtime.submit(
@@ -1789,7 +1788,7 @@ async def test_fresh_job_failure_falls_back_fresh_and_success_resets_sessions(tm
             runtime.database.store_session(
                 project_id=project.id,
                 session="stream",
-                workflow="implement",
+                agent="worker-implement",
                                 target_key=target_key,
                 backend_session_id=f"old-{target.id}-session",
             )
@@ -1806,8 +1805,8 @@ async def test_fresh_job_failure_falls_back_fresh_and_success_resets_sessions(tm
 
         assert drivers.attempts == [("primary", "", "failover prompt"), ("secondary", "", "failover prompt")]
         # A fresh success replaces the conversation, so the other target's stored session is cleared.
-        assert runtime.database.session(project.id, "stream", "implement", primary_key) == ""
-        assert runtime.database.session(project.id, "stream", "implement", secondary_key) == "secondary-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", primary_key) == ""
+        assert runtime.database.session(project.id, "stream", "worker-implement", secondary_key) == "secondary-session"
     finally:
         await runtime.close()
 
@@ -1842,7 +1841,7 @@ async def test_fresh_job_retry_survives_and_runs_fresh(tmp_path) -> None:
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            workflow="implement",
+            agent="worker-implement",
             target_key=tkey,
             backend_session_id="old-session",
         )
@@ -1858,7 +1857,7 @@ async def test_fresh_job_retry_survives_and_runs_fresh(tmp_path) -> None:
         assert failed_job.state == "failed"
 
         # Failed fresh job does not clear preexisting sessions
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
 
         # Retry the job
         retried = await runtime.submit_from_job(submitted.job_id, target="primary")
@@ -1873,7 +1872,7 @@ async def test_fresh_job_retry_survives_and_runs_fresh(tmp_path) -> None:
         # Both attempts (initial and retry) received empty session and exact prompt
         assert drivers.recorded_sessions == ["", ""]
         assert drivers.recorded_prompts == ["retry prompt", "retry prompt"]
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "retry-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "retry-session"
     finally:
         await runtime.close()
 
@@ -1896,11 +1895,11 @@ async def test_fresh_job_without_returned_session_clears_old_session(tmp_path) -
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            workflow="implement",
+            agent="worker-implement",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
 
         submitted = await runtime.submit(
             project.id,
@@ -1913,7 +1912,7 @@ async def test_fresh_job_without_returned_session_clears_old_session(tmp_path) -
         assert job.state == "succeeded"
 
         # Old session removed, no new session stored
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == ""
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == ""
     finally:
         await runtime.close()
 
@@ -1925,11 +1924,11 @@ async def test_fresh_flag_survives_daemon_restart(tmp_path) -> None:
     catalog = config(home)
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="project", root=root.as_posix())
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     database.create_job(
         job_id="queued-fresh",
         project_id=project.id,
-        workflow="implement",
+        agent="worker-implement",
         profile="balanced",
         prompt="fresh restart prompt",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -1983,11 +1982,11 @@ async def test_cancelled_fresh_job_preserves_old_sessions_when_backend_reports_s
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            workflow="implement",
+            agent="worker-implement",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
 
         submitted = await runtime.submit(
             project.id,
@@ -2000,7 +1999,7 @@ async def test_cancelled_fresh_job_preserves_old_sessions_when_backend_reports_s
         assert job.state in {"cancelled", "interrupted"}
 
         # Preserves old context sessions on cancellation race
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
     finally:
         await runtime.close()
 
@@ -2023,11 +2022,11 @@ async def test_fresh_job_persistence_failure_rolls_back_and_preserves_old_sessio
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            workflow="implement",
+            agent="worker-implement",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
 
         runtime.database._connection.execute("""
             CREATE TRIGGER fail_fresh BEFORE INSERT ON backend_sessions
@@ -2049,7 +2048,7 @@ async def test_fresh_job_persistence_failure_rolls_back_and_preserves_old_sessio
         runtime.database._connection.execute("DROP TRIGGER fail_fresh")
 
         # Atomic rollback preserves old session on persistence failure
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
     finally:
         await runtime.close()
 
@@ -2072,11 +2071,11 @@ async def test_fresh_job_failure_updating_state_to_succeeded_preserves_old_sessi
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            workflow="implement",
+            agent="worker-implement",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
 
         # Reject only state='succeeded'
         runtime.database._connection.execute("""
@@ -2101,7 +2100,7 @@ async def test_fresh_job_failure_updating_state_to_succeeded_preserves_old_sessi
         runtime.database._connection.execute("DROP TRIGGER reject_succeeded")
 
         # Preserves old session
-        assert runtime.database.session(project.id, "stream", "implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
     finally:
         await runtime.close()
 
@@ -2230,7 +2229,7 @@ async def test_single_failed_attempt_transcript_uses_attempt_one(tmp_path) -> No
     selection = TargetSelection(("primary",))
     cat = replace(
         config(tmp_path / "home"),
-        profiles={"balanced": {"implement": selection, "review": selection, "consult": selection}},
+        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
     )
 
     class MultiAttemptDrivers(FakeDrivers):
@@ -2475,7 +2474,7 @@ async def test_single_failed_execution_metadata_survives_runtime_reload(tmp_path
     selection = TargetSelection(("primary",))
     cfg = replace(
         config(tmp_path / "home"),
-        profiles={"balanced": {"implement": selection, "review": selection, "consult": selection}},
+        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
     )
 
     class RetryDrivers(FakeDrivers):
@@ -2783,7 +2782,7 @@ async def test_resumed_context_overflow_starts_one_fresh_session(tmp_path) -> No
     try:
         project = register_project(runtime, str(root))
         runtime.database.store_session(
-            project_id=project.id, session="feature", workflow="implement",
+            project_id=project.id, session="feature", agent="worker-implement",
             target_key=tkey, backend_session_id="old-sess-1",
         )
         sub = await runtime.submit(project.id, "implement", "turn 2 prompt", session="feature")
@@ -2791,7 +2790,7 @@ async def test_resumed_context_overflow_starts_one_fresh_session(tmp_path) -> No
 
         assert job.state == "succeeded"
         assert [(c.session_id, c.prompt) for c in drivers.calls] == [("old-sess-1", "turn 2 prompt"), ("", "turn 2 prompt")]
-        assert runtime.database.session(project.id, "feature", "implement", tkey) == "fresh-sess"
+        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "fresh-sess"
     finally:
         await runtime.close()
 
@@ -2812,7 +2811,7 @@ async def test_resumed_failure_after_tool_activity_is_not_rerun(tmp_path) -> Non
     try:
         project = register_project(runtime, str(root))
         runtime.database.store_session(
-            project_id=project.id, session="feature", workflow="implement",
+            project_id=project.id, session="feature", agent="worker-implement",
             target_key=tkey, backend_session_id="old-sess-1",
         )
         sub = await runtime.submit(project.id, "implement", "turn 2 prompt", session="feature")
@@ -2824,7 +2823,7 @@ async def test_resumed_failure_after_tool_activity_is_not_rerun(tmp_path) -> Non
         rows = runtime.database._connection.execute(
             "SELECT replay_safe FROM attempts WHERE job_id=? ORDER BY seq", (job.id,)).fetchall()
         assert [row["replay_safe"] for row in rows] == [0]
-        assert runtime.database.session(project.id, "feature", "implement", tkey) == "old-sess-1"
+        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "old-sess-1"
     finally:
         await runtime.close()
 
@@ -2872,7 +2871,7 @@ async def test_recovery_tool_activity_during_resumed_call(tmp_path) -> None:
         runtime.database.store_session(
             project_id=project.id,
             session="feature",
-            workflow="implement",
+            agent="worker-implement",
             target_key=tkey,
             backend_session_id="old-sess-1",
         )
@@ -2886,7 +2885,7 @@ async def test_recovery_tool_activity_during_resumed_call(tmp_path) -> None:
         assert drivers.calls[0].emitted_tool_activity is True
 
         # Old session preserved
-        assert runtime.database.session(project.id, "feature", "implement", tkey) == "old-sess-1"
+        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "old-sess-1"
 
         # Overflow does not penalize health
         assert runtime.database.target_health(tkey)["consecutive_failures"] == 0
@@ -2968,11 +2967,11 @@ async def test_terminal_desktop_notifications_queued_cancel_and_startup_recovery
     rec_catalog = replace(config(rec_home), notifications=NotificationsConfig(enabled=True))
     database = Database(rec_catalog.database_path)
     rec_proj = database.upsert_project(project_id="rec-proj", root=root.as_posix())
-    plan = resolve_execution_plan(get_workflow("implement"), rec_catalog, "balanced")
+    plan = resolve_execution_plan("implement", rec_catalog, "balanced")
     database.create_job(
         job_id="interrupted-job",
         project_id=rec_proj.id,
-        workflow="implement",
+        agent="worker-implement",
         profile="balanced",
         prompt="interrupted",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -3134,11 +3133,11 @@ async def test_concurrent_retry_preserves_terminal_notification(
 
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="proj-1", root=root.as_posix())
-    plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
     database.create_job(
         job_id="failed-1",
         project_id=project.id,
-        workflow="implement",
+        agent="worker-implement",
         profile="balanced",
         prompt="fail",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -3526,7 +3525,7 @@ async def test_telemetry_streaming_enabled_does_not_double_count_returned_teleme
     catalog = replace(
         base,
         targets=(target,),
-        profiles={"balanced": {"implement": TargetSelection((target.id,)), "review": TargetSelection((target.id,)), "consult": TargetSelection((target.id,))}},
+        profiles={"balanced": {"worker-implement": TargetSelection((target.id,)), "code-review": TargetSelection((target.id,)), "adviser": TargetSelection((target.id,))}},
     )
 
     backend_tokens = {
@@ -3579,7 +3578,7 @@ async def test_telemetry_fallback_preserves_cumulative_totals_across_retries(tmp
     catalog = replace(
         base,
         targets=(target,),
-        profiles={"balanced": {"implement": TargetSelection(("t_retry",)), "review": TargetSelection(("t_retry",)), "consult": TargetSelection(("t_retry",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("t_retry",)), "code-review": TargetSelection(("t_retry",)), "adviser": TargetSelection(("t_retry",))}},
     )
 
     attempt_1_tokens = {
@@ -3630,7 +3629,7 @@ async def test_telemetry_malformed_fallback_does_not_change_outcome(tmp_path: Pa
     catalog = replace(
         base,
         targets=(target,),
-        profiles={"balanced": {"implement": TargetSelection((target.id,)), "review": TargetSelection((target.id,)), "consult": TargetSelection((target.id,))}},
+        profiles={"balanced": {"worker-implement": TargetSelection((target.id,)), "code-review": TargetSelection((target.id,)), "adviser": TargetSelection((target.id,))}},
     )
 
     class MalformedDriver(FakeDrivers):
@@ -3681,7 +3680,7 @@ async def test_same_target_retry_records_two_attempt_rows(tmp_path: Path) -> Non
     selection = TargetSelection((target.id,))
     catalog = replace(
         config(tmp_path / "home"), targets=(target,),
-        profiles={"balanced": {"implement": selection, "review": selection, "consult": selection}},
+        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = StreamingSequenceDrivers([
@@ -3709,7 +3708,7 @@ async def test_breaker_open_first_target_records_one_skipped_target(tmp_path: Pa
     selection = TargetSelection(("blocked", "available"))
     catalog = replace(
         config(tmp_path / "home"), targets=targets,
-        profiles={"balanced": {"implement": selection, "review": selection, "consult": selection}},
+        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = StreamingSequenceDrivers([DriverResult("SUCCESS", "sid", "done", "", "")])
@@ -3747,8 +3746,8 @@ async def test_retry_policy_matching_code_or_pattern_and_empty_rules(tmp_path: P
             TargetConfig(id="t_all", backend="codex", retry=RetryPolicy(1, (), ())),
         ),
         profiles={
-            "p_match": {"implement": TargetSelection(("t_match",)), "review": TargetSelection(("t_match",)), "consult": TargetSelection(("t_match",))},
-            "p_all": {"implement": TargetSelection(("t_all",)), "review": TargetSelection(("t_all",)), "consult": TargetSelection(("t_all",))},
+            "p_match": {"worker-implement": TargetSelection(("t_match",)), "code-review": TargetSelection(("t_match",)), "adviser": TargetSelection(("t_match",))},
+            "p_all": {"worker-implement": TargetSelection(("t_all",)), "code-review": TargetSelection(("t_all",)), "adviser": TargetSelection(("t_all",))},
         },
     )
 
@@ -3830,7 +3829,7 @@ async def test_retry_policy_bounded_attempts_and_budget_exhaustion(tmp_path: Pat
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     # retryAttempt = 2 permits at most 3 attempts (1 initial + 2 retries)
@@ -3863,7 +3862,7 @@ async def test_retry_policy_exclusions_fatal_and_cancellation(tmp_path: Path) ->
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     # DESIGN.md row 2 retries only on a retry.codes or patterns match, so a REQUEST_FATAL error whose code is not listed does not retry
@@ -3913,7 +3912,7 @@ async def test_retry_releases_probe_between_attempts_and_records_final_only_heal
         base,
         breaker_failure_threshold=1,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     probe_during_retry = []
@@ -3983,7 +3982,7 @@ async def test_retry_telemetry_rollover_cumulative_consumption(tmp_path: Path) -
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     class TelemetryStreamingDrivers(FakeDrivers):
@@ -4038,7 +4037,7 @@ async def test_retry_ten_attempts_budget_bound(tmp_path: Path) -> None:
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     drivers = StreamingSequenceDrivers([
@@ -4067,7 +4066,7 @@ async def test_retry_tool_activity_after_truncation_blocks_rerun(tmp_path: Path)
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     class TruncatedToolDriver(FakeDrivers):
@@ -4111,7 +4110,7 @@ async def test_retry_cancellation_before_retry_invocation_releases_resources(tmp
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     invocations = []
@@ -4160,7 +4159,7 @@ async def test_retry_injected_cleanup_failures_releases_resources(tmp_path: Path
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     runtime = Runtime(catalog)
@@ -4171,7 +4170,7 @@ async def test_retry_injected_cleanup_failures_releases_resources(tmp_path: Path
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+        plan = resolve_execution_plan("implement", catalog, "balanced")
 
         # 1. Injected failure in prepare_session releases probe
         with runtime.database._connection:
@@ -4185,7 +4184,7 @@ async def test_retry_injected_cleanup_failures_releases_resources(tmp_path: Path
         cancel_event = CancelEvent()
         with pytest.raises(RuntimeError, match="prepare session injected error"):
             await runtime.target_executor.execute(
-                job_id="fail-prep-job", project=project, workflow="implement", session="prep",
+                job_id="fail-prep-job", project=project, agent="worker-implement", session="prep",
                 plan=plan, prompt="p", cwd=root, cancel_event=cancel_event,
             )
         assert runtime.database.target_health(target_key)["probe_job_id"] == ""
@@ -4210,12 +4209,12 @@ async def test_retry_ask_token_issue_failure_propagates_without_driver_call(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
-        runtime.database.create_job(job_id="ask-issue-fault", project_id=project.id, workflow="implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
+        plan = resolve_execution_plan("implement", catalog, "balanced")
+        runtime.database.create_job(job_id="ask-issue-fault", project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
         cancel_event = CancelEvent()
         with pytest.raises(RuntimeError, match="issue token fault"):
             await runtime.target_executor.execute(
-                job_id="ask-issue-fault", project=project, workflow="implement", session="ctx",
+                job_id="ask-issue-fault", project=project, agent="worker-implement", session="ctx",
                 plan=plan, prompt="p", cwd=root, cancel_event=cancel_event,
             )
         assert not drivers.sessions
@@ -4230,7 +4229,7 @@ async def test_retry_driver_exception_does_not_reuse_previous_result(tmp_path: P
     base = config(tmp_path / "home")
     catalog = replace(base, 
         targets=(TargetConfig(id="primary", backend="codex", retry=RetryPolicy(1, ("rate_limit",), ())),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}})
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}})
     class ResultThenException(StreamingSequenceDrivers):
         def __init__(self):
             super().__init__([DriverResult("RETRYABLE", "", "", "transient", "rate_limit")])
@@ -4268,9 +4267,9 @@ async def test_retry_finalization_faults_release_target_resources(tmp_path: Path
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+        plan = resolve_execution_plan("implement", catalog, "balanced")
         job_id = f"finalize-{fault}"
-        runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
+        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
         if fault == "revoke":
             class RevokeFault:
                 def issue_token(self, *_args, **_kwargs): return "token"
@@ -4285,7 +4284,7 @@ async def test_retry_finalization_faults_release_target_resources(tmp_path: Path
         cancel_event = CancelEvent()
         with pytest.raises(RuntimeError, match=f"{fault} fault"):
             await runtime.target_executor.execute(
-                job_id=job_id, project=project, workflow="implement", session="ctx", plan=plan,
+                job_id=job_id, project=project, agent="worker-implement", session="ctx", plan=plan,
                 prompt="p", cwd=root, cancel_event=cancel_event,
             )
         assert not runtime.target_executor._target_active
@@ -4300,7 +4299,7 @@ async def test_retry_cancellation_during_attempt_setup_prevents_driver_invocatio
     base = config(tmp_path / "home")
     catalog = replace(base, 
         targets=(TargetConfig(id="primary", backend="codex", retry=RetryPolicy(1, ("rate_limit",), ())),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}})
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}})
     runtime = Runtime(catalog)
     drivers = ScriptedRecoveryDrivers([
         (DriverResult("RETRYABLE", "", "", "transient", "rate_limit"), False),
@@ -4310,9 +4309,9 @@ async def test_retry_cancellation_during_attempt_setup_prevents_driver_invocatio
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan(get_workflow("implement"), catalog, "balanced")
+        plan = resolve_execution_plan("implement", catalog, "balanced")
         job_id = "cancel-setup-race"
-        runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
+        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
         cancel_event = CancelEvent()
         starts = 0
         original_start = runtime.target_executor._start_attempt
@@ -4335,7 +4334,7 @@ async def test_retry_cancellation_during_attempt_setup_prevents_driver_invocatio
         ask = TrackingAsk()
         runtime.target_executor.ask_registry = ask
         result = await runtime.target_executor.execute(
-            job_id=job_id, project=project, workflow="implement", session="ctx", plan=plan,
+            job_id=job_id, project=project, agent="worker-implement", session="ctx", plan=plan,
             prompt="p", cwd=root, cancel_event=cancel_event,
         )
         assert len(drivers.calls) == 1
@@ -4364,11 +4363,11 @@ async def test_stored_target_policy_survives_current_policy_changes(tmp_path: Pa
     old_catalog = replace(base, targets=(old_target,))
     runtime = Runtime(old_catalog)
     project = register_project(runtime, str(root))
-    stored_plan = resolve_execution_plan(get_workflow("implement"), old_catalog, "balanced")
+    stored_plan = resolve_execution_plan("implement", old_catalog, "balanced")
     plan_json = json.dumps(execution_plan_data(stored_plan))
     job_id = "stored-policy-environment"
     runtime.database.create_job(
-        job_id=job_id, project_id=project.id, workflow="implement", profile="balanced",
+        job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced",
         prompt="stored policy", plan_json=plan_json, session="stored-policy",
     )
     current_target = replace(
@@ -4491,7 +4490,7 @@ async def test_real_adapter_observations_through_execution_persist_reported_cons
     catalog = replace(
         config(tmp_path / "home"),
         targets=(target,),
-        profiles={"balanced": {"implement": selection, "review": selection, "consult": selection}},
+        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
     )
 
     runtime = Runtime(catalog)
@@ -4527,7 +4526,7 @@ async def test_retry_sequential_streams_and_ask_tokens(tmp_path: Path) -> None:
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     observed_ask_tokens = []
@@ -4585,7 +4584,7 @@ async def test_retry_sequential_streams_and_ask_tokens(tmp_path: Path) -> None:
 
         # 4. Successful attempt's session stored in DB
         tkey = target_execution_key(catalog.targets[0])
-        assert runtime.database.session(project.id, "implement", "implement", tkey) == "sess-1"
+        assert runtime.database.session(project.id, "worker-implement", "worker-implement", tkey) == "sess-1"
     finally:
         await runtime.close()
 
@@ -4599,7 +4598,7 @@ async def test_retry_unknown_observation_blocks_replay(tmp_path: Path) -> None:
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="agy", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     class NonStreamingDriver(FakeDrivers):
@@ -4638,10 +4637,10 @@ def _attempt_runtime(tmp_path, drivers) -> tuple[Runtime, Path]:
 
 async def _execute_primary(runtime: Runtime, root: Path, cancel_event: CancelEvent | None = None):
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan(get_workflow("implement"), runtime.config, "balanced")
-    runtime.database.create_job(job_id="attempt-job", project_id=project.id, workflow="implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+    plan = resolve_execution_plan("implement", runtime.config, "balanced")
+    runtime.database.create_job(job_id="attempt-job", project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
     return await runtime.target_executor.execute(
-        job_id="attempt-job", project=project, workflow="implement", session="s", plan=plan,
+        job_id="attempt-job", project=project, agent="worker-implement", session="s", plan=plan,
         prompt="p", cwd=root, cancel_event=cancel_event or CancelEvent(),
     )
 
@@ -4865,7 +4864,7 @@ async def test_invocation_reports_tool_activity_and_stream_events(tmp_path) -> N
 
     runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
     try:
-        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, workflow="implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
         tokens: list = []
         result, tool_activity = await _invoke(runtime, root, Streaming(), tokens)
         assert (result.outcome, tool_activity) == ("SUCCESS", True)
@@ -4879,7 +4878,7 @@ async def test_invocation_reports_tool_activity_and_stream_events(tmp_path) -> N
 def _reasoning_runtime(tmp_path):
     runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
     runtime.database.create_job(
-        job_id="inv-job", project_id=register_project(runtime, str(root)).id, workflow="implement",
+        job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="worker-implement",
         profile="balanced", prompt="p", plan_json="{}", session="s",
     )
     return runtime, root
@@ -5212,7 +5211,7 @@ async def test_invocation_telemetry_failure_is_logged_and_run_continues(tmp_path
 
     runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
     try:
-        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, workflow="implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
         monkeypatch.setattr(execution_module, "counters_from", broken)
         with caplog.at_level("WARNING"):
             result, _ = await _invoke(runtime, root, Streaming(), [])

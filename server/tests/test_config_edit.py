@@ -17,11 +17,11 @@ from refract.config.edit import (  # noqa: E402
 )
 from refract.config.load import load_config_bytes  # noqa: E402
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "config.v3.toml"
+EXAMPLE = Path(__file__).resolve().parents[1] / "config.v4.toml"
 
 SMALL = """\
 # top comment
-schema_version = 1
+schema_version = 4
 
 [daemon]
 default_profile = "base" # keep me
@@ -39,13 +39,13 @@ backend = "codex"
 model = "m"
 
 [profiles."base"]
-implement = ["a"] # list comment
-consult = "a"
-review = { targets = ["a"], timeout_s = 60 }
-other = ["a"]
+worker-implement = ["a"] # list comment
+adviser = "a"
+code-review = { targets = ["a"], timeout_s = 60 }
+general = ["a"]
 
 [profiles.quoted."dotted.key"]
-review = ["b"]
+code-review = ["b"]
 """
 
 
@@ -153,7 +153,7 @@ def test_targets_as_array_of_inline_tables_are_supported() -> None:
 
 
 def test_first_target_creates_an_array_of_tables() -> None:
-    document = doc("schema_version = 1\n")
+    document = doc("schema_version = 4\n")
 
     document.add_target({"id": "a", "backend": "codex", "model": "m", "env": {"K": "v"}})
 
@@ -164,12 +164,12 @@ def test_first_target_creates_an_array_of_tables() -> None:
 @pytest.mark.parametrize(
     ("workflow", "targets", "timeout_s", "expected"),
     [
-        ("consult", ["b"], None, 'consult = "b"'),
-        ("consult", ["a", "b"], None, 'consult = ["a", "b"]'),
-        ("implement", ["b"], None, 'implement = ["b"] # list comment'),
-        ("review", ["b"], 90, 'review = { targets = ["b"], timeout_s = 90 }'),
-        ("review", ["b"], None, 'review = { targets = ["b"]  }'),
-        ("other", ["a"], 30, 'other = {targets = ["a"], timeout_s = 30}'),
+        ("adviser", ["b"], None, 'adviser = "b"'),
+        ("adviser", ["a", "b"], None, 'adviser = ["a", "b"]'),
+        ("worker-implement", ["b"], None, 'worker-implement = ["b"] # list comment'),
+        ("code-review", ["b"], 90, 'code-review = { targets = ["b"], timeout_s = 90 }'),
+        ("code-review", ["b"], None, 'code-review = { targets = ["b"]  }'),
+        ("general", ["a"], 30, 'general = {targets = ["a"], timeout_s = 30}'),
     ],
     ids=[
         "string-stays-string",
@@ -185,7 +185,7 @@ def test_profile_workflow_keeps_its_shape(
 ) -> None:
     document = doc()
 
-    document.set_profile_workflow("base", workflow, targets, timeout_s)
+    document.set_profile_agent("base", workflow, targets, timeout_s)
 
     assert expected in document.dumps().decode()
 
@@ -193,9 +193,9 @@ def test_profile_workflow_keeps_its_shape(
 def test_profile_workflow_none_removes_it() -> None:
     document = doc()
 
-    document.set_profile_workflow("base", "other", None)
+    document.set_profile_agent("base", "general", None)
 
-    assert "other" not in document.get_profile("base")
+    assert "general" not in document.get_profile("base")
 
 
 def test_quoted_and_dotted_profile_keys_are_listed_and_kept() -> None:
@@ -213,7 +213,7 @@ def test_add_profile_with_extends_is_valid_config() -> None:
 
     document.add_profile("mine")
     document.set_profile_extends("mine", "base")
-    document.set_profile_workflow("mine", "review", ["codex/sol-high"])
+    document.set_profile_agent("mine", "code-review", ["codex/sol-high"])
 
     config = load_config_bytes(document.dumps(), EXAMPLE)
     assert "mine" in config.profiles
@@ -237,10 +237,10 @@ def test_references_find_profiles_and_default_profile() -> None:
     document.add_profile("child", {"extends": "base"})
 
     assert document.target_references("a") == [
-        "profiles.base.consult",
-        "profiles.base.implement",
-        "profiles.base.review",
-        "profiles.base.other",
+        "profiles.base.worker-implement",
+        "profiles.base.adviser",
+        "profiles.base.code-review",
+        "profiles.base.general",
     ]
     assert document.profile_references("base") == [
         "profiles.child.extends",
@@ -253,3 +253,28 @@ def test_literals_round_trip() -> None:
     assert parse_literal(literal({"K": "v"})) == {"K": "v"}
     with pytest.raises(EditError):
         parse_literal("[unclosed")
+
+
+def test_dynamic_agent_keys_round_trip_and_validate() -> None:
+    document = doc(
+        """schema_version = 4
+
+[daemon]
+default_profile = "base"
+
+[[targets]]
+id = "a"
+backend = "codex"
+model = "m"
+
+[profiles.base]
+worker-implement = "a"
+"""
+    )
+
+    document.set_profile_agent("base", "custom-agent", ["a"])
+
+    assert "profiles.base.custom-agent" in document.target_references("a")
+    assert 'custom-agent = ["a"]' in document.dumps().decode()
+    with pytest.raises(EditError, match="agent"):
+        document.set_profile_agent("base", "BadAgent", ["a"])

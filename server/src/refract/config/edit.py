@@ -15,8 +15,9 @@ from tomlkit.exceptions import ParseError
 from tomlkit.items import AoT, Array, InlineTable, Item, Table
 from tomlkit.toml_document import TOMLDocument
 
+from refract.config.models import is_valid_agent_name
+
 BOM = b"\xef\xbb\xbf"
-WORKFLOWS = ("consult", "implement", "review", "other")
 SECTIONS = ("daemon", "logging", "notifications")
 
 
@@ -182,34 +183,34 @@ class ConfigDocument:
     def set_profile_extends(self, profile_id: str, parent: str | None) -> None:
         _set(self._profile(profile_id), "extends", parent)
 
-    def set_profile_workflow(
+    def set_profile_agent(
         self,
         profile_id: str,
-        workflow: str,
+        agent: str,
         targets: list[str] | None,
         timeout_s: int | None = None,
     ) -> None:
-        """Set a workflow selection and keep its TOML shape where the new value allows it.
+        """Set an agent selection and keep its TOML shape where the new value allows it.
 
         A string stays a string for one target. A list stays a list. A table keeps its
-        table and changes `targets` and `timeout_s` in place. None removes the workflow.
+        table and changes `targets` and `timeout_s` in place. None removes the agent key.
         """
-        if workflow not in WORKFLOWS:
-            raise EditError(f"Unknown workflow {workflow!r}.")
+        if agent == "extends" or (targets is not None and not is_valid_agent_name(agent)):
+            raise EditError(f"Invalid agent name {agent!r}.")
         profile = self._profile(profile_id)
         if targets is None:
-            _set(profile, workflow, None)
+            _set(profile, agent, None)
             return
-        current = profile.get(workflow)
+        current = profile.get(agent)
         if isinstance(current, (Table, InlineTable)):
             _set_array(current, "targets", targets)
             _set(current, "timeout_s", timeout_s)
         elif timeout_s is not None:
-            profile[workflow] = _item({"targets": targets, "timeout_s": timeout_s})
+            profile[agent] = _item({"targets": targets, "timeout_s": timeout_s})
         elif isinstance(current, str) and len(targets) == 1:
-            profile[workflow] = targets[0]
+            profile[agent] = targets[0]
         else:
-            _set_array(profile, workflow, targets)
+            _set_array(profile, agent, targets)
 
     # Sections
 
@@ -232,13 +233,13 @@ class ConfigDocument:
     # References
 
     def target_references(self, target_id: str) -> list[str]:
-        """Each `profiles.<id>.<workflow>` that selects the target."""
+        """Each `profiles.<id>.<agent>` that selects the target."""
         found: list[str] = []
         for profile_id in self.profile_ids():
             profile = self.get_profile(profile_id)
-            for workflow in WORKFLOWS:
-                if target_id in _selection_targets(profile.get(workflow)):
-                    found.append(f"profiles.{profile_id}.{workflow}")
+            for agent_name, selection in profile.items():
+                if agent_name != "extends" and target_id in _selection_targets(selection):
+                    found.append(f"profiles.{profile_id}.{agent_name}")
         return found
 
     def profile_references(self, profile_id: str) -> list[str]:
@@ -304,7 +305,6 @@ def _set_array(container: Table | InlineTable | Container, key: str, values: lis
 
 __all__ = [
     "SECTIONS",
-    "WORKFLOWS",
     "ConfigDocument",
     "DocumentError",
     "EditError",

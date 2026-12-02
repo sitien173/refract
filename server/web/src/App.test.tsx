@@ -41,7 +41,7 @@ vi.mock("./components/JobDetail", async (importOriginal) => {
   };
 });
 
-const options = { states: [], projects: [], workflows: [], targets: [] };
+const options = { states: [], projects: [], agents: [], targets: [] };
 const jobsPage = (ids: string[], next_cursor: string | null = null) =>
   ({ jobs: ids.map((id) => ({ id, state: "queued", session: id })), next_cursor, options }) as unknown as JobPage;
 const detailOf = (id: string, state = "failed", pending_question: unknown = null) => ({
@@ -53,7 +53,7 @@ const detailOf = (id: string, state = "failed", pending_question: unknown = null
 });
 const emptyStats = {
   days: 7,
-  work_delegated: { by_workflow: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
+  work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
   failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
   tokens: { by_backend: {}, by_model: {}, by_target: {} },
 };

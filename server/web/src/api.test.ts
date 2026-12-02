@@ -23,7 +23,7 @@ const sampleJobSummary = {
   state: "running",
   project_id: null,
   project_root: null,
-  workflow: null,
+  agent: null,
   profile: null,
   target: null,
   session: null,
@@ -53,7 +53,7 @@ const sampleOutputPage = { events: [], next: 0, has_more: false, available: true
 
 describe("dashboard API", () => {
   it("uses encoded identifiers and no-store cache", async () => {
-    const fetcher = vi.fn().mockResolvedValue(response(200, { jobs: [sampleJobSummary], next_cursor: null, options: { states: [], projects: [], workflows: [], targets: [] } }));
+    const fetcher = vi.fn().mockResolvedValue(response(200, { jobs: [sampleJobSummary], next_cursor: null, options: { states: [], projects: [], agents: [], targets: [] } }));
     await getJobs({ state: "running" }, fetcher as typeof fetch);
     expect(fetcher).toHaveBeenCalledWith(expect.stringContaining("state=running"), expect.objectContaining({ cache: "no-store" }));
     fetcher.mockClear();
@@ -196,7 +196,7 @@ describe("dashboard API", () => {
       if (url.includes("/jobs/")) {
         return Promise.resolve(response(200, sampleJobDetail));
       }
-      return Promise.resolve(response(200, { jobs: [], next_cursor: null, options: { states: [], projects: [], workflows: [], targets: [] } }));
+      return Promise.resolve(response(200, { jobs: [], next_cursor: null, options: { states: [], projects: [], agents: [], targets: [] } }));
     });
 
     await getJobs({}, fetcher as typeof fetch, signal);
@@ -296,8 +296,8 @@ describe("dashboard API", () => {
         { from_state: "todo", to_state: "in_progress", note: "Started", at: "2026-11-08T01:00:00Z" },
       ],
       jobs: [
-        { id: "job-1", workflow: "build", state: "succeeded", target: "local", available: true },
-        { id: "job-pruned", workflow: null, state: null, target: null, available: false },
+        { id: "job-1", agent: "build", state: "succeeded", target: "local", available: true },
+        { id: "job-pruned", agent: null, state: null, target: null, available: false },
       ],
     };
     expect(CardDetailResponseSchema.safeParse(validDetail).success).toBe(true);
@@ -316,7 +316,7 @@ describe("dashboard API", () => {
 const sampleStats = {
   days: 7,
   work_delegated: {
-    by_workflow: {
+    by_agent: {
       consult: {
         succeeded: 1,
         failed: 1,
@@ -331,10 +331,10 @@ const sampleStats = {
       failed: 2,
     },
     breakdown: [
-      { profile: "default", workflow: "consult", target: "t1", state: "succeeded", jobs: 1 },
-      { profile: "default", workflow: "consult", target: "t1", state: "failed", jobs: 1 },
-      { profile: "default", workflow: "implement", target: "t2", state: "failed", jobs: 1 },
-      { profile: "default", workflow: "implement", target: "t2", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "succeeded", jobs: 1 },
     ],
     worker_hours: 0.075,
     success_rate: 0.5,
@@ -462,22 +462,22 @@ describe("stats API", () => {
       work_delegated: {
         ...sampleStats.work_delegated,
         breakdown: [
-          { profile: "default", workflow: "consult", target: "t1", state: "succeeded", jobs: 1 },
-          { profile: "default", workflow: "consult", target: "t1", state: "failed", jobs: 1 },
+          { profile: "default", agent: "consult", target: "t1", state: "succeeded", jobs: 1 },
+          { profile: "default", agent: "consult", target: "t1", state: "failed", jobs: 1 },
         ],
       },
     };
     const parsed = StatsResponseSchema.parse(withBreakdown);
     expect(parsed.work_delegated.breakdown).toEqual([
-      { profile: "default", workflow: "consult", target: "t1", state: "succeeded", jobs: 1 },
-      { profile: "default", workflow: "consult", target: "t1", state: "failed", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "failed", jobs: 1 },
     ]);
   });
 
   it("accepts empty maps and rejects a missing or mistyped field", () => {
     const empty = {
       days: 1,
-      work_delegated: { by_workflow: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
+      work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
       failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
       tokens: { by_backend: {}, by_model: {}, by_target: {} },
     };

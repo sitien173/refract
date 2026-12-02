@@ -76,11 +76,11 @@ class Database:
     # Jobs
 
     def create_job(
-        self, *, job_id: str, project_id: str, workflow: str, profile: str, prompt: str,
+        self, *, job_id: str, project_id: str, agent: str, profile: str, prompt: str,
         plan_json: str, session: str, fresh: bool = False, from_job: str = "",
     ) -> None:
         jobs.create(
-            self._connection, job_id=job_id, project_id=project_id, workflow=workflow, profile=profile,
+            self._connection, job_id=job_id, project_id=project_id, agent=agent, profile=profile,
             prompt=prompt, plan_json=plan_json, session=session, fresh=fresh, from_job=from_job,
         )
 
@@ -151,7 +151,7 @@ class Database:
         return changed
 
     def finish_fresh_job_success(
-        self, *, job_id: str, project_id: str, session: str, workflow: str, target: str, target_key: str,
+        self, *, job_id: str, project_id: str, session: str, agent: str, target: str, target_key: str,
         backend_session_id: str, text: str, failure_kind: str | None = None, model: str = "",
         duration_ms: int | None = None, tokens: dict[str, int | None] | None = None,
         attempts: int | None = None, skipped_targets: int | None = None, replay_safe: bool | None = None,
@@ -163,7 +163,7 @@ class Database:
             )
             if changed:
                 sessions.store_backend_session(
-                    conn, project_id, session, workflow, target_key, backend_session_id, clear=True
+                    conn, project_id, session, agent, target_key, backend_session_id, clear=True
                 )
         if changed:
             self._transcripts.write_result(job_id, text)
@@ -233,17 +233,17 @@ class Database:
             next_target=row["next_target"] or None,
         )
         return JobView(
-            id=row["id"], project_id=row["project_id"], workflow=row["workflow"], profile=row["profile"],
+            id=row["id"], project_id=row["project_id"], agent=row["agent"], profile=row["profile"],
             state=row["state"], session=row["session"], target_id=row["target"], from_job=row["from_job"],
             created_at=row["created_at"], updated_at=row["updated_at"], result=result,
         )
 
     def job_summaries(
-        self, *, state: str | None = None, project_id: str | None = None, workflow: str | None = None,
+        self, *, state: str | None = None, project_id: str | None = None, agent: str | None = None,
         target: str | None = None, q: str | None = None, cursor: str | None = None, limit: int = 100,
     ) -> tuple[list[dict[str, Any]], str | None]:
         rows, next_cursor = jobs.summaries(
-            self._connection, state=state, project_id=project_id, workflow=workflow, target=target, q=q,
+            self._connection, state=state, project_id=project_id, agent=agent, target=target, q=q,
             cursor=cursor, limit=limit,
         )
         return rows, next_cursor
@@ -263,7 +263,7 @@ class Database:
             "duration_ms": row["duration_ms"],
             "tokens": {key: row[column] for key, column in _TOKEN_COLUMNS},
         }
-        keys = ("id", "state", "project_id", "project_root", "workflow", "profile", "target", "session",
+        keys = ("id", "state", "project_id", "project_root", "agent", "profile", "target", "session",
                 "failure_kind", "created_at", "updated_at", "started_at", "finished_at", "prompt")
         selection = self._plan_selection(row["plan_json"])
         timeout_s, targets = selection.get("timeout_s"), selection.get("targets")
@@ -303,15 +303,15 @@ class Database:
 
     # Sessions
 
-    def sticky_target(self, project_id: str, session: str, workflow: str) -> str:
-        return sessions.sticky_target(self._connection, project_id, session, workflow)
+    def sticky_target(self, project_id: str, session: str, agent: str) -> str:
+        return sessions.sticky_target(self._connection, project_id, session, agent)
 
-    def session(self, project_id: str, session: str, workflow: str, target_key: str) -> str:
-        return sessions.backend_session(self._connection, project_id, session, workflow, target_key)
+    def session(self, project_id: str, session: str, agent: str, target_key: str) -> str:
+        return sessions.backend_session(self._connection, project_id, session, agent, target_key)
 
-    def store_session(self, *, project_id: str, session: str, workflow: str, target_key: str,
+    def store_session(self, *, project_id: str, session: str, agent: str, target_key: str,
                       backend_session_id: str) -> None:
-        sessions.store_backend_session(self._connection, project_id, session, workflow, target_key, backend_session_id)
+        sessions.store_backend_session(self._connection, project_id, session, agent, target_key, backend_session_id)
 
     # Target health
 

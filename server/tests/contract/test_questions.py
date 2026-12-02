@@ -20,7 +20,7 @@ async def test_question_persisted_and_concurrent_answer_has_one_winner(
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "E2E_MODE=ask E2E_ASK: Choose option",
             },
         )
@@ -55,7 +55,7 @@ async def test_open_question_expires_on_restart(daemon: ContractDaemon) -> None:
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "E2E_MODE=ask E2E_ASK: Will I expire?",
             },
         )

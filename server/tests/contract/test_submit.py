@@ -16,7 +16,7 @@ async def test_submit_and_wait_succeeds(daemon: ContractDaemon) -> None:
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "Hello contract harness",
             },
         )
@@ -30,14 +30,14 @@ async def test_submit_and_wait_succeeds(daemon: ContractDaemon) -> None:
 
 @pytest.mark.asyncio
 async def test_submit_from_job_copies_fields_and_picks_next_target(daemon: ContractDaemon) -> None:
-    """submit(from_job) copies workflow, profile, session, prompt and picks the next target."""
+    """submit(from_job) copies agent, profile, session, prompt and picks the next target."""
     async with daemon.mcp_session() as session:
         first = await call_tool_json(
             session,
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "profile": "contract",
                 "session": "copy-session",
                 "prompt": "Initial prompt",
@@ -53,7 +53,7 @@ async def test_submit_from_job_copies_fields_and_picks_next_target(daemon: Contr
         )
         second_id = second["job"]["id"]
         waited = await call_tool_json(session, "wait", {"job_ids": [second_id], "timeout_s": 15})
-        assert waited["job"]["workflow"] == "consult"
+        assert waited["job"]["agent"] == "adviser"
         assert waited["job"]["profile"] == "contract"
         assert waited["job"]["session"] == "copy-session"
         assert waited["job"]["target_id"] == "claude-secondary"
@@ -70,7 +70,7 @@ async def test_submit_from_job_and_prompt_mutually_exclusive(daemon: ContractDae
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "Both set",
                 "from_job": "some-job",
             },
@@ -88,7 +88,7 @@ async def test_submit_from_job_non_terminal_returns_invalid_state(daemon: Contra
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=from_job.ready",
             },
         )
@@ -113,7 +113,7 @@ async def test_submit_from_job_no_next_target_returns_targets_unavailable(daemon
             "submit",
             {
                 "path": str(daemon.repo),
-                "workflow": "consult",
+                "agent": "adviser",
                 "profile": "codex",
                 "prompt": "E2E_MODE=codex",
             },
@@ -130,19 +130,44 @@ async def test_submit_from_job_no_next_target_returns_targets_unavailable(daemon
 
 
 @pytest.mark.asyncio
-async def test_get_returns_job_attempts_and_result(daemon: ContractDaemon) -> None:
-    """get(job_id) is read-only and returns job, attempts, and result."""
+async def test_wait_returns_job_attempts_and_result(daemon: ContractDaemon) -> None:
+    """wait with timeout_s=0 reads a finished job with its attempts and result."""
     async with daemon.mcp_session() as session:
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "prompt": "Check get"},
+            {"path": str(daemon.repo), "agent": "adviser", "prompt": "Check attempts"},
         )
         job_id = submitted["job"]["id"]
         await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})
 
-        got = await call_tool_json(session, "get", {"job_id": job_id})
+        got = await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 0})
         assert got["job"]["id"] == job_id
         assert got["job"]["state"] == "succeeded"
         assert len(got["attempts"]) == 1
         assert "E2E backend completed" in got["result"]
+
+
+@pytest.mark.asyncio
+async def test_submit_rejects_removed_workflow_argument(daemon: ContractDaemon) -> None:
+    """A v3 submit call with workflow fails with invalid_request and names agent."""
+    async with daemon.mcp_session() as session:
+        rejected = await call_tool_json(
+            session,
+            "submit",
+            {"path": str(daemon.repo), "workflow": "consult", "prompt": "old shape"},
+        )
+        assert rejected["code"] == "invalid_request"
+        assert "agent" in rejected["next_action"]
+
+
+@pytest.mark.asyncio
+async def test_list_returns_agents_from_catalog(daemon: ContractDaemon) -> None:
+    """list returns the starter agents with name, description, source, and rules."""
+    async with daemon.mcp_session() as session:
+        listed = await call_tool_json(session, "list", {"path": str(daemon.repo)})
+        assert set(listed) == {"active", "recent", "agents", "profiles"}
+        names = [agent["name"] for agent in listed["agents"]]
+        assert names == ["adviser", "code-review", "general", "worker-implement"]
+        assert all(set(agent) == {"name", "description", "source", "rules"} for agent in listed["agents"])
+        assert {agent["source"] for agent in listed["agents"]} == {"global"}

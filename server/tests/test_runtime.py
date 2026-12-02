@@ -58,7 +58,7 @@ def test_environment_session_revision_is_opaque_and_runtime_scoped(tmp_path) -> 
 
 def test_capacity_only_global_edits_preserve_environment_session_revision(tmp_path) -> None:
     config_path = tmp_path / "config.toml"
-    config_path.write_text('''schema_version = 1\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\nenv = { ENDPOINT = "synthetic-one" }\n\n[profiles.balanced]\nimplement = "primary"\nreview = "primary"\nconsult = "primary"\n''', encoding="utf-8")
+    config_path.write_text('''schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\nenv = { ENDPOINT = "synthetic-one" }\n\n[profiles.balanced]\nworker-implement = "primary"\ncode-review = "primary"\nadviser = "primary"\n''', encoding="utf-8")
     runtime = Runtime(load_config(config_path))
     root = tmp_path / "project"
     root.mkdir()
@@ -301,7 +301,7 @@ def test_resolve_target_environment_mocked_sequence_does_not_label_old_binding_w
 @pytest.mark.asyncio
 async def test_retry_pins_target_and_submit_prechecks_all_open_targets(tmp_path) -> None:
     path = tmp_path / "config.toml"
-    path.write_text('''schema_version = 1\n\n[daemon]\ndefault_profile = "balanced"\nbreaker_base_cooldown_s = 7\n\n[[targets]]\nid = "a"\nbackend = "codex"\nenv = { A = "SYNTHETIC_MARKER" }\n\n[[targets]]\nid = "b"\nbackend = "claude"\n\n[profiles.balanced]\nconsult = ["a", "b"]\n''', encoding="utf-8")
+    path.write_text('''schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\nbreaker_base_cooldown_s = 7\n\n[[targets]]\nid = "a"\nbackend = "codex"\nenv = { A = "SYNTHETIC_MARKER" }\n\n[[targets]]\nid = "b"\nbackend = "claude"\n\n[profiles.balanced]\nadviser = ["a", "b"]\n''', encoding="utf-8")
     runtime = Runtime(load_config(path))
     root = tmp_path / "project"
     root.mkdir()
@@ -338,7 +338,7 @@ async def test_context_overflow_reports_the_runners_next_target(tmp_path) -> Non
     plan = resolve_execution_plan("consult", runtime.catalog, "balanced")
     try:
         job_id = "overflow-route"
-        runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="consult", profile="balanced", prompt="overflow", plan_json=json.dumps(execution_plan_data(plan)), session=job_id)
+        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="consult", profile="balanced", prompt="overflow", plan_json=json.dumps(execution_plan_data(plan)), session=job_id)
         runtime.database.finish_job(job_id, "failed", target="a", failure_kind="context_overflow", next_target="b")
         view = runtime.database.job(job_id)
         result = runtime.live_routing(view)
@@ -359,7 +359,7 @@ async def test_reported_next_target_is_the_persisted_decision_whatever_the_circu
     try:
         for target_b_open in (False, True):
             job_id = "live-route-open" if target_b_open else "live-route-closed"
-            runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="consult", profile="balanced", prompt="fail", plan_json=json.dumps(execution_plan_data(plan)), session=job_id)
+            runtime.database.create_job(job_id=job_id, project_id=project.id, agent="consult", profile="balanced", prompt="fail", plan_json=json.dumps(execution_plan_data(plan)), session=job_id)
             runtime.database.finish_job(job_id, "failed", target="a", failure_kind="transient", next_target="b")
             if target_b_open:
                 runtime.database._connection.execute("INSERT OR REPLACE INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, probe_job_id) VALUES (?, 1, '2999-01-01T00:00:00+00:00', 60, '')", (target_execution_key(plan.targets[1]),))
@@ -382,7 +382,7 @@ async def test_retry_all_open_leaves_failed_job_untouched(tmp_path) -> None:
     project = register_project(runtime, str(root))
     plan = resolve_execution_plan("consult", runtime.catalog, "balanced")
     job_id = "retry-open"
-    runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="consult", profile="balanced", prompt="x", plan_json=json.dumps(execution_plan_data(plan)), session="retry-open")
+    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="consult", profile="balanced", prompt="x", plan_json=json.dumps(execution_plan_data(plan)), session="retry-open")
     runtime.database.record_job_target(job_id, "a")
     runtime.database.finish_job(job_id, "failed", target="a", failure_kind="transient")
     for target in plan.targets:
@@ -412,7 +412,7 @@ async def test_retry_after_uses_reloaded_cooldown_for_held_probes(tmp_path) -> N
     project = register_project(runtime, str(root))
     plan = resolve_execution_plan("consult", runtime.catalog, "balanced")
     job_id = "retry-reloaded-cooldown"
-    runtime.database.create_job(job_id=job_id, project_id=project.id, workflow="consult", profile="balanced", prompt="x", plan_json=json.dumps(execution_plan_data(plan)), session=job_id)
+    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="consult", profile="balanced", prompt="x", plan_json=json.dumps(execution_plan_data(plan)), session=job_id)
     runtime.database.finish_job(job_id, "failed")
     changed = config_path.read_text(encoding="utf-8").replace("breaker_base_cooldown_s = 7", "breaker_base_cooldown_s = 23")
     config_path.write_text(changed, encoding="utf-8")
@@ -430,11 +430,11 @@ async def test_retry_after_uses_reloaded_cooldown_for_held_probes(tmp_path) -> N
 
 
 def _two_target_config(path) -> None:
-    path.write_text('''schema_version = 1\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "a"\nbackend = "codex"\n\n[[targets]]\nid = "b"\nbackend = "claude"\n\n[profiles.balanced]\nconsult = ["a", "b"]\nreview = ["a", "b"]\n\n[profiles.alternate]\nconsult = ["a", "b"]\nreview = ["a", "b"]\n''', encoding="utf-8")
+    path.write_text('''schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "a"\nbackend = "codex"\n\n[[targets]]\nid = "b"\nbackend = "claude"\n\n[profiles.balanced]\nadviser = ["a", "b"]\ncode-review = ["a", "b"]\n\n[profiles.alternate]\nadviser = ["a", "b"]\ncode-review = ["a", "b"]\n''', encoding="utf-8")
 
 
 def _config(path) -> None:
-    path.write_text('''schema_version = 1
+    path.write_text('''schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -444,9 +444,9 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 ''', encoding="utf-8")
 
 
@@ -514,7 +514,7 @@ async def test_configuration_identifiers_do_not_leak_from_errors(tmp_path, inval
         content += '[profiles."SECRET_PROFILE"]\n'
     else:
         content = content.replace(
-            'consult = "primary"', 'SECRET_WORKFLOW = "primary"'
+            'adviser = "primary"', 'SECRET_WORKFLOW = "primary"'
         )
     path.write_text(content, encoding="utf-8")
 
@@ -670,13 +670,13 @@ async def test_project_override_runtime_activation_and_plan_preservation(tmp_pat
     override_path = project_root / ".refract" / "config.toml"
     override_path.parent.mkdir(parents=True, exist_ok=True)
     override_path.write_text(
-        '[profiles.balanced]\nextends = "balanced"\nconsult = { targets = ["primary"], timeout_s = 99 }\n',
+        '[profiles.balanced]\nextends = "balanced"\nadviser = { targets = ["primary"], timeout_s = 99 }\n',
         encoding="utf-8",
     )
 
     # Runtime activation: project catalog immediately reflects the override
     proj_catalog = runtime.catalog_for_project_cached(project.id)
-    assert proj_catalog.profiles["balanced"]["consult"].timeout_s == 99
+    assert proj_catalog.profiles["balanced"]["adviser"].timeout_s == 99
 
     # Submit job 2 under updated override
     sub2 = await runtime.submit(project.id, "consult", "follow-up question")
@@ -709,7 +709,7 @@ async def test_runtime_start_prunes_expired_terminal_transcripts_without_pruning
     runtime.database.create_job(
         job_id="job-expired-term",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p1",
         plan_json="{}",
@@ -731,7 +731,7 @@ async def test_runtime_start_prunes_expired_terminal_transcripts_without_pruning
     runtime.database.create_job(
         job_id="job-recent-term",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p2",
         plan_json="{}",
@@ -752,7 +752,7 @@ async def test_runtime_start_prunes_expired_terminal_transcripts_without_pruning
     runtime.database.create_job(
         job_id="job-old-running",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p3",
         plan_json="{}",
@@ -896,7 +896,7 @@ def test_retry_only_configuration_changes_preserve_existing_sessions(tmp_path) -
         runtime.database.store_session(
             project_id=project.id,
             session="ctx_1",
-            workflow="implement",
+            agent="implement",
             target_key=key_initial,
             backend_session_id="sess_historical_123",
         )
@@ -904,7 +904,7 @@ def test_retry_only_configuration_changes_preserve_existing_sessions(tmp_path) -
 
         # Reconfigure target with an inline retry policy
         config_path.write_text(
-            """schema_version = 1
+            """schema_version = 4
 
 [daemon]
 default_profile = "balanced"
@@ -915,9 +915,9 @@ backend = "codex"
 retry = { attempts = 2, codes = ["service_error"] }
 
 [profiles.balanced]
-implement = "primary"
-review = "primary"
-consult = "primary"
+worker-implement = "primary"
+code-review = "primary"
+adviser = "primary"
 """,
             encoding="utf-8",
         )
@@ -944,7 +944,7 @@ async def test_manual_retry_receives_fresh_policy_budget_on_new_job(tmp_path) ->
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"implement": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "consult": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
     )
 
     class ManualRetrySequenceDrivers(FakeDrivers):
@@ -991,7 +991,7 @@ def test_live_routing_dynamic_routing_and_context_overflow(tmp_path) -> None:
     try:
         # 1. Success job
         job_succ = JobView(
-            id="j1", project_id="p1", workflow="consult", profile="balanced",
+            id="j1", project_id="p1", agent="consult", profile="balanced",
             state="succeeded", session="c1", created_at="now", updated_at="now",
             result=JobResult(model="m1", duration_ms=10),
         )
@@ -1001,7 +1001,7 @@ def test_live_routing_dynamic_routing_and_context_overflow(tmp_path) -> None:
 
         # 2. Context overflow job
         job_overflow = JobView(
-            id="j2", project_id="p1", workflow="consult", profile="balanced",
+            id="j2", project_id="p1", agent="consult", profile="balanced",
             state="failed", session="c1", created_at="now", updated_at="now",
             result=JobResult(failure_kind="context_overflow"),
         )
@@ -1012,7 +1012,7 @@ def test_live_routing_dynamic_routing_and_context_overflow(tmp_path) -> None:
 
         # 3. A failure kind outside the old set still reports the persisted decision
         job_fatal = JobView(
-            id="j3", project_id="p1", workflow="consult", profile="balanced",
+            id="j3", project_id="p1", agent="consult", profile="balanced",
             state="failed", session="c1", created_at="now", updated_at="now",
             result=JobResult(failure_kind="request_fatal", next_target="b"),
         )
@@ -1033,7 +1033,7 @@ def test_live_routing_dynamic_routing_and_context_overflow(tmp_path) -> None:
 async def test_runtime_recovery_string_names_config_toml(tmp_path, monkeypatch) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
-        'schema_version = 1\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "t"\nbackend = "codex"\n\n[profiles.balanced]\nconsult = "t"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "t"\nbackend = "codex"\n\n[profiles.balanced]\nadviser = "t"\n',
         encoding="utf-8",
     )
     runtime = Runtime(load_config(path))
@@ -1055,7 +1055,7 @@ async def test_runtime_recovery_string_names_config_toml(tmp_path, monkeypatch) 
 async def test_job_submission_succeeds_without_runtime_mutations(tmp_path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(
-        'schema_version = 1\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "t"\nbackend = "codex"\n\n[profiles.balanced]\nconsult = "t"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "t"\nbackend = "codex"\n\n[profiles.balanced]\nadviser = "t"\n',
         encoding="utf-8",
     )
     runtime = Runtime(load_config(path))
@@ -1087,7 +1087,7 @@ def _admission_runtime(tmp_path):
         pytest.param(True, False, "implement", "The daemon is stopping.", "daemon_stopping", "Wait, then call submit again.", id="closing-wins-over-unknown-project"),
         pytest.param(False, False, "implement", "Project is not registered.", "unknown_project", "Call submit with a path inside a Git repository.", id="unknown-project"),
         pytest.param(False, False, "no-such-workflow", "Project is not registered.", "unknown_project", "Call submit with a path inside a Git repository.", id="unknown-project-wins-over-invalid-workflow"),
-        pytest.param(False, True, "no-such-workflow", "Unknown workflow .no-such-workflow.", "invalid_request", "Correct the workflow or prompt and call submit again.", id="invalid-workflow"),
+        pytest.param(False, True, "Invalid!", "Invalid agent name .Invalid!.", "invalid_request", "Correct the agent or prompt and call submit again.", id="invalid-agent"),
     ],
 )
 def test_admit_submission_rejects_before_planning(tmp_path, closing, known_project, workflow, message, code, next_action) -> None:
@@ -1107,9 +1107,9 @@ def test_admit_submission_creates_job_with_defaults(tmp_path) -> None:
     runtime, project = _admission_runtime(tmp_path)
     try:
         admitted = runtime.admission.admit("job-1", project.id, "implement", "do it", profile="  ")
-        assert admitted == (project, "implement", "balanced")
+        assert admitted == (project, "worker-implement", "balanced")
         job = runtime.database.job("job-1")
-        assert (job.workflow, job.profile, job.session) == ("implement", "balanced", "implement")
+        assert (job.agent, job.profile, job.session) == ("worker-implement", "balanced", "worker-implement")
     finally:
         import asyncio
         asyncio.run(runtime.close())

@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 
 from refract.api.mcp import responses
-from refract.api.mcp.responses import MAX_RESPONSE_BYTES, RefractError, envelope_bytes, render_result
+from mcp.types import CallToolResult, TextContent
+
+from refract.api.mcp.responses import (
+    ENVELOPE_MARGIN_BYTES,
+    MAX_RESPONSE_BYTES,
+    RefractError,
+    envelope_bytes,
+    render_result,
+)
 
 
 def _payload(text: str) -> dict:
@@ -108,3 +116,17 @@ def test_metadata_that_fits_only_without_result_path_is_response_too_large(tmp_p
         render_result(payload, full, results, "job-1")
     assert error.value.code == "response_too_large"
     assert not results.exists()
+
+
+def test_rendered_result_leaves_room_for_transport_envelope_fields(tmp_path: Path) -> None:
+    """A truncated result still passes the wire check when the transport adds _meta after rendering."""
+    full = "Phase \u2192 done \u2014 \"quoted\" \\ path\n" * 400
+    text = render_result(_payload(full), full, tmp_path / "results", "job-1")
+    assert json.loads(text)["truncated"] is True
+    assert envelope_bytes(text) < MAX_RESPONSE_BYTES - ENVELOPE_MARGIN_BYTES
+    wire = CallToolResult(
+        content=[TextContent(type="text", text=text)],
+        _meta={"io.modelcontextprotocol/related-task": {"taskId": "x" * 64}, "requestId": "r" * 64},
+    )
+    normalized = responses._normalize_tool_result(wire, "wait", "request-1")
+    assert normalized is wire

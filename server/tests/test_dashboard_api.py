@@ -482,7 +482,7 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-alpha",
         project_id=project.id,
-        workflow="workflow-alpha",
+        agent="agent-alpha",
         profile="balanced",
         prompt="run alpha",
         plan_json="{}",
@@ -507,14 +507,14 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     assert body["options"] == {
         "states": ["succeeded"],
         "projects": [{"id": "proj-1", "root": "/path/to/project"}],
-        "workflows": ["workflow-alpha"],
+        "agents": ["agent-alpha"],
         "targets": ["target-1"],
     }
 
     assert len(body["jobs"]) == 1
     job = body["jobs"][0]
     expected_keys = {
-        "id", "state", "project_id", "project_root", "workflow", "profile",
+        "id", "state", "project_id", "project_root", "agent", "profile",
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at"
     }
     assert set(job.keys()) == expected_keys
@@ -522,7 +522,7 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     assert job["state"] == "succeeded"
     assert job["project_id"] == "proj-1"
     assert job["project_root"] == "/path/to/project"
-    assert job["workflow"] == "workflow-alpha"
+    assert job["agent"] == "agent-alpha"
     assert job["profile"] == "balanced"
     assert job["target"] == "target-1"
     assert job["session"] == "sess-1"
@@ -546,7 +546,7 @@ async def test_get_jobs_filters_and_pagination(tmp_path: Any) -> None:
         db.create_job(
             job_id=job_id,
             project_id=p1.id if i < 2 else p2.id,
-            workflow="wf-1" if i % 2 == 0 else "wf-2",
+            agent="wf-1" if i % 2 == 0 else "wf-2",
             profile="balanced",
             prompt=f"p {i}",
             plan_json="{}",
@@ -630,7 +630,7 @@ async def test_get_jobs_reads_no_result_files(tmp_path: Any, monkeypatch: Any) -
     db.create_job(
         job_id="job-1",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="hello",
         plan_json="{}",
@@ -674,7 +674,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     db.create_job(
         job_id="job-detail-test",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="the prompt string",
         plan_json='{"forbidden": "plan"}',
@@ -718,7 +718,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     assert headers.get("cache-control") == "no-store"
 
     expected_keys = {
-        "id", "state", "project_id", "project_root", "workflow", "profile",
+        "id", "state", "project_id", "project_root", "agent", "profile",
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "timeout_s", "target_count",
     }
@@ -727,7 +727,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     assert body["state"] == "succeeded"
     assert body["project_id"] == "proj-1"
     assert body["project_root"] == "/path/to/project"
-    assert body["workflow"] == "consult"
+    assert body["agent"] == "consult"
     assert body["profile"] == "balanced"
     assert body["target"] == "target-main"
     assert body["session"] == "sess-1"
@@ -797,7 +797,7 @@ async def test_get_output_1200_events_pagination(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-stream",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -859,7 +859,7 @@ async def test_get_output_partial_final_line_withheld(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-partial",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -897,7 +897,7 @@ async def test_get_output_authoritative_seq_and_invalid_utf8(tmp_path: Any) -> N
     db.create_job(
         job_id="job-seq-test",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -940,7 +940,7 @@ async def test_get_output_missing_stream_file(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-done",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -974,7 +974,7 @@ async def test_get_output_invalid_after_and_unknown_job(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-val",
         project_id=project.id,
-        workflow="consult",
+        agent="consult",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -1079,7 +1079,7 @@ def _card_app(tmp_path: Any) -> tuple[Starlette, Any]:
 
 def _card_job(db: Any, project_id: str, job_id: str) -> None:
     db.create_job(
-        job_id=job_id, project_id=project_id, workflow="implement", profile="default",
+        job_id=job_id, project_id=project_id, agent="implement", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
 
@@ -1178,13 +1178,13 @@ async def test_get_card_detail_shapes_and_pruned_job(tmp_path: Any) -> None:
     assert [m["to_state"] for m in body["moves"]] == ["todo", "in_progress"]
     assert all(set(m) == {"from_state", "to_state", "note", "at"} for m in body["moves"])
     assert body["moves"][1]["note"] == "started"
-    assert all(set(j) == {"id", "workflow", "state", "target", "available"} for j in body["jobs"])
+    assert all(set(j) == {"id", "agent", "state", "target", "available"} for j in body["jobs"])
     assert body["card"]["job_ids"] == [j["id"] for j in body["jobs"]]
     assert sorted(body["card"]["job_ids"]) == ["job-live", "job-old"]
     by_id = {j["id"]: j for j in body["jobs"]}
-    assert by_id["job-old"] == {"id": "job-old", "workflow": None, "state": None, "target": None, "available": False}
+    assert by_id["job-old"] == {"id": "job-old", "agent": None, "state": None, "target": None, "available": False}
     assert by_id["job-live"]["available"] is True
-    assert by_id["job-live"]["workflow"] == "implement"
+    assert by_id["job-live"]["agent"] == "implement"
 
 
 @pytest.mark.asyncio
@@ -1404,9 +1404,9 @@ def test_job_detail_reads_timeout_and_target_count_from_the_stored_plan(tmp_path
             "j-bad": {"selection": {"targets": "a", "timeout_s": "x"}},
         }
         for job_id, plan in plans.items():
-            db.create_job(job_id=job_id, project_id="p", workflow="consult", profile="b", prompt="x",
+            db.create_job(job_id=job_id, project_id="p", agent="consult", profile="b", prompt="x",
                           plan_json=json.dumps(plan), session="s")
-        db.create_job(job_id="j-junk", project_id="p", workflow="consult", profile="b", prompt="x",
+        db.create_job(job_id="j-junk", project_id="p", agent="consult", profile="b", prompt="x",
                       plan_json="not json", session="s")
 
         seen = {job_id: (db.job_detail(job_id)["timeout_s"], db.job_detail(job_id)["target_count"])
@@ -1430,7 +1430,7 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
     db = Database(tmp_path / "refract.db")
     try:
         db.upsert_project(project_id="p", root="/p")
-        db.create_job(job_id="j", project_id="p", workflow="consult", profile="b", prompt="x",
+        db.create_job(job_id="j", project_id="p", agent="consult", profile="b", prompt="x",
                       plan_json=json.dumps({"selection": {"targets": ["a"], "timeout_s": 900}}), session="s")
         runtime = SimpleNamespace(database=db, ask_registry=Asks())
         payload = json.loads(await tools._job_response(runtime, db.job("j"), attempts=True))
