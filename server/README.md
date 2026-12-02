@@ -1,6 +1,6 @@
 # Refract server
 
-Version 4.0.0 · [Repository](https://github.com/sitien173/refract)
+Version 4.1.0 · [Repository](https://github.com/sitien173/refract)
 
 A local daemon that runs coding-agent CLIs as durable jobs. A Coordinator agent submits jobs over MCP. The daemon picks a target from a profile, runs the worker CLI in the project's Git checkout, and stores the session and result.
 
@@ -133,6 +133,13 @@ worker-implement = "claude-opus-code"
 
 `extends` inherits one parent profile. An agent that no profile in the chain maps fails with `agent_unrouted`.
 
+A profile with an error does not stop the daemon. The loader reports each error as a profile issue and removes only the broken part:
+
+- An invalid agent entry removes that one agent from the profile. A child profile inherits the issue unless the child maps the agent again.
+- A profile that has a cycle, an unknown parent, an invalid `extends` value, or no content is removed. Each profile that extends it is removed too.
+- `default_profile` loads if the profile is declared, even when the profile has an issue. An undeclared `default_profile` fails the load.
+- `submit` for a removed profile or a removed entry returns `config_invalid`. `list` shows each issue under `profiles.issues`. `refract doctor` lists each issue under `profile_issues` and exits 1. A config tool refuses a global write that leaves any profile issue, and a project write that adds one. The tool returns `config_invalid`.
+
 ### Project overrides
 
 A repository can add `.refract/config.toml` with its own `[profiles.*]`. Its `[[targets]]` entries may only add `env` to global targets, matched by `id`.
@@ -162,6 +169,7 @@ Review instructions in Markdown.
 - A rule file has no frontmatter. Its name is the file name without `.md`.
 - An invalid rule file makes each agent that uses it invalid. An agent without `rules` uses every rule, so any invalid rule file makes that agent invalid.
 - The agent text and its rules together must stay at or below 24,000 bytes. For Codex, the text after TOML escaping must also stay at or below 28,000 characters, so the command line fits on Windows.
+- `fallback` is optional. It names one other agent whose profile route this agent uses when the profile does not map this agent. `submit` with `agent=A` and a fallback `F` checks `A` first and `F` second. The job keeps `agent=A` and the worker gets the text of `A`. If neither agent has a route, `submit` returns `agent_unrouted` and names both. A fallback does not chain: Refract follows one level only. The `list` agent entry and `wait` job carry `fallback` and `route_agent`.
 - Do not put credentials in agent or rule text.
 
 On every attempt, Refract adds the agent text and its rules after the default system prompt of the backend:
@@ -173,7 +181,7 @@ On every attempt, Refract adds the agent text and its rules after the default sy
 | `pi` | `--append-system-prompt` |
 | `agy` | `--add-dir` with a folder that holds an `AGENTS.md` file |
 
-The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed when the attempt ends. Refract writes nothing into the project checkout or into a provider home such as `~/.claude` or `~/.codex`.
+The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed when the attempt ends. Refract writes nothing into a provider home such as `~/.claude` or `~/.codex`. A worker attempt writes nothing into the project checkout. The one exception is a config tool call with `scope=project`. It writes only `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`.
 
 `submit` checks the agent before it queues a job. An agent that no file defines returns `unknown_agent`. An invalid agent or rule file returns `config_invalid` with the file path. An agent that the profile does not map returns `agent_unrouted`. `refract doctor` lists every invalid file under `agent_issues`.
 
@@ -188,7 +196,7 @@ On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 i
 
 ## MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP tools cover the job lifecycle and the config:
 
 | Tool | Purpose |
 | --- | --- |
@@ -198,12 +206,33 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP 
 | `answer` | Reply to a worker's pending question |
 | `list` | Active and recent jobs, agents, and profiles for a project |
 | `card_create`, `card_move`, `card_list` | Track work on a per-repository board |
+| `target`, `profile`, `agent` | List, get, add, edit, and delete targets, profiles, and agent files. See [Config tools](#config-tools) |
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, agent, and target run one at a time.
 
 `wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+
+### Config tools
+
+The `target`, `profile`, and `agent` tools read and change the config and the agent files. Each takes `path` (a directory in the repository), `action` (`list`, `get`, `add`, `edit`, or `delete`), and `scope` (`global` by default, or `project`).
+
+| Tool | Changes | Main arguments |
+| --- | --- | --- |
+| `target` | `[[targets]]` in `~/.refract/config.toml` | `id`, `values` |
+| `profile` | `[profiles.*]` | `id`, `extends`, `agents` |
+| `agent` | `<scope>/agents/<name>.md` | `name`, `description`, `body` or `body_path`, `rules`, `fallback` |
+
+- Writes use the same path as the TUI: the revision check, a lock, a `.bak` backup, and an atomic replace. Comments in the TOML file stay. A write that makes the config invalid returns `config_invalid` and changes nothing. A file that changed during the call returns `revision_conflict`.
+- With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
+- A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
+- `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
+- Target data includes `env` values. The tools return them, so they enter the model context and can appear in transcripts. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
+- `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
+- `agent` `get` returns the start of a long body with `body_truncated`. A list that does not fit the 9,000-byte limit returns `truncated` and `omitted`.
+- The tools are not read-only and not idempotent. Their annotations say so.
+- The tools need `tomlkit`, which is now a core dependency.
 
 ### Recovery and Routing
 

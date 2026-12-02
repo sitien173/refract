@@ -2,7 +2,7 @@
 
 Follow these rules for every Refract MCP call. Default endpoint is `http://127.0.0.1:8765/mcp`.
 
-## Eight tools
+## Eight job tools
 
 | Tool | Parameters | Returns |
 |---|---|---|
@@ -15,7 +15,7 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 | `card_move` | `card_id`, `state`, `job_ids=()`, `note=""` | `{card, moved}` |
 | `card_list` | `path` | `{cards, truncated, omitted}` |
 
-Call only these tools with only these parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
+Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
 - `job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`. `project` is the Git root path.
 - `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
@@ -31,8 +31,8 @@ Call only these tools with only these parameters. They belong to the `refract` M
 ## Choosing agent and profile
 
 - `list` takes no phase argument. Put the complete request in `submit.prompt`. Choose `agent` from `agents` and `profile` from `profiles.available`. Omit `profile` to use `profiles.default`.
-- Each `agents` entry has `name, description, source, rules`. `source` is `global` or `project`. `rules` is null when the agent gets all rules. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`.
-- A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. Follow the error; never invent a replacement.
+- Each `agents` entry has `name, description, source, rules, fallback`. `source` is `global` or `project`. `rules` is null when the agent gets all rules. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`.
+- A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. An agent with a `fallback` uses the route of that other agent when its own route is missing. Follow the error; never invent a replacement. To write an agent, read [writing-agents.md](writing-agents.md).
 
 ## Admission
 

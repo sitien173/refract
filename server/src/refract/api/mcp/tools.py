@@ -1,4 +1,7 @@
-"""The 8 MCP tools: submit, wait, cancel, answer, list, card_create, card_move, card_list."""
+"""The job and card MCP tools: submit, wait, cancel, answer, list, card_create, card_move, card_list.
+
+The config tools target, profile, and agent live in `manage.py` and register through `tool_definitions`.
+"""
 
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ from refract.api.mcp.responses import (
 )
 from refract.store.cards import CardError
 from refract.logging_setup import get_logger, log_context
-from refract.agents import load_catalog
+from refract.api.mcp.listing import agent_entries, profiles_payload
 from refract.models import TERMINAL_STATES, JobSummary, JobView
 from refract.models import UNKNOWN_JOB_MESSAGE, OrchestrationError
 from refract.runtime import Runtime
@@ -50,8 +53,8 @@ _TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read"
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
 _SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, and session; with it only target and fresh may be set. Without target, the new job uses the target after the source job's last attempt. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
-_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts}. result is text; when truncated is true the full text is at result_path. Errors: unknown_job, invalid_request, response_too_large."
-_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each agent has name, description, source (global or project), and rules (null means all rules). Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
+_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts}. result is text; when truncated is true the full text is at result_path. Errors: unknown_job, invalid_request, response_too_large."
+_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
 _ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
 _CARD_CREATE_DESCRIPTION = "Create a card in the todo state for the Git repository that contains path. Optional job_ids link existing jobs. Returns {card}. Errors: invalid_path, unknown_job, invalid_request, response_too_large."
@@ -67,6 +70,8 @@ def _tool(**options: Any):
 
 
 def tool_definitions() -> list[tuple[Callable[..., Any], dict[str, Any]]]:
+    from refract.api.mcp import manage  # noqa: F401  registers target, profile, and agent
+
     return list(_TOOL_DEFINITIONS)
 
 
@@ -175,8 +180,10 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
     """The flat `wait` payload, truncated to the byte limit with the full text in `result_path`."""
     full = job.result.text if job.state in TERMINAL_STATES else ""
     pending = await runtime.ask_registry.pending(job.id)
+    job_payload = await _job_payload(runtime, job)
+    job_payload["route_agent"] = job.route_agent or job.agent
     payload: dict[str, Any] = {
-        "job": await _job_payload(runtime, job),
+        "job": job_payload,
         "result": full,
         "truncated": False,
         "result_path": None,
@@ -368,22 +375,11 @@ async def list_jobs(
             "Project configuration is unavailable.", code="config_invalid",
             next_action="Fix the configuration in .refract/config.toml.",
         ) from exc
-    return _render_payload({
+    return _render_payload(profiles_payload({
         "active": [_summary(runtime.database.job_view(record), project.root) for record in active],
         "recent": [_summary(runtime.database.job_view(record), project.root) for record in recent],
-        "agents": await run_sync(_agent_catalog, catalog.home, Path(project.root)),
-        "profiles": {"default": catalog.default_profile, "available": sorted(catalog.profiles)},
-    })
-
-
-def _agent_catalog(home: Path, project_root: Path) -> list[dict[str, Any]]:
-    """Valid agents for the project; invalid files are left out and reported by refract doctor."""
-    agents = load_catalog(home, project_root).agents
-    return [
-        {"name": agent.name, "description": agent.description, "source": agent.source,
-         "rules": list(agent.rules) if agent.rules is not None else None}
-        for agent in sorted(agents.values(), key=lambda item: item.name)
-    ]
+        "agents": await run_sync(agent_entries, catalog.home, Path(project.root)),
+    }, catalog))
 
 
 def _card_payload(card: Mapping[str, Any]) -> dict[str, Any]:

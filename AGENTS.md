@@ -37,6 +37,7 @@ CI runs the server tests on Linux, Windows, and macOS. Keep every change portabl
 - **Pinned docs.** `plugin/tests/test-contracts.sh` asserts exact phrases in `server/README.md`, `server/CLI_ARGUMENTS.md`, the plugin skills, and `plugin/skills/coordinating-multi-model-work/references/tool-contract.md`. Read its assertions before editing those files.
 - **Manifests.** The plugin description must match across `package.json`, `plugin/package.json`, the three `plugin/.*-plugin/plugin.json` files, and `plugin/plugin.json`, which must equal `plugin/.antigravity-plugin/plugin.json`.
 - **Example config.** `server/config.v4.toml` must load and use every supported key. Adding a config key means adding it there. Values stay placeholders such as `replace-me` or `example`.
+- **Project checkout writes.** Refract writes into the project checkout only for a config tool call with `scope=project`. That call writes `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md` and nothing else. It refuses a path that a symbolic link sends outside `<repo>/.refract`. The agent lock file lives under `~/.refract/locks`, not in the checkout.
 - **Starter files.** The starter agents and rules live in `server/src/refract/starter`. The daemon copies them only into a missing `~/.refract/agents` or `~/.refract/rules` directory.
 - **Credentials.** Target settings other than `env` are copied into job records. Credentials go in `env` or the CLI's own login, never in `args`, agent text, or rule text.
 

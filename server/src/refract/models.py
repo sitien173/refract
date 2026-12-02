@@ -17,6 +17,7 @@ ERROR_CODES = Literal[
     "daemon_stopping", "invalid_request", "response_too_large", "internal_error", "targets_unavailable",
     "unknown_card", "csrf_rejected", "forbidden", "unauthorized", "conflict", "invalid_args", "not_found",
     "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type", "unknown_agent", "agent_unrouted",
+    "already_exists", "in_use", "revision_conflict",
 ]
 FAILURE_KINDS = ("cancelled", "circuit_open", "context_overflow", "request_fatal", "target_fatal", "transient")
 LEGACY_AGENT_NAMES: dict[str, str] = {
@@ -70,6 +71,7 @@ class JobView(BaseModel):
     created_at: str
     updated_at: str
     result: JobResult = Field(default_factory=JobResult)
+    route_agent: str = ""
 
 
 class JobSummary(BaseModel):

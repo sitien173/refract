@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from refract.agents import AgentRenderError, load_catalog, render_agent
+from refract.agents import AgentDefinition, AgentRenderError, load_catalog, render_agent
 from refract.config.catalog import Catalog
 from refract.config.inspection import sanitize_config_error
 from refract.config.models import NAME_PATTERN
@@ -20,6 +20,7 @@ from refract.runner.attempts import TargetExecutor
 from refract.runner.planning import (
     AgentUnroutedError,
     ExecutionPlan,
+    PlanConfigError,
     execution_plan_data,
     resolve_execution_plan,
     target_execution_key,
@@ -50,8 +51,11 @@ def validate_agent_request(agent_name: str, prompt: str) -> tuple[str, str]:
 AGENT_FILE_ACTION = "Fix the file named in loc."
 
 
-def check_agent(home: Path, project_root: Path, name: str) -> None:
-    """Fail unless `name` is a valid agent whose instruction text renders within the limit."""
+def check_agent(home: Path, project_root: Path, name: str) -> dict[str, AgentDefinition]:
+    """Fail unless `name` is a valid agent whose instruction text renders within the limit.
+
+    Returns the valid agents, so routing can look up a fallback agent.
+    """
     catalog = load_catalog(home, project_root)
     agent = catalog.agents.get(name)
     if agent is None:
@@ -72,9 +76,12 @@ def check_agent(home: Path, project_root: Path, name: str) -> None:
         raise OrchestrationError(
             f"{exc} file={agent.path.as_posix()}", code="config_invalid", next_action="Shorten the agent or its rules."
         ) from exc
+    return catalog.agents
 
 
 def plan_error(exc: ValueError) -> OrchestrationError:
+    if isinstance(exc, PlanConfigError):
+        return OrchestrationError(str(exc), code="config_invalid", next_action=exc.next_action)
     if isinstance(exc, AgentUnroutedError):
         return OrchestrationError(
             str(exc), code="agent_unrouted", next_action="Choose another profile, or add the agent to the profile."
@@ -131,9 +138,9 @@ class Admission:
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
-                check_agent(catalog.home, Path(project.root), agent)
+                agents = check_agent(catalog.home, Path(project.root), agent)
                 selected_profile = profile.strip() or catalog.default_profile
-                plan = resolve_execution_plan(agent, catalog, selected_profile)
+                plan = resolve_execution_plan(agent, catalog, selected_profile, agents)
                 if from_job:
                     plan = self._pin_target(plan, selected_profile, target, after)
                 self.ensure_candidates_available(plan)

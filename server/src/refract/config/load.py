@@ -38,6 +38,13 @@ from refract.config.models import (
     TargetSelection,
     args_violation,
 )
+from refract.config.profile_issues import (
+    ProfileIssues,
+    collect_issues,
+    declarations as valid_declarations,
+    inherit_entry_issues,
+    with_descendants,
+)
 
 _ARGS_MESSAGES = {
     "args_nul": "args cannot contain NUL bytes",
@@ -151,46 +158,42 @@ def _resolve_profile_maps(
     return memo
 
 
-def _declarations(profiles: dict[str, ProfileFile]) -> dict[str, ProfileDeclaration]:
-    return {
-        profile_id: ProfileDeclaration(
-            profile.extends,
-            {
-                agent: TargetSelection(tuple(selection.targets), selection.timeout_s)
-                for agent, selection in profile.agents().items()
-            },
-        )
-        for profile_id, profile in profiles.items()
-    }
-
-
-def _selection_issues(
-    profiles: dict[str, ProfileFile], target_ids: set[str], scope: Scope
-) -> list[ConfigIssue]:
-    issues: list[ConfigIssue] = []
-    for profile_id, profile in profiles.items():
-        for agent, selection in profile.agents().items():
-            base = ("profiles", profile_id, agent, "targets")
-            seen: set[str] = set()
-            for index, target_id in enumerate(selection.targets):
-                if target_id not in target_ids:
-                    issues.append(make_issue("unknown_target", (*base, index), scope))
-                elif target_id in seen:
-                    issues.append(make_issue("duplicate_selection_target", (*base, index), scope))
-                seen.add(target_id)
-    return issues
-
-
-def _resolve_or_issue(
-    declarations: dict[str, ProfileDeclaration],
+def _resolve_tolerant(
+    profiles: dict[str, ProfileFile],
+    target_ids: set[str],
     scope: Scope,
-    snapshots: dict[str, dict[str, TargetSelection]] | None = None,
-) -> tuple[dict[str, dict[str, TargetSelection]], list[ConfigIssue]]:
-    try:
-        return _resolve_profile_maps(declarations, snapshots=snapshots), []
-    except ProfileResolutionError as exc:
-        loc = ("profiles", exc.profile, "extends")
-        return {}, [make_issue(exc.code, loc, scope)]
+    base: DaemonConfig | None = None,
+) -> tuple[dict[str, ProfileDeclaration], dict[str, dict[str, TargetSelection]], ProfileIssues]:
+    """Resolve what can be resolved. Each problem becomes an entry in the returned issues."""
+    own = collect_issues(profiles, target_ids, scope)
+    declared = valid_declarations(profiles, own)
+    base_issues = base.profile_issues if base else {}
+    issues: ProfileIssues = {}
+    live = dict(declared)
+
+    def drop(root: str, issue: ConfigIssue) -> None:
+        for name in with_descendants(live, root):
+            issues[(name, None)] = issue
+            del live[name]
+
+    for (name, agent), issue in own.items():
+        if agent is None:
+            drop(name, issue)
+    while True:
+        try:
+            resolved = _resolve_profile_maps(live, snapshots=base.profiles if base else None)
+            break
+        except ProfileResolutionError as exc:
+            parent = live[exc.profile].extends
+            issue = base_issues.get((parent, None)) if exc.code == "unknown_parent" else None
+            drop(exc.profile, issue or make_issue(exc.code, ("profiles", exc.profile, "extends"), scope))
+    entries = inherit_entry_issues(live, own, base_issues)
+    issues.update(entries)
+    routes = {
+        name: {agent: sel for agent, sel in mapping.items() if (name, agent) not in entries}
+        for name, mapping in resolved.items()
+    }
+    return declared, routes, issues
 
 
 # Runtime values
@@ -312,13 +315,9 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         if target.id in seen:
             issues.append(make_issue("duplicate_target", ("targets", index)))
         seen.add(target.id)
-    issues += _selection_issues(parsed.profiles, seen, "global")
-    declarations = _declarations(parsed.profiles)
-    profiles: dict[str, dict[str, TargetSelection]] = {}
-    if not issues:
-        profiles, issues = _resolve_or_issue(declarations, "global")
+    declarations, profiles, profile_issues = _resolve_tolerant(parsed.profiles, seen, "global")
     default_profile = parsed.daemon.default_profile
-    if not issues and default_profile not in profiles:
+    if not issues and default_profile not in parsed.profiles:
         issues.append(make_issue("unknown_default_profile", ("daemon", "default_profile")))
     _raise_issues(issues, config_path, source)
     daemon = parsed.daemon
@@ -335,6 +334,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         targets=targets,
         profiles=profiles,
         profile_declarations=declarations,
+        profile_issues=profile_issues,
         logging=LoggingConfig(
             level=parsed.logging.level,
             file=_log_path(parsed.logging.file, home),
@@ -391,21 +391,26 @@ def _load_project_config_values(
     raw = _parse(data, path, None, "project")
     parsed: ProjectConfigFile = _validate(ProjectConfigFile, raw, path, None, "project")
     targets, issues = _project_targets(parsed, base)
+    _raise_issues(issues, path, None)
     profiles = {profile_id: dict(mapping) for profile_id, mapping in base.profiles.items()}
     declarations = dict(base.profile_declarations)
+    profile_issues = dict(base.profile_issues)
     if parsed.profiles is not None:
-        issues += _selection_issues(parsed.profiles, {target.id for target in targets}, "project")
-        project_declarations = _declarations(parsed.profiles)
-        if not issues:
-            resolved, issues = _resolve_or_issue(project_declarations, "project", base.profiles)
-            profiles.update(resolved)
-            declarations.update(project_declarations)
-    _raise_issues(issues, path, None)
+        project_declared, resolved, found = _resolve_tolerant(
+            parsed.profiles, {target.id for target in targets}, "project", base
+        )
+        for name in parsed.profiles:
+            profiles.pop(name, None)
+        profile_issues = {key: issue for key, issue in profile_issues.items() if key[0] not in parsed.profiles}
+        profile_issues.update(found)
+        profiles.update(resolved)
+        declarations.update(project_declared)
     return replace(
         base,
         targets=tuple(targets),
         profiles=profiles,
         profile_declarations=declarations,
+        profile_issues=profile_issues,
     )
 
 

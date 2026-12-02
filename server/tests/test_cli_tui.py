@@ -47,6 +47,7 @@ DOCTOR = """\
       "executable": "OTHER"
     }
   },
+  "profile_issues": [],
   "agent_issues": []
 }
 """

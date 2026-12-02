@@ -50,7 +50,14 @@ TOOL_SCHEMAS = {
     "card_create": ({"path", "title", "body", "job_ids"}, {"path", "title"}),
     "card_move": ({"card_id", "state", "job_ids", "note"}, {"card_id", "state"}),
     "card_list": ({"path"}, {"path"}),
+    "target": ({"path", "action", "scope", "id", "values"}, {"path", "action"}),
+    "profile": ({"path", "action", "scope", "id", "extends", "agents"}, {"path", "action"}),
+    "agent": (
+        {"path", "action", "scope", "name", "description", "body", "body_path", "rules", "fallback"},
+        {"path", "action"},
+    ),
 }
+CONFIG_TOOLS = {"target", "profile", "agent"}
 JOB_IDS_SCHEMA = {
     "type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 64}, "maxItems": 16, "default": [],
 }
@@ -76,6 +83,7 @@ def _bare(schema):
         return {key: _bare(value) for key, value in schema.items() if key not in {"description", "title"} or isinstance(value, dict)}
     return schema
 JOB_KEYS = {"id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at"}
+WAIT_JOB_KEYS = JOB_KEYS | {"route_agent"}
 WAIT_KEYS = {
     "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
     "duration_ms", "tokens", "attempts",
@@ -121,10 +129,17 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_surface_is_exactly_nine_tools_with_exact_input_schemas():
+async def test_mcp_surface_is_exactly_eleven_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == set(TOOL_SCHEMAS)
+    assert len(tools) == 11
+    for name in CONFIG_TOOLS:
+        hints = tools[name].annotations
+        assert (hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint, hints.open_world_hint) == (
+            False, True, False, False,
+        ), name
+    assert "env values" in tools["target"].description
     for name, (properties, required) in TOOL_SCHEMAS.items():
         schema = tools[name].input_schema
         assert set(schema["properties"]) == properties, name
@@ -164,7 +179,8 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         assert job["from_job"] in {"", None}
         waited = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert set(waited) == WAIT_KEYS
-        assert set(waited["job"]) == JOB_KEYS
+        assert set(waited["job"]) == WAIT_JOB_KEYS
+        assert waited["job"]["route_agent"] == job["agent"]
         assert waited["job"]["state"] == "succeeded"
         assert waited["job"]["target_id"] == "primary"
         assert set(waited["tokens"]) == TOKEN_KEYS
