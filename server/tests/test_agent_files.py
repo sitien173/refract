@@ -287,7 +287,7 @@ def temp_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_body_path_reads_a_utf8_file_in_the_temp_directory(temp_dir: Path) -> None:
-    (temp_dir / "body.md").write_text("Body text. \u00e9\n", encoding="utf-8")
+    (temp_dir / "body.md").write_bytes("Body text. \u00e9\n".encode("utf-8"))
 
     assert read_body_path(str(temp_dir / "body.md")) == "Body text. \u00e9\n"
 
