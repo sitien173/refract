@@ -181,7 +181,7 @@ On every attempt, Refract adds the agent text and its rules after the default sy
 | `pi` | `--append-system-prompt` |
 | `agy` | `--add-dir` with a folder that holds an `AGENTS.md` file |
 
-The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed when the attempt ends. Refract writes nothing into a provider home such as `~/.claude` or `~/.codex`. A worker attempt writes nothing into the project checkout. The one exception is a config tool call with `scope=project`. It writes only `<repo>/.refract/config.toml` and `<repo>/.refract/agents/*.md`.
+The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed when the attempt ends. Refract writes nothing into a provider home such as `~/.claude` or `~/.codex`. A worker attempt writes nothing into the project checkout. The one exception is a config tool call with `scope=project`. It writes only `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`.
 
 `submit` checks the agent before it queues a job. An agent that no file defines returns `unknown_agent`. An invalid agent or rule file returns `config_invalid` with the file path. An agent that the profile does not map returns `agent_unrouted`. `refract doctor` lists every invalid file under `agent_issues`.
 
@@ -225,7 +225,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 | `agent` | `<scope>/agents/<name>.md` | `name`, `description`, `body` or `body_path`, `rules`, `fallback` |
 
 - Writes use the same path as the TUI: the revision check, a lock, a `.bak` backup, and an atomic replace. Comments in the TOML file stay. A write that makes the config invalid returns `config_invalid` and changes nothing. A file that changed during the call returns `revision_conflict`.
-- With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout.
+- With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
 - A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
 - `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
 - Target data includes `env` values. The tools return them, so they enter the model context and can appear in transcripts. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.

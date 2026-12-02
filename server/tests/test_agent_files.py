@@ -216,6 +216,65 @@ def test_writes_leave_only_the_agent_files_and_one_lock_file(home: Path) -> None
     assert sorted(item.name for item in agents_directory(home, None).iterdir()) == [".write.lock", "frontend.md"]
 
 
+def test_project_writes_put_no_lock_file_in_the_checkout(home: Path, repo: Path) -> None:
+    _add(home, repo)
+    _add(home, repo, name="backup")
+    delete_agent(home, repo, "backup")
+
+    assert sorted(item.name for item in agents_directory(home, repo).iterdir()) == ["frontend.md"]
+    assert [item.name for item in (repo / ".refract").iterdir()] == ["agents"]
+    assert any(item.name.startswith("agents-") for item in (home / "locks").iterdir())
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("this process cannot create a symbolic link")
+
+
+@pytest.mark.parametrize("action", ["add", "delete"])
+def test_project_agents_directory_link_outside_the_checkout_is_refused(
+    home: Path, repo: Path, tmp_path: Path, action: str
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "frontend.md").write_text("keep\n", encoding="utf-8")
+    (repo / ".refract").mkdir()
+    _link(repo / ".refract" / "agents", outside)
+
+    call = (lambda: _add(home, repo, name="backup")) if action == "add" else (lambda: delete_agent(home, repo, "frontend"))
+    error = _error(call)
+
+    assert (error.code, error.loc) == ("invalid", "path")
+    assert sorted(item.name for item in outside.iterdir()) == ["frontend.md"]
+    assert (outside / "frontend.md").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_project_refract_directory_link_outside_the_checkout_is_refused(home: Path, repo: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _link(repo / ".refract", outside)
+
+    error = _error(lambda: _add(home, repo))
+
+    assert error.code == "invalid"
+    assert list(outside.iterdir()) == []
+
+
+def test_project_agent_file_link_is_refused_and_the_target_is_unchanged(home: Path, repo: Path, tmp_path: Path) -> None:
+    secret = tmp_path / "secret.md"
+    secret.write_text("secret\n", encoding="utf-8")
+    directory = agents_directory(home, repo)
+    directory.mkdir(parents=True)
+    _link(directory / "frontend.md", secret)
+
+    error = _error(lambda: _add(home, repo, create=False))
+
+    assert error.code == "invalid"
+    assert secret.read_text(encoding="utf-8") == "secret\n"
+
+
 # body_path
 
 

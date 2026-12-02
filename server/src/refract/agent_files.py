@@ -7,6 +7,7 @@ then writes with the atomic replace that the config writer uses.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 import tempfile
@@ -42,6 +43,25 @@ class AgentFileError(Exception):
 def agents_directory(home: Path, project_root: Path | None) -> Path:
     """The agents directory of the scope: global under the home, or project under .refract."""
     return (project_root / REFRACT_DIR if project_root is not None else home) / "agents"
+
+
+def _confine(project_root: Path, directory: Path, name: str) -> None:
+    """Refuse a project path that leaves `<repo>/.refract/agents` through a symbolic link."""
+    allowed = project_root.resolve() / REFRACT_DIR / "agents"
+    if directory.resolve() != allowed or (directory / f"{name}.md").is_symlink():
+        raise AgentFileError(
+            "invalid", "The project agent path must not use a symbolic link that leaves the checkout.", loc="path"
+        )
+
+
+def _lock_path(home: Path, project_root: Path | None, directory: Path, name: str) -> Path:
+    """The scope lock path. The project lock file lives under the Refract home, so no lock file enters the checkout."""
+    if project_root is None:
+        return directory.resolve() / LOCK_NAME
+    _confine(project_root, directory, name)
+    locks = home / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    return locks / ("agents-" + hashlib.sha256(str(directory.resolve()).encode()).hexdigest()[:16])
 
 
 def check_name(name: str) -> None:
@@ -93,10 +113,11 @@ def write_agent(
     body = body.replace("\r\n", "\n").strip()
     text = _file_text(name, description, body, rules, fallback)
     directory = agents_directory(home, project_root)
+    lock = _lock_path(home, project_root, directory, name)
     directory.mkdir(parents=True, exist_ok=True)
-    target = (directory / f"{name}.md").resolve()
+    target = directory.resolve() / f"{name}.md"
     try:
-        with locked(directory.resolve() / LOCK_NAME):
+        with locked(lock):
             exists = target.is_file()
             if create and exists:
                 raise AgentFileError("already_exists", f"Agent {name!r} already exists in this scope.")
@@ -142,11 +163,12 @@ def delete_agent(home: Path, project_root: Path | None, name: str, references: S
     """Delete the agent file of the scope. Refuse while `references` or another agent's fallback names it."""
     check_name(name)
     directory = agents_directory(home, project_root)
+    lock = _lock_path(home, project_root, directory, name)
     target = directory / f"{name}.md"
     if not target.is_file():
         raise AgentFileError("not_found", f"Agent {name!r} has no file in this scope.")
     try:
-        with locked(directory.resolve() / LOCK_NAME):
+        with locked(lock):
             used = [*references, *fallback_references(home, project_root, name)]
             if used:
                 raise AgentFileError("in_use", f"Agent {name!r} is still referenced.", references=used)

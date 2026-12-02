@@ -28,7 +28,7 @@ MAX_INVALID_SHOWN = 20
 def _error(exc: AgentFileError) -> OrchestrationError:
     """Map a refused agent file operation to the tool error that DESIGN.md names."""
     if exc.code == "invalid":
-        code = "invalid_request" if exc.loc in {"name", "body_path"} else "config_invalid"
+        code = "invalid_request" if exc.loc in {"name", "body_path", "path"} else "config_invalid"
         where = f" loc={exc.loc}" if exc.loc else ""
         return fail(code, f"{exc}{where}", "Correct the value at loc and call the tool again.")
     if exc.code == "in_use":

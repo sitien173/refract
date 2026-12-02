@@ -11,7 +11,7 @@ from refract.api.mcp.responses import _fits_response, _json
 from refract.config import DaemonConfig, load_config, load_project_config
 from refract.config.edit import ConfigDocument, DocumentError
 from refract.config.inspection import ConfigIssue, ConfigurationLoadError, sha256_bytes
-from refract.config.models import CONFIG_FILE
+from refract.config.models import CONFIG_FILE, REFRACT_DIR
 from refract.config.write import CommitError, commit_global, commit_project, project_config_path
 from refract.models import OrchestrationError, ProjectView
 from refract.runtime import Runtime
@@ -78,6 +78,11 @@ class ConfigFile:
 
 def open_file(runtime: Runtime, project: ProjectView, scope: Scope) -> ConfigFile:
     path = global_path(runtime) if scope == "global" else project_config_path(Path(project.root))
+    if scope == "project" and (path.parent.resolve() != Path(project.root).resolve() / REFRACT_DIR or path.is_symlink()):
+        raise fail(
+            "invalid_request", "The project config path must not use a symbolic link that leaves the checkout.",
+            "Replace the link with a regular file or directory.",
+        )
     try:
         data = path.read_bytes()
     except FileNotFoundError:

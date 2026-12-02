@@ -127,6 +127,26 @@ async def test_target_rejects_bad_arguments(daemon: ContractDaemon) -> None:
 
 
 @pytest.mark.asyncio
+async def test_project_scope_refuses_a_project_config_link_that_leaves_the_checkout(
+    daemon: ContractDaemon, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.toml"
+    outside.write_text("schema_version = 4\n", encoding="utf-8")
+    (daemon.repo / ".refract").mkdir(exist_ok=True)
+    try:
+        _project_file(daemon).symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("this process cannot create a symbolic link")
+    async with daemon.mcp_session() as session:
+        result = await _call(
+            daemon, session, "target", action="add", scope="project", id="claude-primary", values={"env": {"MODE": "x"}},
+        )
+
+    assert result["code"] == "invalid_request"
+    assert outside.read_text(encoding="utf-8") == "schema_version = 4\n"
+
+
+@pytest.mark.asyncio
 async def test_project_scope_target_accepts_only_env_for_a_global_target(daemon: ContractDaemon) -> None:
     before = _global_bytes(daemon)
     async with daemon.mcp_session() as session:
