@@ -14,6 +14,8 @@ plan_impl_ref: <refs/plans/<slug>/impl|null>
 phase_base: <commit|null>
 phase_base_ref: <refs/plans/...|null>
 session: <plan-slug>
+executor: external | subagent | inline | hybrid
+rigor: planned | full
 routes:
   implement: { agent: worker-implement, profile: <name|null> }
   review: { agent: code-review, profile: <name|null> }
@@ -34,11 +36,15 @@ card_refs: [{ phase, card_id }, ...]
 `writing-plans` initializes the file with `status: ACTIVE`, `current_phase: 0`,
 `next_action: "Execute Phase 1"`, null job fields, empty lists,
 `card_refs: []`, and `wave_base: null`, `wave: []`.
-`current_phase: 0` means no phase has started.
+`current_phase: 0` means no phase has started. It sets `executor` per
+[executors.md](executors.md#selection), and `rigor` to `full`, or to `planned`
+when the user asked for it.
 
 ## Field rules
 
 - `session` equals the slug and never changes.
+- A missing `executor` key reads as `external`, and a missing `rigor` key reads
+  as `full`.
 - `wave_base` and `wave` record a multi-phase wave and stay `null` and `[]`
   outside one. A missing `wave_base` or `wave` key reads as `null` or `[]`.
 - A missing `card_refs` key reads as `[]`.

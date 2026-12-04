@@ -1,5 +1,9 @@
 # Gate 3 Review Procedure
 
+Executors other than `external` run these jobs per [executors.md](executors.md).
+Rigor `planned` skips the independent quality review, and Rigor `reviewed` uses
+the range in [rigor.md](rigor.md).
+
 ## Specification and verification
 
 After implementation is terminal and the validated changes have a checkpoint:

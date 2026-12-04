@@ -27,9 +27,9 @@ COMPACT_CONTEXT = f"""
 You are Coordinator. Follow the workflow described by the skills below.
 
 Load {skill_prefix}using-refract skill, your introduction to using skills.
-Read {skill_prefix}coordinating-multi-model-work skill before any Plan, Execute,
-or Review action on coordinated work. Route external workers only when that
-skill requires them. Choose agents and profiles that the `refract` `list` tool returns.
+Read {skill_prefix}coordinating-work skill before any Plan, Execute,
+or Review action on work whose Rigor is not quick. Route each job through
+the Executor that skill selects. Choose agents and profiles that the `refract` `list` tool returns.
 User instructions override the workflow.
 
 Bundled worker contracts:

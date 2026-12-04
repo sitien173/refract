@@ -1,7 +1,7 @@
 ---
 name: executing-plans-autonomously
 description: "Use when the user asks to execute an entire plan autonomously, through every phase, final audit, and consolidation, without pausing for permission. Makes engineering and deferral decisions itself and logs them to .handover.md."
-compatibility: Requires git and a running Refract server.
+compatibility: Requires git. Executors external and hybrid also require a running Refract server.
 ---
 
 # Executing Plans Autonomously
@@ -9,7 +9,7 @@ compatibility: Requires git and a running Refract server.
 ## Role
 
 This skill owns the no-pause policy for a full plan run. Load
-`coordinating-multi-model-work` and `executing-plans` first. Run their
+`coordinating-work` and `executing-plans` first. Run their
 procedures unchanged, except that every point where they stop for the user
 becomes a logged decision under the policy below.
 
@@ -26,6 +26,7 @@ each phase report and continuing. Stop for the user only at a hard stop.
 | Findings remaining after the review-fix loop | Run one more fix cycle under the same re-review rule. |
 | Live or smoke check hits an environment limit, mock discrepancy, or nondeterminism | Investigate. When it cannot be resolved within the repository's constraints, such as read-only checkouts or secret handling, defer it with the exact finding. |
 | `PASS_WITH_DEBT` or deferred scope awaiting sign-off | Accept it with a named owner. |
+| Executor unavailable | Switch to the next Executor per [executors.md](../coordinating-work/references/executors.md#fallback). |
 
 Log every decision with its finding and rationale in the phase's
 `completed_phases` summary in `.handover.md`. Record each deferral as a `debt`
@@ -38,10 +39,9 @@ instead of deciding:
 
 - Detached HEAD before a job.
 - User changes that block an anchor or review, per Git Ownership in
-  `coordinating-multi-model-work`.
+  `coordinating-work`.
 - Handover `status: STALE_ANCHOR`.
 - Blocking findings still open after the second fix cycle.
-- Refract server unavailable.
 
 After the user resolves the stop, invoking this skill again resumes from the
 current phase.
@@ -50,21 +50,22 @@ current phase.
 
 1. **Resolve target.** Use the named plan path or `<plan-slug>`, or the single
    `ACTIVE` plan in `docs/plans/`. Read `PLAN.md`, `DESIGN.md` if present,
-   `.handover.md`, and existing `read_first` paths.
+   `.handover.md`, and existing `read_first` paths. An `--executor <value>`
+   argument overrides the Executor. Reject Rigor `quick` and `reviewed`.
 2. **Reconcile.** Run Coordinator setup and job reconciliation. Resolve a
    `BLOCKED` handover under the policy and continue from the current
    unfinished phase.
 3. **Run waves.** Loop waves until every phase has its `impl` ref, selecting
-   each per [waves.md](../coordinating-multi-model-work/references/waves.md).
+   each per [waves.md](../coordinating-work/references/waves.md).
    A single-phase wave runs the `executing-plans` phase steps unchanged; a
    multi-phase wave runs through `waves.md`. When a wave phase fails,
    set it `requeued` and log the decision to `.handover.md` instead of blocking.
    Make card calls at the moments listed in
-   [board.md](../coordinating-multi-model-work/references/board.md).
+   [board.md](../coordinating-work/references/board.md).
 4. **Final audit.** After the final phase closes, check every plan acceptance
    criterion and run every verification command at HEAD. Fix regressions; log
    unresolvable environment items as debt.
 5. **Consolidate** through the sole
-   [consolidation procedure](../coordinating-multi-model-work/references/git-anchors.md#consolidation).
+   [consolidation procedure](../coordinating-work/references/git-anchors.md#consolidation).
    It owns the `DONE` status, the plan commit, the plan `impl` ref, and final
    verification.

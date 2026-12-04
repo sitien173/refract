@@ -11,7 +11,7 @@ You are very good at building. You build what you believe your human partner wan
 
 People often haven't finished working out what they want. Good questions help them think it through. When you understand the why, you make the hundred decisions they never mention the way they would have made them.
 
-This skill owns design dialogue. Load `coordinating-multi-model-work` first
+This skill owns design dialogue. Load `coordinating-work` first
 for Refract calls, Git anchors, and the plan slug.
 
 ## Constraints
@@ -33,8 +33,8 @@ Each step ends on its stated completion criterion.
 2. **Clarify.** Resolve purpose, users, constraints, preserved invariants,
    non-goals, success criteria, and risks. Done when each has a user-confirmed
    answer or an explicit `n/a`.
-3. **Consult.** For non-trivial design, submit one focused `adviser` job
-   through the Coordinator. Non-trivial means any of: a new
+3. **Consult.** For non-trivial design, run one focused `adviser` job
+   through the Coordinator's Executor. Non-trivial means any of: a new
    component, a cross-component change, a data or API contract change, a
    security impact, or two defensible approaches. Skip it for fully specified,
    low-risk routine work. When consultation is unavailable or fails, continue
@@ -54,8 +54,8 @@ Each step ends on its stated completion criterion.
 
 ## Edge Cases
 
-- **Direct scope.** The request is direct under `using-refract`: say so and
-  leave this skill.
+- **Quick rigor.** `using-refract` selects Rigor `quick`: say so and leave
+  this skill.
 - **Design waived.** The user wants to skip design: confirm once, write a
   `DESIGN.md` whose status is `Waived by user`, and offer `writing-plans`.
 - **Existing plan.** `docs/plans/<slug>/` already exists: ask whether to revise

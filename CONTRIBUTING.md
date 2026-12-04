@@ -174,7 +174,7 @@ double quotes, semicolons, `node:` import specifiers. Run processes with
 - Skill H2s use Title Case. Reuse the standard sections: `## Role`,
   `## Workflow`, `## Constraints`, `## Output Format`.
 - In skills, name other skills in plain backticks, such as
-  `` `coordinating-multi-model-work` ``. Write tools as bare calls, such as
+  `` `coordinating-work` ``. Write tools as bare calls, such as
   `list(path)`. The SessionStart hook adds host prefixes.
 - Link files with relative paths.
 - Skill files have line caps checked by `plugin/tests/test-contracts.sh`.

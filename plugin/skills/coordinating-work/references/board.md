@@ -50,7 +50,7 @@ A move to the current state is a same-state call. It links new jobs only. It ign
 
 ## Best-Effort Rule
 
-A card call is best-effort. A failed call writes one journal line and one handover `debt` entry owned by `Coordinator`. A failed card call never sets `BLOCKED` and never changes a gate outcome. Retry a failed call at most once.
+A card call is best-effort. A failed call writes one journal line and one handover `debt` entry owned by `Coordinator`. A failed card call never sets `BLOCKED` and never changes a gate outcome. Retry a failed call at most once. When Refract is unavailable for a whole run, follow the card rule in [executors.md](executors.md#cards) instead.
 
 ## Path Rule
 

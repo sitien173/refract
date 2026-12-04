@@ -73,7 +73,7 @@ for kind, paths in pi_manifest["pi"].items():
     for path in pi_root_manifest["pi"][kind]:
         assert (root.parent / path).is_dir(), path
 
-contract = (root / "skills/coordinating-multi-model-work/references/tool-contract.md").read_text()
+contract = (root / "skills/coordinating-work/references/tool-contract.md").read_text()
 contract_flat = " ".join(contract.split())
 tool_table = contract.split("## Eight job tools", 1)[1].split("## ", 1)[0]
 tool_rows = re.findall(r"^\| `([a-z_]+)` \| (.*?) \| (.*?) \|$", tool_table, re.M)
@@ -143,10 +143,21 @@ assert f"Refract {plugin_version} ·" in (repository / "server/CLI_ARGUMENTS.md"
 for removed in ("depends_on", "cancelled_dependents", "invalid_dependency", "dependency_failed"):
     assert removed not in contract, removed
 
-coordinator = (root / "skills/coordinating-multi-model-work/SKILL.md").read_text()
+coordinator = (root / "skills/coordinating-work/SKILL.md").read_text()
 setup = coordinator.split("## Setup and Resume", 1)[1].split("### Plan-Artifact Tracking", 1)[0]
 assert "If unavailable, report it once" in setup
-assert "planning continues" in setup and "Execute and Review stop" in setup
+assert "planning continues" in setup and "Execute and Review use the [Executor fallback]" in setup
+assert "Execute and Review stop" not in setup
+flat = lambda path: " ".join((root / path).read_text().split())
+executors = flat("skills/coordinating-work/references/executors.md")
+assert "`external` -> `subagent` -> `inline`" in executors
+assert "1. An override in the request" in executors and "3. `git config --local refract.executor`." in executors and "4. `external`." in executors
+assert 'debt "Quality self-reviewed"' in executors
+rigor = flat("skills/coordinating-work/references/rigor.md")
+for value in ("quick", "reviewed", "planned", "full"):
+    assert f"| `{value}` |" in rigor, value
+assert '"Quality review skipped by rigor"' in rigor
+assert "A missing `executor` key reads as `external`, and a missing `rigor` key reads as `full`." in flat("skills/coordinating-work/references/handover.md")
 assert coordinator.index("After submission, do not edit the root") >= 0
 assert "temporary checkpoint commit only after it passes" in coordinator
 assert "An agent that the profile does not map returns `agent_unrouted`" in contract
@@ -198,9 +209,9 @@ assert default_endpoint in contract
 assert f'"{default_endpoint}"' in (root / "pi/extensions/refract.ts").read_text()
 assert "dependent jobs" not in coordinator
 assert "consolidation procedure" in (root / "skills/executing-plans/SKILL.md").read_text()
-assert "consolidation procedure" in (root / "skills/coordinating-multi-model-work/references/review.md").read_text()
+assert "consolidation procedure" in (root / "skills/coordinating-work/references/review.md").read_text()
 
-review = (root / "skills/coordinating-multi-model-work/references/review.md").read_text()
+review = (root / "skills/coordinating-work/references/review.md").read_text()
 assert "partial local effects" in review
 assert "submit(from_job=<job id>, target=X)" in review
 assert "tool-contract.md#recovery" in review
@@ -225,7 +236,7 @@ if grep -R -E 'git reset --soft|isolated worktree|execution worktree|job_integra
     exit 1
 fi
 # Only the wave procedure may name `git worktree`.
-waves=skills/coordinating-multi-model-work/references/waves.md
+waves=skills/coordinating-work/references/waves.md
 if grep -R -E 'git worktree' "${workflow_files[@]}" | grep -v -F "${waves}:"; then
     printf 'forbidden workflow pattern found\n' >&2
     exit 1
@@ -248,14 +259,14 @@ for rule in (
 ):
     assert rule in waves, rule
 PY
-coordinator_skill=skills/coordinating-multi-model-work/SKILL.md
+coordinator_skill=skills/coordinating-work/SKILL.md
 test "$(grep -c 'Submit sequential jobs one at a time.' "$coordinator_skill")" -eq 1
 grep -qF 'Wave implementation jobs in separate worktrees are the sole exception' "$coordinator_skill"
 grep -qF '(references/waves.md)' "$coordinator_skill"
 grep -qF 'During a wave, you may still edit main-checkout `.handover.md`' "$coordinator_skill"
-grep -qF 'waves.md#waiting' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -qF 'excludes main-checkout `.handover.md`' skills/coordinating-multi-model-work/references/review.md
-grep -qF 'Before the phase lands on the plan branch' skills/coordinating-multi-model-work/references/git-anchors.md
+grep -qF 'waves.md#waiting' skills/coordinating-work/references/tool-contract.md
+grep -qF 'excludes main-checkout `.handover.md`' skills/coordinating-work/references/review.md
+grep -qF 'Before the phase lands on the plan branch' skills/coordinating-work/references/git-anchors.md
 
 if grep -R -E '\bcodex\b|\bagy\b|backend-write|frontend-write|review-read|backend-read|frontend-read|Cross-Validation' "${public_workflow_files[@]}"; then
     printf 'provider identity leaked into public workflow\n' >&2
@@ -293,14 +304,33 @@ for skill in skills/*/SKILL.md; do
     if [[ "$skill" != "skills/using-refract/SKILL.md" ]]; then
         grep -qi 'owns' "$skill"
     fi
-    if [[ "$skill" != "skills/coordinating-multi-model-work/SKILL.md" ]]; then
+    if [[ "$skill" != "skills/coordinating-work/SKILL.md" ]]; then
         test "$(wc -l < "$skill")" -le 90
     fi
 done
-test "$(wc -l < skills/coordinating-multi-model-work/SKILL.md)" -le 265
-test "$(wc -l < skills/coordinating-multi-model-work/references/tool-contract.md)" -le 90
-test "$(wc -l < skills/coordinating-multi-model-work/references/review.md)" -le 100
+test "$(wc -l < skills/coordinating-work/SKILL.md)" -le 265
+test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 90
+test "$(wc -l < skills/coordinating-work/references/review.md)" -le 100
 test "$(wc -l < skills/executing-plans/implementer-prompt.md)" -le 100
+test "$(wc -l < skills/coordinating-work/references/executors.md)" -le 120
+test "$(wc -l < skills/coordinating-work/references/rigor.md)" -le 120
+grep -qF 'Rigor: quick | reviewed | planned | full - <deciding signal>' skills/using-refract/SKILL.md
+if grep -qF 'Scope: direct' skills/using-refract/SKILL.md; then
+    printf 'using-refract still emits the scope line\n' >&2
+    exit 1
+fi
+grep -qF -- '--executor <value>' skills/executing-plans/SKILL.md
+grep -qF 'Reject `quick` and `reviewed`' skills/executing-plans/SKILL.md
+if grep -qF 'Refract server unavailable.' skills/executing-plans-autonomously/SKILL.md; then
+    printf 'autonomous run still stops when Refract is unavailable\n' >&2
+    exit 1
+fi
+old_skill='coordinating-multi-''model-work'
+old_hits="$(git grep -l --full-name "$old_skill" -- ':/' | sort | tr '\n' ' ')"
+if [[ "$old_hits" != "CHANGELOG.md server/tests/fixtures/usage/pi.jsonl " ]]; then
+    printf 'old skill name remains in: %s\n' "$old_hits" >&2
+    exit 1
+fi
 
 v2_tools='project_''resolve|task_''guide|job_''submit|job_''wait|job_''list|job_''cancel|job_''retry|job_''answer|job_''report_error|project_''register|openmcp://'
 policy_skills=(skills/brainstorming skills/verifying-before-completion)
@@ -325,7 +355,7 @@ grep -qF 'neither needs an API, schema, or fixture the other creates' skills/wri
 grep -qF 'lockfiles or `CHANGELOG.md` force a dependency' skills/writing-plans/SKILL.md
 grep -qF 'Reject cycles and unknown phase numbers.' skills/writing-plans/SKILL.md
 
-handover=skills/coordinating-multi-model-work/references/handover.md
+handover=skills/coordinating-work/references/handover.md
 grep -qF 'wave_base: <commit|null>' "$handover"
 grep -qF 'wave: [{ phase, state: implementing|implemented|integrating|integrated|requeued, worktree, branch, implementation_job }, ...]' "$handover"
 grep -qF '`wave_base: null`, `wave: []`' "$handover"
@@ -342,12 +372,12 @@ handover = pathlib.Path(sys.argv[1]).read_text()
 root = pathlib.Path.cwd()
 executing = (root / "skills/executing-plans/SKILL.md").read_text()
 autonomous = (root / "skills/executing-plans-autonomously/SKILL.md").read_text()
-coordinator = (root / "skills/coordinating-multi-model-work/SKILL.md").read_text()
+coordinator = (root / "skills/coordinating-work/SKILL.md").read_text()
 writing = (root / "skills/writing-plans/SKILL.md").read_text()
 
 assert "board.md" in executing, "skills/executing-plans/SKILL.md missing board.md"
 assert "board.md" in autonomous, "skills/executing-plans-autonomously/SKILL.md missing board.md"
-assert "board.md" in coordinator, "skills/coordinating-multi-model-work/SKILL.md missing board.md"
+assert "board.md" in coordinator, "skills/coordinating-work/SKILL.md missing board.md"
 assert "card_refs: [{ phase, card_id }, ...]" in handover, "handover missing card_refs schema"
 assert "card_refs: []" in handover, "handover missing card_refs initial value"
 assert "A missing `card_refs` key reads as `[]`." in handover, "handover missing card_refs rule"
@@ -355,7 +385,7 @@ assert "card_refs: []" in writing, "skills/writing-plans/SKILL.md missing card_r
 PY
 grep -q 'Do not call `list` for routes during an active phase' skills/executing-plans/SKILL.md
 for skill in skills/executing-plans/SKILL.md skills/executing-plans-autonomously/SKILL.md; do
-    grep -qF '(../coordinating-multi-model-work/references/waves.md)' "$skill"
+    grep -qF '(../coordinating-work/references/waves.md)' "$skill"
     grep -qF 'single-phase wave runs' "$skill"
 done
 grep -qF 'Execute folder-layout plans only, one wave per invocation.' skills/executing-plans/SKILL.md
@@ -382,51 +412,51 @@ grep -qF 'Never fall back to the current directory for a wave phase.' "$waves"
 grep -qF 'one wave' commands/execute-plan.md
 grep -qF 'all waves' commands/execute-plan-all.md
 
-grep -q 'owns routing, admission' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'Canonical gates use' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'sequential jobs one at a time' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'A profile must map the agent' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -q '`list` takes no phase argument' skills/coordinating-multi-model-work/references/tool-contract.md
+grep -q 'owns routing, admission' skills/coordinating-work/SKILL.md
+grep -q 'Canonical gates use' skills/coordinating-work/SKILL.md
+grep -q 'sequential jobs one at a time' skills/coordinating-work/SKILL.md
+grep -q 'A profile must map the agent' skills/coordinating-work/references/tool-contract.md
+grep -q '`list` takes no phase argument' skills/coordinating-work/references/tool-contract.md
 if grep -R -E '^[[:space:]]*capabilities[[:space:]]*=' \
     commands hooks shared skills; then
     printf 'Removed Refract target capabilities remain documented\n' >&2
     exit 1
 fi
-grep -qF 'Pass the actual Git root, or any directory inside it, as `path` to' skills/coordinating-multi-model-work/SKILL.md
-grep -qF 'Reconcile with `list(path)`' skills/coordinating-multi-model-work/SKILL.md
-grep -qF 'Call `list(path)` once per phase.' skills/coordinating-multi-model-work/SKILL.md
-grep -q '3600-second default' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -q 'You own the entire Git lifecycle' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'You are Coordinator' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'jobs in the same project may run concurrently' skills/coordinating-multi-model-work/references/tool-contract.md
+grep -qF 'Pass the actual Git root, or any directory inside it, as `path` to' skills/coordinating-work/SKILL.md
+grep -qF 'Reconcile with `list(path)`' skills/coordinating-work/SKILL.md
+grep -qF 'Call `list(path)` once per phase.' skills/coordinating-work/SKILL.md
+grep -q '3600-second default' skills/coordinating-work/references/tool-contract.md
+grep -q 'You own the entire Git lifecycle' skills/coordinating-work/SKILL.md
+grep -q 'You are Coordinator' skills/coordinating-work/SKILL.md
+grep -q 'jobs in the same project may run concurrently' skills/coordinating-work/references/tool-contract.md
 
-grep -q 'the newest terminal jobs' skills/coordinating-multi-model-work/references/tool-contract.md
-if grep -q -E 'depends_on|cancelled_dependents|invalid_dependency|dependency_failed' skills/coordinating-multi-model-work/references/tool-contract.md; then
+grep -q 'the newest terminal jobs' skills/coordinating-work/references/tool-contract.md
+if grep -q -E 'depends_on|cancelled_dependents|invalid_dependency|dependency_failed' skills/coordinating-work/references/tool-contract.md; then
     printf 'removed job dependency surface remains in tool contract\n' >&2
     exit 1
 fi
-grep -qF 'when `truncated` is true, read the full text from `result_path`.' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -q 'returns `agent_unrouted`' skills/coordinating-multi-model-work/references/tool-contract.md
+grep -qF 'when `truncated` is true, read the full text from `result_path`.' skills/coordinating-work/references/tool-contract.md
+grep -q 'returns `agent_unrouted`' skills/coordinating-work/references/tool-contract.md
 # Preserve source-freeze and temporary-checkpoint policy guards.
-grep -q 'After submission, do not edit the root until that job is terminal.' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'Create a temporary checkpoint commit only after it passes.' skills/coordinating-multi-model-work/SKILL.md
-grep -qF 'read `failure_kind`' skills/coordinating-multi-model-work/SKILL.md
-grep -qF 'submit(from_job=<job id>)' skills/coordinating-multi-model-work/SKILL.md
-grep -qF 'onto `next_target`' skills/coordinating-multi-model-work/SKILL.md
-grep -qF '`next_target`' skills/coordinating-multi-model-work/references/tool-contract.md
-if grep -qF 'result.metadata.' skills/coordinating-multi-model-work/SKILL.md skills/coordinating-multi-model-work/references/tool-contract.md; then
+grep -q 'After submission, do not edit the root until that job is terminal.' skills/coordinating-work/SKILL.md
+grep -q 'Create a temporary checkpoint commit only after it passes.' skills/coordinating-work/SKILL.md
+grep -qF 'read `failure_kind`' skills/coordinating-work/SKILL.md
+grep -qF 'submit(from_job=<job id>)' skills/coordinating-work/SKILL.md
+grep -qF 'onto `next_target`' skills/coordinating-work/SKILL.md
+grep -qF '`next_target`' skills/coordinating-work/references/tool-contract.md
+if grep -qF 'result.metadata.' skills/coordinating-work/SKILL.md skills/coordinating-work/references/tool-contract.md; then
     printf 'v2 result.metadata path found in coordinator guidance\n' >&2
     exit 1
 fi
-grep -qF '`tokens.context_used` exceeds 150,000' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -q 'Always start every phase with `fresh=true`' skills/coordinating-multi-model-work/references/tool-contract.md
-grep -qF 'For follow-up jobs within the same phase' skills/coordinating-multi-model-work/references/tool-contract.md
-if grep -q -E 'result\.metadata\.failure_kind|result\.metadata\.context_window_used' skills/coordinating-multi-model-work/SKILL.md skills/coordinating-multi-model-work/references/tool-contract.md; then
+grep -qF '`tokens.context_used` exceeds 150,000' skills/coordinating-work/references/tool-contract.md
+grep -q 'Always start every phase with `fresh=true`' skills/coordinating-work/references/tool-contract.md
+grep -qF 'For follow-up jobs within the same phase' skills/coordinating-work/references/tool-contract.md
+if grep -q -E 'result\.metadata\.failure_kind|result\.metadata\.context_window_used' skills/coordinating-work/SKILL.md skills/coordinating-work/references/tool-contract.md; then
     printf 'removed legacy metadata field found in coordinator guidance\n' >&2
     exit 1
 fi
 
-anchors=skills/coordinating-multi-model-work/references/git-anchors.md
+anchors=skills/coordinating-work/references/git-anchors.md
 grep -qF 'refs/plans/<slug>/base' "$anchors"
 grep -qF 'refs/plans/<slug>/impl' "$anchors"
 grep -qF 'refs/plans/<slug>/phase-<NN>/base' "$anchors"
@@ -437,13 +467,13 @@ grep -q 'sole plan commit' "$anchors"
 grep -qF 'git cat-file -e <sha>^{commit}' "$anchors"
 grep -qF 'git merge-base --is-ancestor <sha> HEAD' "$anchors"
 grep -q 'STALE_ANCHOR' "$anchors"
-grep -q 'STALE_ANCHOR' skills/coordinating-multi-model-work/SKILL.md
-grep -qF 'refract.plans.tracking' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'git ls-files docs/plans' skills/coordinating-multi-model-work/SKILL.md
-grep -q 'git check-ignore -q docs/plans' skills/coordinating-multi-model-work/SKILL.md
+grep -q 'STALE_ANCHOR' skills/coordinating-work/SKILL.md
+grep -qF 'refract.plans.tracking' skills/coordinating-work/SKILL.md
+grep -q 'git ls-files docs/plans' skills/coordinating-work/SKILL.md
+grep -q 'git check-ignore -q docs/plans' skills/coordinating-work/SKILL.md
 test "$(wc -l < "$anchors")" -le 120
 
-board=skills/coordinating-multi-model-work/references/board.md
+board=skills/coordinating-work/references/board.md
 python3 - "$board" <<'PY'
 import pathlib
 import sys

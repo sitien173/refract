@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Breaking: renamed the plugin skill `coordinating-multi-model-work` to `coordinating-work`. Its references moved to `plugin/skills/coordinating-work/references/`. Update instructions that name the old skill.
+- Added Executors for plan execution: `external` runs jobs through Refract as before, `subagent` uses host sub-agents, `inline` runs everything in the Coordinator session, and `hybrid` implements locally and reviews through Refract. Set the default with `git config --local refract.executor` or pass `--executor` to the execute commands. An unavailable Executor falls back in the order `external`, `subagent`, `inline`.
+- Added Rigor levels: `quick` skips plan and review, `reviewed` adds one independent review without plan files, `planned` skips the quality review, and `full` keeps the three gates. `using-refract` now emits `Rigor:` instead of `Scope: direct | coordinated`.
 - Breaking: removed the plugin skills `debugging-with-runtime-evidence` and `using-git-worktrees` and the `/refract:debug` command. A bug now routes to direct or coordinated work, then `verifying-before-completion`. The worktree steps for a multi-phase wave now live in `references/waves.md`.
 
 ## 4.1.0 - 2026-12-02

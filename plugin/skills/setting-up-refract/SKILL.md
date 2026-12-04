@@ -11,7 +11,7 @@ disable-model-invocation: true
 This skill owns first-time Refract setup: daemon install, backend scan, and
 the global `config.toml`. Backend names, detection commands, and field rules
 live in [`../../setup/backends.md`](../../setup/backends.md); read it before
-step 2. `coordinating-multi-model-work` owns everything after the daemon
+step 2. `coordinating-work` owns everything after the daemon
 answers.
 
 ## Constraints

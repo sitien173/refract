@@ -1,7 +1,7 @@
 ---
-name: coordinating-multi-model-work
-description: "Use for coordinated work: multi-phase or multi-component changes, risky or design-dependent work, or any request for a plan. Load it before any Plan, Execute, or Review action and when resuming an interrupted plan. Covers Refract setup, routing, job lifecycle, independent review, Git checkpoints, and handover. Skip it for direct work."
-compatibility: Requires git and a running Refract server.
+name: coordinating-work
+description: "Use for work whose Rigor is reviewed, planned, or full: multi-phase or multi-component changes, risky or design-dependent work, or any request for a plan. Load it before any Plan, Execute, or Review action and when resuming an interrupted plan. Covers Executor and Rigor, Refract setup, routing, job lifecycle, independent review, Git checkpoints, and handover. Skip it for Rigor quick."
+compatibility: Requires git. Executors external and hybrid also require a running Refract server.
 ---
 
 # Coordinating Multi-Model Work
@@ -22,6 +22,19 @@ and handover. Workers edit files. You judge, commit, and report.
 - **Coordination files**: `PLAN.md`, `DESIGN.md`, `.handover.md`, and the
   current `phase-<NN>/` files. These are the only files you edit during a plan.
 - **Phase validation**: every command under the phase `Verification Checks`.
+
+## Executor and Rigor
+
+- **Executor** decides who runs implement, review, and adviser work:
+  `external`, `subagent`, `inline`, or `hybrid`. Read
+  [references/executors.md](references/executors.md) for selection, fallback,
+  and how each Executor runs a job.
+- **Rigor** decides which gates run: `quick`, `reviewed`, `planned`, or `full`.
+  Read [references/rigor.md](references/rigor.md) for the gate matrix and the
+  status rules.
+
+The Refract calls below describe Executor `external`. Other Executors run the
+same gates and Git rules through `executors.md`.
 
 ## Refract Contract
 
@@ -58,6 +71,7 @@ resets, or restores. Assume it did none of these.
   local checkpoints. Consolidation leaves one plan commit.
 - Edit coordination files only while no project job is active.
   After submission, do not edit the root until that job is terminal.
+  A sub-agent launch counts as a submission.
   During a wave, you may still edit main-checkout `.handover.md`.
 - Workers see every file. Keep secrets out of prompts and name secret-bearing
   files as out of scope in the phase prompt.
@@ -69,7 +83,7 @@ resets, or restores. Assume it did none of these.
 
 1. Pass the actual Git root, or any directory inside it, as `path` to
    `list(path)`. If unavailable, report it once: planning continues;
-   Execute and Review stop until service is available.
+   Execute and Review use the [Executor fallback](references/executors.md#fallback).
 2. Resolve plan-artifact tracking as described below.
 3. Reconcile with `list(path)`, handover `job_refs`, and Git; act on
    the first match:
@@ -117,6 +131,8 @@ Emit:
 
 ```text
 # ROUTE
+- Executor: external | subagent | inline | hybrid
+- Rigor: reviewed | planned | full
 - Sequence: worker-implement -> code-review
 - Implement Profile: <name | default>
 - Review Profile: <name | default>
@@ -130,7 +146,9 @@ For folder plans, `executing-plans` owns the phase-file checkpoint.
 
 1. Submit one prompt-only `worker-implement` job with the saved route, built from
    [implementer-prompt.md](../executing-plans/implementer-prompt.md). Its
-   prompt names the absolute `phase-<NN>/prompt.md` path.
+   prompt names the absolute `phase-<NN>/prompt.md` path. Under another
+   Executor, run the same prompt per
+   [executors.md](references/executors.md#running-jobs).
 2. Wait for the terminal result. Answer each `pending_question` from
    the plan or the user.
 3. Diff the working tree against the recorded HEAD. Compare it with ERP
@@ -155,7 +173,9 @@ Git.
 
 After the implementation checkpoint, run
 [references/review.md](references/review.md): specification review, then
-independent quality review, then the bounded review-fix loop.
+independent quality review, then the bounded review-fix loop. Rigor `planned`
+skips the quality review, and Rigor `reviewed` uses its own range; see
+[references/rigor.md](references/rigor.md).
 
 Derive each status by the first matching rule:
 
