@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added the `reporting-issues` skill and the `/refract:report-issue` command. The Coordinator notes problems in Refract itself, proposes at most 3 issue drafts per session at a natural stop, runs a redaction check, and posts to `sitien173/refract` only after the user approves the exact text. `git config refract.issues off` turns proposals off. Added the `bug_report.yml` and `enhancement.yml` issue forms.
 - Breaking: renamed the plugin skill `coordinating-multi-model-work` to `coordinating-work`. Its references moved to `plugin/skills/coordinating-work/references/`. Update instructions that name the old skill.
 - Added Executors for plan execution: `external` runs jobs through Refract as before, `subagent` uses host sub-agents, `inline` runs everything in the Coordinator session, and `hybrid` implements locally and reviews through Refract. Set the default with `git config --local refract.executor` or pass `--executor` to the execute commands. An unavailable Executor falls back in the order `external`, `subagent`, `inline`.
 - Added Rigor levels: `quick` skips plan and review, `reviewed` adds one independent review without plan files, `planned` skips the quality review, and `full` keeps the three gates. `using-refract` now emits `Rigor:` instead of `Scope: direct | coordinated`.

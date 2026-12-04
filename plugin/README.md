@@ -252,9 +252,10 @@ The rules live in `skills/coordinating-work/references/executors.md` and
 | `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
 | `/refract:execute-plan [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
 | `/refract:execute-plan-all [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
+| `/refract:report-issue [problem or idea]` | Draft a Refract issue and post it after your approval. |
 
 Antigravity (`agy` and `agy-ide`) does not load plugin slash commands, so
-`/refract:brainstorm` and the other four are unavailable. Invoke the skill by
+`/refract:brainstorm` and the other commands are unavailable. Invoke the skill by
 name instead:
 
 | Command | Skill to invoke in Antigravity |
@@ -263,9 +264,19 @@ name instead:
 | `/refract:write-plan` | `refract:writing-plans` |
 | `/refract:execute-plan` | `refract:executing-plans` |
 | `/refract:execute-plan-all` | `refract:executing-plans-autonomously` |
+| `/refract:report-issue` | `refract:reporting-issues` |
 
 In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`,
-`/execute-plan`, `/execute-plan-all`.
+`/execute-plan`, `/execute-plan-all`, `/report-issue`.
+
+## Reporting issues
+
+When the Coordinator notices a problem in Refract itself, it notes it and, at a
+natural stop, offers an issue draft for `sitien173/refract`. It proposes at most
+3 drafts per session, checks the draft for private data, and posts only after
+you approve the exact text. Posting uses `gh` when it is logged in, otherwise a
+prefilled link that you submit. Turn proposals off with
+`git config --global refract.issues off`. `/refract:report-issue` still works.
 
 ## Parallel phases
 
@@ -281,6 +292,7 @@ In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`,
 - `coordinating-work`: Executor and Rigor, Refract lifecycle, Git ownership, review, handover.
 - `brainstorming`, `writing-plans`, `executing-plans`, `executing-plans-autonomously`: the three gates and full-plan autonomous execution.
 - `verifying-before-completion`: process discipline.
+- `reporting-issues`: drafts Refract issues and posts them after your approval.
 
 ## Layout
 

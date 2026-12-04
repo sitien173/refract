@@ -67,3 +67,8 @@ question that names two Rigor values.
 such as `verifying-before-completion` still apply. Every other Rigor loads
 `coordinating-work`, which owns the gates for each Rigor and the Executor that
 runs them.
+
+## Refract Issues
+
+When you notice a problem in Refract itself, note it in one line and continue.
+At a natural stop, load `reporting-issues`.

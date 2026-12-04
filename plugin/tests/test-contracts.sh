@@ -325,6 +325,21 @@ if grep -qF 'Refract server unavailable.' skills/executing-plans-autonomously/SK
     printf 'autonomous run still stops when Refract is unavailable\n' >&2
     exit 1
 fi
+issues_skill=skills/reporting-issues/SKILL.md
+for phrase in 'sitien173/refract' 'refract.issues' 'REFRACT_JOB_ID' 'Redaction check: clean' '--body-file -' 'only after the user approves that exact text' 'Never add a `labels` parameter'; do
+    grep -qF -- "$phrase" "$issues_skill"
+done
+grep -qF 'load `reporting-issues`' skills/using-refract/SKILL.md
+grep -qF 'reporting-issues' commands/report-issue.md
+forms=../.github/ISSUE_TEMPLATE
+grep -qF 'labels: ["bug"]' "$forms/bug_report.yml"
+grep -qF 'labels: ["enhancement"]' "$forms/enhancement.yml"
+for id in component host refract_version os steps expected actual error; do
+    grep -qx "    id: $id" "$forms/bug_report.yml"
+done
+for id in component kind problem proposal alternatives; do
+    grep -qx "    id: $id" "$forms/enhancement.yml"
+done
 old_skill='coordinating-multi-''model-work'
 old_hits="$(git grep -l --full-name "$old_skill" -- ':/' | sort | tr '\n' ' ')"
 if [[ "$old_hits" != "CHANGELOG.md server/tests/fixtures/usage/pi.jsonl " ]]; then
