@@ -25,10 +25,21 @@ order on the main checkout. Never review inside a phase worktree.
    `prompt.md`, `notes.md`, and `journal.md`; checkpoint them under `tracked`.
    Set `wave_base` to HEAD and add one `wave` entry per phase.
 2. **Isolate.** Create one worktree per phase on branch
-   `refract/<slug>/phase-<NN>` from `wave_base` through `using-git-worktrees`
-   wave mode, which owns directory selection and the ignore check. When any
-   creation fails, remove the ones created, report once, and run the whole wave
+   `refract/<slug>/phase-<NN>` from `wave_base`:
+   1. Select `$LOCATION` by the first match: a worktree directory in the
+      user's instructions, an existing `.worktrees/` or `worktrees/` at the
+      project root, or else `.worktrees/`.
+   2. When `git check-ignore -q "$LOCATION"` fails, append the directory to
+      `$(git rev-parse --git-common-dir)/info/exclude`. Leave `.gitignore`
+      to the project.
+   3. Run `git worktree add "$LOCATION/<slug>-phase-<NN>" -b "refract/<slug>/phase-<NN>" "$WAVE_BASE"`.
+   4. Run the project's documented setup command in the new worktree, such as
+      its dependency install. Skip setup when none is documented.
+
+   When any creation or setup fails, remove the worktrees and branches this
+   wave created, report once, and run the whole wave
    sequentially in the main checkout. Never share one checkout between wave jobs.
+   Never fall back to the current directory for a wave phase.
 3. **Implement in parallel.** Submit one `worker-implement` job per worktree with
    `path` set to that worktree. Set each entry's `implementation_job` and state
    `implementing`. The worker edits code only in its worktree and writes
@@ -95,7 +106,7 @@ Test ancestry with `git merge-base --is-ancestor <branch tip> HEAD`.
 | Case | Handling |
 |---|---|
 | Worktree creation fails | Whole wave runs sequentially in the main checkout; report once. |
-| Worktree directory not ignored | The `using-git-worktrees` ignore check must pass before the wave. |
+| Worktree directory not ignored | Step 2 adds it to the exclude file before any worktree is created. |
 | Worker cannot write main-checkout records | ERP `BLOCKED`; set `requeued`. |
 | One phase fails, is cancelled, or exceeds Gate 2 bounds | Recover that phase only; the others continue and integrate. Then `executing-plans` sets `BLOCKED`; `executing-plans-autonomously` sets `requeued` and logs the decision. |
 | `targets_unavailable` on a wave submit | Wait `retry_after_s`, then resubmit that phase only. |

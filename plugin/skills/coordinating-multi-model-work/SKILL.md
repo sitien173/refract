@@ -67,13 +67,11 @@ resets, or restores. Assume it did none of these.
 
 ## Setup and Resume
 
-1. When the user wants an isolated workspace, run `using-git-worktrees` first
-   and use that worktree's actual Git root.
-2. Pass the actual Git root, or any directory inside it, as `path` to
+1. Pass the actual Git root, or any directory inside it, as `path` to
    `list(path)`. If unavailable, report it once: planning continues;
    Execute and Review stop until service is available.
-3. Resolve plan-artifact tracking as described below.
-4. Reconcile with `list(path)`, handover `job_refs`, and Git; act on
+2. Resolve plan-artifact tracking as described below.
+3. Reconcile with `list(path)`, handover `job_refs`, and Git; act on
    the first match:
 
 | Handover | Jobs | Git | Action |

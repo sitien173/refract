@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Breaking: removed the plugin skills `debugging-with-runtime-evidence` and `using-git-worktrees` and the `/refract:debug` command. A bug now routes to direct or coordinated work, then `verifying-before-completion`. The worktree steps for a multi-phase wave now live in `references/waves.md`.
+
 ## 4.1.0 - 2026-12-02
 
 - Added the MCP tools `target`, `profile`, and `agent`. Each lists, gets, adds, edits, and deletes targets, profiles, or agent files. They write through the same strict path as the TUI: a revision check, a lock, a `.bak` backup, and an atomic replace. The server now has 11 tools. `target` returns `env` values into the model context, so keep credentials in the CLI login where possible.
