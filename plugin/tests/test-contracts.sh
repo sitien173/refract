@@ -145,7 +145,6 @@ for removed in ("depends_on", "cancelled_dependents", "invalid_dependency", "dep
 
 coordinator = (root / "skills/coordinating-multi-model-work/SKILL.md").read_text()
 setup = coordinator.split("## Setup and Resume", 1)[1].split("### Plan-Artifact Tracking", 1)[0]
-assert setup.index("using-git-worktrees") < setup.index("list(path)")
 assert "If unavailable, report it once" in setup
 assert "planning continues" in setup and "Execute and Review stop" in setup
 assert coordinator.index("After submission, do not edit the root") >= 0
@@ -221,13 +220,13 @@ PY
 workflow_files=(commands hooks shared skills)
 public_workflow_files=(commands hooks shared skills)
 
-if grep -R -E --exclude-dir=using-git-worktrees 'git reset --soft|isolated worktree|execution worktree|job_integrate|parent_job_id|include_stage_outputs|from_stage|integration_base|integration_conflict|\.openmcp\.local\.toml|profile="code-review"|\.agents/shared|SESSION_ID|mcp__plugin_superpowers-ccg_openmcp__run|\bConductor\b|\bconductor\b' "${workflow_files[@]}"; then
+if grep -R -E 'git reset --soft|isolated worktree|execution worktree|job_integrate|parent_job_id|include_stage_outputs|from_stage|integration_base|integration_conflict|\.openmcp\.local\.toml|profile="code-review"|\.agents/shared|SESSION_ID|mcp__plugin_superpowers-ccg_openmcp__run|\bConductor\b|\bconductor\b' "${workflow_files[@]}"; then
     printf 'forbidden workflow pattern found\n' >&2
     exit 1
 fi
-# Only the wave procedure may name `git worktree` outside using-git-worktrees.
+# Only the wave procedure may name `git worktree`.
 waves=skills/coordinating-multi-model-work/references/waves.md
-if grep -R -E --exclude-dir=using-git-worktrees 'git worktree' "${workflow_files[@]}" | grep -v -F "${waves}:"; then
+if grep -R -E 'git worktree' "${workflow_files[@]}" | grep -v -F "${waves}:"; then
     printf 'forbidden workflow pattern found\n' >&2
     exit 1
 fi
@@ -294,18 +293,17 @@ for skill in skills/*/SKILL.md; do
     if [[ "$skill" != "skills/using-refract/SKILL.md" ]]; then
         grep -qi 'owns' "$skill"
     fi
-    if [[ "$skill" != "skills/coordinating-multi-model-work/SKILL.md" && "$skill" != "skills/using-git-worktrees/SKILL.md" ]]; then
+    if [[ "$skill" != "skills/coordinating-multi-model-work/SKILL.md" ]]; then
         test "$(wc -l < "$skill")" -le 90
     fi
 done
 test "$(wc -l < skills/coordinating-multi-model-work/SKILL.md)" -le 265
-test "$(wc -l < skills/using-git-worktrees/SKILL.md)" -le 180
 test "$(wc -l < skills/coordinating-multi-model-work/references/tool-contract.md)" -le 90
 test "$(wc -l < skills/coordinating-multi-model-work/references/review.md)" -le 100
 test "$(wc -l < skills/executing-plans/implementer-prompt.md)" -le 100
 
 v2_tools='project_''resolve|task_''guide|job_''submit|job_''wait|job_''list|job_''cancel|job_''retry|job_''answer|job_''report_error|project_''register|openmcp://'
-policy_skills=(skills/brainstorming skills/verifying-before-completion skills/debugging-with-runtime-evidence)
+policy_skills=(skills/brainstorming skills/verifying-before-completion)
 for dir in "${policy_skills[@]}"; do
     test -d "$dir"
 done
@@ -313,8 +311,6 @@ if grep -R -E "$v2_tools" "${policy_skills[@]}"; then
     printf 'Refract mechanics leaked into a policy skill\n' >&2
     exit 1
 fi
-grep -qF 'refract-debug' skills/debugging-with-runtime-evidence/SKILL.md
-grep -qF 'Keep every probe until the user confirms the fix.' skills/debugging-with-runtime-evidence/SKILL.md
 
 grep -q 'Every executable plan' skills/writing-plans/SKILL.md
 grep -q "Coordinator's plan \`base\` anchor" skills/writing-plans/SKILL.md
@@ -380,11 +376,9 @@ grep -qF 'Edit code only in `<code-root>`' "$implementer"
 grep -qF 'Write phase records only under `<records-root>`.' shared/worker-contract.md
 grep -qF 'cannot write under `<records-root>`, return `BLOCKED`' shared/worker-contract.md
 grep -qF 'repository-relative paths from both `<code-root>` and `<records-root>`' shared/erp.md
-worktrees_skill=skills/using-git-worktrees/SKILL.md
-grep -qF '## Wave Mode' "$worktrees_skill"
-grep -qF 'refract/<slug>/phase-<NN>' "$worktrees_skill"
-grep -qF 'Never fall back to the current directory in wave mode.' "$worktrees_skill"
-grep -qF 'Create at most one worktree per request, except in wave mode.' "$worktrees_skill"
+grep -qF 'refract/<slug>/phase-<NN>' "$waves"
+grep -qF 'git check-ignore -q "$LOCATION"' "$waves"
+grep -qF 'Never fall back to the current directory for a wave phase.' "$waves"
 grep -qF 'one wave' commands/execute-plan.md
 grep -qF 'all waves' commands/execute-plan-all.md
 
