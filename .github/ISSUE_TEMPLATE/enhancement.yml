@@ -1,0 +1,40 @@
+name: Improvement or feature request
+description: Improve an existing Refract behavior, or propose a new one.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Propose changes to Refract itself: plugin skills, commands, hook, server, `refract` CLI, MCP tools, dashboard, or docs.
+        Do not include tokens, environment variables, private code, file names from your project, or personal data.
+  - type: input
+    id: component
+    attributes:
+      label: Component
+      description: Plugin skill, command, hook, server, CLI, MCP tool, dashboard, or docs.
+    validations:
+      required: true
+  - type: input
+    id: kind
+    attributes:
+      label: Kind
+      description: improvement or feature
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is slow, unclear, missing, or hard today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives

@@ -248,7 +248,7 @@ On daemon start, `running` jobs become `interrupted`, `open` questions become `e
 
 On the first start, a database with a `user_version` other than 1 is renamed to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and a new database is created. Refract never deletes the `.bak` file, and the old job history does not appear in the dashboard.
 
-The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/skills/coordinating-multi-model-work/references/tool-contract.md).
+The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/skills/coordinating-work/references/tool-contract.md).
 
 ## Worker questions
 

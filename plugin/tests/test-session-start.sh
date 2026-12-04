@@ -17,7 +17,7 @@ specific = payload["hookSpecificOutput"]
 assert specific["hookEventName"] == "SessionStart"
 context = specific["additionalContext"]
 assert os.environ["EXPECTED_ROOT"] in context
-assert "coordinating-multi-model-work" in context
+assert "coordinating-work" in context
 assert "the `refract` `list` tool" in context
 assert "mcp__" not in context
 assert "Do not treat" not in context
@@ -38,7 +38,7 @@ expected_root = os.environ["EXPECTED_ROOT"]
 expected_repo_root = str(pathlib.Path(expected_root).parent)
 assert expected_root in context
 assert "refract:using-refract" in context
-assert "coordinating-multi-model-work" in context
+assert "coordinating-work" in context
 assert f"reference {expected_root} only to invoke plugin skills" in context
 assert f"Do not treat {expected_repo_root} or {expected_root} as a project to work on." in context
 assert "the `refract` `list` tool" in context
@@ -89,7 +89,7 @@ import os
 context = json.loads(os.environ["HOOK_OUTPUT"])["hookSpecificOutput"]["additionalContext"]
 assert os.environ["EXPECTED_ROOT"] in context
 assert "Load using-refract skill" in context
-assert "Read coordinating-multi-model-work skill" in context
+assert "Read coordinating-work skill" in context
 assert "the `refract` `list` tool" in context
 assert "refract:" not in context
 assert "mcp__" not in context

@@ -7,8 +7,8 @@ description: "Use before saying work is complete, fixed, passing, reviewed, or r
 
 ## Role
 
-This skill owns evidence and claim discipline. For coordinated work, the
-Coordinator chooses the revision, diff ranges, and review sequence.
+This skill owns evidence and claim discipline. For Rigor other than `quick`,
+the Coordinator chooses the revision, diff ranges, and review sequence.
 
 ## Iron Law
 
@@ -19,8 +19,9 @@ Stale or assumed results prove nothing about the current code.
 
 1. **Identify** each claim you intend to make and the evidence the Claim
    Standard requires. Cover every field of the Output Format.
-2. **Pin the revision.** Coordinated work: the revision the Coordinator
-   names. Direct work: the current working tree, with `git status` recorded.
+2. **Pin the revision.** Rigor `planned` or `full`: the revision the
+   Coordinator names. Rigor `quick` or `reviewed`: the current working tree,
+   with `git status` recorded.
 3. **Run** each complete command or inspection now, at that revision.
 4. **Read** the full output, exit code, and failure count.
 5. **Compare** the results with every acceptance criterion, one at a time.

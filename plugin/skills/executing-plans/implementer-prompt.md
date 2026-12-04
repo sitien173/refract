@@ -4,7 +4,7 @@ This file owns the phase prompt (`phase-<NN>/prompt.md`) and the Gate 2 `submit.
 
 Write `<plugin-root>`, `<code-root>`, and `<records-root>` as absolute paths. Workers run without the plugin loaded and can mis-resolve relative paths. `<code-root>` is where the worker edits and runs code; `<records-root>` holds `docs/plans/<slug>/`.
 Outside a wave, `<code-root>` and `<records-root>` are both `<repo-root>`.
-In a [wave](../coordinating-multi-model-work/references/waves.md), `<code-root>` is the phase worktree and `<records-root>` is the main checkout.
+In a [wave](../coordinating-work/references/waves.md), `<code-root>` is the phase worktree and `<records-root>` is the main checkout.
 
 ## Phase Prompt (`docs/plans/<slug>/phase-<NN>/prompt.md`)
 

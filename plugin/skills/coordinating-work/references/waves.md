@@ -3,7 +3,8 @@
 This file owns wave selection, the multi-phase wave procedure, wave waiting,
 wave resume, and wave errors. Every other skill links here instead of
 restating these steps. Handover keys `wave_base` and `wave` follow
-[handover.md](handover.md).
+[handover.md](handover.md). Executors other than `external` change steps 2 to 4
+per [executors.md](executors.md#waves).
 
 ## Wave selection
 

@@ -2,14 +2,15 @@
 
 A Claude Code plugin that runs coding work through three gates:
 **Plan → Execute → Review**. Claude acts as Coordinator: it brainstorms and
-plans with you, delegates implementation and independent review to external
-workers through Refract, and owns every Git commit, anchor, and verification.
+plans with you, delegates implementation and independent review to the
+selected Executor, and owns every Git commit, anchor, and verification.
 
 ## Prerequisite: Refract
 
-Execute and Review require a running Refract server. The `.mcp.json` entry
+Execute and Review under the `external` and `hybrid` Executors require a
+running Refract server. The `.mcp.json` entry
 uses the default endpoint documented in the
-[tool contract](skills/coordinating-multi-model-work/references/tool-contract.md).
+[tool contract](skills/coordinating-work/references/tool-contract.md).
 For another host or port, export `REFRACT_URL` before starting Claude Code:
 
 ```bash
@@ -20,7 +21,7 @@ At session start the plugin runs `refract status` and starts a detached
 `refract serve` when the daemon is not running and `refract` is on PATH.
 
 Without Refract, brainstorming and plan authoring still work; consultation is
-skipped and recorded, and execution stops at the setup check.
+skipped and recorded, and execution offers the next Executor.
 
 ## Install
 
@@ -213,17 +214,48 @@ A fork URL installs through `refract install --source <url>`. Update forks manua
 
 The SessionStart hook reads the cached check result and tells you and the model when an update is available. It makes no network call. When the cache is missing or older than 24 hours, it starts a detached `refract update --check` in the background. Set `REFRACT_NO_UPDATE_CHECK=1` to turn off the notice and the background check.
 
+## Executors and Rigor
+
+The Executor decides who runs implement, review, and adviser work. Set a
+repository default with `git config --local refract.executor <value>`, or pass
+`--executor <value>` to the execute commands. Without either, the Executor is
+`external`.
+
+| Executor | Implement | Review |
+| --- | --- | --- |
+| `external` | Refract external agent | Refract external agent |
+| `subagent` | Host sub-agent | New read-only host sub-agent |
+| `inline` | Coordinator session | Coordinator session, recorded as debt |
+| `hybrid` | Host sub-agent, or the Coordinator | Refract external agent |
+
+When the Executor is unavailable, the Coordinator proposes the next one in the
+order `external`, `subagent`, `inline`.
+
+Rigor decides which gates run. `using-refract` selects it from the risk of the
+request, and you can name another value.
+
+| Rigor | Plan files | Spec check and verification | Quality review |
+| --- | --- | --- | --- |
+| `quick` | No | Verification only | No |
+| `reviewed` | No | Yes | Yes |
+| `planned` | Yes | Yes | No |
+| `full` | Yes | Yes | Yes |
+
+The rules live in `skills/coordinating-work/references/executors.md` and
+`skills/coordinating-work/references/rigor.md`.
+
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `/refract:brainstorm <idea>` | Clarify intent and trade-offs; write `DESIGN.md`. |
 | `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
-| `/refract:execute-plan [target]` | Run or resume one wave of phases through all three gates. |
-| `/refract:execute-plan-all [target]` | Autonomously execute all waves through final audit and consolidation. |
+| `/refract:execute-plan [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
+| `/refract:execute-plan-all [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
+| `/refract:report-issue [problem or idea]` | Draft a Refract issue and post it after your approval. |
 
 Antigravity (`agy` and `agy-ide`) does not load plugin slash commands, so
-`/refract:brainstorm` and the other four are unavailable. Invoke the skill by
+`/refract:brainstorm` and the other commands are unavailable. Invoke the skill by
 name instead:
 
 | Command | Skill to invoke in Antigravity |
@@ -232,9 +264,19 @@ name instead:
 | `/refract:write-plan` | `refract:writing-plans` |
 | `/refract:execute-plan` | `refract:executing-plans` |
 | `/refract:execute-plan-all` | `refract:executing-plans-autonomously` |
+| `/refract:report-issue` | `refract:reporting-issues` |
 
 In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`,
-`/execute-plan`, `/execute-plan-all`.
+`/execute-plan`, `/execute-plan-all`, `/report-issue`.
+
+## Reporting issues
+
+When the Coordinator notices a problem in Refract itself, it notes it and, at a
+natural stop, offers an issue draft for `sitien173/refract`. It proposes at most
+3 drafts per session, checks the draft for private data, and posts only after
+you approve the exact text. Posting uses `gh` when it is logged in, otherwise a
+prefilled link that you submit. Turn proposals off with
+`git config --global refract.issues off`. `/refract:report-issue` still works.
 
 ## Parallel phases
 
@@ -242,14 +284,15 @@ In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`,
 - A wave is every phase whose dependencies have landed. A single-phase wave runs exactly as a sequential phase.
 - A multi-phase wave implements each phase in its own worktree, then integrates and reviews each phase on the main checkout in plan order.
 - The Coordinator waits round-robin while several jobs are active. With more than four active jobs, a worker question can expire before it is answered.
-- Wave mechanics live in `skills/coordinating-multi-model-work/references/waves.md`.
+- Wave mechanics live in `skills/coordinating-work/references/waves.md`.
 
 ## Skills
 
-- `using-refract`: entry point; decides when coordination applies.
-- `coordinating-multi-model-work`: Refract lifecycle, Git ownership, review, handover.
+- `using-refract`: entry point; selects the Rigor.
+- `coordinating-work`: Executor and Rigor, Refract lifecycle, Git ownership, review, handover.
 - `brainstorming`, `writing-plans`, `executing-plans`, `executing-plans-autonomously`: the three gates and full-plan autonomous execution.
 - `verifying-before-completion`: process discipline.
+- `reporting-issues`: drafts Refract issues and posts them after your approval.
 
 ## Layout
 
