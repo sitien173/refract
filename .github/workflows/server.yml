@@ -3,9 +3,9 @@ name: tests
 on:
   push:
     branches: ["**"]
-    paths: ["server/**", "plugin/**", "sonar-project.properties", ".github/workflows/server.yml", ".github/workflows/sonarqube.yml"]
+    paths: ["server/**", "plugin/**", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["server/**", "plugin/**", "sonar-project.properties", ".github/workflows/server.yml", ".github/workflows/sonarqube.yml"]
+    paths: ["server/**", "plugin/**", ".github/workflows/server.yml"]
   workflow_call:
 
 permissions:
@@ -70,24 +70,5 @@ jobs:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
       - run: uv sync --all-extras --frozen
-      - name: Python tests with coverage
-        if: matrix.os == 'ubuntu-latest'
-        run: uv run pytest --cov --cov-report=xml
-      - name: Python compatibility tests
-        if: matrix.os != 'ubuntu-latest'
-        run: uv run pytest
-      - uses: actions/upload-artifact@v4
-        if: matrix.os == 'ubuntu-latest'
-        with:
-          name: python-coverage
-          path: server/coverage.xml
-          if-no-files-found: error
+      - run: uv run pytest
       - run: uv build
-
-  sonar:
-    needs: [cross-platform]
-    if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    uses: ./.github/workflows/sonarqube.yml
-    secrets: inherit

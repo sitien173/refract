@@ -137,8 +137,7 @@ assert "Honor the applied outcome and job ID" in contract_flat
 assert "Never blindly resubmit." in contract_flat
 repository = root.parent
 server_version = re.search(r'^version = "([^"]+)"', (repository / "server/pyproject.toml").read_text(), re.M).group(1)
-sonar_version = re.search(r"^sonar\.projectVersion=(.+)$", (repository / "sonar-project.properties").read_text(), re.M).group(1)
-assert server_version == sonar_version == plugin_version, (server_version, sonar_version)
+assert server_version == plugin_version, (server_version, plugin_version)
 assert (repository / "README.md").read_text().startswith(f"# Refract {plugin_version}\n")
 assert f"Refract {plugin_version} ·" in (repository / "server/CLI_ARGUMENTS.md").read_text()
 for removed in ("depends_on", "cancelled_dependents", "invalid_dependency", "dependency_failed"):
