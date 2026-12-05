@@ -82,7 +82,7 @@ assert [row[0] for row in tool_rows] == [
     "card_create", "card_move", "card_list",
 ], tool_rows
 assert [row[1:] for row in tool_rows] == [
-    ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`", "`{job}`"),
+    ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`, `review_of=()`", "`{job}`"),
     ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`"),
     ("`job_id`", "`{job, cancel_status}`"),
     ("`job_id`, `answer`", "`{job}`"),

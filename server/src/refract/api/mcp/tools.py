@@ -33,6 +33,7 @@ from refract.logging_setup import get_logger, log_context
 from refract.api.mcp.listing import agent_entries, profiles_payload
 from refract.models import TERMINAL_STATES, JobSummary, JobView
 from refract.models import UNKNOWN_JOB_MESSAGE, OrchestrationError
+from refract.runner.submission import validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
 from refract.store.pool import run_db, run_sync
@@ -48,11 +49,11 @@ _CARD_NEXT_ACTIONS = {
     "unknown_job": "Check each job ID with list before retrying.",
     "invalid_request": "Correct the card input and retry.",
 }
-_FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session")
+_FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of")
 _TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read", "cache_write")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
-_SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, and session; with it only target and fresh may be set. Without target, the new job uses the target after the source job's last attempt. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
+_SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, session, and review_of. With from_job, set only target and fresh. Without target, the new job uses the target after the source job's last attempt. A from_job copy of a review job keeps its review_of exclusion. Pass review_of with 1 to 16 distinct terminal job IDs to exclude each target whose backend and model match any attempt of a listed job. An empty review_of list equals omitting it. When no independent target remains, submit returns agent_unrouted. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
 _WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts}. result is text; when truncated is true the full text is at result_path. Errors: unknown_job, invalid_request, response_too_large."
 _LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
@@ -214,12 +215,16 @@ async def submit(
     profile: Annotated[str, Field(description="Profile name; empty uses the project's default.")] = "",
     session: Annotated[str, Field(description="Session scope; empty uses the agent name.")] = "",
     fresh: Annotated[bool | None, Field(description="Start a new worker session instead of reusing the session. With from_job, empty copies the source job.")] = None,
-    from_job: Annotated[str, Field(description="Terminal job ID to copy; excludes prompt, agent, profile, and session.")] = "",
+    from_job: Annotated[str, Field(description="Terminal job ID to copy. Excludes prompt, agent, profile, session, and review_of.")] = "",
     target: Annotated[str, Field(description="With from_job, the target to pin; empty uses the target after the source job's last attempt.")] = "",
+    review_of: Annotated[
+        tuple[str, ...],
+        Field(description="Terminal job IDs whose attempted backend and model are excluded from this review job; 1 to 16 distinct IDs."),
+    ] = (),
 ) -> str:
     runtime = _runtime(ctx)
     if from_job:
-        given = [name for name, value in zip(_FROM_JOB_CONFLICTS, (prompt, agent, profile, session)) if value]
+        given = [name for name, value in zip(_FROM_JOB_CONFLICTS, (prompt, agent, profile, session, review_of)) if value]
         if given:
             raise OrchestrationError(
                 f"from_job cannot be combined with {', '.join(given)}.",
@@ -231,11 +236,14 @@ async def submit(
             "target requires from_job.", code="invalid_request",
             next_action="Pass from_job with target, or remove target.",
         )
+    review_ids = validate_review_of(review_of)
     project = await run_sync(runtime.resolve_project, path)
     if from_job:
         submission = await runtime.submit_from_job(from_job, project_id=project.id, target=target, fresh=fresh)
     else:
-        submission = await runtime.submit(project.id, agent, prompt, profile=profile, session=session, fresh=bool(fresh))
+        submission = await runtime.submit(
+            project.id, agent, prompt, profile=profile, session=session, fresh=bool(fresh), review_of=review_ids,
+        )
     job = await run_db(runtime.database.job, submission.job_id)
     if job is None:
         raise _internal_error(_request_id(ctx))

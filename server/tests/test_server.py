@@ -85,7 +85,7 @@ async def _connected_client(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_tool_surface_lists_exact_v3_contract() -> None:
     expected = {
-        "submit": {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target"},
+        "submit": {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of"},
         "wait": {"job_ids", "timeout_s"},
         "answer": {"job_id", "answer"},
         "cancel": {"job_id"},

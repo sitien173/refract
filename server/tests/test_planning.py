@@ -431,3 +431,52 @@ def test_plan_rejects_an_invalid_route_agent(tmp_path) -> None:
 
     with pytest.raises(ValueError):
         parse_execution_plan(data)
+
+
+def test_plan_review_of_and_excluded_targets_round_trip(tmp_path) -> None:
+    from dataclasses import replace
+
+    catalog = config(tmp_path / "home")
+    base = resolve_execution_plan("code-review", catalog, "balanced")
+    plain_data = execution_plan_data(base)
+    assert "review_of" not in plain_data
+    assert "excluded_targets" not in plain_data
+    assert parse_execution_plan(plain_data) == base
+
+    reviewed = replace(base, review_of=("job-1", "job-2"), excluded_targets=("author-target",))
+    data = execution_plan_data(reviewed)
+    assert data["review_of"] == ["job-1", "job-2"]
+    assert data["excluded_targets"] == ["author-target"]
+    assert parse_execution_plan(data) == reviewed
+
+    no_exclusions = replace(base, review_of=("job-1",), excluded_targets=())
+    no_exclusions_data = execution_plan_data(no_exclusions)
+    assert no_exclusions_data["review_of"] == ["job-1"]
+    assert no_exclusions_data["excluded_targets"] == []
+    assert parse_execution_plan(no_exclusions_data) == no_exclusions
+
+
+def test_stored_plan_without_review_of_keys_parses_with_empty_defaults(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("code-review", catalog, "balanced"))
+    data.pop("review_of", None)
+    data.pop("excluded_targets", None)
+
+    restored = parse_execution_plan(data)
+    assert restored.review_of == ()
+    assert restored.excluded_targets == ()
+
+
+@pytest.mark.parametrize("field", ["review_of", "excluded_targets"])
+@pytest.mark.parametrize(
+    "bad_value",
+    ["job-1", [1], [""], ["dup", "dup"]],
+    ids=["not-a-list", "non-string-item", "empty-string", "duplicate-item"],
+)
+def test_plan_rejects_invalid_review_metadata(tmp_path, field, bad_value) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("code-review", catalog, "balanced"))
+    data[field] = bad_value
+
+    with pytest.raises(ValueError, match=field):
+        parse_execution_plan(data)

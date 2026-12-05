@@ -42,7 +42,7 @@ async def test_pinned_sdk_tool_error_prefix():
 
 
 TOOL_SCHEMAS = {
-    "submit": ({"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target"}, {"path"}),
+    "submit": ({"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of"}, {"path"}),
     "wait": ({"job_ids", "timeout_s"}, {"job_ids"}),
     "answer": ({"job_id", "answer"}, {"job_id", "answer"}),
     "cancel": ({"job_id"}, {"job_id"}),
@@ -146,6 +146,8 @@ async def test_mcp_surface_is_exactly_eleven_tools_with_exact_input_schemas():
         assert set(schema.get("required", [])) == required, name
         assert _raw_argument_error(schema, {**{key: "x" for key in required}, "unknown": 1}), name
     assert tools["submit"].input_schema["properties"]["fresh"]["default"] is None
+    assert tools["submit"].input_schema["properties"]["review_of"]["type"] == "array"
+    assert tools["submit"].input_schema["properties"]["review_of"]["default"] == []
     assert tools["wait"].input_schema["properties"]["job_ids"]["type"] == "array"
     assert tools["wait"].input_schema["properties"]["timeout_s"]["default"] == 3600
     assert tools["answer"].input_schema["properties"]["answer"]["maxLength"] == 8192

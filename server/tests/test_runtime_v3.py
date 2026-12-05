@@ -75,10 +75,10 @@ async def _run(runtime: Runtime, project, prompt: str = "x", session: str = "s")
     return await runtime.wait(submitted.job_id, 5)
 
 
-def _set_sticky(runtime: Runtime, project, target: str, session: str = "s") -> None:
+def _set_sticky(runtime: Runtime, project, target: str, session: str = "s", agent: str = "adviser") -> None:
     runtime.database._connection.execute(
-        "INSERT OR REPLACE INTO session_routes(project_id, session, agent, sticky_target, updated_at) VALUES (?, ?, 'adviser', ?, 'now')",
-        (project.id, session, target),
+        "INSERT OR REPLACE INTO session_routes(project_id, session, agent, sticky_target, updated_at) VALUES (?, ?, ?, ?, 'now')",
+        (project.id, session, agent, target),
     )
     runtime.database._connection.commit()
 
@@ -377,5 +377,120 @@ async def test_a_raising_started_callback_does_not_fail_the_job(tmp_path) -> Non
         job = await _run(runtime, project)
 
         assert job.state == "succeeded"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_review_of_ignores_excluded_sticky_target_and_runs_on_next_independent_target(tmp_path) -> None:
+    runtime, project, drivers = await _runtime(tmp_path)
+    try:
+        impl_sub = await runtime.submit(project.id, "worker-implement", "write code", session="impl")
+        impl = await runtime.wait(impl_sub.job_id, 5)
+        assert impl.target_id == "a"
+
+        _set_sticky(runtime, project, "a", session="rev", agent="code-review")
+        review_sub = await runtime.submit(
+            project.id, "code-review", "review code", session="rev", review_of=[impl.id]
+        )
+        review = await runtime.wait(review_sub.job_id, 5)
+
+        assert review.state == "succeeded"
+        assert review.target_id == "b"
+        assert drivers.executed == ["a", "b"]
+        assert runtime.database.sticky_target(project.id, "rev", "code-review") == "b"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_of_review_job_reapplies_exclusion_for_following_and_excluded_source_target(tmp_path) -> None:
+    import json
+
+    three_target_config = '''schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "a"
+backend = "codex"
+
+[[targets]]
+id = "b"
+backend = "claude"
+
+[[targets]]
+id = "c"
+backend = "pi"
+
+[profiles.balanced]
+code-review = ["a", "b", "c"]
+worker-implement = ["a", "b", "c"]
+'''
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(three_target_config, encoding="utf-8")
+    runtime = Runtime(load_config(config_path))
+    root = tmp_path / "project"
+    root.mkdir()
+    project = register_project(runtime, str(root))
+    drivers = _Drivers()
+    runtime.drivers = drivers
+    await runtime.start()
+    try:
+        impl_sub = await runtime.submit(project.id, "worker-implement", "build")
+        impl = await runtime.wait(impl_sub.job_id, 5)
+        assert impl.target_id == "a"
+
+        review_sub = await runtime.submit(project.id, "code-review", "review", review_of=[impl.id])
+        review = await runtime.wait(review_sub.job_id, 5)
+        assert review.target_id == "b"
+
+        # Retry without target advances to the next independent target in the reduced list.
+        retry_next = await runtime.submit_from_job(review.id)
+        next_job = await runtime.wait(retry_next.job_id, 5)
+        assert next_job.state == "succeeded"
+        assert next_job.target_id == "c"
+        next_plan = json.loads(runtime.database.job_record(next_job.id)["plan_json"])
+        assert next_plan["review_of"] == [impl.id]
+        assert next_plan["excluded_targets"] == ["a"]
+
+        # Pinning the excluded target fails with invalid_request.
+        with pytest.raises(OrchestrationError) as raised:
+            await runtime.submit_from_job(review.id, target="a")
+        assert raised.value.code == "invalid_request"
+        assert "b, c" in str(raised.value)
+
+        # When the current profile makes the source target excluded, following_target starts from the reduced list start.
+        updated_config = '''schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "d"
+backend = "agy"
+
+[[targets]]
+id = "b"
+backend = "codex"
+
+[[targets]]
+id = "c"
+backend = "pi"
+
+[profiles.balanced]
+code-review = ["d", "b", "c"]
+worker-implement = ["d", "b", "c"]
+'''
+        config_path.write_text(updated_config, encoding="utf-8")
+        runtime.publish_configuration()
+        retry_from_excluded = await runtime.submit_from_job(review.id)
+        restarted = await runtime.wait(retry_from_excluded.job_id, 5)
+        assert restarted.state == "succeeded"
+        assert restarted.target_id == "d"
+        restarted_plan = json.loads(runtime.database.job_record(restarted.id)["plan_json"])
+        assert restarted_plan["review_of"] == [impl.id]
+        assert restarted_plan["excluded_targets"] == ["b"]
     finally:
         await runtime.close()

@@ -162,3 +162,41 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
 
         assert await http("") == await mcp("") == (False, "")
         assert await http("x") == await mcp("x") == (True, "invalid_request")
+
+
+@pytest.mark.asyncio
+async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_excluded_target(tmp_path) -> None:
+    runtime, project, drivers = await _runtime(tmp_path)
+    try:
+        impl_sub = await runtime.submit(project.id, "worker-implement", "build it")
+        impl = await runtime.wait(impl_sub.job_id, 5)
+        assert impl.target_id == "a"
+
+        review_sub = await runtime.submit(project.id, "code-review", "review it", review_of=[impl.id])
+        review = await runtime.wait(review_sub.job_id, 5)
+        assert review.target_id == "b"
+
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        # Pinning the excluded target fails with invalid_request from _pin_target.
+        status, body, _ = await _post(app, {"from_job": review.id, "target": "a"})
+        assert status == 400
+        assert body["code"] == "invalid_request"
+        assert "b" in body["error"]
+
+        # Retrying without target has no independent target following b (a was excluded).
+        status, body, _ = await _post(app, {"from_job": review.id})
+        assert status == 503
+        assert body["code"] == "targets_unavailable"
+
+        # Pinning an independent target succeeds and preserves review_of in plan_json.
+        status, body, _ = await _post(app, {"from_job": review.id, "target": "b"})
+        assert status == 200
+        retried = await runtime.wait(body["job_id"], 5)
+        assert retried.state == "succeeded"
+        assert retried.target_id == "b"
+        stored_plan = json.loads(runtime.database.job_record(retried.id)["plan_json"])
+        assert stored_plan["review_of"] == [impl.id]
+        assert stored_plan["excluded_targets"] == ["a"]
+    finally:
+        await runtime.close()
