@@ -37,7 +37,8 @@ Rules:
 - On session resume, call list(path) and reconcile active jobs before submitting.
 - When wait returns pending_question, call answer(job_id, answer).
 - cancel(job_id) returns cancel_status: terminated for queued work, requested for running work, already_terminal for finished work.
-- To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies agent, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, agent, profile, and session.
+- To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies agent, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, agent, profile, session, and review_of.
+- Pass review_of with 1 to 16 distinct terminal job IDs on reviews to exclude attempted backend and model. None left returns agent_unrouted.
 - Manage configuration with target, profile, and agent. Each takes path, action (list, get, add, edit, delete), and scope (global or project). Target data includes env values, which enter the model context. An agent without a profile entry routes through its fallback agent. Each write is checked first, and a new agent works at once with no restart.
 - Record orchestrated work as cards: card_create(path, title) -> card; card_move(card_id, state, job_ids) moves it through todo, in_progress, in_review, done, cancelled and links jobs; card_list(path) -> cards.
 - On targets_unavailable, wait retry_after_s seconds before submitting again. Follow each error next_action."""

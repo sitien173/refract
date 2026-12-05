@@ -82,6 +82,7 @@ A sub-agent launch counts as a submission for the source freeze.
 | Reviewer | Highest Quality status |
 |---|---|
 | Refract `code-review` job | `PASS` |
+| Refract `code-review` job on the implementer's backend and model | `PASS_WITH_DEBT`, debt "Quality reviewed by the implementer's model", owner `user` |
 | New sub-agent without the implementation context | `PASS` |
 | The Coordinator under `inline` | `PASS_WITH_DEBT`, debt "Quality self-reviewed", owner `user` |
 

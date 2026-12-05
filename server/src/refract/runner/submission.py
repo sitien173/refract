@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +15,14 @@ from refract.agents import AgentDefinition, AgentRenderError, load_catalog, rend
 from refract.config.catalog import Catalog
 from refract.config.inspection import sanitize_config_error
 from refract.config.models import NAME_PATTERN
-from refract.models import LIST_JOB_ID_ACTION, UNKNOWN_JOB_MESSAGE, LEGACY_AGENT_NAMES, OrchestrationError, ProjectView
+from refract.models import (
+    LEGACY_AGENT_NAMES,
+    LIST_JOB_ID_ACTION,
+    TERMINAL_STATES,
+    UNKNOWN_JOB_MESSAGE,
+    OrchestrationError,
+    ProjectView,
+)
 from refract.runner.attempts import TargetExecutor
 from refract.runner.planning import (
     AgentUnroutedError,
@@ -25,6 +32,7 @@ from refract.runner.planning import (
     resolve_execution_plan,
     target_execution_key,
 )
+from refract.scheduling.waiting import MAX_WAIT_JOBS
 from refract.store.database import Database
 
 COPYABLE_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
@@ -79,6 +87,85 @@ def check_agent(home: Path, project_root: Path, name: str) -> dict[str, AgentDef
     return catalog.agents
 
 
+def validate_review_of(review_of: Sequence[str]) -> tuple[str, ...]:
+    """Return validated job IDs; empty is allowed, else 1 to `MAX_WAIT_JOBS` distinct non-empty IDs."""
+    ids = tuple(review_of)
+    if not ids:
+        return ()
+    if (
+        len(ids) > MAX_WAIT_JOBS
+        or any(not isinstance(item, str) or not item.strip() for item in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise OrchestrationError(
+            f"review_of takes between 1 and {MAX_WAIT_JOBS} distinct non-empty job IDs.",
+            code="invalid_request",
+            next_action=f"Pass 1 to {MAX_WAIT_JOBS} distinct job IDs in review_of.",
+        )
+    return ids
+
+
+def _plan_target_identities(plan_json: str, job_id: str) -> dict[str, tuple[str, str]]:
+    try:
+        data = json.loads(plan_json)
+    except (TypeError, ValueError) as exc:
+        raise OrchestrationError(
+            f"Stored execution plan for job {job_id} in review_of is invalid.",
+            code="config_invalid",
+            next_action="Inspect the listed job before retrying.",
+        ) from exc
+    raw_targets = data.get("targets") if isinstance(data, dict) else None
+    if not isinstance(raw_targets, list):
+        raise OrchestrationError(
+            f"Stored execution plan for job {job_id} in review_of is missing targets.",
+            code="config_invalid",
+            next_action="Inspect the listed job before retrying.",
+        )
+    identities: dict[str, tuple[str, str]] = {}
+    for item in raw_targets:
+        if not isinstance(item, dict):
+            continue
+        target_id = item.get("id")
+        backend = item.get("backend")
+        model = item.get("model", "")
+        if (
+            isinstance(target_id, str)
+            and target_id
+            and isinstance(backend, str)
+            and backend
+            and isinstance(model, str)
+        ):
+            identities[target_id] = (backend, model)
+    return identities
+
+
+def _stored_review_of(plan_json: str, job_id: str) -> tuple[str, ...]:
+    if not plan_json:
+        return ()
+    try:
+        data = json.loads(plan_json)
+    except (TypeError, ValueError) as exc:
+        raise OrchestrationError(
+            f"Stored execution plan for job {job_id} is invalid.",
+            code="config_invalid",
+            next_action="Submit a new job instead of copying this one.",
+        ) from exc
+    if not isinstance(data, dict) or "review_of" not in data:
+        return ()
+    raw = data["review_of"]
+    if (
+        not isinstance(raw, list)
+        or not all(isinstance(item, str) and item.strip() for item in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        raise OrchestrationError(
+            f"Stored review_of metadata for job {job_id} is invalid.",
+            code="config_invalid",
+            next_action="Submit a new job instead of copying this one.",
+        )
+    return tuple(raw)
+
+
 def plan_error(exc: ValueError) -> OrchestrationError:
     if isinstance(exc, PlanConfigError):
         return OrchestrationError(str(exc), code="config_invalid", next_action=exc.next_action)
@@ -119,6 +206,7 @@ class Admission:
     def admit(
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
+        review_of: Sequence[str] = (),
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
             raise OrchestrationError(
@@ -135,12 +223,15 @@ class Admission:
             )
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         agent = LEGACY_AGENT_NAMES.get(agent, agent)
+        review_ids = validate_review_of(review_of)
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
                 agents = check_agent(catalog.home, Path(project.root), agent)
                 selected_profile = profile.strip() or catalog.default_profile
                 plan = resolve_execution_plan(agent, catalog, selected_profile, agents)
+                if review_ids:
+                    plan = self._exclude_review_targets(plan, project.id, review_ids)
                 if from_job:
                     plan = self._pin_target(plan, selected_profile, target, after)
                 self.ensure_candidates_available(plan)
@@ -179,11 +270,72 @@ class Admission:
                 code="invalid_state",
                 next_action="Call submit with a new prompt.",
             )
+        review_of = _stored_review_of(record.get("plan_json") or "", job_id)
         self.prepare(
             new_id, job.project_id, job.agent, str(record.get("prompt") or ""),
             session=job.session, profile=job.profile,
             fresh=bool(record.get("fresh", 0)) if fresh is None else fresh,
             from_job=job_id, target=target.strip(), after=job.target_id,
+            review_of=review_of,
+        )
+
+    def _attempted_identities(self, project_id: str, review_of: tuple[str, ...]) -> set[tuple[str, str]]:
+        identities: set[tuple[str, str]] = set()
+        for source_id in review_of:
+            record = self.database.job_record(source_id)
+            if record is None or record["project_id"] != project_id:
+                raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
+            if record["state"] not in TERMINAL_STATES:
+                raise OrchestrationError(
+                    f"Job {source_id} in review_of is in non-terminal state {record['state']}.",
+                    code="invalid_state",
+                    next_action="Wait for the listed job to finish before submitting the review.",
+                )
+            attempts = self.database.job_attempts(source_id)
+            if not attempts:
+                continue
+            snapshots = _plan_target_identities(record.get("plan_json") or "", source_id)
+            for attempt in attempts:
+                attempt_target = attempt["target"]
+                identity = snapshots.get(attempt_target)
+                if identity is None:
+                    raise OrchestrationError(
+                        f"Attempt target {attempt_target!r} of job {source_id} in review_of is missing from its plan.",
+                        code="config_invalid",
+                        next_action="Inspect the listed job's stored plan before retrying.",
+                    )
+                identities.add(identity)
+        return identities
+
+    def _exclude_review_targets(
+        self, plan: ExecutionPlan, project_id: str, review_of: tuple[str, ...],
+    ) -> ExecutionPlan:
+        excluded_identities = self._attempted_identities(project_id, review_of)
+        excluded_ids = tuple(
+            candidate.id
+            for candidate in plan.targets
+            if (candidate.backend, candidate.model) in excluded_identities
+        )
+        remaining = tuple(
+            candidate
+            for candidate in plan.targets
+            if (candidate.backend, candidate.model) not in excluded_identities
+        )
+        if not remaining:
+            excluded_names = ", ".join(excluded_ids)
+            raise AgentUnroutedError(
+                f"No independent target remains for agent {plan.agent!r} in profile {plan.profile!r} "
+                f"after review_of excluded: {excluded_names}."
+            )
+        remaining_ids = tuple(candidate.id for candidate in remaining)
+        remaining_set = frozenset(remaining_ids)
+        return replace(
+            plan,
+            selection=replace(plan.selection, targets=remaining_ids),
+            targets=remaining,
+            environment_targets=tuple(value for value in plan.environment_targets if value in remaining_set),
+            review_of=review_of,
+            excluded_targets=excluded_ids,
         )
 
     def _pin_target(self, plan: ExecutionPlan, selected_profile: str, target: str, after: str) -> ExecutionPlan:

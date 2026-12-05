@@ -171,3 +171,90 @@ async def test_list_returns_agents_from_catalog(daemon: ContractDaemon) -> None:
         assert names == ["adviser", "code-review", "general", "worker-implement"]
         assert all(set(agent) == {"name", "description", "source", "rules", "fallback"} for agent in listed["agents"])
         assert {agent["source"] for agent in listed["agents"]} == {"global"}
+
+
+@pytest.mark.asyncio
+async def test_submit_review_of_validation_errors(daemon: ContractDaemon) -> None:
+    """submit rejects review_of with from_job, >16 IDs, duplicates, or empty IDs with invalid_request naming review_of."""
+    async with daemon.mcp_session() as session:
+        tools = {t.name: t for t in (await session.list_tools()).tools}
+        assert "review_of" in tools["submit"].input_schema.get("properties", {})
+
+        conflict = await call_tool_json(
+            session,
+            "submit",
+            {"path": str(daemon.repo), "from_job": "some-job", "review_of": ["impl-1"]},
+        )
+        assert conflict["code"] == "invalid_request"
+        assert "review_of" in conflict["message"]
+
+        cases = [
+            [f"job-{i}" for i in range(17)],
+            ["dup-1", "dup-1"],
+            [""],
+            ["job-1", ""],
+        ]
+        for bad_review_of in cases:
+            resp = await call_tool_json(
+                session,
+                "submit",
+                {
+                    "path": str(daemon.repo),
+                    "agent": "code-review",
+                    "prompt": "Review changes",
+                    "review_of": bad_review_of,
+                },
+            )
+            assert resp["code"] == "invalid_request"
+            assert "review_of" in resp["message"]
+            assert "wait" not in resp["message"]
+
+
+@pytest.mark.asyncio
+async def test_submit_review_of_excludes_author_model_and_empty_keeps_default(daemon: ContractDaemon) -> None:
+    """submit with review_of runs on an independent target; empty review_of keeps normal routing."""
+    async with daemon.mcp_session() as session:
+        impl = await call_tool_json(
+            session,
+            "submit",
+            {
+                "path": str(daemon.repo),
+                "agent": "worker-implement",
+                "profile": "contract",
+                "prompt": "Implement feature",
+            },
+        )
+        impl_id = impl["job"]["id"]
+        impl_done = await wait_for_job(session, impl_id, timeout_s=15)
+        assert impl_done["job"]["target_id"] == "claude-primary"
+
+        review = await call_tool_json(
+            session,
+            "submit",
+            {
+                "path": str(daemon.repo),
+                "agent": "code-review",
+                "profile": "contract",
+                "prompt": "Review feature",
+                "review_of": [impl_id],
+            },
+        )
+        review_done = await wait_for_job(session, review["job"]["id"], timeout_s=15)
+        assert review_done["job"]["state"] == "succeeded"
+        assert review_done["job"]["target_id"] == "claude-secondary"
+
+        plain = await call_tool_json(
+            session,
+            "submit",
+            {
+                "path": str(daemon.repo),
+                "agent": "code-review",
+                "profile": "contract",
+                "session": "plain-review",
+                "prompt": "Unconstrained review",
+                "review_of": [],
+            },
+        )
+        plain_done = await wait_for_job(session, plain["job"]["id"], timeout_s=15)
+        assert plain_done["job"]["state"] == "succeeded"
+        assert plain_done["job"]["target_id"] == "claude-primary"

@@ -158,9 +158,21 @@ class ExecutionPlan:
     targets: tuple[TargetConfig, ...]
     environment_targets: tuple[str, ...] = ()
     route_agent: str = ""
+    review_of: tuple[str, ...] = ()
+    excluded_targets: tuple[str, ...] = ()
 
     def target(self, target_id: str) -> TargetConfig:
         return next(target for target in self.targets if target.id == target_id)
+
+
+def _parse_unique_strings(value: Any, label: str) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not all(isinstance(item, str) and item for item in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ValueError(f"Execution plan has invalid {label}")
+    return tuple(value)
 
 
 def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
@@ -173,6 +185,9 @@ def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
     }
     if plan.environment_targets:
         data["environment_targets"] = list(plan.environment_targets)
+    if plan.review_of:
+        data["review_of"] = list(plan.review_of)
+        data["excluded_targets"] = list(plan.excluded_targets)
     return data
 
 
@@ -199,6 +214,10 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
         or set(raw_environment_targets) - {target.id for target in targets}
     ):
         raise ValueError("Execution plan has invalid environment metadata")
+    review_of = _parse_unique_strings(data.get("review_of", []), "review_of metadata")
+    excluded_targets = _parse_unique_strings(
+        data.get("excluded_targets", []), "excluded_targets metadata"
+    )
     return ExecutionPlan(
         str(data.get("profile", "")),
         agent,
@@ -206,6 +225,8 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
         targets,
         tuple(raw_environment_targets),
         route_agent,
+        review_of,
+        excluded_targets,
     )
 
 

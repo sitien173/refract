@@ -200,7 +200,7 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP
 
 | Tool | Purpose |
 | --- | --- |
-| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, only `target` and `fresh` may be set. |
+| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, set only `target` and `fresh`, and never combine `from_job` with `review_of`. Pass `review_of` with 1 to 16 distinct terminal job IDs to exclude their attempted backend and model from a review job. |
 | `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question; `timeout_s=0` reads a job at once |
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
@@ -237,6 +237,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 ### Recovery and Routing
 
 - `submit(from_job=X)` runs a finished job again. The source job must be terminal and not pruned. Without `target`, the new job uses the target after the source job's last attempt; with none left, the error is `targets_unavailable`. `target` and `fresh` are the only other parameters. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`.
+- `submit(review_of=[...])` excludes each review target whose `backend` and `model` match any attempt, including failed attempts, of a listed job. An empty `model` matches only another empty `model` on the same backend, and reasoning level does not matter. An empty list equals an omitted `review_of`. A non-empty list holds 1 to 16 distinct non-empty job IDs, or admission returns `invalid_request`. Passing `review_of` with `from_job` also returns `invalid_request`. A listed job that is unknown or in another project returns `unknown_job`. A non-terminal listed job returns `invalid_state`. A listed job with no attempts excludes nothing. When every review target is excluded, admission returns `agent_unrouted` naming `review_of` and the excluded targets. `submit(from_job=X)` on a review job applies the stored `review_of` exclusion again against the current profile, and pinning an excluded `target` returns `invalid_request`.
 - When an attempt is `replay_safe`, the server recovers inside the same job and records one `attempts` row per step. A failure that matches `retry.codes` or `retry.patterns` retries on the same target. `context_overflow` opens one fresh session. A `transient` or `target_fatal` failure falls back to the next eligible target. The `attempts.reason` values are `initial`, `retry`, `fresh_session`, and `fallback`.
 - An attempt is `replay_safe` only when the target streams events, no `tool.started` event occurred, and the worker asked no question. A failed attempt that is not `replay_safe` is not recovered, so the job ends with `failure_kind`, plus `next_target` when one remains. Inspect the checkout before calling `submit(from_job=...)`.
 - An open circuit skips a target until its cooldown ends. When no target is available, the error is `targets_unavailable` with `retry_after_s`.

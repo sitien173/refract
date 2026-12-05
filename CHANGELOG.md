@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added the optional `review_of` parameter to `submit` so a review job never runs on a model that wrote the code. Pass 1 to 16 distinct terminal job IDs to exclude every target whose `backend` and `model` match any attempt of a listed job, including failed attempts. When no independent target remains, `submit` returns `agent_unrouted` naming `review_of` and the excluded targets. Combining `review_of` with `from_job` returns `invalid_request`, and `submit(from_job=...)` on a review job applies the stored exclusion again against the current profile. Updated the review skill to pass `review_of` with the phase implement and `FIX:` job IDs and to fall back without `review_of`, capping Quality at `PASS_WITH_DEBT`, when `review_of` returns `agent_unrouted`.
+
 ## 4.1.1 - 2026-12-04
 
 - Added the `reporting-issues` skill and the `/refract:report-issue` command. The Coordinator notes problems in Refract itself, proposes at most 3 issue drafts per session at a natural stop, runs a redaction check, and posts to `sitien173/refract` only after the user approves the exact text. `git config refract.issues off` turns proposals off. Added the `bug_report.yml` and `enhancement.yml` issue forms.

@@ -6,7 +6,7 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""` | `{job}` |
+| `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""`, `review_of=()` | `{job}` |
 | `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}` |
 | `cancel` | `job_id` | `{job, cancel_status}` |
 | `answer` | `job_id`, `answer` | `{job}` |
@@ -19,7 +19,7 @@ Call only these tools and the config tools in [config-tools.md](config-tools.md)
 
 - `job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`. `project` is the Git root path.
 - `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
-- `submit` with `from_job` takes only `path`, `target`, and `fresh`. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
+- `submit` with `from_job` takes only `path`, `target`, and `fresh`. `submit(review_of=[...])` removes each target whose backend and model match an attempt of a listed job, and returns `agent_unrouted` when no independent target remains. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
 - `tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.
 
 ## Standard cycle

@@ -30,6 +30,12 @@ prompt-only, scoped to the phase delta with:
 - acceptance criteria and reviewer checklist,
 - the selected profile and plan `session`.
 
+Pass `review_of` with the phase implement job ID and the ID of every `FIX:` job of the phase. Omit job IDs
+that do not exist, such as an implement step run as a sub-agent or inline, and omit `review_of` when no job
+ID remains. On `agent_unrouted` whose message names `review_of`, submit the review without `review_of` and
+cap Quality at `PASS_WITH_DEBT` with debt "Quality reviewed by the implementer's model", owner `user`. For
+any other `agent_unrouted`, follow [tool-contract.md](tool-contract.md) and do not cap Quality.
+
 Instruct the reviewer to judge only whether those changes are correct, secure,
 and meet the plan. Pre-existing code outside the delta is out of scope.
 
@@ -60,8 +66,9 @@ When specification or quality review returns blocking findings:
 
 5. Exit when no blocking findings remain.
 
-Bound this to one automatic fix cycle. When the re-review still returns
-blocking findings, set handover `BLOCKED` and return them to the user.
+A re-review passes `review_of` with the implement job ID and every `FIX:` job ID, omitting missing IDs and
+falling back only on `agent_unrouted` whose message names `review_of`. Bound this to one automatic fix cycle.
+When the re-review still returns blocking findings, set handover `BLOCKED` and return them to the user.
 
 ## Unusable output
 

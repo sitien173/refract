@@ -170,12 +170,22 @@ class Runtime:
         project = self.resolve_project(path)
         return self.database.list_cards(project_id=project.id, limit=None)
 
-    async def submit(self, project_id: str, agent_name: str, prompt: str, *, session: str = "", profile: str = "", fresh: bool = False) -> SubmissionResult:
+    async def submit(
+        self,
+        project_id: str,
+        agent_name: str,
+        prompt: str,
+        *,
+        session: str = "",
+        profile: str = "",
+        fresh: bool = False,
+        review_of: Sequence[str] = (),
+    ) -> SubmissionResult:
         job_id = str(uuid.uuid4())
         try:
             project, agent, selected_profile = await run_sync(
                 self.admission.prepare, job_id, project_id, agent_name, prompt,
-                session=session, profile=profile, fresh=fresh,
+                session=session, profile=profile, fresh=fresh, review_of=review_of,
             )
         finally:
             # A cancelled request must not leave a committed job undispatched.
