@@ -214,6 +214,7 @@ def test_routes_are_dashboard_routes_ask_and_actions():
         "/dashboard/api/stats",
         "/dashboard/api/cards",
         "/dashboard/api/cards/{card_id}",
+        "/dashboard/api/cards/{card_id}/move",
         "/dashboard/api",
         "/dashboard/api/{rest:path}",
     }

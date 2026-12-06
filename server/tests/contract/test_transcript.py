@@ -16,9 +16,9 @@ from refract.models import JobState
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 
 
-def test_schema_v2_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
+def test_schema_v3_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
     """Fresh DB has user_version=2 without job_metrics; an old DB is renamed to .<ver>.bak."""
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 2
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 3
     tables = {
         r["name"]
         for r in daemon.query_db("SELECT name FROM sqlite_master WHERE type='table'")
@@ -44,7 +44,7 @@ def test_schema_v2_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon
     daemon.start()
     bak_path = daemon.home / "refract.db.21.bak"
     assert bak_path.exists()
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 2
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 3
 
 
 _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -53,7 +53,7 @@ _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("attempts", "reason", ("initial", "retry", "fresh_session", "fallback")),
     ("questions", "state", ("open", "answered", "expired")),
 )
-_CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
+_CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled", "archived")
 
 
 def _check_bodies_for_column(sql: str, column: str) -> list[str]:

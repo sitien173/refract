@@ -15,11 +15,12 @@ NOTE_MAX = 1000
 CALL_LINKS_MAX = 16
 LINKS_MAX = 64
 EDGES = {
-    "todo": {"in_progress", "cancelled"},
+    "todo": {"in_progress", "cancelled", "archived"},
     "in_progress": {"in_review", "cancelled"},
     "in_review": {"done", "in_progress", "cancelled"},
-    "done": set(),
-    "cancelled": set(),
+    "done": {"archived"},
+    "cancelled": {"archived"},
+    "archived": set(),
 }
 _SELECT = (
     "SELECT c.id, c.project_id, p.root AS project_root, c.title, c.state, c.created_at, c.updated_at "
@@ -100,7 +101,7 @@ def move(conn: sqlite3.Connection, *, card_id: str, state: str, job_ids: Sequenc
 
 def list_cards(conn: sqlite3.Connection, *, project_id: str | None, limit: int | None) -> dict[str, Any]:
     sql = _SELECT + (" WHERE c.project_id=?" if project_id is not None else "")
-    sql += " ORDER BY c.state IN ('done','cancelled'), c.updated_at DESC, c.id DESC"
+    sql += " ORDER BY c.state IN ('done','cancelled','archived'), c.state='archived', c.updated_at DESC, c.id DESC"
     params: list[Any] = [] if project_id is None else [project_id]
     if limit is not None:
         sql += " LIMIT ?"

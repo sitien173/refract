@@ -59,7 +59,7 @@ _LIST_DESCRIPTION = "List active and recent jobs for the Git repository that con
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
 _ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
 _CARD_CREATE_DESCRIPTION = "Create a card in the todo state for the Git repository that contains path. Optional job_ids link existing jobs. Returns {card}. Errors: invalid_path, unknown_job, invalid_request, response_too_large."
-_CARD_MOVE_DESCRIPTION = "Move a card to a state: todo, in_progress, in_review, done, or cancelled. Allowed moves: todo to in_progress or cancelled; in_progress to in_review or cancelled; in_review to done, in_progress, or cancelled. The same state is a no-op that still links new job_ids. Returns {card,moved}. Errors: unknown_card, invalid_state, unknown_job, invalid_request, response_too_large."
+_CARD_MOVE_DESCRIPTION = "Move a card to a state: todo, in_progress, in_review, done, cancelled, or archived. Allowed moves: todo to in_progress, cancelled, or archived; in_progress to in_review or cancelled; in_review to done, in_progress, or cancelled; done or cancelled to archived. The same state is a no-op that still links new job_ids. Returns {card,moved}. Errors: unknown_card, invalid_state, unknown_job, invalid_request, response_too_large."
 _CARD_LIST_DESCRIPTION = "List the cards of the Git repository that contains path, open cards first. Returns {cards,truncated,omitted}; when truncated is true, omitted counts the cards left out. Errors: invalid_path."
 
 
@@ -434,7 +434,7 @@ async def card_create(
 @_logged_request("card_move")
 async def card_move(
     card_id: Annotated[str, Field(description="Card ID returned by card_create or card_list.", min_length=1)],
-    state: Annotated[str, Field(description="Target state: todo, in_progress, in_review, done, or cancelled.", min_length=1)],
+    state: Annotated[str, Field(description="Target state: todo, in_progress, in_review, done, cancelled, or archived.", min_length=1)],
     ctx: Context,
     job_ids: _JOB_IDS = (),
     note: Annotated[str, Field(description="Reason for the move, at most 1000 characters.")] = "",

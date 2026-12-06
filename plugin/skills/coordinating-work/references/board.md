@@ -15,16 +15,18 @@ Cards carry engineering task text only. Titles, bodies, and notes never carry pe
 - `in_review`: IN REVIEW.
 - `done`: DONE.
 - `cancelled`: CANCELLED.
+- `archived`: ARCHIVED.
 
 ## Allowed Moves
 
-- `todo`: `in_progress`, `cancelled`.
+- `todo`: `in_progress`, `cancelled`, `archived`.
 - `in_progress`: `in_review`, `cancelled`.
 - `in_review`: `done`, `in_progress`, `cancelled`.
-- `done`: none.
-- `cancelled`: none.
+- `done`: `archived`.
+- `cancelled`: `archived`.
+- `archived`: none.
 
-DONE and CANCELLED are final.
+DONE and CANCELLED move only to ARCHIVED. ARCHIVED is final. Only the user archives a card. The Coordinator never moves a card to ARCHIVED.
 
 A move to the current state is a same-state call. It links new jobs only. It ignores the note. It writes no move row and leaves `updated_at` unchanged when no link is new.
 
@@ -64,7 +66,7 @@ Each phase card moves to IN PROGRESS when its worktree job is submitted. Review 
 
 After a lost `card_create` reply, search `card_list` by exact title before creating again.
 
-On resume, reconcile `card_refs` with `card_list`. Recreate a missing card. Move a lagging card only along allowed edges. Journal anything else.
+On resume, reconcile `card_refs` with `card_list`. Recreate a missing card. Leave an ARCHIVED card where it is and do not recreate it. Move a lagging card only along allowed edges. Journal anything else.
 
 ## Oversized Response
 
@@ -72,4 +74,4 @@ On `response_too_large`, the change was applied. Record the applied card ID from
 
 ## Final Audit
 
-A final-audit regression after DONE goes to handover and the journal. DONE stays final.
+A final-audit regression after DONE goes to handover and the journal. The card never leaves DONE except to ARCHIVED.

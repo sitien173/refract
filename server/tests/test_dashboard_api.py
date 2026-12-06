@@ -1101,8 +1101,9 @@ async def test_get_cards_filter_options_and_no_body(tmp_path: Any) -> None:
     assert {c["id"] for c in body["cards"]} == {"a", "b"}
     for card in body["cards"]:
         assert set(card) == {
-            "id", "project_id", "project_root", "title", "state", "job_ids", "created_at", "updated_at",
+            "id", "project_id", "project_root", "title", "state", "job_ids", "created_at", "updated_at", "next_states",
         }
+        assert card["next_states"] == ["in_progress", "cancelled", "archived"]
     assert next(c for c in body["cards"] if c["id"] == "a")["job_ids"] == ["job-1"]
     assert "secret-body" not in json.dumps(body)
     projects = [{"id": p1, "root": (tmp_path / "one").as_posix()}, {"id": p2, "root": (tmp_path / "two").as_posix()}]
@@ -1170,7 +1171,8 @@ async def test_get_card_detail_shapes_and_pruned_job(tmp_path: Any) -> None:
     status, body, headers = await api_request(app, "/dashboard/api/cards/c1", method="GET")
     assert status == 200
     assert headers.get("cache-control") == "no-store"
-    assert set(body) == {"card", "moves", "jobs"}
+    assert set(body) == {"card", "moves", "jobs", "next_states"}
+    assert body["next_states"] == ["in_review", "cancelled"]
     assert set(body["card"]) == {
         "id", "project_id", "project_root", "title", "body", "state", "job_ids", "created_at", "updated_at",
     }
@@ -1185,6 +1187,71 @@ async def test_get_card_detail_shapes_and_pruned_job(tmp_path: Any) -> None:
     assert by_id["job-old"] == {"id": "job-old", "agent": None, "state": None, "target": None, "available": False}
     assert by_id["job-live"]["available"] is True
     assert by_id["job-live"]["agent"] == "implement"
+
+
+@pytest.mark.asyncio
+async def test_post_card_move_applies_store_rules(tmp_path: Any) -> None:
+    app, db = _card_app(tmp_path)
+    p1 = db.upsert_project(project_id="p1", root=tmp_path.as_posix()).id
+    db.create_card(card_id="c1", project_id=p1, title="T", body="", job_ids=[])
+    move = "/dashboard/api/cards/c1/move"
+
+    status, body, headers = await api_request(app, move, headers=valid_headers(), body=b'{"state": "in_progress", "note": "from the board"}')
+    assert status == 200
+    assert headers.get("cache-control") == "no-store"
+    assert body["moved"] is True
+    assert body["card"]["state"] == "in_progress"
+    assert db.card_detail("c1")["moves"][-1]["note"] == "from the board"
+
+    status, body, _ = await api_request(app, move, headers=valid_headers(), body=b'{"state": "in_progress"}')
+    assert (status, body["moved"]) == (200, False)
+
+    status, body, _ = await api_request(app, move, headers=valid_headers(), body=b'{"state": "archived"}')
+    assert status == 409
+    assert body["code"] == "invalid_state"
+    assert body["unchanged"] == "No card was changed."
+    assert db.card_detail("c1")["card"]["state"] == "in_progress"
+
+    for step in ("cancelled", "archived"):
+        status, body, _ = await api_request(app, move, headers=valid_headers(), body=f'{{"state": "{step}"}}'.encode())
+        assert (status, body["card"]["state"]) == (200, step)
+
+    status, body, _ = await api_request(app, "/dashboard/api/cards/nope/move", headers=valid_headers(), body=b'{"state": "done"}')
+    assert (status, body["code"]) == (404, "unknown_card")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (b"{}", "state must be a non-empty string"),
+        (b'{"state": 3}', "state must be a non-empty string"),
+        (b'{"state": "done", "note": 1}', "note must be a string"),
+        (b'{"state": "done", "job_ids": ["j"]}', "Unsupported field: job_ids."),
+        (b'{"state": "done", "note": "' + b"x" * 1001 + b'"}', "note must be at most 1000 characters"),
+    ],
+)
+async def test_post_card_move_rejects_bad_input(tmp_path: Any, payload: bytes, message: str) -> None:
+    app, db = _card_app(tmp_path)
+    p1 = db.upsert_project(project_id="p1", root=tmp_path.as_posix()).id
+    db.create_card(card_id="c1", project_id=p1, title="T", body="", job_ids=[])
+
+    status, body, _ = await api_request(app, "/dashboard/api/cards/c1/move", headers=valid_headers(), body=payload)
+    assert (status, body["code"], body["error"]) == (400, "invalid_request", message)
+    assert db.card_detail("c1")["card"]["state"] == "todo"
+
+
+@pytest.mark.asyncio
+async def test_post_card_move_requires_the_dashboard_csrf_headers(tmp_path: Any) -> None:
+    app, db = _card_app(tmp_path)
+    p1 = db.upsert_project(project_id="p1", root=tmp_path.as_posix()).id
+    db.create_card(card_id="c1", project_id=p1, title="T", body="", job_ids=[])
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/cards/c1/move", headers=valid_headers(origin="http://evil.example:8765"), body=b'{"state": "cancelled"}'
+    )
+    assert (status, body["code"]) == (403, "csrf_rejected")
+    assert db.card_detail("c1")["card"]["state"] == "todo"
 
 
 @pytest.mark.asyncio

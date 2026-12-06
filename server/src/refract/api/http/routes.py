@@ -24,6 +24,8 @@ from refract.api.http.common import (
 from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
 from refract.models import TERMINAL_STATES
+from refract.store.cards import EDGES
+from refract.store.schema import CARD_STATES
 
 _APP_STATIC_DIR = Path(__file__).resolve().parents[2] / "dashboard_static" / "app"
 _OUTPUT_PAGE = 500
@@ -68,6 +70,10 @@ def _jobs(state: DashboardState, request: Request) -> Response:
     })
 
 
+def _next_states(card_state: str) -> list[str]:
+    return [name for name in CARD_STATES if name in EDGES[card_state]]
+
+
 def _cards(state: DashboardState, request: Request) -> Response:
     runtime = api_runtime(state)
     if isinstance(runtime, Response):
@@ -76,7 +82,7 @@ def _cards(state: DashboardState, request: Request) -> Response:
     listing = runtime.database.list_cards(project_id=request.query_params.get("project") or None, limit=200)
     projects = [{"id": project.id, "root": project.root} for project in runtime.database.projects()]
     return api_json_response({
-        "cards": listing["cards"],
+        "cards": [{**card, "next_states": _next_states(card["state"])} for card in listing["cards"]],
         "truncated": listing["truncated"],
         "options": {"projects": projects},
     })
@@ -100,6 +106,7 @@ def _card(state: DashboardState, request: Request) -> Response:
         "card": {**detail["card"], "job_ids": [job["id"] for job in jobs]},
         "moves": [{key: move[key] for key in ("from_state", "to_state", "note", "at")} for move in detail["moves"]],
         "jobs": jobs,
+        "next_states": _next_states(detail["card"]["state"]),
     })
 
 

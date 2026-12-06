@@ -1,4 +1,4 @@
-"""State-changing dashboard routes: cancel, submit from a job, answer, and shutdown."""
+"""State-changing dashboard routes: cancel, submit from a job, answer, card move, and shutdown."""
 
 from __future__ import annotations
 
@@ -21,10 +21,14 @@ from refract.api.http.common import (
     RUNTIME_INACTIVE,
 )
 from refract.models import OrchestrationError
+from refract.store.cards import CardError
+from refract.store.pool import run_db
 
 _DAEMON_NOT_STOPPED = "The daemon was not stopped."
 _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session")
 _FROM_JOB_FIELDS = frozenset({"from_job", "target", "fresh"})
+_CARD_UNCHANGED = "No card was changed."
+_CARD_ERROR_STATUS = {"unknown_card": 404, "invalid_state": 409}
 
 
 async def _post_preamble(state: DashboardState, request: Request) -> tuple[Any, dict[str, Any]] | Response:
@@ -119,6 +123,42 @@ async def _answer(state: DashboardState, request: Request) -> Response:
         return map_orchestration_error(exc)
 
 
+async def _move_card(state: DashboardState, request: Request) -> Response:
+    """Move a card under the store rules that the MCP `card_move` tool uses; the dashboard links no jobs."""
+    csrf_err = check_csrf(request)
+    if csrf_err is not None:
+        return csrf_err
+    body, body_err = await parse_json_body(request, unchanged=_CARD_UNCHANGED)
+    if body_err is not None:
+        return body_err
+    assert body is not None
+
+    unknown = sorted(set(body) - {"state", "note"})
+    if unknown:
+        return api_error(
+            f"Unsupported field: {', '.join(unknown)}.", 400, code="invalid_request", unchanged=_CARD_UNCHANGED,
+            recovery="Pass only state and note.",
+        )
+    target = body.get("state")
+    if not isinstance(target, str) or not target:
+        return api_error("state must be a non-empty string", 400, code="invalid_request", unchanged=_CARD_UNCHANGED)
+    note = body.get("note", "")
+    if not isinstance(note, str):
+        return api_error("note must be a string", 400, code="invalid_request", unchanged=_CARD_UNCHANGED)
+
+    try:
+        runtime = runtime_of(state)
+    except RuntimeError:
+        return api_error(RUNTIME_INACTIVE, 503, code="runtime_unavailable", unchanged=_CARD_UNCHANGED)
+    try:
+        result = await run_db(
+            runtime.database.move_card, card_id=request.path_params["card_id"], state=target, job_ids=[], note=note,
+        )
+    except CardError as exc:
+        return api_error(exc.message, _CARD_ERROR_STATUS.get(exc.code, 400), code=exc.code, unchanged=_CARD_UNCHANGED)
+    return api_json_response({"card": result["card"], "moved": result["moved"]})
+
+
 async def _shutdown(state: DashboardState, request: Request) -> Response:
     """Latch the daemon shut for the stop command; bearer token only, no browser CSRF flow.
 
@@ -166,9 +206,13 @@ def action_routes(state: DashboardState) -> list[Route]:
     async def answer(request: Request) -> Response:
         return await _answer(state, request)
 
+    async def move_card(request: Request) -> Response:
+        return await _move_card(state, request)
+
     return [
         loopback_route("/dashboard/api/jobs/{job_id}/cancel", cancel, methods=["POST"]),
         loopback_route("/dashboard/api/jobs", submit_from_job, methods=["POST"]),
         loopback_route("/dashboard/api/jobs/{job_id}/answer", answer, methods=["POST"]),
+        loopback_route("/dashboard/api/cards/{card_id}/move", move_card, methods=["POST"]),
         loopback_route("/dashboard/api/shutdown", shutdown, methods=["POST"]),
     ]

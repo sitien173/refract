@@ -124,7 +124,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 2
+    assert _user_version(path) == 3
 
 
 def test_fresh_schema_has_exact_v1_tables_and_columns(tmp_path: Path) -> None:
@@ -198,11 +198,11 @@ def test_result_file_is_private_and_pruning_deletes_job_stream_and_result(tmp_pa
     assert not database.result_path(job_id).exists()
 
 
-def test_fresh_database_reports_schema_v2(tmp_path: Path) -> None:
+def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 2
+    assert _user_version(path) == 3
 
 
 def test_cards_survive_close_and_reopen(tmp_path: Path) -> None:

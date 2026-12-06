@@ -506,12 +506,15 @@ for rule in (
     "`in_review`: IN REVIEW.",
     "`done`: DONE.",
     "`cancelled`: CANCELLED.",
-    "`todo`: `in_progress`, `cancelled`",
+    "`archived`: ARCHIVED.",
+    "`todo`: `in_progress`, `cancelled`, `archived`",
     "`in_progress`: `in_review`, `cancelled`",
     "`in_review`: `done`, `in_progress`, `cancelled`",
-    "`done`: none",
-    "`cancelled`: none",
-    "DONE and CANCELLED are final.",
+    "`done`: `archived`",
+    "`cancelled`: `archived`",
+    "`archived`: none",
+    "DONE and CANCELLED move only to ARCHIVED. ARCHIVED is final.",
+    "The Coordinator never moves a card to ARCHIVED.",
     "A move to the current state is a same-state call.",
     "It links new jobs only. It ignores the note. It writes no move row and leaves `updated_at` unchanged when no link is new.",
     "Title: 1 to 200 characters, not blank after trimming.",
@@ -548,7 +551,7 @@ for rule in (
     "Record the applied card ID from the error.",
     "Do not create or move again until `card_list` shows the state.",
     "A final-audit regression after DONE goes to handover and the journal.",
-    "DONE stays final.",
+    "The card never leaves DONE except to ARCHIVED.",
 ):
     assert rule in board, rule
 PY

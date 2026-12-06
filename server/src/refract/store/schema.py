@@ -1,4 +1,4 @@
-"""Schema v2: one DDL, `open` for a fresh file, v1->v2 migration, and `.bak` retire for others."""
+"""Schema v3: one DDL, `open` for a fresh file, v1->v2->v3 migration, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -16,10 +16,10 @@ from typing import get_args
 from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback")
 QUESTION_STATES = ("open", "answered", "expired")
-CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
+CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled", "archived")
 SIDECARS = ("", "-wal", "-shm")
 
 
@@ -156,13 +156,16 @@ COMMIT;
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v2 database; migrate v1 in place or retire any other user_version."""
+    """Make `path` a schema v3 database; migrate v1 and v2 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     if version == SCHEMA_VERSION:
         return
     if version == 1:
         _migrate_v1_to_v2(path)
+        version = 2
+    if version == 2:
+        _migrate_v2_to_v3(path)
         return
     if version is not None:
         _retire(path, version)
@@ -278,7 +281,7 @@ def _migrate_v1_to_v2(path: Path) -> None:
             _map_legacy_agent_names(connection, "session_routes")
             _map_legacy_agent_names(connection, "backend_sessions")
             _rewrite_plan_json(connection)
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("PRAGMA user_version = 2")
             connection.execute("COMMIT")
         except BaseException as exc:
             if connection.in_transaction:
@@ -287,7 +290,40 @@ def _migrate_v1_to_v2(path: Path) -> None:
                 f"Database migration from v1 to v2 failed; backup at {backup}"
             ) from exc
     log.info(
-        "Migrated database from schema 1 to %s (backup at %s)", SCHEMA_VERSION, backup,
+        "Migrated database from schema 1 to 2 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v2_to_v3(path: Path) -> None:
+    """Back up a v2 database to `<name>.2.bak*` and rebuild the card tables so their CHECKs accept `archived`."""
+    backup, _ = _backup_files(path, 2)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            # SQLite cannot alter a CHECK, so each table is rebuilt from the DDL; foreign keys stay off while it is dropped.
+            connection.execute("PRAGMA foreign_keys=OFF")
+            connection.execute("BEGIN IMMEDIATE")
+            for table in ("cards", "card_moves"):
+                start = DDL.index(f"CREATE TABLE {table} (")
+                create = DDL[start:DDL.index(");", start) + 2]
+                connection.execute(create.replace(f"CREATE TABLE {table} (", f"CREATE TABLE {table}_v3 (", 1))
+                columns = ", ".join(row[1] for row in connection.execute(f"PRAGMA table_info({table})"))
+                connection.execute(f"INSERT INTO {table}_v3 ({columns}) SELECT {columns} FROM {table}")
+                connection.execute(f"DROP TABLE {table}")
+                connection.execute(f"ALTER TABLE {table}_v3 RENAME TO {table}")
+                for line in DDL.splitlines():
+                    if line.startswith("CREATE INDEX") and f" ON {table}(" in line:
+                        connection.execute(line)
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v2 to v3 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 2 to %s (backup at %s)", SCHEMA_VERSION, backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

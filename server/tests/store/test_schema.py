@@ -58,11 +58,11 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_fresh_database_is_schema_v2_with_foreign_keys(tmp_path):
+def test_fresh_database_is_schema_v3_with_foreign_keys(tmp_path):
     pool = open_pool(tmp_path)
     try:
         connection = pool.connection
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tables(connection) == V1_TABLES
         indexes = {row["name"] for row in connection.execute("PRAGMA index_list(card_jobs)")}
@@ -74,7 +74,7 @@ def test_fresh_database_is_schema_v2_with_foreign_keys(tmp_path):
         pool.close()
 
 
-def test_reopening_a_v2_database_keeps_it(tmp_path):
+def test_reopening_a_v3_database_keeps_it(tmp_path):
     pool = open_pool(tmp_path)
     pool.connection.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
     pool.connection.commit()
@@ -141,7 +141,7 @@ def test_attempts_and_questions_cascade_with_the_job_and_seq_is_unique(tmp_path)
         pool.close()
 
 
-@pytest.mark.parametrize("version", [21, 3, 0])
+@pytest.mark.parametrize("version", [21, 4, 0])
 def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplog):
     path = tmp_path / "refract.db"
     make_legacy(path, version, wal=True)
@@ -152,7 +152,7 @@ def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplo
         backup = tmp_path / f"refract.db.{version}.bak"
         for suffix in ("", "-wal", "-shm"):
             assert digest(Path(f"{backup}{suffix}")) == before[suffix]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert tables(pool.connection) == V1_TABLES
     finally:
         pool.close()
@@ -173,7 +173,7 @@ def test_missing_wal_and_shm_are_fine(tmp_path):
         assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("refract.db.21.bak")) == [
             "refract.db.21.bak", "refract.db.21.bak-shm", "refract.db.21.bak-wal",
         ]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         pool.close()
 
@@ -198,7 +198,7 @@ def test_empty_database_file_is_used_without_a_backup(tmp_path):
     (tmp_path / "refract.db").touch()
     pool = open_pool(tmp_path)
     try:
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert not [p for p in tmp_path.iterdir() if ".bak" in p.name]
     finally:
         pool.close()
@@ -293,7 +293,7 @@ def test_retire_leaves_a_dangling_symlink_backup_intact_and_uses_the_next_name(t
     with closing(sqlite3.connect(tmp_path / "refract.db.21.bak.1")) as backup:
         assert backup.execute("SELECT note FROM legacy").fetchone()[0] == "kept"
     with closing(sqlite3.connect(path)) as fresh:
-        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_retire_retries_the_whole_set_and_removes_partial_copies_when_a_name_is_taken_mid_set(tmp_path, monkeypatch):
@@ -505,7 +505,7 @@ def _make_v1_db(path: Path, *, wal: bool) -> None:
     shutil.rmtree(scratch)
 
 
-def test_v1_database_migrates_to_v2_with_mapped_values_and_backup(tmp_path):
+def test_v1_database_migrates_to_v3_with_mapped_values_and_backup(tmp_path):
     path = tmp_path / "refract.db"
     _make_v1_db(path, wal=True)
     before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
@@ -518,7 +518,7 @@ def test_v1_database_migrates_to_v2_with_mapped_values_and_backup(tmp_path):
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         expected = {
             "j1": "worker-implement",
             "j2": "code-review",
@@ -561,3 +561,42 @@ def test_v1_migration_failure_rolls_back_and_names_backup(tmp_path, monkeypatch)
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
         cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)")]
         assert "workflow" in cols and "agent" not in cols
+
+
+def test_v2_database_migrates_to_v3_keeping_cards_and_accepting_archived(tmp_path):
+    path = tmp_path / "refract.db"
+    v2_ddl = schema.DDL.replace(", 'archived'", "").replace("PRAGMA user_version=3", "PRAGMA user_version=2")
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.executescript(v2_ddl)
+        conn.execute("PRAGMA foreign_keys=ON")
+        seed_job(conn)
+        conn.execute("INSERT INTO cards(id, project_id, title, state, created_at, updated_at) VALUES ('c1', 'p', 'T', 'done', 'a', 'b')")
+        conn.execute("INSERT INTO card_jobs(card_id, job_id, linked_at) VALUES ('c1', 'j', 'a')")
+        conn.execute("INSERT INTO card_moves(card_id, from_state, to_state, note, at) VALUES ('c1', NULL, 'todo', '', 'a')")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE cards SET state='archived' WHERE id='c1'")
+    before = digest(path)
+
+    schema.initialize(path)
+
+    assert digest(tmp_path / "refract.db.2.bak") == before
+    pool = Pool(path)
+    try:
+        connection = pool.connection
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert tables(connection) == V1_TABLES
+        assert dict(connection.execute("SELECT title, state, created_at, updated_at FROM cards").fetchone()) == {
+            "title": "T", "state": "done", "created_at": "a", "updated_at": "b",
+        }
+        assert connection.execute("SELECT to_state FROM card_moves").fetchone()[0] == "todo"
+        assert connection.execute("SELECT job_id FROM card_jobs").fetchone()[0] == "j"
+        assert {row[2] for row in connection.execute("PRAGMA foreign_key_list(card_jobs)")} == {"cards"}
+        assert {row[2] for row in connection.execute("PRAGMA foreign_key_list(card_moves)")} == {"cards"}
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        indexes = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        assert {"cards_project_idx", "card_moves_card_idx", "card_jobs_job_idx"} <= indexes
+        connection.execute("UPDATE cards SET state='archived' WHERE id='c1'")
+        connection.execute("INSERT INTO card_moves(card_id, from_state, to_state, note, at) VALUES ('c1', 'done', 'archived', '', 'c')")
+        connection.commit()
+    finally:
+        pool.close()

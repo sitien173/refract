@@ -11,13 +11,14 @@ import pytest
 from refract.store.cards import CardError
 from refract.store.database import Database
 
-STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
+STATES = ("todo", "in_progress", "in_review", "done", "cancelled", "archived")
 EDGES = {
-    "todo": {"in_progress", "cancelled"},
+    "todo": {"in_progress", "cancelled", "archived"},
     "in_progress": {"in_review", "cancelled"},
     "in_review": {"done", "in_progress", "cancelled"},
-    "done": set(),
-    "cancelled": set(),
+    "done": {"archived"},
+    "cancelled": {"archived"},
+    "archived": set(),
 }
 PATHS = {
     "todo": (),
@@ -25,6 +26,7 @@ PATHS = {
     "in_review": ("in_progress", "in_review"),
     "done": ("in_progress", "in_review", "done"),
     "cancelled": ("cancelled",),
+    "archived": ("archived",),
 }
 
 
@@ -230,6 +232,18 @@ def test_list_cards_orders_open_first_and_truncates(database: Database, project_
     assert limited["truncated"] is True
     assert database.list_cards(project_id=None, limit=4)["truncated"] is False
     assert database.list_cards(project_id="other", limit=None) == {"cards": [], "truncated": False}
+
+
+def test_list_cards_puts_archived_cards_last(database: Database, project_id: str) -> None:
+    for card_id in ("a", "b", "c"):
+        _card(database, project_id, card_id)
+    _move(database, "a", "archived")
+    _move(database, "b", "cancelled")
+    for card_id, stamp in (("a", "9"), ("b", "2"), ("c", "1")):
+        database._connection.execute("UPDATE cards SET updated_at=? WHERE id=?", (stamp, card_id))
+    database._connection.commit()
+
+    assert [c["id"] for c in database.list_cards(project_id=project_id, limit=None)["cards"]] == ["c", "b", "a"]
 
 
 def test_list_cards_sorts_each_group_by_updated_at_then_id_descending(database: Database, project_id: str) -> None:
