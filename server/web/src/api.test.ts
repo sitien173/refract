@@ -50,6 +50,33 @@ describe("dashboard API", () => {
     expect(fetcher.mock.calls[0][1]).toMatchObject({ cache: "no-store" });
   });
 
+  it("keeps has_pending_question optional on job summaries, parses booleans, rejects non-booleans, and sends active=1&limit=200", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(200, {
+          jobs: [sampleJobSummary, { ...sampleJobSummary, id: "job-2", has_pending_question: true }, { ...sampleJobSummary, id: "job-3", has_pending_question: false }],
+          next_cursor: null,
+          options: { states: [], projects: [], agents: [], targets: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response(200, {
+          jobs: [{ ...sampleJobSummary, has_pending_question: 1 }],
+          next_cursor: null,
+          options: { states: [], projects: [], agents: [], targets: [] },
+        }),
+      );
+
+    const page = await getJobs({ active: "1", limit: "200" }, fetcher as typeof fetch);
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/jobs?active=1&limit=200", expect.objectContaining({ cache: "no-store" }));
+    expect(page.jobs[0].has_pending_question).toBeUndefined();
+    expect(page.jobs[1].has_pending_question).toBe(true);
+    expect(page.jobs[2].has_pending_question).toBe(false);
+
+    await expect(getJobs({ active: "1" }, fetcher as typeof fetch)).rejects.toMatchObject({ status: 200, code: "invalid_response" });
+  });
+
   it("keeps timeout_s and target_count optional on job detail and parses them when present", async () => {
     const fetcher = vi
       .fn()

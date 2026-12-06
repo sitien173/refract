@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { z } from "zod";
+import { DashboardApiError } from "../api";
 
 const EVENTS_URL = "/dashboard/api/events";
 const RECONNECT_MIN_MS = 1000;
@@ -35,9 +36,36 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     let delay = RECONNECT_MIN_MS;
     let stopped = false;
 
+    const deferred = new Set<string>();
+
+    const invalidate = (queryKey: readonly unknown[]) => {
+      const initialPromises = new Map(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey, type: "active" })
+          .filter((query) => query.state.fetchStatus === "fetching" && query.state.data === undefined && query.promise !== undefined)
+          .map((query) => [query, query.promise] as const),
+      );
+      void queryClient.invalidateQueries({ queryKey });
+      for (const [query, initialPromise] of initialPromises) {
+        // TanStack Query reuses an in-flight initial fetch (`data === undefined`) even with
+        // `cancelRefetch: true`, so schedule one follow-up invalidation once it settles.
+        if (query.promise !== initialPromise || deferred.has(query.queryHash)) continue;
+        deferred.add(query.queryHash);
+        const exactKey = query.queryKey;
+        const hash = query.queryHash;
+        void queryClient.refetchQueries({ queryKey: exactKey, exact: true, type: "active" }, { cancelRefetch: false }).finally(() => {
+          deferred.delete(hash);
+          if (stopped || !query.isActive()) return;
+          if (query.state.error instanceof DashboardApiError && query.state.error.status === 404) return;
+          void queryClient.invalidateQueries({ queryKey: exactKey, exact: true });
+        });
+      }
+    };
+
     const invalidateAll = () => {
       for (const queryKey of [["job"], ["jobs"], ["cards"], ["card"]]) {
-        void queryClient.invalidateQueries({ queryKey });
+        invalidate(queryKey);
       }
     };
 
@@ -55,10 +83,10 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         invalidateAll();
         return;
       }
-      void queryClient.invalidateQueries({ queryKey: ["job", job_id] });
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["cards"] });
-      void queryClient.invalidateQueries({ queryKey: ["card"] });
+      invalidate(["job", job_id]);
+      invalidate(["jobs"]);
+      invalidate(["cards"]);
+      invalidate(["card"]);
     };
 
     const connect = () => {

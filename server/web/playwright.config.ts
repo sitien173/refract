@@ -15,7 +15,14 @@ export default defineConfig({
     headless: true,
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"], colorScheme: "light" } },
+    {
+      name: "chromium-dark",
+      testMatch: ["smoke.spec.ts", "jobs.spec.ts", "live.spec.ts", "board.spec.ts"],
+      use: { ...devices["Desktop Chrome"], colorScheme: "dark" },
+    },
+  ],
   webServer: {
     command: "uv run python -m tests.e2e.serve_seeded",
     cwd: serverDirectory,

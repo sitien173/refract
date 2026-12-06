@@ -7,16 +7,19 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, get_args
 
-from refract.models import TERMINAL_STATES
+from refract.models import TERMINAL_STATES, JobState
 from refract.store import attempts as attempt_rows
 from refract.store import health, questions, sessions
 from refract.store.pool import tx, writes
-from refract.store.schema import utc_now
+from refract.store.schema import QUESTION_STATES, utc_now
 
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
 _TERMINAL_SQL = ",".join("?" for _ in _TERMINAL)
+_ACTIVE = tuple(state for state in get_args(JobState) if state not in TERMINAL_STATES)
+_ACTIVE_SQL = ",".join("?" for _ in _ACTIVE)
+_OPEN_QUESTION_STATE = next(state for state in QUESTION_STATES if state == "open")
 _LATEST = "SELECT a.{column} FROM attempts a WHERE a.job_id=j.id {extra} ORDER BY a.seq DESC LIMIT 1"
 _TARGET = "COALESCE((" + _LATEST.format(column="target", extra="") + "), '')"
 # Model, duration, and token totals live on attempts; the job row reports them through these columns.
@@ -192,12 +195,15 @@ def overview(
 
 def summaries(
     conn: sqlite3.Connection, *, state: str | None, project_id: str | None, agent: str | None,
-    target: str | None, q: str | None, cursor: str | None, limit: int,
+    target: str | None, q: str | None, cursor: str | None, limit: int, active: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     if limit <= 0 or limit > 200:
         raise ValueError("limit must be between 1 and 200")
     clauses: list[str] = []
-    params: list[Any] = []
+    params: list[Any] = [_OPEN_QUESTION_STATE]
+    if active:
+        clauses.append(f"j.state IN ({_ACTIVE_SQL})")
+        params.extend(_ACTIVE)
     for column, value in (("j.state", state), ("j.project_id", project_id), ("j.agent", agent), (_TARGET, target)):
         if value is not None:
             clauses.append(f"{column} = ?")
@@ -212,7 +218,8 @@ def summaries(
         params.extend([created_at, created_at, cursor_id])
     sql = (
         f"SELECT j.id, j.state, j.project_id, COALESCE(p.root, '') AS project_root, j.agent, j.profile, "
-        f"{_TARGET} AS target, j.session, j.from_job, j.failure_kind, j.created_at, j.updated_at "
+        f"{_TARGET} AS target, j.session, j.from_job, j.failure_kind, j.created_at, j.updated_at, "
+        "EXISTS(SELECT 1 FROM questions q WHERE q.job_id = j.id AND q.state = ?) AS has_pending_question "
         "FROM jobs j LEFT JOIN projects p ON j.project_id = p.id"
         + (" WHERE " + " AND ".join(clauses) if clauses else "")
         + " ORDER BY j.created_at DESC, j.id DESC LIMIT ?"
@@ -221,7 +228,9 @@ def summaries(
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = encode_cursor(page[-1]["created_at"], page[-1]["id"]) if has_more and page else None
-    return [dict(row) for row in page], next_cursor
+    return [
+        {**dict(row), "has_pending_question": bool(row["has_pending_question"])} for row in page
+    ], next_cursor
 
 
 def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:

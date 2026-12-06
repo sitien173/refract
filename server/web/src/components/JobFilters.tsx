@@ -4,8 +4,6 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { JobPage } from "../api";
 
-const FIELD_LABEL = "text-[0.8125rem] font-medium text-muted-foreground";
-
 type FilterItem = { value: string; label: string };
 type JobFiltersProps = {
   filters: Record<string, string>;
@@ -21,41 +19,42 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
   const renderFilter = (key: string, label: string, items: FilterItem[]) => {
     const choices = [{ value: null, label: `All ${label.toLowerCase()}s` }, ...items];
     return (
-      <div key={key} className="flex flex-col gap-1">
-        <span className={FIELD_LABEL}>{label}</span>
-        <Select items={choices} value={filters[key] || null} onValueChange={(value) => onChange(key, value ?? "")}>
-          <SelectTrigger aria-label={`Filter by ${label.toLowerCase()}`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {choices.map((item) => (
-              <SelectItem key={item.value === null ? "none" : `value:${item.value}`} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      <Select key={key} items={choices} value={filters[key] || null} onValueChange={(value) => onChange(key, value ?? "")}>
+        <SelectTrigger aria-label={`Filter by ${label.toLowerCase()}`} className="h-8 min-w-36 px-2.5 text-[0.8125rem]">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {choices.map((item) => (
+            <SelectItem key={item.value === null ? "none" : `value:${item.value}`} value={item.value}>
+              {item.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     );
   };
 
   const same = (values: string[]) => values.map((value) => ({ value, label: value }));
 
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <label className="flex flex-col gap-1" htmlFor="job-search">
-        <span className={FIELD_LABEL}>Search jobs</span>
-        <Input
-          id="job-search"
-          aria-label="Search jobs"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") onChange("q", query);
-          }}
-        />
+    <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-card px-3 py-1.5">
+      <label className="sr-only" htmlFor="job-search">
+        Search jobs
       </label>
-      <Button onClick={() => onChange("q", query)}>Search</Button>
+      <Input
+        id="job-search"
+        aria-label="Search jobs"
+        placeholder="Search jobs…"
+        className="h-8 w-48 px-2.5 text-[0.8125rem]"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") onChange("q", query);
+        }}
+      />
+      <Button size="sm" onClick={() => onChange("q", query)}>
+        Search
+      </Button>
       {renderFilter("state", "State", same(options.states))}
       {renderFilter(
         "project",

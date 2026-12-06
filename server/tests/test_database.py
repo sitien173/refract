@@ -474,6 +474,98 @@ def test_job_summaries_filters_and_pagination(tmp_path) -> None:
     db.close()
 
 
+def test_job_summaries_reports_has_pending_question_only_for_open_questions(tmp_path) -> None:
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for job_id in ("job-open", "job-answered", "job-expired", "job-none", "job-queued"):
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="adviser",
+                profile="balanced",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            if job_id != "job-queued":
+                db.start_job(job_id)
+
+        open_qid = db.ask_question("job-open", "Proceed with step 2?")
+        assert open_qid is not None
+        answered_qid = db.ask_question("job-answered", "Use option A?")
+        assert answered_qid is not None
+        assert db.answer_question(answered_qid, "yes") is True
+        expired_qid = db.ask_question("job-expired", "Still there?")
+        assert expired_qid is not None
+        assert db.expire_question(expired_qid) is True
+
+        rows, _ = db.job_summaries()
+        by_id = {row["id"]: row for row in rows}
+        assert by_id["job-open"]["has_pending_question"] is True
+        assert by_id["job-answered"]["has_pending_question"] is False
+        assert by_id["job-expired"]["has_pending_question"] is False
+        assert by_id["job-none"]["has_pending_question"] is False
+        assert by_id["job-queued"]["has_pending_question"] is False
+        assert all(type(row["has_pending_question"]) is bool for row in rows)
+
+        assert db.answer_question(open_qid, "go") is True
+        rows_after, _ = db.job_summaries()
+        assert next(row for row in rows_after if row["id"] == "job-open")["has_pending_question"] is False
+    finally:
+        db.close()
+
+
+def test_job_summaries_active_filter_combines_with_other_filters(tmp_path) -> None:
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/r1")
+        p2 = db.upsert_project(project_id="p2", root="/r2")
+        specs = [
+            ("act-q-1", p1.id, "adviser", "queued", "t1"),
+            ("act-r-1", p1.id, "adviser", "running", "t1"),
+            ("act-r-2", p2.id, "code-review", "running", "t2"),
+            ("term-ok", p1.id, "adviser", "succeeded", "t1"),
+            ("term-fail", p1.id, "adviser", "failed", "t1"),
+            ("term-cancel", p1.id, "adviser", "cancelled", "t1"),
+            ("term-int", p1.id, "adviser", "interrupted", "t1"),
+        ]
+        for job_id, project_id, agent, state, target in specs:
+            db.create_job(
+                job_id=job_id,
+                project_id=project_id,
+                agent=agent,
+                profile="balanced",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            with db._connection:
+                db._connection.execute("UPDATE jobs SET state=? WHERE id=?", (state, job_id))
+                db._connection.execute(
+                    "INSERT INTO attempts(job_id, seq, reason, target, state, started_at) "
+                    "VALUES (?, 1, 'initial', ?, ?, 'now')",
+                    (job_id, target, state),
+                )
+
+        active_rows, _ = db.job_summaries(active=True)
+        assert {row["id"] for row in active_rows} == {"act-q-1", "act-r-1", "act-r-2"}
+
+        combined, _ = db.job_summaries(active=True, project_id=p1.id, agent="adviser", target="t1", q="r-1")
+        assert [row["id"] for row in combined] == ["act-r-1"]
+
+        running_only, _ = db.job_summaries(active=True, state="running")
+        assert {row["id"] for row in running_only} == {"act-r-1", "act-r-2"}
+
+        impossible, _ = db.job_summaries(active=True, state="succeeded")
+        assert impossible == []
+
+        all_rows, _ = db.job_summaries(active=False)
+        assert len(all_rows) == len(specs)
+    finally:
+        db.close()
+
+
 
 
 def _wal_copy_hook(monkeypatch, on_wal_copy):

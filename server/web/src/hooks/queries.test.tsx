@@ -1,8 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DashboardApiError, type JobDetail } from "../api";
+import { DashboardApiError, type JobDetail, type JobPage, type JobSummary } from "../api";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useBoardCards, useCardDetail, useJobDetail } from "./queries";
+import { LIVE_JOBS_QUERY_KEY, useBoardCards, useCardDetail, useJobDetail, useLiveJobs } from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -208,5 +208,65 @@ describe("queries hook", () => {
     });
 
     expect(onNotFound).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads live jobs with active=1&limit=200 under ['jobs', 'live'], filters to queued/running, sorts by priority and recency, and refetches on ['jobs'] invalidation", async () => {
+    const queryClient = createTestQueryClient();
+    const makeSummary = (overrides: Partial<JobSummary> & { id: string }): JobSummary => ({
+      state: "running",
+      project_id: "p1",
+      project_root: "/repo/a",
+      agent: "adviser",
+      profile: "default",
+      target: "t1",
+      session: overrides.id,
+      from_job: "",
+      failure_kind: null,
+      created_at: "2026-12-06T10:00:00Z",
+      updated_at: "2026-12-06T10:00:00Z",
+      ...overrides,
+    });
+    const page: JobPage = {
+      jobs: [
+        makeSummary({ id: "done-old-daemon", state: "succeeded", created_at: "2026-12-06T12:00:00Z", has_pending_question: true }),
+        makeSummary({ id: "failed-old-daemon", state: "failed", created_at: "2026-12-06T11:59:00Z" }),
+        makeSummary({ id: "cancelled-old-daemon", state: "cancelled", created_at: "2026-12-06T11:58:00Z" }),
+        makeSummary({ id: "interrupted-old-daemon", state: "interrupted", created_at: "2026-12-06T11:57:00Z" }),
+        makeSummary({ id: "queued-old", state: "queued", created_at: "2026-12-06T10:01:00Z" }),
+        makeSummary({ id: "queued-new", state: "queued", created_at: "2026-12-06T10:05:00Z" }),
+        makeSummary({ id: "run-old", state: "running", created_at: "2026-12-06T10:02:00Z" }),
+        makeSummary({ id: "run-new", state: "running", created_at: "2026-12-06T10:06:00Z", has_pending_question: false }),
+        makeSummary({ id: "ask-old", state: "running", created_at: "2026-12-06T10:03:00Z", has_pending_question: true }),
+        makeSummary({ id: "ask-new", state: "running", created_at: "2026-12-06T10:07:00Z", has_pending_question: true }),
+      ],
+      next_cursor: null,
+      options: { states: [], projects: [], agents: [], targets: [] },
+    };
+    const load = vi.fn().mockResolvedValue(page);
+
+    expect(LIVE_JOBS_QUERY_KEY).toEqual(["jobs", "live"]);
+
+    const { result } = renderHook(() => useLiveJobs({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith({ active: "1", limit: "200" }, expect.any(AbortSignal));
+    expect(result.current.data?.map((job) => job.id)).toEqual(["ask-new", "ask-old", "run-new", "run-old", "queued-new", "queued-old"]);
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(load).toHaveBeenCalledTimes(3);
   });
 });

@@ -1,10 +1,48 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CardSummary } from "../api";
+import type { CardDetailResponse, CardSummary } from "../api";
 import { settle } from "../test/async";
 import { mockMotion } from "../test/motion";
 import { BoardView } from "./BoardView";
+
+function stubNarrowViewport(initialMatches: boolean) {
+  let matches = initialMatches;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return query.includes("max-width") ? matches : false;
+    },
+    media: query,
+    addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => listeners.add(cb),
+    removeEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => listeners.delete(cb),
+  }));
+  return {
+    setMatches(next: boolean) {
+      matches = next;
+      act(() => {
+        for (const cb of listeners) cb({ matches: next, media: "(max-width: 1099px)" } as MediaQueryListEvent);
+      });
+    },
+  };
+}
+
+const sampleCardDetail: CardDetailResponse = {
+  card: {
+    id: "card-12345678-abcd",
+    project_id: "p1",
+    project_root: "/home/user/project-alpha",
+    title: "Implement coordinator kanban board",
+    state: "todo",
+    body: "Detailed card body",
+    job_ids: ["j1", "j2"],
+    created_at: "2026-11-08T01:00:00Z",
+    updated_at: "2026-11-08T02:00:00Z",
+  },
+  moves: [],
+  jobs: [],
+  next_states: ["in_progress", "cancelled", "archived"],
+};
 
 const choose = (option: HTMLElement) => {
   fireEvent.pointerDown(option);
@@ -58,18 +96,19 @@ afterEach(() => {
 });
 
 describe("BoardView", () => {
-  it("renders page header with h1 named Board and ViewNav", () => {
+  it("renders board controls without a per-view header or ViewNav", () => {
     render(<BoardView cards={[]} options={defaultOptions} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
-    expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "Views" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("combobox", { name: "Filter by project" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Views" })).not.toBeInTheDocument();
   });
 
   it("renders five sections with aria-labelledby pointing to h2s holding labels and counts in column-major order when a project is selected", () => {
     const p1Cards = sampleCards.filter((c) => c.project_id === "p1");
     const { container } = render(<BoardView cards={p1Cards} options={defaultOptions} project="p1" onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
 
-    const sections = container.querySelectorAll("section");
+    const boardRegion = screen.getByRole("region", { name: "Board columns" });
+    const sections = boardRegion.querySelectorAll("section");
     expect(sections).toHaveLength(5);
 
     const expectedLabels = [
@@ -176,16 +215,17 @@ describe("BoardView", () => {
 
   it("hides archived cards and the ARCHIVED column until Show archived is pressed", () => {
     const archived: CardSummary = { ...sampleCards[0], id: "card-archived-0001", title: "Old archived work", state: "archived" };
-    const { container } = render(<BoardView cards={[sampleCards[0], archived]} options={defaultOptions} project="p1" onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+    render(<BoardView cards={[sampleCards[0], archived]} options={defaultOptions} project="p1" onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
     const toggle = screen.getByRole("button", { name: "Show archived" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
-    expect(container.querySelectorAll("section")).toHaveLength(5);
+    const boardRegion = screen.getByRole("region", { name: "Board columns" });
+    expect(boardRegion.querySelectorAll("section")).toHaveLength(5);
     expect(screen.queryByText("ARCHIVED")).toBeNull();
     expect(screen.queryByText("Old archived work")).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-pressed", "true");
-    expect(container.querySelectorAll("section")).toHaveLength(6);
+    expect(boardRegion.querySelectorAll("section")).toHaveLength(6);
     expect(screen.getByRole("heading", { level: 2, name: /ARCHIVED/ })).toHaveTextContent("1");
     expect(screen.getByText("Old archived work")).toBeInTheDocument();
   });
@@ -221,7 +261,8 @@ describe("BoardView", () => {
     }
 
     // Check heading ids are unique across all sections
-    const sections = container.querySelectorAll("section");
+    const boardRegion = screen.getByRole("region", { name: "Board columns" });
+    const sections = boardRegion.querySelectorAll("section");
     expect(sections).toHaveLength(10);
     const headingIds = new Set<string>();
     for (const section of sections) {
@@ -278,11 +319,12 @@ describe("BoardView", () => {
   });
 
   it("renders empty state message while preserving five columns with zero counts", () => {
-    const { container } = render(<BoardView cards={[]} options={defaultOptions} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+    render(<BoardView cards={[]} options={defaultOptions} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
 
     expect(screen.getByText("No cards yet. The Coordinator creates cards through MCP.")).toBeInTheDocument();
 
-    const sections = container.querySelectorAll("section");
+    const boardRegion = screen.getByRole("region", { name: "Board columns" });
+    const sections = boardRegion.querySelectorAll("section");
     expect(sections).toHaveLength(5);
     sections.forEach((section) => {
       const heading = section.querySelector("h2");
@@ -350,10 +392,58 @@ describe("BoardView", () => {
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/board?project=p1&card=card-12345678-abcd");
   });
 
-  it("mounts CardDialog when cardId is set and closes it when Close button is clicked", () => {
+  it("shows board columns and CardDetail in SplitView at 1100 px and wider without opening CardDialog", () => {
+    stubNarrowViewport(false);
     const onNavigate = vi.fn();
-    render(<BoardView cards={sampleCards} options={defaultOptions} cardId="card-12345678-abcd" project="p1" onNavigate={onNavigate} onProjectChange={vi.fn()} />);
+    const onMoveCard = vi.fn();
+    const { rerender } = render(<BoardView cards={sampleCards} options={defaultOptions} project="p1" onNavigate={onNavigate} onProjectChange={vi.fn()} />);
 
+    expect(screen.getByRole("region", { name: "Board columns" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize board and card detail" })).toBeInTheDocument();
+    const detailPane = screen.getByRole("region", { name: "Card detail" });
+    expect(within(detailPane).getByText("Select a card to view its details.")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Card detail" })).not.toBeInTheDocument();
+
+    rerender(
+      <BoardView
+        cards={sampleCards}
+        options={defaultOptions}
+        project="p1"
+        cardId="card-12345678-abcd"
+        cardDetail={sampleCardDetail}
+        onMoveCard={onMoveCard}
+        onNavigate={onNavigate}
+        onProjectChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("dialog", { name: "Card detail" })).not.toBeInTheDocument();
+    expect(within(detailPane).getByRole("heading", { level: 2, name: "Implement coordinator kanban board" })).toBeInTheDocument();
+    fireEvent.click(within(detailPane).getByRole("button", { name: "IN PROGRESS" }));
+    expect(onMoveCard).toHaveBeenCalledWith("card-12345678-abcd", "in_progress");
+
+    fireEvent.click(within(detailPane).getByRole("button", { name: /close/i }));
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenCalledWith("/dashboard/board?project=p1");
+  });
+
+  it("mounts CardDialog below 1100 px when cardId is set and closes it when Close button is clicked", () => {
+    stubNarrowViewport(true);
+    const onNavigate = vi.fn();
+    render(
+      <BoardView
+        cards={sampleCards}
+        options={defaultOptions}
+        cardId="card-12345678-abcd"
+        cardDetail={sampleCardDetail}
+        project="p1"
+        onNavigate={onNavigate}
+        onProjectChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Card detail" })).not.toBeInTheDocument();
     const dialog = screen.getByRole("dialog", { name: "Card detail" });
     expect(dialog).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /close/i }));
@@ -361,7 +451,8 @@ describe("BoardView", () => {
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/board?project=p1");
   });
 
-  it("closes CardDialog on Escape key", () => {
+  it("closes CardDialog on Escape key below 1100 px", () => {
+    stubNarrowViewport(true);
     const onNavigate = vi.fn();
     render(<BoardView cards={sampleCards} options={defaultOptions} cardId="card-12345678-abcd" project="p1" onNavigate={onNavigate} onProjectChange={vi.fn()} />);
 
@@ -369,6 +460,32 @@ describe("BoardView", () => {
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/board?project=p1");
+  });
+
+  it("switches between CardDetail pane and CardDialog when the viewport crosses 1100 px", () => {
+    const viewport = stubNarrowViewport(false);
+    render(
+      <BoardView
+        cards={sampleCards}
+        options={defaultOptions}
+        cardId="card-12345678-abcd"
+        cardDetail={sampleCardDetail}
+        project="p1"
+        onNavigate={vi.fn()}
+        onProjectChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("region", { name: "Card detail" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Card detail" })).not.toBeInTheDocument();
+
+    viewport.setMatches(true);
+    expect(screen.queryByRole("region", { name: "Card detail" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Card detail" })).toBeInTheDocument();
+
+    viewport.setMatches(false);
+    expect(screen.queryByRole("dialog", { name: "Card detail" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Card detail" })).toBeInTheDocument();
   });
 
   it("holds move announcement in the BoardView live region in closed state", async () => {
@@ -386,8 +503,8 @@ describe("BoardView", () => {
     expect(boardRegion).toHaveTextContent("'Implement coordinator kanban board' moved to IN REVIEW");
   });
 
-  it("starts dialog region empty even with an earlier announcement, then shows a new move announcement in open state", async () => {
-    mockMotion();
+  it("starts dialog region empty even with an earlier announcement below 1100 px, then shows a new move announcement in open state", async () => {
+    stubNarrowViewport(true);
     const { rerender } = render(
       <BoardView cards={sampleCards} options={defaultOptions} cardId="card-12345678-abcd" announcement="Earlier announcement" onNavigate={vi.fn()} onProjectChange={vi.fn()} />,
     );
@@ -944,5 +1061,212 @@ describe("BoardView", () => {
     await settle(100);
 
     expect(onRender.mock.calls.length).toBeLessThan(10);
+  });
+
+  describe("Keyboard navigation and move menu", () => {
+    const boardCards: CardSummary[] = [
+      {
+        id: "card-todo-1",
+        project_id: "p1",
+        project_root: "/home/user/project-alpha",
+        title: "First Todo Card",
+        state: "todo",
+        job_ids: [],
+        created_at: "2026-11-08T01:00:00Z",
+        updated_at: "2026-11-08T01:00:00Z",
+        next_states: ["in_progress", "cancelled", "archived"],
+      },
+      {
+        id: "card-todo-2",
+        project_id: "p1",
+        project_root: "/home/user/project-alpha",
+        title: "Second Todo Card",
+        state: "todo",
+        job_ids: [],
+        created_at: "2026-11-08T02:00:00Z",
+        updated_at: "2026-11-08T02:00:00Z",
+        next_states: ["in_progress", "cancelled", "archived"],
+      },
+      {
+        id: "card-prog-1",
+        project_id: "p1",
+        project_root: "/home/user/project-alpha",
+        title: "Active Progress Card",
+        state: "in_progress",
+        job_ids: [],
+        created_at: "2026-11-08T01:30:00Z",
+        updated_at: "2026-11-08T02:30:00Z",
+        next_states: ["in_review", "cancelled"],
+      },
+      {
+        id: "card-arch-1",
+        project_id: "p1",
+        project_root: "/home/user/project-alpha",
+        title: "Archived Final Card",
+        state: "archived",
+        job_ids: [],
+        created_at: "2026-11-08T00:30:00Z",
+        updated_at: "2026-11-08T00:30:00Z",
+        next_states: [],
+      },
+    ];
+
+    it("selects cards with h, l, j, k without stealing focus or pushing history, and opens the selected card on Enter", () => {
+      stubNarrowViewport(false);
+      const onNavigate = vi.fn();
+      render(<BoardView cards={boardCards} options={defaultOptions} project="p1" onNavigate={onNavigate} onProjectChange={vi.fn()} />);
+
+      const showArchived = screen.getByRole("button", { name: "Show archived" });
+      expect(document.activeElement).toBe(document.body);
+
+      fireEvent.keyDown(document, { key: "j" });
+      expect(screen.getByRole("link", { name: /First Todo Card/ })).toHaveAttribute("data-selected", "true");
+      expect(document.activeElement).toBe(document.body);
+      expect(onNavigate).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(document, { key: "j" });
+      expect(screen.getByRole("link", { name: /Second Todo Card/ })).toHaveAttribute("data-selected", "true");
+
+      fireEvent.keyDown(document, { key: "l" });
+      expect(screen.getByRole("link", { name: /Active Progress Card/ })).toHaveAttribute("data-selected", "true");
+
+      fireEvent.keyDown(document, { key: "h" });
+      expect(screen.getByRole("link", { name: /First Todo Card/ })).toHaveAttribute("data-selected", "true");
+
+      fireEvent.keyDown(document, { key: "j" });
+      fireEvent.keyDown(document, { key: "k" });
+      expect(screen.getByRole("link", { name: /First Todo Card/ })).toHaveAttribute("data-selected", "true");
+
+      // Enter on an unrelated focused button is not hijacked.
+      showArchived.focus();
+      const buttonEnter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      showArchived.dispatchEvent(buttonEnter);
+      expect(buttonEnter.defaultPrevented).toBe(false);
+      expect(onNavigate).not.toHaveBeenCalled();
+
+      // Enter on the board opens the selected card.
+      showArchived.blur();
+      fireEvent.keyDown(document, { key: "Enter" });
+      expect(onNavigate).toHaveBeenCalledWith("/dashboard/board?project=p1&card=card-todo-1");
+    });
+
+    it("announces the selected card title and column in the polite live region on j, k, h, l moves", () => {
+      stubNarrowViewport(false);
+      render(<BoardView cards={boardCards} options={defaultOptions} project="p1" onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      const liveRegion = screen.getByRole("status", { name: "Announcements" });
+
+      fireEvent.keyDown(document, { key: "j" });
+      expect(liveRegion).toHaveTextContent("Selected First Todo Card, TODO");
+
+      fireEvent.keyDown(document, { key: "j" });
+      expect(liveRegion).toHaveTextContent("Selected Second Todo Card, TODO");
+
+      fireEvent.keyDown(document, { key: "l" });
+      expect(liveRegion).toHaveTextContent("Selected Active Progress Card, IN PROGRESS");
+
+      fireEvent.keyDown(document, { key: "h" });
+      expect(liveRegion).toHaveTextContent("Selected First Todo Card, TODO");
+
+      fireEvent.keyDown(document, { key: "j" });
+      fireEvent.keyDown(document, { key: "k" });
+      expect(liveRegion).toHaveTextContent("Selected First Todo Card, TODO");
+    });
+
+    it("opens the move menu on m with only allowed next_states and calls onMoveCard when an item is chosen", async () => {
+      stubNarrowViewport(false);
+      const onMoveCard = vi.fn();
+      render(<BoardView cards={boardCards} options={defaultOptions} project="p1" onMoveCard={onMoveCard} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+
+      fireEvent.keyDown(document, { key: "j" });
+      fireEvent.keyDown(document, { key: "l" });
+      expect(screen.getByRole("link", { name: /Active Progress Card/ })).toHaveAttribute("data-selected", "true");
+
+      fireEvent.keyDown(document, { key: "m" });
+      await settle(20);
+
+      const menu = screen.getByRole("menu", { name: "Move card" });
+      expect(menu).toBeInTheDocument();
+      const items = within(menu).getAllByRole("menuitem");
+      expect(items.map((item) => item.textContent)).toEqual(["IN REVIEW", "CANCELLED"]);
+
+      // Closing with Escape leaves onMoveCard uncalled.
+      fireEvent.keyDown(document.activeElement ?? menu, { key: "Escape" });
+      await settle(20);
+      expect(screen.queryByRole("menu", { name: "Move card" })).not.toBeInTheDocument();
+      expect(onMoveCard).not.toHaveBeenCalled();
+
+      // Reopen and pick IN REVIEW.
+      fireEvent.keyDown(document, { key: "m" });
+      await settle(20);
+      fireEvent.click(screen.getByRole("menuitem", { name: "IN REVIEW" }));
+      await settle(20);
+      expect(onMoveCard).toHaveBeenCalledWith("card-prog-1", "in_review");
+      expect(screen.queryByRole("menu", { name: "Move card" })).not.toBeInTheDocument();
+    });
+
+    it("returns focus to the selected card link after Escape and after a move across columns", async () => {
+      stubNarrowViewport(false);
+      const onMoveCard = vi.fn();
+      const { rerender } = render(<BoardView cards={boardCards} options={defaultOptions} project="p1" onMoveCard={onMoveCard} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+
+      fireEvent.keyDown(document, { key: "j" });
+      fireEvent.keyDown(document, { key: "l" });
+      const progressLink = screen.getByRole("link", { name: /Active Progress Card/ });
+      expect(progressLink).toHaveAttribute("data-selected", "true");
+      expect(document.activeElement).toBe(document.body);
+
+      fireEvent.keyDown(document, { key: "m" });
+      await settle(20);
+      const menu = screen.getByRole("menu", { name: "Move card" });
+      fireEvent.keyDown(document.activeElement ?? menu, { key: "Escape" });
+      await settle(20);
+      expect(screen.queryByRole("menu", { name: "Move card" })).not.toBeInTheDocument();
+      expect(progressLink).toHaveFocus();
+
+      // Even if another element had focus before pressing m, picking a move focuses the card and keeps focus after it mounts in its new column.
+      screen.getByRole("button", { name: "Show archived" }).focus();
+      fireEvent.keyDown(document, { key: "m" });
+      await settle(20);
+      fireEvent.click(screen.getByRole("menuitem", { name: "IN REVIEW" }));
+      await settle(20);
+      expect(onMoveCard).toHaveBeenCalledWith("card-prog-1", "in_review");
+      expect(progressLink).toHaveFocus();
+
+      const movedCards = boardCards.map((card) => (card.id === "card-prog-1" ? { ...card, state: "in_review" as const, updated_at: "2026-11-08T03:00:00Z" } : card));
+      rerender(<BoardView cards={movedCards} options={defaultOptions} project="p1" onMoveCard={onMoveCard} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      await settle(20);
+
+      const inReviewRegion = screen.getByRole("region", { name: /^IN REVIEW/ });
+      const movedLink = within(inReviewRegion).getByRole("link", { name: /Active Progress Card/ });
+      expect(movedLink).toHaveFocus();
+    });
+
+    it("announces why when m is disallowed (no selection, archived card, or moveBusy)", () => {
+      stubNarrowViewport(false);
+      const { container, rerender } = render(
+        <BoardView cards={boardCards} options={defaultOptions} project="p1" onMoveCard={vi.fn()} onNavigate={vi.fn()} onProjectChange={vi.fn()} />,
+      );
+      const liveRegion = container.querySelector('[role="status"][aria-label="Announcements"]');
+
+      fireEvent.keyDown(document, { key: "m" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(liveRegion).toHaveTextContent("No card selected");
+
+      fireEvent.click(screen.getByRole("button", { name: "Show archived" }));
+      fireEvent.keyDown(document, { key: "j" });
+      fireEvent.keyDown(document, { key: "l" });
+      fireEvent.keyDown(document, { key: "l" });
+      expect(screen.getByRole("link", { name: /Archived Final Card/ })).toHaveAttribute("data-selected", "true");
+
+      fireEvent.keyDown(document, { key: "m" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(liveRegion).toHaveTextContent("No moves allowed for this card");
+
+      fireEvent.keyDown(document, { key: "h" });
+      rerender(<BoardView cards={boardCards} options={defaultOptions} project="p1" onMoveCard={vi.fn()} moveBusy onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      fireEvent.keyDown(document, { key: "m" });
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(liveRegion).toHaveTextContent("Move in progress");
+    });
   });
 });

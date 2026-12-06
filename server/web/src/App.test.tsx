@@ -77,9 +77,87 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("renders shell landmarks with sidebar navigation, theme toggle, list region, and detail region", async () => {
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  const sidebar = screen.getByRole("complementary", { name: "Sidebar" });
+  const nav = within(sidebar).getByRole("navigation", { name: "Views" });
+  expect(within(nav).getByRole("link", { name: "Live" })).toHaveAttribute("href", "/dashboard/");
+  expect(within(nav).getByRole("link", { name: "Jobs" })).toHaveAttribute("href", "/dashboard/jobs");
+  expect(within(nav).getByRole("link", { name: "Board" })).toHaveAttribute("href", "/dashboard/board");
+
+  const header = screen.getByRole("banner");
+  expect(within(header).getByRole("heading", { level: 1, name: "Jobs" })).toBeInTheDocument();
+  expect(within(header).getByRole("group", { name: "Theme" })).toBeInTheDocument();
+
+  const main = screen.getByRole("main");
+  expect(within(main).getByRole("region", { name: "Job list" })).toBeInTheDocument();
+  expect(within(main).getByRole("region", { name: "Job detail" })).toBeInTheDocument();
+});
+
+it("rewrites filtered /dashboard/?job=<id>&state=running bookmarks to /dashboard/jobs and opens that job", async () => {
+  history.replaceState({}, "", "/dashboard/?job=old&state=running");
+  const replaceSpy = vi.spyOn(history, "replaceState");
+  const pushSpy = vi.spyOn(history, "pushState");
+  renderApp();
+  await settle();
+
+  expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/jobs?job=old&state=running");
+  expect(pushSpy).not.toHaveBeenCalled();
+  expect(location.pathname).toBe("/dashboard/jobs");
+  expect(location.search).toBe("?job=old&state=running");
+  expect(screen.getByRole("heading", { level: 1, name: "Jobs" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
+  expect(api.getJobs).toHaveBeenCalledWith({ state: "running" }, expect.any(AbortSignal));
+});
+
+it("shows sidebar navigation links with aria-current on Live, Jobs, and Board and opens Live on /dashboard/ and unknown paths", async () => {
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("heading", { level: 1, name: "Live" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current");
+  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
+  expect(api.getJobs).toHaveBeenCalledWith({ active: "1", limit: "200" }, expect.any(AbortSignal));
+  expect(screen.queryByRole("link", { name: "Console" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Targets" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Insights" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("link", { name: "Board" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/board");
+  expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Live" })).not.toHaveAttribute("aria-current");
+  expect(within(screen.getByRole("banner")).getByRole("group", { name: "Theme" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("link", { name: "Live" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/");
+  expect(screen.getByRole("heading", { level: 1, name: "Live" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
+
+  cleanup();
+  history.replaceState({}, "", "/dashboard/targets");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("heading", { level: 1, name: "Live" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Live" })).toHaveAttribute("aria-current", "page");
+
+  cleanup();
+  history.replaceState({}, "", "/dashboard/jobs/old");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Live" })).not.toHaveAttribute("aria-current");
+});
+
 it("loads the next cursor page after a nonempty first page and keeps both", async () => {
   api.getJobs.mockImplementation((filters: Record<string, string>) => Promise.resolve(filters.cursor ? jobsPage(["later"]) : jobsPage(["first"], "cursor-1")));
-  history.replaceState({}, "", "/dashboard/");
+  history.replaceState({}, "", "/dashboard/jobs");
   renderApp();
   await settle();
   expect(screen.getByRole("button", { name: /first/ })).toBeInTheDocument();
@@ -97,11 +175,11 @@ it("discards a late load-more response after the filter changes", async () => {
     if (filters.cursor) return late.promise;
     return Promise.resolve(filters.q === "fresh" ? jobsPage(["fresh-job"]) : jobsPage(["first"], "cursor-1"));
   });
-  history.replaceState({}, "", "/dashboard/");
+  history.replaceState({}, "", "/dashboard/jobs");
   renderApp();
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Load more jobs" }));
-  fireEvent.change(screen.getByLabelText("Search jobs"), { target: { value: "fresh" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Search jobs" }), { target: { value: "fresh" } });
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await settle();
   expect(screen.getByRole("button", { name: /fresh-job/ })).toBeInTheDocument();
@@ -109,31 +187,8 @@ it("discards a late load-more response after the filter changes", async () => {
   await settle();
   expect(screen.queryByRole("button", { name: /stale-job/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Load more jobs" })).not.toBeInTheDocument();
+  expect(location.pathname).toBe("/dashboard/jobs");
   expect(location.search).toBe("?q=fresh");
-});
-
-it("shows navigation links in the header with aria-current on the active view", async () => {
-  history.replaceState({}, "", "/dashboard/");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-  expect(screen.queryByRole("link", { name: "Targets" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Insights" })).not.toBeInTheDocument();
-
-  cleanup();
-  history.replaceState({}, "", "/dashboard/jobs/old");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-
-  cleanup();
-  history.replaceState({}, "", "/dashboard/board");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
 });
 
 it("makes no job-list request when visiting the board view", async () => {
@@ -199,12 +254,12 @@ it("keeps a failed answer draft and refetches a stale pending question", async (
   renderApp();
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Answer question" }));
-  fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Keep this" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Keep this" } });
   const callsBefore = api.getJob.mock.calls.length;
   fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
   await settle();
   expect(screen.getByRole("alert")).toHaveTextContent("Question expired");
-  expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this");
+  expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Keep this");
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(api.getJob.mock.calls.length).toBeGreaterThan(callsBefore);
 });
@@ -213,7 +268,7 @@ it("restores deep-link filters, selects the retry job, and keeps the retry annou
   renderApp();
   await settle();
   expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
-  expect(screen.getByLabelText("Search jobs")).toHaveValue("needle");
+  expect(screen.getByRole("textbox", { name: "Search jobs" })).toHaveValue("needle");
   fireEvent.click(screen.getByRole("button", { name: "Retry job" }));
   await settle();
   expect(location.pathname).toBe("/dashboard/jobs/new-job");
@@ -245,9 +300,9 @@ it("never renders the previous job's transcript rows under a newly selected job"
   transcriptRenders.length = 0;
   fireEvent.click(screen.getByRole("button", { name: /old/ }));
   await settle();
-  const underOld = transcriptRenders.filter((render) => render.path.endsWith("/old"));
+  const underOld = transcriptRenders.filter((entry) => entry.path.endsWith("/old"));
   expect(underOld.length).toBeGreaterThan(0);
-  for (const render of underOld) expect(render.texts).not.toContain("other row");
+  for (const entry of underOld) expect(entry.texts).not.toContain("other row");
   expect(screen.queryByText("other row")).not.toBeInTheDocument();
 });
 
@@ -284,10 +339,10 @@ it("never shows the previous job's output status, loading flag, or error under a
   await settle();
   const underOld = detailRenders.filter((r) => r.path.endsWith("/old"));
   expect(underOld.length).toBeGreaterThan(0);
-  for (const render of underOld) {
-    expect(render.status).toBeNull();
-    expect(render.error).toBeNull();
-    expect(render.loading).toBe(true);
+  for (const renderEntry of underOld) {
+    expect(renderEntry.status).toBeNull();
+    expect(renderEntry.error).toBeNull();
+    expect(renderEntry.loading).toBe(true);
   }
 });
 
@@ -327,12 +382,12 @@ it("keeps the last good detail and an open answer draft when a later refresh fai
   renderApp();
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Answer question" }));
-  fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Keep this" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Your answer" }), { target: { value: "Keep this" } });
   await settle(30_000);
   expect(api.getJob.mock.calls.length).toBeGreaterThanOrEqual(2);
   // The open modal dialog hides the page from the accessibility tree, so query by text.
   expect(screen.getByText("Job old")).toBeInTheDocument();
-  expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this");
+  expect(screen.getByRole("textbox", { name: "Your answer" })).toHaveValue("Keep this");
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(screen.getByText(/Refreshing failed: server down/)).toBeInTheDocument();
 });
@@ -353,10 +408,10 @@ it("clears the selection, keeps filters, announces not found, and stops output p
   renderApp();
   await settle();
 
-  expect(location.pathname).toBe("/dashboard/");
+  expect(location.pathname).toBe("/dashboard/jobs");
   expect(location.search).toBe("?state=running&q=needle");
   expect(pushSpy).not.toHaveBeenCalled();
-  expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/?state=running&q=needle");
+  expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/jobs?state=running&q=needle");
   expect(announcements()).toHaveTextContent("Job not found");
   expect(screen.getByText("Select a job to view its details.")).toBeInTheDocument();
 
@@ -416,7 +471,7 @@ it("changes tabs with replaceState, keeps filters, does not refetch output, and 
   vi.unstubAllGlobals();
 });
 
-it("starts a view transition on job and tab changes but not on polls", async () => {
+it("starts a view transition on tab changes but not on row selection or polls", async () => {
   const start = mockMotion();
   api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "running")));
   api.getJobs.mockResolvedValue(jobsPage(["old", "other"]));
@@ -427,9 +482,9 @@ it("starts a view transition on job and tab changes but not on polls", async () 
   fireEvent.click(screen.getByRole("tab", { name: "Result" }));
   expect(start).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: /other/ }));
-  expect(start).toHaveBeenCalledTimes(2);
+  expect(start).toHaveBeenCalledTimes(1);
   await settle(3000);
-  expect(start).toHaveBeenCalledTimes(2);
+  expect(start).toHaveBeenCalledTimes(1);
   vi.unstubAllGlobals();
 });
 
@@ -450,7 +505,7 @@ it("starts no view transition under reduced motion or without startViewTransitio
   vi.unstubAllGlobals();
 });
 
-it("renders card detail on /dashboard/board?card=<id>", async () => {
+it("renders card detail in the SplitView pane at wide widths and in CardDialog below 1100 px on /dashboard/board?card=<id>", async () => {
   api.getCards.mockResolvedValue({
     cards: [
       {
@@ -486,20 +541,36 @@ it("renders card detail on /dashboard/board?card=<id>", async () => {
   history.replaceState({}, "", "/dashboard/board?card=card-1");
   renderApp();
   await settle();
-  expect(screen.getByRole("dialog", { name: "Card detail" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 2, name: "Test Card 1" })).toBeInTheDocument();
+  const detailPane = screen.getByRole("region", { name: "Card detail" });
+  expect(detailPane).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Card detail" })).not.toBeInTheDocument();
+  expect(within(detailPane).getByRole("heading", { level: 2, name: "Test Card 1" })).toBeInTheDocument();
 
   api.moveCard.mockResolvedValue({ card: {}, moved: true });
   const cardsBefore = api.getCards.mock.calls.length;
-  fireEvent.click(screen.getByRole("button", { name: "ARCHIVED" }));
+  fireEvent.click(within(detailPane).getByRole("button", { name: "ARCHIVED" }));
   await settle();
   expect(api.moveCard).toHaveBeenCalledWith("card-1", "archived");
   expect(api.getCards.mock.calls.length).toBeGreaterThan(cardsBefore);
 
   api.moveCard.mockRejectedValue(new DashboardApiError("cannot move from todo to done; current state todo", 409, "invalid_state"));
-  fireEvent.click(screen.getByRole("button", { name: "CANCELLED" }));
+  fireEvent.click(within(detailPane).getByRole("button", { name: "CANCELLED" }));
   await settle();
-  expect(within(screen.getByRole("dialog", { name: "Card detail" })).getByRole("alert")).toHaveTextContent("cannot move from todo to done");
+  expect(within(detailPane).getByRole("alert")).toHaveTextContent("cannot move from todo to done");
+
+  cleanup();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  history.replaceState({}, "", "/dashboard/board?card=card-1");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("dialog", { name: "Card detail" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Card detail" })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 2, name: "Test Card 1" })).toBeInTheDocument();
 });
 
 it("clears card selection and announces Card not found on 404", async () => {
@@ -536,4 +607,253 @@ it("refetches the open job when the server signals a change", async () => {
   await act(async () => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "old", kind: "terminal" }) }));
   await settle();
   expect(api.getJob.mock.calls.length).toBeGreaterThan(before);
+});
+
+it("adds one document keydown listener on mount, navigates with g l / g j / g b, and removes the listener on unmount", async () => {
+  const addSpy = vi.spyOn(document, "addEventListener");
+  const removeSpy = vi.spyOn(document, "removeEventListener");
+  history.replaceState({}, "", "/dashboard/jobs");
+  const { unmount } = renderApp();
+  await settle();
+
+  const keydownAdds = () => addSpy.mock.calls.filter(([type]) => type === "keydown").length;
+  const keydownRemoves = () => removeSpy.mock.calls.filter(([type]) => type === "keydown").length;
+  expect(keydownAdds()).toBe(1);
+  expect(keydownRemoves()).toBe(0);
+
+  fireEvent.keyDown(document, { key: "g" });
+  fireEvent.keyDown(document, { key: "b" });
+  await settle();
+  expect(location.pathname).toBe("/dashboard/board");
+  expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeInTheDocument();
+  expect(keydownAdds()).toBe(1);
+
+  fireEvent.keyDown(document, { key: "g" });
+  fireEvent.keyDown(document, { key: "l" });
+  await settle();
+  expect(location.pathname).toBe("/dashboard/");
+  expect(screen.getByRole("heading", { level: 1, name: "Live" })).toBeInTheDocument();
+
+  fireEvent.keyDown(document, { key: "g" });
+  fireEvent.keyDown(document, { key: "j" });
+  await settle();
+  expect(location.pathname).toBe("/dashboard/jobs");
+  expect(keydownAdds()).toBe(1);
+
+  unmount();
+  expect(keydownRemoves()).toBe(1);
+});
+
+it("opens the keyboard shortcuts dialog on ? and via the sidebar button, traps focus, and returns focus on Escape", async () => {
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  const jobsLink = screen.getByRole("link", { name: "Jobs" });
+  jobsLink.focus();
+  expect(jobsLink).toHaveFocus();
+
+  fireEvent.keyDown(document, { key: "?" });
+  await settle(20);
+  const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+  expect(dialog).toBeInTheDocument();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+
+  // While open, background navigation keys are ignored.
+  fireEvent.keyDown(document, { key: "g" });
+  fireEvent.keyDown(document, { key: "b" });
+  expect(location.pathname).toBe("/dashboard/jobs");
+
+  fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+  await settle(20);
+  expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).not.toBeInTheDocument();
+  expect(jobsLink).toHaveFocus();
+
+  fireEvent.click(screen.getByRole("button", { name: "Keyboard shortcuts" }));
+  await settle();
+  expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
+});
+
+it("opens the command palette on Ctrl+K and Cmd+K, ignores Ctrl+K in text fields, switches theme, and shows No job matches this ID", async () => {
+  localStorage.clear();
+  document.documentElement.removeAttribute("data-theme");
+  history.replaceState({}, "", "/dashboard/jobs");
+  api.getJob.mockImplementation((id: string) => {
+    if (id === "missing-id") return Promise.reject(new DashboardApiError("Job not found", 404, "unknown_job"));
+    return Promise.resolve(detailOf(id));
+  });
+  api.getCards.mockResolvedValue({
+    cards: [
+      {
+        id: "c-palette",
+        project_id: "p1",
+        project_root: "/repo",
+        title: "Palette Target Card",
+        state: "todo",
+        job_ids: [],
+        created_at: "2026-12-06T00:00:00Z",
+        updated_at: "2026-12-06T01:00:00Z",
+      },
+    ],
+    truncated: false,
+    options: { projects: [{ id: "p1", root: "/repo" }] },
+  });
+
+  renderApp();
+  await settle();
+
+  // Ctrl+K inside the search input must not open the palette or cancel browser shortcuts.
+  const search = screen.getByRole("textbox", { name: "Search jobs" });
+  search.focus();
+  const inInputCtrlK = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
+  search.dispatchEvent(inInputCtrlK);
+  await settle(20);
+  expect(inInputCtrlK.defaultPrevented).toBe(false);
+  expect(screen.queryByRole("dialog", { name: "Command palette" })).not.toBeInTheDocument();
+
+  // Ctrl+K outside text fields opens the palette, focuses the combobox, and returns focus on Escape.
+  const jobsLink = screen.getByRole("link", { name: "Jobs" });
+  jobsLink.focus();
+  fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+  await settle(20);
+  const input = screen.getByRole("combobox", { name: "Command palette" });
+  expect(input).toHaveFocus();
+
+  // Missing job ID shows the required error and keeps the palette open.
+  fireEvent.change(input, { target: { value: "missing-id" } });
+  await settle();
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle();
+  expect(screen.getByRole("alert")).toHaveTextContent("No job matches this ID");
+  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
+
+  fireEvent.keyDown(input, { key: "Escape" });
+  await settle(20);
+  expect(screen.queryByRole("dialog", { name: "Command palette" })).not.toBeInTheDocument();
+  expect(jobsLink).toHaveFocus();
+
+  // Cmd+K opens the palette and switches theme in sync with ThemeToggle.
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  await settle(20);
+  const cmdInput = screen.getByRole("combobox", { name: "Command palette" });
+  fireEvent.change(cmdInput, { target: { value: "dark" } });
+  await settle();
+  fireEvent.keyDown(cmdInput, { key: "Enter" });
+  await settle(20);
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  expect(screen.getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
+
+  // Sidebar button opens the palette and jumps to a card by title.
+  fireEvent.click(screen.getByRole("button", { name: "Command palette" }));
+  await settle(20);
+  const cardInput = screen.getByRole("combobox", { name: "Command palette" });
+  fireEvent.change(cardInput, { target: { value: "Palette Target" } });
+  await settle();
+  fireEvent.keyDown(cardInput, { key: "Enter" });
+  await settle(20);
+  expect(location.pathname).toBe("/dashboard/board");
+  expect(location.search).toBe("?project=p1&card=c-palette");
+});
+
+it("syncs CommandPalette and ThemeToggle through ThemeProvider even when localStorage throws, with no synthetic StorageEvent", async () => {
+  vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+    throw new DOMException("Access denied", "SecurityError");
+  });
+  const dispatchSpy = vi.spyOn(window, "dispatchEvent");
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  expect(screen.getByRole("button", { name: "System" })).toHaveAttribute("aria-pressed", "true");
+  fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+  await settle(20);
+  const input = screen.getByRole("combobox", { name: "Command palette" });
+  fireEvent.change(input, { target: { value: "dark" } });
+  await settle();
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle(20);
+
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  expect(screen.getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
+  expect(dispatchSpy.mock.calls.some(([event]) => event instanceof StorageEvent)).toBe(false);
+});
+
+it("supports Board keyboard navigation, Enter to open in detail pane, and m move menu on the single App key listener", async () => {
+  const addSpy = vi.spyOn(document, "addEventListener");
+  api.getCards.mockResolvedValue({
+    cards: [
+      {
+        id: "card-k1",
+        project_id: "p1",
+        project_root: "/repo",
+        title: "Keyboard Card One",
+        state: "todo",
+        job_ids: [],
+        created_at: "2026-11-08T00:00:00Z",
+        updated_at: "2026-11-08T00:00:00Z",
+        next_states: ["in_progress", "cancelled", "archived"],
+      },
+      {
+        id: "card-k2",
+        project_id: "p1",
+        project_root: "/repo",
+        title: "Keyboard Card Two",
+        state: "in_progress",
+        job_ids: [],
+        created_at: "2026-11-08T01:00:00Z",
+        updated_at: "2026-11-08T01:00:00Z",
+        next_states: ["in_review", "cancelled"],
+      },
+    ],
+    truncated: false,
+    options: { projects: [{ id: "p1", root: "/repo" }] },
+  });
+  api.getCard.mockImplementation((id: string) =>
+    Promise.resolve({
+      card: {
+        id,
+        project_id: "p1",
+        project_root: "/repo",
+        title: id === "card-k2" ? "Keyboard Card Two" : "Keyboard Card One",
+        state: id === "card-k2" ? "in_progress" : "todo",
+        body: "Card body",
+        job_ids: [],
+        created_at: "2026-11-08T00:00:00Z",
+        updated_at: "2026-11-08T01:00:00Z",
+      },
+      moves: [],
+      jobs: [],
+      next_states: id === "card-k2" ? ["in_review", "cancelled"] : ["in_progress", "cancelled", "archived"],
+    }),
+  );
+  api.moveCard.mockResolvedValue({ card: {}, moved: true });
+
+  history.replaceState({}, "", "/dashboard/board");
+  renderApp();
+  await settle();
+
+  expect(addSpy.mock.calls.filter(([type]) => type === "keydown")).toHaveLength(1);
+
+  fireEvent.keyDown(document, { key: "j" });
+  expect(screen.getByRole("link", { name: /Keyboard Card One/ })).toHaveAttribute("data-selected", "true");
+  fireEvent.keyDown(document, { key: "l" });
+  expect(screen.getByRole("link", { name: /Keyboard Card Two/ })).toHaveAttribute("data-selected", "true");
+
+  fireEvent.keyDown(document, { key: "Enter" });
+  await settle();
+  expect(location.search).toBe("?card=card-k2");
+  const detailPane = screen.getByRole("region", { name: "Card detail" });
+  expect(within(detailPane).getByRole("heading", { level: 2, name: "Keyboard Card Two" })).toBeInTheDocument();
+
+  fireEvent.keyDown(document, { key: "m" });
+  await settle(20);
+  const menu = screen.getByRole("menu", { name: "Move card" });
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((m) => m.textContent),
+  ).toEqual(["IN REVIEW", "CANCELLED"]);
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "IN REVIEW" }));
+  await settle();
+  expect(api.moveCard).toHaveBeenCalledWith("card-k2", "in_review");
 });

@@ -1,35 +1,165 @@
 @import "tailwindcss";
 
-@theme {
+:root {
+  color-scheme: light;
+  --background: #f5f5f7;
+  --foreground: #1d1d1f;
+  --card: #ffffff;
+  --card-foreground: #1d1d1f;
+  --popover: #ffffff;
+  --popover-foreground: #1d1d1f;
+  --muted: #ececf0;
+  --muted-foreground: #58585e;
+  --secondary: #e8e8ed;
+  --secondary-foreground: #1d1d1f;
+  --accent: #f0f0f3;
+  --accent-foreground: #1d1d1f;
+  --primary: #0071e3;
+  --primary-hover: #005ec4;
+  --primary-foreground: #ffffff;
+  --destructive: #d70015;
+  --destructive-foreground: #ffffff;
+  --warning-surface: #fff8e6;
+  --warning-foreground: #6b4a00;
+  --error-surface: #fff1f1;
+  --error-foreground: #a30010;
+  --status-running: #0066cc;
+  --status-succeeded: #147533;
+  --status-failed: #d70015;
+  --status-warning: #8a5200;
+  --status-neutral: #58585e;
+  --border: #8c8c93;
+  --divider: #d2d2d7;
+  --input: #76767d;
+  --ring: #0071e3;
+  --scrim: rgb(0 0 0 / 0.32);
+  --elevation-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 0 0 1px rgb(0 0 0 / 0.04);
+  --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.06);
+  --elevation-dialog: 0 24px 64px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.06);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #111113;
+  --foreground: #f2f2f5;
+  --card: #1a1a1e;
+  --card-foreground: #f2f2f5;
+  --popover: #222227;
+  --popover-foreground: #f2f2f5;
+  --muted: #242429;
+  --muted-foreground: #a5a5ae;
+  --secondary: #2c2c33;
+  --secondary-foreground: #f2f2f5;
+  --accent: #26262c;
+  --accent-foreground: #f2f2f5;
+  --primary: #52a3ff;
+  --primary-hover: #70b3ff;
+  --primary-foreground: #0b0d12;
+  --destructive: #ff6b72;
+  --destructive-foreground: #1a0608;
+  --warning-surface: #33260b;
+  --warning-foreground: #ffd670;
+  --error-surface: #3b1419;
+  --error-foreground: #ffb3b8;
+  --status-running: #64aeff;
+  --status-succeeded: #4cd97b;
+  --status-failed: #ff7a80;
+  --status-warning: #f5b841;
+  --status-neutral: #a5a5ae;
+  --border: #686872;
+  --divider: #2e2e36;
+  --input: #7e7e8a;
+  --ring: #52a3ff;
+  --scrim: rgb(0 0 0 / 0.6);
+  --elevation-card: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(255 255 255 / 0.08);
+  --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.1);
+  --elevation-dialog: 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.12);
+}
+
+/* Values here must equal :root[data-theme="dark"]; contrast.test.ts checks this. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --background: #111113;
+    --foreground: #f2f2f5;
+    --card: #1a1a1e;
+    --card-foreground: #f2f2f5;
+    --popover: #222227;
+    --popover-foreground: #f2f2f5;
+    --muted: #242429;
+    --muted-foreground: #a5a5ae;
+    --secondary: #2c2c33;
+    --secondary-foreground: #f2f2f5;
+    --accent: #26262c;
+    --accent-foreground: #f2f2f5;
+    --primary: #52a3ff;
+    --primary-hover: #70b3ff;
+    --primary-foreground: #0b0d12;
+    --destructive: #ff6b72;
+    --destructive-foreground: #1a0608;
+    --warning-surface: #33260b;
+    --warning-foreground: #ffd670;
+    --error-surface: #3b1419;
+    --error-foreground: #ffb3b8;
+    --status-running: #64aeff;
+    --status-succeeded: #4cd97b;
+    --status-failed: #ff7a80;
+    --status-warning: #f5b841;
+    --status-neutral: #a5a5ae;
+    --border: #686872;
+    --divider: #2e2e36;
+    --input: #7e7e8a;
+    --ring: #52a3ff;
+    --scrim: rgb(0 0 0 / 0.6);
+    --elevation-card: 0 1px 2px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(255 255 255 / 0.08);
+    --elevation-popover: 0 8px 24px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.1);
+    --elevation-dialog: 0 24px 64px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.12);
+  }
+}
+
+@theme inline {
   --color-*: initial;
-  --radius-*: initial;
   --shadow-*: initial;
 
-  --color-background: #f5f5f7;
-  --color-foreground: #1d1d1f;
-  --color-card: #ffffff;
-  --color-card-foreground: #1d1d1f;
-  --color-popover: #ffffff;
-  --color-popover-foreground: #1d1d1f;
-  --color-muted: #ececf0;
-  --color-muted-foreground: #6e6e73;
-  --color-secondary: #e8e8ed;
-  --color-secondary-foreground: #1d1d1f;
-  --color-accent: #f0f0f3;
-  --color-accent-foreground: #1d1d1f;
-  --color-primary: #0071e3;
-  --color-primary-hover: #0077ed;
-  --color-primary-foreground: #ffffff;
-  --color-destructive: #d70015;
-  --color-destructive-foreground: #ffffff;
-  --color-warning-surface: #fff8e6;
-  --color-warning-foreground: #6b4a00;
-  --color-error-surface: #fff1f1;
-  --color-error-foreground: #a30010;
-  --color-border: #d2d2d7;
-  --color-input: #c7c7cc;
-  --color-ring: #0071e3;
-  --color-scrim: rgb(0 0 0 / 0.32);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-error-surface: var(--error-surface);
+  --color-error-foreground: var(--error-foreground);
+  --color-status-running: var(--status-running);
+  --color-status-succeeded: var(--status-succeeded);
+  --color-status-failed: var(--status-failed);
+  --color-status-warning: var(--status-warning);
+  --color-status-neutral: var(--status-neutral);
+  --color-border: var(--border);
+  --color-divider: var(--divider);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-scrim: var(--scrim);
+
+  --shadow-card: var(--elevation-card);
+  --shadow-popover: var(--elevation-popover);
+  --shadow-dialog: var(--elevation-dialog);
+}
+
+@theme {
+  --radius-*: initial;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -38,10 +168,6 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-full: 9999px;
-
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 0 0 1px rgb(0 0 0 / 0.04);
-  --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.06);
-  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.06);
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --duration-fast: 140ms;

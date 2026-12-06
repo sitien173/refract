@@ -515,9 +515,11 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     job = body["jobs"][0]
     expected_keys = {
         "id", "state", "project_id", "project_root", "agent", "profile",
-        "target", "session", "from_job", "failure_kind", "created_at", "updated_at"
+        "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
+        "has_pending_question",
     }
     assert set(job.keys()) == expected_keys
+    assert job["has_pending_question"] is False
     assert job["id"] == "job-alpha"
     assert job["state"] == "succeeded"
     assert job["project_id"] == "proj-1"
@@ -618,6 +620,110 @@ async def test_get_jobs_filters_and_pagination(tmp_path: Any) -> None:
     assert status == 403
 
     db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_has_pending_question_and_active_filter(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/r1")
+        p2 = db.upsert_project(project_id="p2", root="/r2")
+        specs = [
+            ("live-open", p1.id, "adviser", "running", "t1"),
+            ("live-answered", p1.id, "adviser", "running", "t1"),
+            ("live-expired", p1.id, "adviser", "running", "t1"),
+            ("live-queued", p2.id, "code-review", "queued", "t2"),
+            ("done-ok", p1.id, "adviser", "succeeded", "t1"),
+            ("done-fail", p1.id, "adviser", "failed", "t1"),
+            ("done-cancel", p1.id, "adviser", "cancelled", "t1"),
+            ("done-int", p1.id, "adviser", "interrupted", "t1"),
+        ]
+        for job_id, project_id, agent, state, target in specs:
+            db.create_job(
+                job_id=job_id,
+                project_id=project_id,
+                agent=agent,
+                profile="balanced",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            with db._connection:
+                db._connection.execute("UPDATE jobs SET state=? WHERE id=?", (state, job_id))
+            _attempt(db, job_id, target)
+
+        open_qid = db.ask_question("live-open", "Approve?")
+        assert open_qid is not None
+        answered_qid = db.ask_question("live-answered", "Answered?")
+        assert answered_qid is not None
+        assert db.answer_question(answered_qid, "yes") is True
+        expired_qid = db.ask_question("live-expired", "Expired?")
+        assert expired_qid is not None
+        assert db.expire_question(expired_qid) is True
+
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        assert status == 200
+        by_id = {row["id"]: row for row in body["jobs"]}
+        assert by_id["live-open"]["has_pending_question"] is True
+        assert by_id["live-answered"]["has_pending_question"] is False
+        assert by_id["live-expired"]["has_pending_question"] is False
+        assert by_id["live-queued"]["has_pending_question"] is False
+        assert by_id["done-ok"]["has_pending_question"] is False
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?active=1", method="GET")
+        assert status == 200
+        assert {row["id"] for row in body["jobs"]} == {"live-open", "live-answered", "live-expired", "live-queued"}
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?active=", method="GET")
+        assert status == 200
+        assert len(body["jobs"]) == len(specs)
+
+        status, body, _ = await api_request(
+            app, "/dashboard/api/jobs?active=1&project=p1&agent=adviser&target=t1&q=open", method="GET"
+        )
+        assert status == 200
+        assert [row["id"] for row in body["jobs"]] == ["live-open"]
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?active=1&state=queued", method="GET")
+        assert status == 200
+        assert [row["id"] for row in body["jobs"]] == ["live-queued"]
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?active=1&state=succeeded", method="GET")
+        assert status == 200
+        assert body["jobs"] == []
+
+        assert db.answer_question(open_qid, "approved") is True
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?active=1", method="GET")
+        assert status == 200
+        assert next(row for row in body["jobs"] if row["id"] == "live-open")["has_pending_question"] is False
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_active",
+    ["0", "2", "true", "false", "yes", " 1"],
+    ids=["zero", "two", "true", "false", "yes", "leading-space"],
+)
+async def test_get_jobs_rejects_invalid_active_parameter(tmp_path: Any, bad_active: str) -> None:
+    from refract.api.http.common import NOTHING_MODIFIED
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+        status, body, _ = await api_request(app, f"/dashboard/api/jobs?active={bad_active}", method="GET")
+        assert status == 400
+        assert body["code"] == "invalid_request"
+        assert body["error"] == "active must be 1"
+        assert body["unchanged"] == NOTHING_MODIFIED
+    finally:
+        db.close()
 
 
 @pytest.mark.asyncio

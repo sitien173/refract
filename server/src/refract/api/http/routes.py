@@ -48,6 +48,13 @@ def _jobs(state: DashboardState, request: Request) -> Response:
         except ValueError:
             return api_error("limit must be an integer", 400, code="invalid_request", unchanged=NOTHING_MODIFIED)
 
+    active_val = False
+    active_param = request.query_params.get("active")
+    if active_param is not None and active_param != "":
+        if active_param != "1":
+            return api_error("active must be 1", 400, code="invalid_request", unchanged=NOTHING_MODIFIED)
+        active_val = True
+
     query = request.query_params
     try:
         jobs, next_cursor = runtime.database.job_summaries(
@@ -58,6 +65,7 @@ def _jobs(state: DashboardState, request: Request) -> Response:
             q=query.get("q") or None,
             cursor=query.get("cursor") or None,
             limit=limit_val,
+            active=active_val,
         )
     except ValueError as exc:
         return api_error(str(exc), 400, code="invalid_request", unchanged=NOTHING_MODIFIED)

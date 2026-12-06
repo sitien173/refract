@@ -1,3 +1,4 @@
+import type * as React from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
 import { type DashboardTab, TABS } from "../router";
@@ -20,6 +21,7 @@ type JobDetailProps = {
   outputStatus?: OutputPage | null;
   outputLoading?: boolean;
   outputError?: string | null;
+  detailRef?: React.Ref<HTMLElement>;
 };
 
 const TAB_LABELS: Record<DashboardTab, string> = { transcript: "Transcript", prompt: "Prompt", result: "Result", metadata: "Metadata" };
@@ -45,9 +47,9 @@ function metadataRows(detail: Detail): [string, string | number | null | undefin
   ];
 }
 
-function ErrorPanel({ error }: { error: DetailError }) {
+function ErrorPanel({ error, detailRef }: { error: DetailError; detailRef?: React.Ref<HTMLElement> }) {
   return (
-    <section aria-label="Job detail">
+    <section ref={detailRef} tabIndex={-1} aria-label="Job detail">
       <div role="alert" className="callout callout-error">
         {error.status === 404 ? "Job not found." : (error.message ?? "Unable to load job.")}
       </div>
@@ -55,12 +57,12 @@ function ErrorPanel({ error }: { error: DetailError }) {
   );
 }
 
-export function JobDetail({ detail, events, stats, tab, onTabChange, actions, loading, error, outputStatus, outputLoading, outputError }: JobDetailProps) {
+export function JobDetail({ detail, events, stats, tab, onTabChange, actions, loading, error, outputStatus, outputLoading, outputError, detailRef }: JobDetailProps) {
   // A failed first load replaces the pane; a failed refresh keeps the last good detail.
-  if (error && !detail) return <ErrorPanel error={error} />;
+  if (error && !detail) return <ErrorPanel error={error} detailRef={detailRef} />;
   if (loading && !detail) {
     return (
-      <section aria-label="Job detail">
+      <section ref={detailRef} tabIndex={-1} aria-label="Job detail">
         <p role="status" className="text-sm text-muted-foreground">
           Loading job…
         </p>
@@ -69,13 +71,13 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
   }
   if (!detail) {
     return (
-      <section aria-label="Job detail">
+      <section ref={detailRef} tabIndex={-1} aria-label="Job detail">
         <p className="text-sm text-muted-foreground">Select a job to view its details.</p>
       </section>
     );
   }
   return (
-    <section aria-label="Job detail" className="flex flex-col gap-4">
+    <section ref={detailRef} tabIndex={-1} aria-label="Job detail" className="flex flex-col gap-4">
       {error && (
         <div role="status" className="callout callout-warning">
           Showing the last loaded details. Refreshing failed: {error.message ?? "Unable to refresh job."}

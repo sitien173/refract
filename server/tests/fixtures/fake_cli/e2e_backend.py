@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 # coding_agent_cli.check probes --version and --help and reports structured streaming when both succeed.
 # The fake agy fails the probe, so it is a non-streaming target.
@@ -85,6 +87,23 @@ def _write_log_file(lines: list[str]) -> None:
         log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _wait_for_ask_server(timeout_s: float = 15.0) -> None:
+    """Wait until the daemon's ask endpoint accepts TCP connections (e.g. during startup recovery)."""
+    url = os.environ.get("REFRACT_ASK_URL", "")
+    parsed = urlparse(url)
+    host = parsed.hostname
+    port = parsed.port
+    if not host or not port:
+        return
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection((host, port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.05)
+
+
 def _run_ask(text: str) -> str:
     match = re.search(r"E2E_ASK:\s*(.+)", text)
     question = match.group(1).strip() if match else "Should the e2e test continue?"
@@ -133,6 +152,9 @@ elif mode == "tool_then_fail_transient":
     emit_tool_use()
     _fail("rate_limit")
 elif mode == "ask":
+    output = _run_ask(prompt)
+elif mode == "ask_block":
+    _wait_for_ask_server()
     output = _run_ask(prompt)
 elif mode == "ask_then_fail_transient":
     _run_ask(prompt)

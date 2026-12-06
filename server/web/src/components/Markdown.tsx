@@ -79,7 +79,7 @@ export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
         <p role="status" className="callout">
           Shown as plain text because it is longer than {MARKDOWN_LIMIT.toLocaleString("en-US")} characters.
         </p>
-        <pre className="font-mono text-xs whitespace-pre-wrap">{text}</pre>
+        <pre className="font-mono text-[0.8125rem] whitespace-pre-wrap">{text}</pre>
       </div>
     );
   }

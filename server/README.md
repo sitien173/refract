@@ -259,7 +259,28 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. R
 
 ## Dashboard
 
-Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts and the card board. You can cancel, retry, and answer jobs from it. You can move a card by dragging it to another column in its project lane, or with the Move to buttons in its detail dialog. Retry calls `POST /dashboard/api/jobs` with `from_job`. A card move calls `POST /dashboard/api/cards/<card_id>/move` with `state` and an optional `note`, under the same move rules as `card_move`. The dashboard links no jobs to a card. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
+Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. A sidebar navigates between Live (`/dashboard/`), Jobs (`/dashboard/jobs`), and Board (`/dashboard/board`), with deep links for `/dashboard/?job=<id>`, `/dashboard/jobs/<id>?tab=<tab>`, `/dashboard/jobs?job=<id>`, and `/dashboard/board?project=&card=`. Unknown `/dashboard/` paths open Live. Filtered `/dashboard/` bookmarks carrying `state`, `project`, `agent`, `target`, or `q` rewrite in place to `/dashboard/jobs` with the same parameters. Live shows active (`queued` and `running`) jobs from `GET /dashboard/api/jobs?active=1&limit=200`, sorted with pending-question jobs first, then `running`, then `queued` (newest first in each group), and keeps an ended job open in the detail pane until another job is selected. Each job summary from `GET /dashboard/api/jobs` includes `has_pending_question` (true when the job has an open question), and Live and Jobs rows show a visible Waiting label with an icon for those jobs. Passing `active=1` filters to `queued` and `running` jobs combined with the other filters by AND; any other non-empty `active` value returns HTTP 400 `invalid_request`. It shows jobs with live transcripts and the card board. You can cancel, retry, and answer jobs from it. You can move a card by dragging it to another column in its project lane, using the Move to buttons in the card detail pane (or in the card detail dialog below 1100 px), or pressing `m` to open the move menu for the selected card. Retry calls `POST /dashboard/api/jobs` with `from_job`. A card move calls `POST /dashboard/api/cards/<card_id>/move` with `state` and an optional `note`, under the same move rules as `card_move`. The dashboard links no jobs to a card. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. The Theme toggle in the shell header stays visible on every view and switches between Light, Dark, and System. By default the dashboard follows `prefers-color-scheme`, and an explicit Light or Dark choice is stored in `localStorage` under `refract-theme`. Dashboard routes accept loopback clients only.
+
+### Keyboard shortcuts
+
+Press `?` (or the Sidebar Shortcuts button) to open the keyboard shortcuts overlay, or `Ctrl+K` / `Cmd+K` (or the Sidebar Command button) to open the command palette to jump to a view, open a job by ID, open a card by title, or set the theme. Shortcuts are ignored while typing in an input, text area, select, or editable content, during IME composition, while a dialog is open, or when `Ctrl`, `Alt`, or `Meta` is held (except `Ctrl+K` / `Cmd+K` outside text fields).
+
+| Scope | Key | Action |
+| --- | --- | --- |
+| Everywhere | `Ctrl+K` or `Cmd+K` | Open the command palette |
+| Everywhere | `?` | Open the key help overlay |
+| Everywhere | `g` then `l`, `j`, or `b` | Go to Live, Jobs, or Board |
+| Everywhere | `Esc` | Close the top dialog; below 1100 px, return from the detail pane to the list |
+| Live and Jobs list | `j` and `k` | Select the next or previous row |
+| Live and Jobs list | `Enter` | Move focus into the detail pane |
+| Jobs list | `/` | Focus the job ID search field |
+| Job detail | `1` to `4` | Show Transcript, Prompt, Result, or Metadata |
+| Job detail | `c` | Cancel the job, after a confirmation dialog |
+| Job detail | `r` | Retry the job |
+| Job detail | `a` | Open the answer form for a pending question |
+| Board | `h` and `l`, `j` and `k` | Select a card in the previous or next column, or above or below |
+| Board | `Enter` | Open the selected card |
+| Board | `m` | Open the move menu of the selected card |
 
 ## Stats
 

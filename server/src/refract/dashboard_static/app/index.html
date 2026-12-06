@@ -4,8 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Refract dashboard</title>
-    <script type="module" crossorigin src="/dashboard/assets/index-CPV0e3Os.js"></script>
-    <link rel="stylesheet" crossorigin href="/dashboard/assets/index-P1AQgtbL.css">
+    <script>
+      (() => {
+        try {
+          const theme = localStorage.getItem("refract-theme");
+          if (theme === "light" || theme === "dark") {
+            document.documentElement.dataset.theme = theme;
+          }
+        } catch {}
+      })();
+    </script>
+    <script type="module" crossorigin src="/dashboard/assets/index-6eW7dAwB.js"></script>
+    <link rel="stylesheet" crossorigin href="/dashboard/assets/index--bQasq9F.css">
   </head>
   <body>
     <div id="root"></div>

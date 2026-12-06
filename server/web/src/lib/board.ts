@@ -1,4 +1,5 @@
 import type { CardState, CardSummary } from "../api";
+import { BOARD_PATH } from "../router";
 
 export const BOARD_COLUMNS: readonly CardState[] = ["todo", "in_progress", "in_review", "done", "cancelled", "archived"] as const;
 
@@ -27,6 +28,10 @@ export function sortCards(cards: readonly CardSummary[], state: CardState): Card
 
 export function shortCardId(id: string): string {
   return id.slice(0, 8);
+}
+
+export function cardHref(cardId: string, project?: string | null): string {
+  return project ? `${BOARD_PATH}?project=${encodeURIComponent(project)}&card=${encodeURIComponent(cardId)}` : `${BOARD_PATH}?card=${encodeURIComponent(cardId)}`;
 }
 
 export function getProjectName(projectRoot: string): string {

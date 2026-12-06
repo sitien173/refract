@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CardSummary } from "../api";
-import { BOARD_COLUMNS, COLUMN_LABELS, diffCardMoves, formatMoveAnnouncement, formatRelativeTime, getProjectName, shortCardId, sortCards } from "./board";
+import { BOARD_COLUMNS, COLUMN_LABELS, cardHref, diffCardMoves, formatMoveAnnouncement, formatRelativeTime, getProjectName, shortCardId, sortCards } from "./board";
 
 const card = (id: string, overrides: Partial<CardSummary> = {}): CardSummary => ({
   id,
@@ -46,6 +46,18 @@ describe("board logic", () => {
 
   it("returns 8-character short ID", () => {
     expect(shortCardId("abcdef1234567890")).toBe("abcdef12");
+  });
+
+  describe("cardHref", () => {
+    it("builds a board card URL with encoded card id and omits empty project", () => {
+      expect(cardHref("card/1?a")).toBe("/dashboard/board?card=card%2F1%3Fa");
+      expect(cardHref("card-2", "")).toBe("/dashboard/board?card=card-2");
+      expect(cardHref("card-3", null)).toBe("/dashboard/board?card=card-3");
+    });
+
+    it("includes an encoded project parameter when provided", () => {
+      expect(cardHref("card-1", "proj/a")).toBe("/dashboard/board?project=proj%2Fa&card=card-1");
+    });
   });
 
   describe("getProjectName", () => {

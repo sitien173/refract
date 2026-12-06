@@ -13,6 +13,7 @@ export const JobSummarySchema = z.object({
   failure_kind: z.string().nullable(),
   created_at: z.string(),
   updated_at: z.string(),
+  has_pending_question: z.boolean().optional(),
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 

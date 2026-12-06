@@ -1,5 +1,7 @@
-import { act, renderHook } from "@testing-library/react";
+import { useQuery } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DashboardApiError } from "../api";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
 import { type EventSourceLike, useServerEvents } from "./useServerEvents";
 
@@ -131,5 +133,138 @@ describe("useServerEvents", () => {
     const queryClient = createTestQueryClient();
     renderHook(() => useServerEvents(), { wrapper: createQueryWrapper(queryClient) });
     expect(FakeSource.instances).toHaveLength(0);
+  });
+
+  it("refetches after an in-flight initial fetch settles when a job signal arrived mid-fetch", async () => {
+    vi.useRealTimers();
+    const queryClient = createTestQueryClient();
+    let resolveInitial: ((value: { pending_question: string | null }) => void) | null = null;
+    const load = vi
+      .fn<() => Promise<{ pending_question: string | null }>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInitial = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ pending_question: "Which branch?" });
+
+    const { result } = renderHook(
+      () => {
+        useServerEvents(create);
+        return useQuery({ queryKey: ["job", "job-1"], queryFn: () => load() });
+      },
+      { wrapper: createQueryWrapper(queryClient) },
+    );
+
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    expect(result.current.data).toBeUndefined();
+
+    // Multiple signals arrive while the initial fetch still has no cached data.
+    act(() => {
+      FakeSource.instances[0].emit({ job_id: "job-1", kind: "running" });
+      FakeSource.instances[0].emit({ job_id: "job-1", kind: "question" });
+    });
+
+    await act(async () => {
+      resolveInitial?.({ pending_question: null });
+    });
+
+    await waitFor(() => expect(result.current.data).toEqual({ pending_question: "Which branch?" }));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches after an in-flight initial fetch settles when onopen resync fired mid-fetch", async () => {
+    vi.useRealTimers();
+    const queryClient = createTestQueryClient();
+    let resolveInitial: ((value: { pending_question: string | null }) => void) | null = null;
+    const load = vi
+      .fn<() => Promise<{ pending_question: string | null }>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInitial = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ pending_question: "Opened before stream" });
+
+    const { result } = renderHook(
+      () => {
+        useServerEvents(create);
+        return useQuery({ queryKey: ["job", "job-2"], queryFn: () => load() });
+      },
+      { wrapper: createQueryWrapper(queryClient) },
+    );
+
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    expect(result.current.data).toBeUndefined();
+
+    act(() => FakeSource.instances[0].onopen?.());
+
+    await act(async () => {
+      resolveInitial?.({ pending_question: null });
+    });
+
+    await waitFor(() => expect(result.current.data).toEqual({ pending_question: "Opened before stream" }));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips the deferred refetch after unmount or when the initial fetch returned 404", async () => {
+    vi.useRealTimers();
+
+    // Unmount case
+    const queryClient1 = createTestQueryClient();
+    let resolveInitial: ((value: { pending_question: string | null }) => void) | null = null;
+    const load1 = vi.fn<() => Promise<{ pending_question: string | null }>>().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+    );
+
+    const { unmount } = renderHook(
+      () => {
+        useServerEvents(create);
+        return useQuery({ queryKey: ["job", "job-3"], queryFn: () => load1() });
+      },
+      { wrapper: createQueryWrapper(queryClient1) },
+    );
+
+    await waitFor(() => expect(load1).toHaveBeenCalledTimes(1));
+    act(() => FakeSource.instances[0].emit({ job_id: "job-3", kind: "question" }));
+    unmount();
+    await act(async () => {
+      resolveInitial?.({ pending_question: null });
+      await Promise.resolve();
+    });
+    expect(load1).toHaveBeenCalledTimes(1);
+
+    // 404 case
+    FakeSource.instances = [];
+    const queryClient2 = createTestQueryClient();
+    let rejectInitial: ((error: Error) => void) | null = null;
+    const load2 = vi.fn<() => Promise<{ pending_question: string | null }>>().mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectInitial = reject;
+        }),
+    );
+
+    const { result } = renderHook(
+      () => {
+        useServerEvents(create);
+        return useQuery({ queryKey: ["job", "missing"], queryFn: () => load2() });
+      },
+      { wrapper: createQueryWrapper(queryClient2) },
+    );
+
+    await waitFor(() => expect(load2).toHaveBeenCalledTimes(1));
+    act(() => FakeSource.instances[0].onopen?.());
+    await act(async () => {
+      rejectInitial?.(new DashboardApiError("Job not found", 404, "unknown_job"));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(load2).toHaveBeenCalledTimes(1);
   });
 });

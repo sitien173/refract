@@ -93,3 +93,12 @@ it("never creates an img element and shows the alt text instead", () => {
   expect(container.textContent).toContain("diagram");
   expect(container.textContent).toContain("[image]");
 });
+
+it("renders oversized plain-text fallback at 13 px without text-xs", () => {
+  const big = `# Heading\n${"a".repeat(50_000)}`;
+  const { container } = render(<Markdown text={big} />);
+  const pre = container.querySelector("pre");
+  expect(pre).not.toBeNull();
+  expect(pre).toHaveClass("text-[0.8125rem]");
+  expect(pre).not.toHaveClass("text-xs");
+});

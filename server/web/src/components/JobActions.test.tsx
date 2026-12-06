@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { settle } from "../test/async";
-import { JobActions } from "./JobActions";
+import { JobActions, type JobActionsHandle } from "./JobActions";
 
 type Props = React.ComponentProps<typeof JobActions>;
 const question = { question_id: "q1", text: "Proceed?" };
@@ -84,4 +85,33 @@ it("disables every action while a request is active", () => {
   expect(screen.getByRole("button", { name: "Cancel job" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Retry job" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Answer question" })).toBeDisabled();
+});
+
+it("opens the cancel confirmation dialog and answer dialog through actionsRef and submits the answer on Enter", async () => {
+  const onCancel = vi.fn();
+  const onAnswer = vi.fn().mockResolvedValue(undefined);
+  const actionsRef = createRef<JobActionsHandle>();
+  render(<JobActions {...props({ state: "running", pendingQuestion: question, onCancel, onAnswer, actionsRef })} />);
+
+  act(() => {
+    actionsRef.current?.openCancel();
+  });
+  await settle();
+  expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+  expect(onCancel).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Keep job" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+  act(() => {
+    actionsRef.current?.openAnswer();
+  });
+  await settle();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  const input = screen.getByLabelText("Your answer");
+  fireEvent.change(input, { target: { value: "Approved" } });
+  fireEvent.submit(input.closest("form") as HTMLFormElement);
+  await settle();
+  expect(onAnswer).toHaveBeenCalledWith("q1", "Approved");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

@@ -43,14 +43,14 @@ function KindIcon({ row }: { row: TranscriptRow }) {
 }
 
 function TruncatedMarker() {
-  return <p className="text-xs text-muted-foreground">truncated at 20k</p>;
+  return <p className="text-[0.8125rem] text-muted-foreground">truncated at 20k</p>;
 }
 
 function Block({ label, text }: { label: string; text: string }) {
   return (
     <div>
-      <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <pre className="font-mono text-xs whitespace-pre-wrap break-words">{text}</pre>
+      <p className="text-[0.8125rem] font-medium text-muted-foreground">{label}</p>
+      <pre className="font-mono text-[0.8125rem] whitespace-pre-wrap break-words">{text}</pre>
     </div>
   );
 }
@@ -66,11 +66,11 @@ function rowLabel(row: TranscriptRow): { title: string; detail: string; meta: st
 }
 
 function rowBody(row: TranscriptRow, complete: boolean): ReactNode {
-  if (row.kind === "assistant") return complete ? <Markdown text={row.text} /> : <pre className="font-mono text-xs whitespace-pre-wrap break-words">{row.text}</pre>;
+  if (row.kind === "assistant") return complete ? <Markdown text={row.text} /> : <pre className="font-mono text-[0.8125rem] whitespace-pre-wrap break-words">{row.text}</pre>;
   if (row.kind === "thinking") {
     return (
       <>
-        <pre className="font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground">{row.text}</pre>
+        <pre className="font-mono text-[0.8125rem] whitespace-pre-wrap break-words text-muted-foreground">{row.text}</pre>
         {row.truncated && <TruncatedMarker />}
       </>
     );
@@ -84,7 +84,7 @@ function rowBody(row: TranscriptRow, complete: boolean): ReactNode {
       </>
     );
   }
-  return <pre className="font-mono text-xs whitespace-pre-wrap break-words">{row.text}</pre>;
+  return <pre className="font-mono text-[0.8125rem] whitespace-pre-wrap break-words">{row.text}</pre>;
 }
 
 type TranscriptRowItemProps = {
@@ -103,7 +103,7 @@ const TranscriptRowItem = memo(function TranscriptRowItem({ row, open, complete,
         <div className="flex items-start gap-2">
           <KindIcon row={row} />
           <span className="font-medium">{row.kind === "file" ? "File changed" : row.kind}</span>
-          <span className="font-mono text-xs break-all">{row.text}</span>
+          <span className="font-mono text-[0.8125rem] break-all">{row.text}</span>
         </div>
       </li>
     );
@@ -116,8 +116,8 @@ const TranscriptRowItem = memo(function TranscriptRowItem({ row, open, complete,
           <ChevronRight aria-hidden="true" className="transcript-chevron size-4 shrink-0 text-muted-foreground" />
           <KindIcon row={row} />
           <span className="shrink-0 font-semibold">{title}</span>
-          {detail && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{detail}</span>}
-          {meta && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{meta}</span>}
+          {detail && <span className="min-w-0 truncate font-mono text-[0.8125rem] text-muted-foreground">{detail}</span>}
+          {meta && <span className="ml-auto shrink-0 text-[0.8125rem] text-muted-foreground">{meta}</span>}
         </CollapsibleTrigger>
         <CollapsibleContent className="mt-2 flex flex-col gap-2">{rowBody(row, complete)}</CollapsibleContent>
       </Collapsible>

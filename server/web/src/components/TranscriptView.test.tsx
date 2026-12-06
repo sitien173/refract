@@ -396,3 +396,29 @@ it("ignores scrolling of unrelated elements", async () => {
   expect(s.top()).toBe(600);
   other.remove();
 });
+
+it("keeps all transcript text at 13 px or larger without text-xs", () => {
+  const rows: TranscriptRow[] = [
+    row({ id: "thinking-0", kind: "thinking", text: "pondering deeply", truncated: true }),
+    row({ id: "assistant-1", kind: "assistant", text: "completed answer", state: "completed" }),
+    row({ id: "tool-2", kind: "tool", text: "Bash", state: "completed", input: { command: "echo hi" }, output: "hi", truncated: true, durationMs: 1200 }),
+    row({ id: "notice-3", kind: "notice", text: "rate limited", data: { level: "error" } }),
+    row({ id: "file-4", kind: "file", text: "src/app.ts" }),
+    row({ id: "assistant-5", kind: "assistant", text: "streaming tail" }),
+  ];
+  const { container } = render(<TranscriptView rows={rows} />);
+  fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
+
+  expect(container.querySelectorAll(".text-xs")).toHaveLength(0);
+  const pres = container.querySelectorAll("pre");
+  expect(pres.length).toBeGreaterThan(0);
+  for (const el of pres) {
+    expect(el).toHaveClass("text-[0.8125rem]");
+  }
+  expect(screen.getAllByText("truncated at 20k")[0]).toHaveClass("text-[0.8125rem]");
+  expect(screen.getByText("Input")).toHaveClass("text-[0.8125rem]");
+  expect(screen.getByText("Output")).toHaveClass("text-[0.8125rem]");
+  expect(screen.getByText("src/app.ts")).toHaveClass("text-[0.8125rem]");
+  expect(screen.getByText("echo hi")).toHaveClass("text-[0.8125rem]");
+  expect(screen.getByText("completed · 1.2s")).toHaveClass("text-[0.8125rem]");
+});

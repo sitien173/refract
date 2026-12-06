@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import signal
 import subprocess
@@ -19,7 +20,17 @@ PORT = int(os.environ.get("E2E_PORT", "18765"))
 
 
 _PLAN = '{"targets": [{"id": "e2e", "backend": "claude"}]}'
+_LIVE_PLAN = json.dumps({
+    "profile": "live",
+    "agent": "adviser",
+    "route_agent": "adviser",
+    "selection": {"targets": ["e2e-live"], "timeout_s": 0},
+    "targets": [{"id": "e2e-live", "backend": "claude", "model": "e2e", "max_concurrency": 2}],
+})
 _TOKENS = {"input": 100, "output": 50, "cache_read": 20, "cache_write": 10}
+LIVE_ASK_JOB_ID = "live-00-ask"
+LIVE_RUN_JOB_ID = "live-01-run"
+LIVE_SEED_COUNT = 20
 
 
 def seed(home: Path) -> None:
@@ -83,6 +94,38 @@ def seed(home: Path) -> None:
             database._connection.execute(
                 "UPDATE attempts SET started_at=?, finished_at=? WHERE job_id=?", (finished, finished, old)
             )
+        # Seed 20 active live jobs older than the finished seed jobs so Jobs page 1 keeps e2e-seed-100..002
+        # intact while Live (?active=1) shows all 20 active jobs. One asks a pending question, one blocks,
+        # and 18 stay queued behind the blocking runner's session (zero attempts at seed time).
+        live_base = datetime.now(timezone.utc) - timedelta(minutes=10)
+        for index in range(LIVE_SEED_COUNT):
+            if index == 0:
+                job_id = LIVE_ASK_JOB_ID
+                session = "live-ask"
+                prompt = "E2E_MODE=ask_block\nE2E_ASK: Live e2e pending question?"
+            elif index == 1:
+                job_id = LIVE_RUN_JOB_ID
+                session = "live-queue"
+                prompt = "E2E_MODE=block\nSeeded live running job"
+            else:
+                job_id = f"live-{index:02d}-q"
+                session = "live-queue"
+                prompt = f"E2E_MODE=block\nSeeded live queued job {index}"
+            database.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="adviser",
+                profile="live",
+                prompt=prompt,
+                plan_json=_LIVE_PLAN,
+                session=session,
+            )
+            stamp = (live_base + timedelta(milliseconds=index + 1)).isoformat()
+            with database._connection:
+                database._connection.execute(
+                    "UPDATE jobs SET created_at=?, updated_at=? WHERE id=?",
+                    (stamp, stamp, job_id),
+                )
     finally:
         database.close()
 
@@ -90,9 +133,10 @@ def seed(home: Path) -> None:
 def write_config(home: Path) -> Path:
     config = home / "config.toml"
     config.write_text(
-        f"""schema_version = 4\n\n[daemon]\nhost = "127.0.0.1"\nport = {PORT}\nmax_jobs = 2\ndefault_profile = "e2e"\nask_timeout_s = 30\n\n[logging]\nlevel = "WARNING"\n\n[[targets]]\nid = "e2e"\nbackend = "claude"\nmodel = "e2e"\n\n[[targets]]\nid = "e2e-next"\nbackend = "claude"\nmodel = "e2e"\n\n[profiles.seed]\nadviser = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n\n[profiles.e2e]\nadviser = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\nworker-implement = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\ncode-review = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\ngeneral = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n""",
+        f"""schema_version = 4\n\n[daemon]\nhost = "127.0.0.1"\nport = {PORT}\nmax_jobs = 6\ndefault_profile = "e2e"\nask_timeout_s = 600\n\n[logging]\nlevel = "WARNING"\n\n[[targets]]\nid = "e2e"\nbackend = "claude"\nmodel = "e2e"\nmax_concurrency = 4\n\n[[targets]]\nid = "e2e-next"\nbackend = "claude"\nmodel = "e2e"\nmax_concurrency = 4\n\n[[targets]]\nid = "e2e-live"\nbackend = "claude"\nmodel = "e2e"\nmax_concurrency = 2\n\n[profiles.seed]\nadviser = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n\n[profiles.live]\nadviser = {{ targets = ["e2e-live"], timeout_s = 0 }}\n\n[profiles.e2e]\nadviser = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\nworker-implement = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\ncode-review = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\ngeneral = {{ targets = ["e2e", "e2e-next"], timeout_s = 30 }}\n""",
         encoding="utf-8",
     )
+    return config
 
 
 def main() -> None:

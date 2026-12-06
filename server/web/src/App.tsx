@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { flushSync } from "react-dom";
-import type { DashboardApiError } from "./api";
-import { JobActions } from "./components/JobActions";
-import { ViewNav } from "./components/ViewNav";
-import { useBoardCards, useCardDetail, useJobDetail } from "./hooks/queries";
-import { useCardMove } from "./hooks/useCardMove";
-import { useJobActions } from "./hooks/useJobActions";
-import { useJobPages } from "./hooks/useJobPages";
-import { useJobTranscript } from "./hooks/useJobTranscript";
+import { CommandPalette } from "./components/CommandPalette";
+import { KeyHelp } from "./components/KeyHelp";
+import { Sidebar } from "./components/Sidebar";
+import { ThemeToggle } from "./components/ThemeToggle";
 import { useServerEvents } from "./hooks/useServerEvents";
-import { type DashboardTab, jobPath, readRoute, tabUrl } from "./router";
-import type { TranscriptRow } from "./transcript/reduce";
-import { BoardView } from "./views/BoardView";
-import { ConsoleView } from "./views/ConsoleView";
+import { KeyboardProvider, scopesForView, useKeyboardScope } from "./keyboard";
+import { ThemeProvider } from "./lib/theme";
+import { applyBookmarkRule, BOARD_PATH, bookmarkRedirectPath, type DashboardTab, type DashboardView, JOBS_PATH, LIVE_PATH, readRoute, tabUrl } from "./router";
+import { BoardPage } from "./views/BoardView";
+import { JobsView } from "./views/JobsView";
+import { LiveView } from "./views/LiveView";
 
-const CONSOLE_PATH = "/dashboard/";
-const NO_ROWS: readonly TranscriptRow[] = [];
+const VIEW_TITLES: Record<DashboardView, string> = {
+  live: "Live",
+  jobs: "Jobs",
+  board: "Board",
+};
 
 /** Runs a user-initiated update inside a View Transition when the browser supports it and motion is allowed. */
 function withViewTransition(update: () => void) {
@@ -24,77 +25,40 @@ function withViewTransition(update: () => void) {
   else update();
 }
 
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : null);
+function GlobalKeyBindings({ onNavigate, onOpenPalette, onOpenHelp }: { onNavigate: (path: string) => void; onOpenPalette: () => void; onOpenHelp: () => void }) {
+  useKeyboardScope({
+    "palette.open": onOpenPalette,
+    "help.open": onOpenHelp,
+    "nav.live": () => onNavigate(LIVE_PATH),
+    "nav.jobs": () => onNavigate(JOBS_PATH),
+    "nav.board": () => onNavigate(BOARD_PATH),
+  });
+  return null;
+}
 
 export function App() {
-  const [route, setRoute] = useState(() => readRoute());
-  const [announcement, setAnnouncement] = useState("");
+  const [route, setRoute] = useState(() => readRoute(applyBookmarkRule()));
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
-  const navigate = useCallback((path: string, { keepAnnouncement = false, replace = false } = {}) => {
-    if (replace) history.replaceState({}, "", path);
-    else history.pushState({}, "", path);
-    setRoute(readRoute(new URL(location.href)));
-    if (!keepAnnouncement) setAnnouncement("");
+  const navigate = useCallback((path: string, { replace = false } = {}) => {
+    const resolved = new URL(path, location.origin);
+    const redirected = bookmarkRedirectPath(resolved);
+    const nextPath = redirected ?? `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    if (replace) history.replaceState({}, "", nextPath);
+    else history.pushState({}, "", nextPath);
+    setRoute(readRoute(new URL(nextPath, location.origin)));
   }, []);
-
-  const clearSelection = useCallback(() => {
-    navigate(CONSOLE_PATH + location.search, { keepAnnouncement: true, replace: true });
-    setAnnouncement("Job not found");
-  }, [navigate]);
-
-  const clearCardSelection = useCallback(() => {
-    const url = new URL(location.href);
-    url.searchParams.delete("card");
-    navigate(url.pathname + (url.search ? url.search : ""), { keepAnnouncement: true, replace: true });
-    setAnnouncement("Card not found");
-  }, [navigate]);
-
-  const pages = useJobPages(route.filters, undefined, route.view !== "board");
-
-  const detailQuery = useJobDetail(route.jobId, { onNotFound: clearSelection });
-  const detail = detailQuery.data?.id === route.jobId ? detailQuery.data : null;
-  const detailError = detailQuery.error instanceof Error ? { status: (detailQuery.error as DashboardApiError).status, message: detailQuery.error.message } : null;
-
-  const boardQuery = useBoardCards(route.filters.project, { enabled: route.view === "board" });
-  const boardCards = boardQuery.data?.cards ?? [];
-  const boardOptions = boardQuery.data?.options ?? { projects: [] };
-  const boardLoading = boardQuery.isLoading;
-  const boardError = boardQuery.error ? (messageOf(boardQuery.error) ?? "Unable to load board.") : null;
-  const boardTruncated = boardQuery.data?.truncated ?? false;
-
-  const cardQuery = useCardDetail(route.cardId, { onNotFound: clearCardSelection });
-  const cardDetail = cardQuery.data?.card.id === route.cardId ? cardQuery.data : null;
-  const cardError = cardQuery.error instanceof Error ? { status: (cardQuery.error as DashboardApiError).status, message: cardQuery.error.message } : null;
-  const cardMove = useCardMove(route.cardId);
-
-  const output = useJobTranscript(route.jobId);
-  const outputCurrent = output.jobId === route.jobId;
-  const outputRows = outputCurrent ? output.rows : NO_ROWS;
 
   useServerEvents();
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(readRoute());
-      setAnnouncement("");
+      setRoute(readRoute(applyBookmarkRule()));
     };
     addEventListener("popstate", onPopState);
     return () => removeEventListener("popstate", onPopState);
   }, []);
-
-  useEffect(() => {
-    if (pages.loadMoreError) setAnnouncement(pages.loadMoreError);
-  }, [pages.loadMoreError]);
-
-  const prevListErrorRef = useRef<unknown>(null);
-  useEffect(() => {
-    if (pages.error && !prevListErrorRef.current) {
-      setAnnouncement(messageOf(pages.error) ?? "Failed to refresh jobs.");
-    }
-    prevListErrorRef.current = pages.error;
-  }, [pages.error]);
-
-  const selectJob = useCallback((id: string) => withViewTransition(() => navigate(jobPath(id) + location.search)), [navigate]);
 
   const changeTab = useCallback((tab: DashboardTab) => {
     withViewTransition(() => {
@@ -104,87 +68,42 @@ export function App() {
     });
   }, []);
 
-  const followRetry = useCallback((id: string) => navigate(jobPath(id) + location.search, { keepAnnouncement: true }), [navigate]);
-
-  const jobActions = useJobActions({
-    jobId: route.jobId,
-    announce: setAnnouncement,
-    onRetried: followRetry,
-  });
-
   const changeFilter = useCallback((key: string, value: string) => {
     const url = new URL(location.href);
     if (value) url.searchParams.set(key, value);
     else url.searchParams.delete(key);
     url.searchParams.delete("cursor");
-    history.replaceState({}, "", url);
-    setRoute(readRoute(url));
+    const redirected = bookmarkRedirectPath(url);
+    const nextPath = redirected ?? `${url.pathname}${url.search}${url.hash}`;
+    history.replaceState({}, "", nextPath);
+    setRoute(readRoute(new URL(nextPath, location.origin)));
   }, []);
 
-  if (route.view === "board") {
-    return (
-      <BoardView
-        cards={boardCards}
-        options={boardOptions}
-        loading={boardLoading}
-        error={boardError}
-        project={route.filters.project}
-        truncated={boardTruncated}
-        onProjectChange={(value) => changeFilter("project", value)}
-        onNavigate={navigate}
-        cardId={route.cardId}
-        cardDetail={cardDetail}
-        cardLoading={cardQuery.isLoading}
-        cardError={cardError}
-        onMoveCard={cardMove.move}
-        moveBusy={cardMove.busy}
-        moveError={cardMove.error}
-        announcement={announcement}
-      />
-    );
-  }
-
   return (
-    <main className="mx-auto flex min-h-screen max-w-[1600px] flex-col gap-4 p-6">
-      <header className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold tracking-tight">Refract dashboard</h1>
-        <ViewNav current="console" onNavigate={navigate} />
-      </header>
-      <ConsoleView
-        jobs={pages.jobs}
-        selectedId={route.jobId}
-        onSelect={selectJob}
-        filters={route.filters}
-        options={pages.options}
-        onFilter={changeFilter}
-        detail={detail}
-        events={outputRows}
-        stats={outputCurrent ? output.stats : null}
-        tab={route.tab}
-        onTabChange={changeTab}
-        announcement={announcement}
-        listLoading={pages.loading}
-        listError={messageOf(pages.error)}
-        detailLoading={detailQuery.isLoading}
-        detailError={detailError}
-        outputStatus={outputCurrent ? output.status : null}
-        outputLoading={outputCurrent ? output.loading : Boolean(route.jobId)}
-        outputError={outputCurrent ? messageOf(output.error) : null}
-        nextCursor={pages.nextCursor}
-        loadingMore={pages.loadingMore}
-        onLoadMore={() => void pages.loadMore()}
-        actions={
-          <JobActions
-            jobId={route.jobId ?? undefined}
-            state={detail?.state}
-            pendingQuestion={detail?.pending_question ?? null}
-            busy={jobActions.busy}
-            onCancel={jobActions.cancel}
-            onRetry={jobActions.retry}
-            onAnswer={jobActions.answer}
-          />
-        }
-      />
-    </main>
+    <ThemeProvider>
+      <KeyboardProvider scopes={scopesForView(route.view)} isDialogOpen={() => paletteOpen || helpOpen}>
+        <GlobalKeyBindings onNavigate={navigate} onOpenPalette={() => setPaletteOpen(true)} onOpenHelp={() => setHelpOpen(true)} />
+        <div className="flex h-screen min-w-[900px] overflow-hidden bg-background text-foreground">
+          <Sidebar current={route.view} onNavigate={navigate} onOpenPalette={() => setPaletteOpen(true)} onOpenHelp={() => setHelpOpen(true)} />
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-divider bg-card px-4">
+              <h1 className="text-base font-semibold tracking-tight">{VIEW_TITLES[route.view]}</h1>
+              <ThemeToggle />
+            </header>
+            <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {route.view === "board" ? (
+                <BoardPage project={route.filters.project ?? ""} cardId={route.cardId} onProjectChange={(value) => changeFilter("project", value)} onNavigate={navigate} />
+              ) : route.view === "live" ? (
+                <LiveView jobId={route.jobId} tab={route.tab} onNavigate={navigate} onTabChange={changeTab} />
+              ) : (
+                <JobsView jobId={route.jobId} filters={route.filters} tab={route.tab} onNavigate={navigate} onFilter={changeFilter} onTabChange={changeTab} />
+              )}
+            </main>
+          </div>
+        </div>
+        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNavigate={navigate} />
+        <KeyHelp open={helpOpen} onOpenChange={setHelpOpen} />
+      </KeyboardProvider>
+    </ThemeProvider>
   );
 }

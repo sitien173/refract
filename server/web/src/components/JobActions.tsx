@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import type * as React from "react";
+import { useEffect, useImperativeHandle, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,6 +16,11 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogT
 import { Input } from "@/components/ui/input";
 import { isTerminalJobState } from "../api";
 
+export type JobActionsHandle = {
+  openCancel: () => void;
+  openAnswer: () => void;
+};
+
 type JobActionsProps = {
   jobId?: string;
   pendingQuestion: { question_id: string; text: string } | null;
@@ -23,9 +29,11 @@ type JobActionsProps = {
   onCancel: () => void | Promise<void>;
   onRetry: () => void | Promise<void>;
   onAnswer: (questionId: string, answer: string) => void | Promise<void>;
+  actionsRef?: React.Ref<JobActionsHandle>;
 };
 
-export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRetry, onAnswer }: JobActionsProps) {
+export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRetry, onAnswer, actionsRef }: JobActionsProps) {
+  const [cancelOpen, setCancelOpen] = useState(false);
   const [answerOpen, setAnswerOpen] = useState(false);
   const [answer, setAnswer] = useState("");
   const [answerError, setAnswerError] = useState("");
@@ -33,6 +41,7 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
   // Drafts belong to one job; switching jobs starts clean.
   // biome-ignore lint/correctness/useExhaustiveDependencies: jobId is the reset trigger; the effect body deliberately does not read it.
   useEffect(() => {
+    setCancelOpen(false);
     setAnswer("");
     setAnswerError("");
     setAnswerOpen(false);
@@ -40,6 +49,22 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
 
   const canCancel = state === "queued" || state === "running";
   const canRetry = isTerminalJobState(state);
+
+  useImperativeHandle(
+    actionsRef,
+    () => ({
+      openCancel: () => {
+        if (!busy && canCancel) setCancelOpen(true);
+      },
+      openAnswer: () => {
+        if (!busy && pendingQuestion) {
+          setAnswerError("");
+          setAnswerOpen(true);
+        }
+      },
+    }),
+    [busy, canCancel, pendingQuestion],
+  );
 
   const changeAnswerOpen = (open: boolean) => {
     if (open) setAnswerError("");
@@ -60,7 +85,7 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
 
   return (
     <div className="flex flex-wrap gap-2">
-      <AlertDialog>
+      <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
         <AlertDialogTrigger render={<Button variant="destructive" disabled={busy || !canCancel} />}>Cancel job</AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -85,24 +110,32 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
             <DialogHeader>
               <DialogTitle>Answer question</DialogTitle>
             </DialogHeader>
-            <p className="text-sm">{pendingQuestion.text}</p>
-            <label className="text-[0.8125rem] font-medium text-muted-foreground" htmlFor="job-answer">
-              Your answer
-            </label>
-            <Input id="job-answer" aria-label="Your answer" value={answer} onChange={(e) => setAnswer(e.target.value)} />
-            {answerError && (
-              <div role="alert" className="callout callout-error">
-                {answerError}
-              </div>
-            )}
-            <DialogFooter>
-              <Button variant="secondary" disabled={busy} onClick={() => setAnswerOpen(false)}>
-                Close
-              </Button>
-              <Button disabled={busy || !answer.trim()} onClick={() => submitAnswer(pendingQuestion.question_id)}>
-                Send answer
-              </Button>
-            </DialogFooter>
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!busy && answer.trim()) void submitAnswer(pendingQuestion.question_id);
+              }}
+            >
+              <p className="text-sm">{pendingQuestion.text}</p>
+              <label className="text-[0.8125rem] font-medium text-muted-foreground" htmlFor="job-answer">
+                Your answer
+              </label>
+              <Input id="job-answer" aria-label="Your answer" value={answer} onChange={(e) => setAnswer(e.target.value)} />
+              {answerError && (
+                <div role="alert" className="callout callout-error">
+                  {answerError}
+                </div>
+              )}
+              <DialogFooter>
+                <Button type="button" variant="secondary" disabled={busy} onClick={() => setAnswerOpen(false)}>
+                  Close
+                </Button>
+                <Button type="submit" disabled={busy || !answer.trim()}>
+                  Send answer
+                </Button>
+              </DialogFooter>
+            </form>
           </DialogContent>
         </Dialog>
       )}

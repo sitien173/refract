@@ -60,7 +60,6 @@ it("renders project groups with details open, summary name, path, and count", ()
   expect(summaries[2]).toHaveTextContent("No project");
   expect(summaries[2]).toHaveTextContent(/1 job$/);
 
-  // Rows sit inside the right groups
   const group0Buttons = within(details[0]).getAllByRole("button");
   expect(group0Buttons).toHaveLength(2);
   expect(group0Buttons[0]).toHaveTextContent("consult · s1");
@@ -79,7 +78,7 @@ it("renders project groups with details open, summary name, path, and count", ()
   expect(group2Buttons[0]).not.toHaveAttribute("aria-current");
 });
 
-it("renders job rows with title and meta, omitting full job ID and exposing state", () => {
+it("renders 28 px rows with 13 px minimum text, divider borders, title, meta, and state without full job ID", () => {
   const onSelect = vi.fn();
   const job = makeJob({
     id: "abcdef1234567890",
@@ -94,10 +93,11 @@ it("renders job rows with title and meta, omitting full job ID and exposing stat
   const button = screen.getByRole("button", { name: /^consult · ses-42.*running/i });
   expect(button).toBeInTheDocument();
   expect(button).toHaveAttribute("aria-current", "page");
+  expect(button).toHaveClass("h-7", "text-[0.8125rem]", "border-divider");
+  expect(button.className).not.toMatch(/\btext-xs\b/);
   expect(button).toHaveTextContent("consult · ses-42");
   expect(button).toHaveTextContent("backend-1");
   expect(button).toHaveTextContent("abcdef12");
-  expect(button).toHaveTextContent("abcdef12 · running");
   expect(button).toHaveAccessibleName(/running/);
 
   // Must not display the full UUID / job id
@@ -105,6 +105,29 @@ it("renders job rows with title and meta, omitting full job ID and exposing stat
 
   fireEvent.click(button);
   expect(onSelect).toHaveBeenCalledWith("abcdef1234567890");
+});
+
+it("uses status tokens for every status dot placed next to its text label and no hard-coded hex colors", () => {
+  const states = [
+    ["running", "bg-status-running"],
+    ["succeeded", "bg-status-succeeded"],
+    ["failed", "bg-status-failed"],
+    ["interrupted", "bg-status-warning"],
+    ["queued", "bg-status-neutral"],
+  ] as const;
+
+  const jobs = states.map(([state], index) => makeJob({ id: `job-state-${index}`, session: `s-${state}`, state }));
+  const { container } = render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
+
+  expect(container.innerHTML).not.toContain("#34c759");
+
+  for (const [state, tokenClass] of states) {
+    const button = screen.getByRole("button", { name: new RegExp(`consult · s-${state}.*${state}`) });
+    const stateLabel = within(button).getByText(state);
+    const dot = stateLabel.previousElementSibling;
+    expect(dot).not.toBeNull();
+    expect(dot).toHaveClass(tokenClass);
+  }
 });
 
 it("renders agent only when session is null", () => {
@@ -120,4 +143,43 @@ it("renders agent only when session is null", () => {
   expect(button).toHaveTextContent("consult");
   expect(button).not.toHaveTextContent("consult ·");
   expect(button).not.toHaveAttribute("aria-current");
+});
+
+it("shows a visible Waiting text label with an icon for rows with a pending question", () => {
+  const jobs = [
+    makeJob({ id: "job-ask", session: "s-ask", state: "running", has_pending_question: true }),
+    makeJob({ id: "job-plain", session: "s-plain", state: "running", has_pending_question: false }),
+    makeJob({ id: "job-legacy", session: "s-legacy", state: "queued" }),
+  ];
+
+  render(<JobList jobs={jobs} selectedId="job-ask" onSelect={vi.fn()} />);
+
+  const askButton = screen.getByRole("button", { name: /consult · s-ask.*Waiting.*running/i });
+  const waitingLabel = within(askButton).getByText("Waiting");
+  expect(waitingLabel).toBeVisible();
+  expect(waitingLabel.parentElement?.querySelector("svg")).not.toBeNull();
+  expect(waitingLabel.parentElement).toHaveClass("text-[0.8125rem]");
+
+  const plainButton = screen.getByRole("button", { name: /consult · s-plain/i });
+  expect(within(plainButton).queryByText("Waiting")).not.toBeInTheDocument();
+
+  const legacyButton = screen.getByRole("button", { name: /consult · s-legacy/i });
+  expect(within(legacyButton).queryByText("Waiting")).not.toBeInTheDocument();
+});
+
+it("supports ungrouped flat rendering in input order with custom emptyText and navLabel", () => {
+  const jobs = [
+    makeJob({ id: "j-1", project_root: "/repo/a", session: "s1", state: "running", has_pending_question: true }),
+    makeJob({ id: "j-2", project_root: "/repo/b", session: "s2", state: "running" }),
+    makeJob({ id: "j-3", project_root: "/repo/a", session: "s3", state: "queued" }),
+  ];
+
+  const { container, rerender } = render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} grouped={false} navLabel="Live jobs" emptyText="No active jobs." />);
+  expect(screen.getByRole("navigation", { name: "Live jobs" })).toBeInTheDocument();
+  expect(container.querySelectorAll("details")).toHaveLength(0);
+  const buttons = screen.getAllByRole("button");
+  expect(buttons.map((el) => el.textContent)).toEqual([expect.stringContaining("s1"), expect.stringContaining("s2"), expect.stringContaining("s3")]);
+
+  rerender(<JobList jobs={[]} selectedId={null} onSelect={vi.fn()} grouped={false} navLabel="Live jobs" emptyText="No active jobs." />);
+  expect(screen.getByText("No active jobs.")).toBeInTheDocument();
 });
