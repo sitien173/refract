@@ -1,6 +1,6 @@
 import type { CardState, CardSummary } from "../api";
 
-export const BOARD_COLUMNS: readonly CardState[] = ["todo", "in_progress", "in_review", "done", "cancelled"] as const;
+export const BOARD_COLUMNS: readonly CardState[] = ["todo", "in_progress", "in_review", "done", "cancelled", "archived"] as const;
 
 export const COLUMN_LABELS: Record<CardState, string> = {
   todo: "TODO",
@@ -8,6 +8,7 @@ export const COLUMN_LABELS: Record<CardState, string> = {
   in_review: "IN REVIEW",
   done: "DONE",
   cancelled: "CANCELLED",
+  archived: "ARCHIVED",
 };
 
 export function sortCards(cards: readonly CardSummary[], state: CardState): CardSummary[] {

@@ -1,8 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DashboardApiError, type JobDetail, type TargetsResponse } from "../api";
+import { DashboardApiError, type JobDetail } from "../api";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useBoardCards, useCardDetail, useJobDetail, useTargets } from "./queries";
+import { useBoardCards, useCardDetail, useJobDetail } from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -134,34 +134,6 @@ describe("queries hook", () => {
     });
 
     expect(onNotFound).toHaveBeenCalledTimes(1);
-  });
-
-  it("fetches targets via useTargets", async () => {
-    const queryClient = createTestQueryClient();
-    const targetsData: TargetsResponse = {
-      targets: [],
-      config: {
-        attempted_at: "",
-        successful_at: "",
-        source_path: "",
-        modification_time: "",
-        revision: "",
-        valid: true,
-        latest_error: "",
-        last_known_good_revision: "",
-      },
-    };
-    const load = vi.fn().mockResolvedValue(targetsData);
-
-    const hook = renderHook(() => useTargets({ load }), {
-      wrapper: createQueryWrapper(queryClient),
-    });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-
-    expect(hook.result.current.data).toEqual(targetsData);
   });
 
   it("polls board cards at 30 s intervals and switches to 5 s after an error", async () => {

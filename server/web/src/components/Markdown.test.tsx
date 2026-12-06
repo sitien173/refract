@@ -38,15 +38,12 @@ it("drops javascript: link targets and hardens other links", () => {
   expect(good).toHaveAttribute("target", "_blank");
 });
 
-it("switches between rendered and raw text", () => {
+it("always renders markdown and shows no Rendered or Raw toggle", () => {
   render(<Markdown text={"# Title"} />);
-  const group = screen.getByRole("group", { name: "Markdown view" });
-  expect(group).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Rendered" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(screen.getByRole("button", { name: "Raw" }));
-  expect(screen.queryByRole("heading")).toBeNull();
-  expect(screen.getByText("# Title")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Raw" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("heading", { name: "Title" })).toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Markdown view" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Rendered" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Raw" })).toBeNull();
 });
 
 it("copies a code block", async () => {

@@ -16,13 +16,14 @@ const card = (id: string, overrides: Partial<CardSummary> = {}): CardSummary => 
 
 describe("board logic", () => {
   it("defines columns in exact order and labels", () => {
-    expect(BOARD_COLUMNS).toEqual(["todo", "in_progress", "in_review", "done", "cancelled"]);
+    expect(BOARD_COLUMNS).toEqual(["todo", "in_progress", "in_review", "done", "cancelled", "archived"]);
     expect(COLUMN_LABELS).toEqual({
       todo: "TODO",
       in_progress: "IN PROGRESS",
       in_review: "IN REVIEW",
       done: "DONE",
       cancelled: "CANCELLED",
+      archived: "ARCHIVED",
     });
   });
 

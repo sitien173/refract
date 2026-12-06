@@ -94,12 +94,13 @@ it("keeps every transcript row and expanded rows after switching tabs and back",
   render(<Harness detail={{ id: "j1", state: "succeeded", prompt: "Prompt", result: { text: "Answer" } } as never} events={events} actions={null} />);
   expect(screen.getByText("row 0")).toBeInTheDocument();
   expect(screen.getByText("row 119")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /^Thinking/ }));
   expect(screen.getByText("deep thought")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Thinking/ }));
+  expect(screen.queryByText("deep thought")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
   expect(screen.getByRole("tabpanel", { name: "Prompt" })).toHaveTextContent("Prompt");
   fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
-  expect(screen.getByText("deep thought")).toBeInTheDocument();
+  expect(screen.queryByText("deep thought")).toBeNull();
   expect(screen.getByText("row 0")).toBeInTheDocument();
 });
 it("renders prompt and result as markdown and hostile HTML as text", () => {
@@ -126,9 +127,9 @@ it("resets transcript toggles when the job changes", () => {
   const job = (id: string) => ({ id, state: "running", prompt: "p" }) as never;
   const { rerender } = render(<Harness detail={job("j1")} events={events} actions={null} />);
   fireEvent.click(screen.getByRole("button", { name: /^Thinking/ }));
-  expect(screen.getByText("deep thought")).toBeInTheDocument();
-  rerender(<Harness detail={job("j2")} events={events} actions={null} />);
   expect(screen.queryByText("deep thought")).toBeNull();
+  rerender(<Harness detail={job("j2")} events={events} actions={null} />);
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
 });
 it("treats an unfinished assistant message as complete once the output is terminal", () => {
   const events = [{ id: "assistant-0", attempt: 1, kind: "assistant", text: "**done**" }];

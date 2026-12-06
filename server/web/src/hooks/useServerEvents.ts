@@ -36,7 +36,7 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     let stopped = false;
 
     const invalidateAll = () => {
-      for (const queryKey of [["job"], ["jobs"], ["cards"], ["card"], ["stats"], ["targets"]]) {
+      for (const queryKey of [["job"], ["jobs"], ["cards"], ["card"]]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     };
@@ -59,10 +59,6 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       void queryClient.invalidateQueries({ queryKey: ["cards"] });
       void queryClient.invalidateQueries({ queryKey: ["card"] });
-      if (kind === "terminal") {
-        void queryClient.invalidateQueries({ queryKey: ["stats"] });
-        void queryClient.invalidateQueries({ queryKey: ["targets"] });
-      }
     };
 
     const connect = () => {

@@ -194,6 +194,8 @@ The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed whe
 
 On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 in place. It first copies the database to `refract.db.1.bak`. Old jobs keep their history with the new agent names.
 
+A later start migrates schema 2 to schema 3, which adds the `archived` card state. It first copies the database to `refract.db.2.bak`. An older Refract that finds a schema 3 database renames it to `refract.db.3.bak` and starts with an empty database.
+
 ## MCP tools
 
 The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP tools cover the job lifecycle and the config:
@@ -257,19 +259,17 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. R
 
 ## Dashboard
 
-Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts, target health, and the card board. You can cancel, retry, and answer jobs from it. Retry calls `POST /dashboard/api/jobs` with `from_job`. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
-
-The Insights view at `/dashboard/insights` shows the numbers that `refract stats` prints. See [Stats](#stats).
+Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts and the card board. You can cancel, retry, and answer jobs from it. You can move a card by dragging it to another column in its project lane, or with the Move to buttons in its detail dialog. Retry calls `POST /dashboard/api/jobs` with `from_job`. A card move calls `POST /dashboard/api/cards/<card_id>/move` with `state` and an optional `note`, under the same move rules as `card_move`. The dashboard links no jobs to a card. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
 
 ## Stats
 
-`refract stats` and the Insights view read the `jobs` and `attempts` tables. Job rows are kept for 365 days. The prompt, result, and transcript are pruned after 7 days, so stats outlast the 7-day job content.
+`refract stats` reads the `jobs` and `attempts` tables. Job rows are kept for 365 days. The prompt, result, and transcript are pruned after 7 days, so stats outlast the 7-day job content.
 
-`GET /dashboard/api/stats?days=<1|7|30|365>&tz_offset_minutes=<int>` serves both. `tz_offset_minutes` ranges from -1440 to 1440 and defaults to `0`. A bad value returns HTTP 400.
+`GET /dashboard/api/stats?days=<1|7|30|365>&tz_offset_minutes=<int>` serves the same numbers. `tz_offset_minutes` ranges from -1440 to 1440 and defaults to `0`. A bad value returns HTTP 400.
 
 ### Windows and time zone
 
-A window of N days covers the last N times 24 hours from the request time. It is not calendar days. The daily series groups jobs by the caller's local date. `refract stats` and the dashboard send the local UTC offset. The API uses UTC when you omit it.
+A window of N days covers the last N times 24 hours from the request time. It is not calendar days. The daily series groups jobs by the caller's local date. `refract stats` sends the local UTC offset. The API uses UTC when you omit it.
 
 ### Definitions
 

@@ -45,6 +45,7 @@ const mockCardDetail: CardDetailResponse = {
       available: false,
     },
   ],
+  next_states: ["done", "in_progress", "cancelled"],
 };
 
 beforeEach(() => {
@@ -151,5 +152,29 @@ describe("CardDialog", () => {
 
     rerender(<CardDialog open={true} error="Failed to load" onClose={vi.fn()} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Failed to load");
+  });
+
+  it("shows a Move to button for each allowed next state and calls onMove", () => {
+    const onMove = vi.fn();
+    render(<CardDialog open detail={mockCardDetail} onMove={onMove} />);
+    const section = screen.getByRole("region", { name: "Move card" });
+    const buttons = Array.from(section.querySelectorAll("button")).map((b) => b.textContent);
+    expect(buttons).toEqual(["DONE", "IN PROGRESS", "CANCELLED"]);
+    fireEvent.click(screen.getByRole("button", { name: "DONE" }));
+    expect(onMove).toHaveBeenCalledWith("done");
+  });
+
+  it("disables the move buttons while a move runs and shows a move error", () => {
+    render(<CardDialog open detail={mockCardDetail} onMove={vi.fn()} moveBusy moveError="cannot move from in_review to archived" />);
+    expect(screen.getByRole("button", { name: "DONE" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("cannot move from in_review to archived");
+  });
+
+  it("stays read-only without onMove or when no move is allowed", () => {
+    const { unmount } = render(<CardDialog open detail={mockCardDetail} />);
+    expect(screen.queryByRole("region", { name: "Move card" })).toBeNull();
+    unmount();
+    render(<CardDialog open detail={{ ...mockCardDetail, next_states: [] }} onMove={vi.fn()} />);
+    expect(screen.queryByRole("region", { name: "Move card" })).toBeNull();
   });
 });

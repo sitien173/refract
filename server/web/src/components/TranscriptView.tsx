@@ -24,7 +24,7 @@ const isErrorState = (state: string | undefined) => state !== undefined && /err|
 
 /** Default expansion; a user toggle for the row id always wins over this. */
 function defaultOpen(row: TranscriptRow): boolean {
-  if (row.kind === "assistant") return true;
+  if (row.kind === "assistant" || row.kind === "thinking") return true;
   if (row.kind === "tool") return row.state === "running" || row.state === "interrupted" || isErrorState(row.state);
   if (row.kind === "notice") return row.data?.level === "error";
   return false;

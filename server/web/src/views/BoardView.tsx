@@ -1,8 +1,10 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { CardDetailResponse, CardOptions, CardSummary } from "../api";
+import { cn } from "@/lib/utils";
+import type { CardDetailResponse, CardOptions, CardState, CardSummary } from "../api";
 import { ViewNav } from "../components/ViewNav";
 import { BOARD_COLUMNS, COLUMN_LABELS, diffCardMoves, formatMoveAnnouncement, formatRelativeTime, shortCardId, sortCards } from "../lib/board";
 import { groupByProject } from "../lib/jobs";
@@ -21,29 +23,77 @@ export type BoardViewProps = {
   cardDetail?: CardDetailResponse | null;
   cardLoading?: boolean;
   cardError?: { status?: number; message?: string } | string | null;
+  onMoveCard?: (cardId: string, state: CardState) => void;
+  moveBusy?: boolean;
+  moveError?: string | null;
   announcement?: string;
 };
 
 const FIELD_LABEL = "text-[0.8125rem] font-medium text-muted-foreground";
 const DEFAULT_CARDS: readonly CardSummary[] = [];
 
+/** The card being dragged; a drop counts only in its own lane and on a state the server allows. */
+type Drag = { id: string; lane: string; from: CardState; targets: readonly CardState[] };
+
 type BoardColumnsProps = {
   cards: readonly CardSummary[];
+  columns: readonly CardState[];
   laneKey?: string;
   project?: string;
   onNavigate: (path: string) => void;
+  canDrag: boolean;
+  drag: Drag | null;
+  over: string | null;
+  onDragChange: (drag: Drag | null) => void;
+  onOverChange: (key: string | null) => void;
+  onDropCard?: (cardId: string, state: CardState) => void;
 };
 
-function BoardColumns({ cards, laneKey, project, onNavigate }: BoardColumnsProps) {
+function BoardColumns({ cards, columns, laneKey, project, onNavigate, canDrag, drag, over, onDragChange, onOverChange, onDropCard }: BoardColumnsProps) {
+  const lane = laneKey ?? "";
+  const accepts = (column: CardState) => drag !== null && drag.lane === lane && drag.targets.includes(column);
+  const endDrag = () => {
+    onDragChange(null);
+    onOverChange(null);
+  };
+
   return (
     <>
-      {BOARD_COLUMNS.map((column) => {
+      {columns.map((column) => {
         const columnCards = cards.filter((c) => c.state === column);
         const sorted = sortCards(columnCards, column);
         const headingId = laneKey ? `column-${laneKey}-${column}-heading` : `column-${column}-heading`;
+        const dropKey = `${lane}:${column}`;
+        const allowed = accepts(column);
+        const blocked = drag !== null && !allowed && !(drag.lane === lane && drag.from === column);
 
         return (
-          <section key={column} aria-labelledby={headingId} className="flex w-72 shrink-0 flex-col rounded-lg bg-muted/40 p-3">
+          <section
+            key={column}
+            aria-labelledby={headingId}
+            data-drop-target={drag === null ? undefined : allowed ? "allowed" : "blocked"}
+            onDragOver={(e) => {
+              if (!allowed) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (over !== dropKey) onOverChange(dropKey);
+            }}
+            onDragLeave={(e) => {
+              if (over === dropKey && !e.currentTarget.contains(e.relatedTarget as Node | null)) onOverChange(null);
+            }}
+            onDrop={(e) => {
+              if (!allowed || drag === null) return;
+              e.preventDefault();
+              onDropCard?.(drag.id, column);
+              endDrag();
+            }}
+            className={cn(
+              "flex w-72 shrink-0 flex-col rounded-lg bg-muted/40 p-3 outline-2 outline-offset-2 outline-transparent motion-safe:transition-[opacity,outline-color,background-color]",
+              allowed && "outline-dashed outline-primary/40",
+              over === dropKey && "bg-primary/10 outline-primary",
+              blocked && "opacity-50",
+            )}
+          >
             <h2 id={headingId} className="flex items-center justify-between pb-2 text-sm font-semibold">
               <span>{COLUMN_LABELS[column]}</span>
               <span className="text-muted-foreground font-normal">{sorted.length}</span>
@@ -54,15 +104,30 @@ function BoardColumns({ cards, laneKey, project, onNavigate }: BoardColumnsProps
                   ? `/dashboard/board?project=${encodeURIComponent(project)}&card=${encodeURIComponent(card.id)}`
                   : `/dashboard/board?card=${encodeURIComponent(card.id)}`;
 
+                const targets = card.next_states ?? [];
+                const draggable = canDrag && targets.length > 0;
+
                 return (
                   <li key={card.id} id={`card-${card.id}`}>
                     <a
                       href={cardHref}
+                      draggable={draggable}
+                      onDragStart={(e) => {
+                        if (!draggable) return;
+                        e.dataTransfer.setData("text/plain", card.id);
+                        e.dataTransfer.effectAllowed = "move";
+                        onDragChange({ id: card.id, lane, from: card.state, targets });
+                      }}
+                      onDragEnd={endDrag}
                       onClick={(e) => {
                         e.preventDefault();
                         onNavigate(cardHref);
                       }}
-                      className="block flex flex-col gap-2 rounded-md bg-card p-3 shadow-card transition-shadow hover:shadow-md"
+                      className={cn(
+                        "block flex flex-col gap-2 rounded-md bg-card p-3 shadow-card transition-shadow hover:shadow-md",
+                        draggable && "cursor-grab active:cursor-grabbing",
+                        drag?.id === card.id && "opacity-50",
+                      )}
                     >
                       <h3 className="line-clamp-2 text-sm font-medium tracking-tight text-foreground">{card.title}</h3>
                       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -99,6 +164,9 @@ export function BoardView({
   cardDetail = null,
   cardLoading = false,
   cardError = null,
+  onMoveCard,
+  moveBusy = false,
+  moveError = null,
   announcement = "",
 }: BoardViewProps) {
   const projectChoices = [{ value: null, label: "All projects" }, ...(options.projects ?? []).map((p) => ({ value: p.id, label: p.root }))];
@@ -112,6 +180,10 @@ export function BoardView({
   const projectRef = useRef(project);
   const inFlightRef = useRef(false);
   const revisionRef = useRef(0);
+  const [showArchived, setShowArchived] = useState(false);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const dragProps = { canDrag: Boolean(onMoveCard) && !moveBusy, drag, over, onDragChange: setDrag, onOverChange: setOver, onDropCard: onMoveCard };
 
   useEffect(() => {
     if (announcement !== prevAnnouncementRef.current) {
@@ -208,13 +280,16 @@ export function BoardView({
     });
   }, [cards, project]);
 
+  const columns = showArchived ? BOARD_COLUMNS : BOARD_COLUMNS.filter((column) => column !== "archived");
+  const visibleCards = useMemo(() => (showArchived ? displayedCards : displayedCards.filter((c) => c.state !== "archived")), [displayedCards, showArchived]);
+
   const projectGroups = useMemo(
     () =>
       groupByProject(
-        [...displayedCards].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+        [...visibleCards].sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
         (c) => c.project_root,
       ),
-    [displayedCards],
+    [visibleCards],
   );
 
   return (
@@ -245,12 +320,23 @@ export function BoardView({
           </Select>
         </div>
 
-        {truncated && <p className="text-xs text-muted-foreground">Older DONE and CANCELLED cards are hidden.</p>}
+        <div className="flex items-center gap-4">
+          {truncated && <p className="text-xs text-muted-foreground">Older DONE, CANCELLED, and ARCHIVED cards are hidden.</p>}
+          <Button type="button" variant={showArchived ? "secondary" : "ghost"} size="sm" aria-pressed={showArchived} onClick={() => setShowArchived((show) => !show)}>
+            Show archived
+          </Button>
+        </div>
       </div>
 
       {error && (
         <div className="callout callout-error" role="alert">
           {error}
+        </div>
+      )}
+
+      {moveError && !cardId && (
+        <div className="callout callout-error" role="alert">
+          {moveError}
         </div>
       )}
 
@@ -265,7 +351,7 @@ export function BoardView({
       <div className="flex flex-1 gap-4 overflow-hidden">
         {project || displayedCards.length === 0 ? (
           <div className="flex flex-1 gap-4 overflow-x-auto pb-4">
-            <BoardColumns cards={displayedCards} project={project} onNavigate={onNavigate} />
+            <BoardColumns cards={visibleCards} columns={columns} project={project} onNavigate={onNavigate} {...dragProps} />
           </div>
         ) : (
           <div className="flex flex-1 flex-col gap-6 overflow-y-auto">
@@ -287,7 +373,7 @@ export function BoardView({
                     </span>
                   </summary>
                   <div className="flex gap-4 overflow-x-auto pb-4">
-                    <BoardColumns cards={group.items} laneKey={laneKey} onNavigate={onNavigate} />
+                    <BoardColumns cards={group.items} columns={columns} laneKey={laneKey} onNavigate={onNavigate} {...dragProps} />
                   </div>
                 </details>
               );
@@ -300,6 +386,9 @@ export function BoardView({
           loading={cardLoading}
           error={cardError}
           onClose={() => onNavigate(closeHref)}
+          onMove={onMoveCard && cardId ? (state) => onMoveCard(cardId, state) : undefined}
+          moveBusy={moveBusy}
+          moveError={moveError}
           announcementText={announcementText}
           announcementSeq={announcementSeq}
         />

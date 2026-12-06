@@ -61,7 +61,7 @@ it("applies the default expansion rules", () => {
   render(<TranscriptView rows={mixed()} />);
   const expanded = (name: RegExp) => trigger(name).getAttribute("aria-expanded");
   expect(expanded(/^Assistant/)).toBe("true");
-  expect(expanded(/^Thinking/)).toBe("false");
+  expect(expanded(/^Thinking/)).toBe("true");
   expect(expanded(/^Read/)).toBe("false");
   expect(expanded(/^Bash/)).toBe("true");
   expect(expanded(/^Grep/)).toBe("true");
@@ -69,7 +69,7 @@ it("applies the default expansion rules", () => {
   expect(expanded(/rate limited/)).toBe("true");
   expect(expanded(/resumed quietly/)).toBe("false");
   expect(screen.getByText("visible answer")).toBeInTheDocument();
-  expect(screen.queryByText("pondering deeply")).toBeNull();
+  expect(screen.getByText("pondering deeply")).toBeInTheDocument();
   expect(screen.getByText("src/changed.ts")).toBeInTheDocument();
 });
 

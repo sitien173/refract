@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardSummary } from "../api";
@@ -92,6 +92,110 @@ describe("BoardView", () => {
       const ol = section.querySelector("ol");
       expect(ol).toBeTruthy();
     });
+  });
+
+  describe("drag and drop", () => {
+    const transfer = () => ({ setData: vi.fn(), effectAllowed: "", dropEffect: "" });
+    const todoCard: CardSummary = { ...sampleCards[0], next_states: ["in_progress", "cancelled", "archived"] };
+    const column = (name: string) => screen.getByRole("heading", { level: 2, name: new RegExp(`^${name}`) }).closest("section") as HTMLElement;
+    const cardLink = (title: string) => screen.getByText(title).closest("a") as HTMLElement;
+
+    it("moves a card when it is dropped on an allowed column and refuses other columns", () => {
+      const onMoveCard = vi.fn();
+      render(<BoardView cards={[todoCard]} options={defaultOptions} project="p1" onMoveCard={onMoveCard} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      const link = cardLink(todoCard.title);
+      expect(link).toHaveAttribute("draggable", "true");
+
+      const dataTransfer = transfer();
+      fireEvent.dragStart(link, { dataTransfer });
+      expect(dataTransfer.setData).toHaveBeenCalledWith("text/plain", todoCard.id);
+      expect(column("IN PROGRESS")).toHaveAttribute("data-drop-target", "allowed");
+      expect(column("DONE")).toHaveAttribute("data-drop-target", "blocked");
+      expect(column("DONE")).toHaveClass("opacity-50");
+      expect(column("TODO")).not.toHaveClass("opacity-50");
+
+      // fireEvent returns false when the handler called preventDefault, which is what lets the browser drop.
+      expect(fireEvent.dragOver(column("DONE"), { dataTransfer })).toBe(true);
+      expect(fireEvent.drop(column("DONE"), { dataTransfer })).toBe(true);
+      expect(onMoveCard).not.toHaveBeenCalled();
+
+      expect(fireEvent.dragOver(column("IN PROGRESS"), { dataTransfer })).toBe(false);
+      expect(column("IN PROGRESS")).toHaveClass("bg-primary/10");
+      fireEvent.drop(column("IN PROGRESS"), { dataTransfer });
+      expect(onMoveCard).toHaveBeenCalledWith(todoCard.id, "in_progress");
+      expect(column("IN PROGRESS")).not.toHaveAttribute("data-drop-target");
+    });
+
+    it("clears the drag state when the drag ends without a drop", () => {
+      render(<BoardView cards={[todoCard]} options={defaultOptions} project="p1" onMoveCard={vi.fn()} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      fireEvent.dragStart(cardLink(todoCard.title), { dataTransfer: transfer() });
+      expect(column("CANCELLED")).toHaveAttribute("data-drop-target", "allowed");
+      fireEvent.dragEnd(cardLink(todoCard.title));
+      expect(column("CANCELLED")).not.toHaveAttribute("data-drop-target");
+    });
+
+    it("accepts a drop only in the lane of the dragged card", () => {
+      const onMoveCard = vi.fn();
+      const other: CardSummary = { ...sampleCards[1], state: "todo", next_states: ["in_progress", "cancelled", "archived"] };
+      const { container } = render(<BoardView cards={[todoCard, other]} options={defaultOptions} onMoveCard={onMoveCard} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      const lanes = Array.from(container.querySelectorAll("details"));
+      const laneOf = (title: string) => lanes.find((lane) => lane.textContent?.includes(title)) as HTMLElement;
+      const laneColumn = (lane: HTMLElement, name: string) =>
+        within(lane)
+          .getByRole("heading", { level: 2, name: new RegExp(`^${name}`) })
+          .closest("section") as HTMLElement;
+
+      const dataTransfer = transfer();
+      fireEvent.dragStart(cardLink(todoCard.title), { dataTransfer });
+      expect(laneColumn(laneOf(todoCard.title), "IN PROGRESS")).toHaveAttribute("data-drop-target", "allowed");
+      expect(laneColumn(laneOf(other.title), "IN PROGRESS")).toHaveAttribute("data-drop-target", "blocked");
+      fireEvent.drop(laneColumn(laneOf(other.title), "IN PROGRESS"), { dataTransfer });
+      expect(onMoveCard).not.toHaveBeenCalled();
+    });
+
+    it("keeps cards fixed without onMoveCard, while a move runs, or when no move is allowed", () => {
+      const finished: CardSummary = { ...sampleCards[1], project_id: "p1", state: "archived", next_states: [] };
+      const { rerender } = render(<BoardView cards={[todoCard]} options={defaultOptions} project="p1" onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      expect(cardLink(todoCard.title)).toHaveAttribute("draggable", "false");
+      rerender(<BoardView cards={[todoCard]} options={defaultOptions} project="p1" onMoveCard={vi.fn()} moveBusy onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      expect(cardLink(todoCard.title)).toHaveAttribute("draggable", "false");
+      rerender(<BoardView cards={[todoCard, finished]} options={defaultOptions} project="p1" onMoveCard={vi.fn()} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "Show archived" }));
+      expect(cardLink(finished.title)).toHaveAttribute("draggable", "false");
+    });
+
+    it("shows a refused drop on the board while no card is open", () => {
+      const { rerender } = render(
+        <BoardView cards={[todoCard]} options={defaultOptions} project="p1" moveError="card changed; current state done" onNavigate={vi.fn()} onProjectChange={vi.fn()} />,
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent("card changed; current state done");
+      rerender(<BoardView cards={[todoCard]} options={defaultOptions} project="p1" moveError={null} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
+  it("hides archived cards and the ARCHIVED column until Show archived is pressed", () => {
+    const archived: CardSummary = { ...sampleCards[0], id: "card-archived-0001", title: "Old archived work", state: "archived" };
+    const { container } = render(<BoardView cards={[sampleCards[0], archived]} options={defaultOptions} project="p1" onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+    const toggle = screen.getByRole("button", { name: "Show archived" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(container.querySelectorAll("section")).toHaveLength(5);
+    expect(screen.queryByText("ARCHIVED")).toBeNull();
+    expect(screen.queryByText("Old archived work")).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(container.querySelectorAll("section")).toHaveLength(6);
+    expect(screen.getByRole("heading", { level: 2, name: /ARCHIVED/ })).toHaveTextContent("1");
+    expect(screen.getByText("Old archived work")).toBeInTheDocument();
+  });
+
+  it("drops a project lane that holds only archived cards while they are hidden", () => {
+    const archived: CardSummary = { ...sampleCards[1], state: "archived" };
+    const { container } = render(<BoardView cards={[sampleCards[0], archived]} options={defaultOptions} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
+    expect(container.querySelectorAll("details")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Show archived" }));
+    expect(container.querySelectorAll("details")).toHaveLength(2);
   });
 
   it("renders collapsible swimlanes ordered by newest updated_at with unique heading ids when no project is selected", () => {
@@ -212,7 +316,7 @@ describe("BoardView", () => {
 
   it("shows truncated banner when older cards are hidden", () => {
     render(<BoardView cards={sampleCards} options={defaultOptions} truncated={true} onNavigate={vi.fn()} onProjectChange={vi.fn()} />);
-    expect(screen.getByText("Older DONE and CANCELLED cards are hidden.")).toBeInTheDocument();
+    expect(screen.getByText("Older DONE, CANCELLED, and ARCHIVED cards are hidden.")).toBeInTheDocument();
   });
 
   it("lists options.projects in project select and calls onProjectChange on selection", async () => {

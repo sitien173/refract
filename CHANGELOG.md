@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The dashboard board is no longer read-only. Drag a card to another column in its project lane, or use the Move to button for each allowed next state in the card dialog. While a card is dragged, allowed columns show a dashed outline and other columns dim. The new route `POST /dashboard/api/cards/<card_id>/move` takes `state` and an optional `note`, applies the `card_move` rules, and returns `{card, moved}`. A refused move returns HTTP 409 `invalid_state`, and an unknown card returns HTTP 404 `unknown_card`. `GET /dashboard/api/cards` and `GET /dashboard/api/cards/<card_id>` now include `next_states`.
+- Added the `archived` card state. `card_move` accepts `todo`, `done`, or `cancelled` to `archived`, and `archived` is final. The dashboard board hides archived cards until you press Show archived. Database schema 3 rebuilds the `cards` and `card_moves` tables so their state checks accept `archived`. The daemon migrates a schema 2 database in place after it copies it to `refract.db.2.bak`. An older Refract renames a schema 3 database to `refract.db.3.bak` and starts empty, so do not downgrade without restoring that backup.
+- The dashboard transcript now opens Thinking rows by default, so agent thinking shows without a click.
+- Removed the Rendered and Raw toggle from dashboard markdown. Prompts, results, and assistant messages always show as rendered markdown.
+- Removed the dashboard Targets and Insights views and their navigation links. `/dashboard/targets` and `/dashboard/insights` now open the console. The `GET /dashboard/api/targets` and `GET /dashboard/api/stats` endpoints and `refract stats` are unchanged.
+
 ## 4.1.2 - 2026-12-05
 
 - Added the optional `review_of` parameter to `submit` so a review job never runs on a model that wrote the code. Pass 1 to 16 distinct terminal job IDs to exclude every target whose `backend` and `model` match any attempt of a listed job, including failed attempts. When no independent target remains, `submit` returns `agent_unrouted` naming `review_of` and the excluded targets. Combining `review_of` with `from_job` returns `invalid_request`, and `submit(from_job=...)` on a review job applies the stored exclusion again against the current profile. Updated the review skill to pass `review_of` with the phase implement and `FIX:` job IDs and to fall back without `review_of`, capping Quality at `PASS_WITH_DEBT`, when `review_of` returns `agent_unrouted`.

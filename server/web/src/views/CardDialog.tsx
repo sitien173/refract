@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { CardDetailResponse } from "../api";
+import type { CardDetailResponse, CardState } from "../api";
 import { COLUMN_LABELS, formatRelativeTime, getProjectName } from "../lib/board";
 import { jobLabel } from "../lib/jobs";
 
@@ -11,11 +11,26 @@ export type CardDialogProps = {
   loading?: boolean;
   error?: { status?: number; message?: string } | string | null;
   onClose?: () => void;
+  /** Without it the dialog stays read-only. */
+  onMove?: (state: CardState) => void;
+  moveBusy?: boolean;
+  moveError?: string | null;
   announcementText?: string;
   announcementSeq?: number;
 };
 
-export function CardDialog({ open, detail, loading = false, error = null, onClose, announcementText = "", announcementSeq = 0 }: CardDialogProps) {
+export function CardDialog({
+  open,
+  detail,
+  loading = false,
+  error = null,
+  onClose,
+  onMove,
+  moveBusy = false,
+  moveError = null,
+  announcementText = "",
+  announcementSeq = 0,
+}: CardDialogProps) {
   const errorMessage = typeof error === "string" ? error : error?.message;
   const initialSeqRef = useRef(announcementSeq);
   const prevOpenRef = useRef(open);
@@ -67,6 +82,24 @@ export function CardDialog({ open, detail, loading = false, error = null, onClos
               <span>•</span>
               <span>{getProjectName(detail.card.project_root)}</span>
             </div>
+
+            {onMove && detail.next_states.length > 0 && (
+              <section aria-label="Move card" className="flex flex-col gap-2">
+                <h3 className="text-sm font-semibold">Move to</h3>
+                <div className="flex flex-wrap gap-2">
+                  {detail.next_states.map((state) => (
+                    <Button key={state} type="button" variant="secondary" size="sm" disabled={moveBusy} onClick={() => onMove(state)}>
+                      {COLUMN_LABELS[state]}
+                    </Button>
+                  ))}
+                </div>
+                {moveError && (
+                  <div role="alert" className="callout callout-error">
+                    {moveError}
+                  </div>
+                )}
+              </section>
+            )}
 
             <div className="whitespace-pre-wrap text-sm text-foreground">{detail.card.body}</div>
 

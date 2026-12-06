@@ -5,14 +5,10 @@ const sessionOf = (id: string) => id.replace(/^e2e-seed-0*(\d+)$/, "e2e-seed-$1"
 // Relies on the row's title and meta spans producing a whitespace-separated accessible name.
 const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^consult · ${sessionOf(id)}(\\s|$)`) });
 
-test("deep links open a job and the targets view", async ({ page }) => {
+test("deep links open a job", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-042");
   await expect(page.getByRole("heading", { name: "Job e2e-seed-042" })).toBeVisible();
   await expect(page.getByText("Seeded output 42")).toBeVisible();
-
-  await page.goto("/dashboard/targets");
-  await expect(page.getByRole("heading", { name: "Targets", level: 2 })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "e2e-next", level: 3 })).toBeVisible();
 });
 
 test("filters narrow the list and load more reveals the oldest seeded job", async ({ page }) => {
@@ -156,7 +152,8 @@ test("transcript rows expand and collapse individually and all at once", async (
   const thinking = transcript.getByRole("button", { name: /^Thinking/ });
   const tool = transcript.getByRole("button", { name: /^Bash/ });
   await expect(transcript.getByText("message 1")).toBeVisible();
-  await expect(thinking).toHaveAttribute("aria-expanded", "false");
+  await expect(thinking).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("weighing options")).toBeVisible();
   await expect(tool).toHaveAttribute("aria-expanded", "false");
 
   await tool.click();

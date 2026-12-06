@@ -70,38 +70,6 @@ export const OutputPageSchema = z.object({
 });
 export type OutputPage = z.infer<typeof OutputPageSchema>;
 
-export const TargetViewSchema = z.object({
-  id: z.string(),
-  model: z.string(),
-  backend: z.string(),
-  max_concurrency: z.number(),
-  active: z.number(),
-  healthy: z.boolean(),
-  circuit_open_until: z.string(),
-  breaker_state: z.string(),
-  cooldown_s: z.number(),
-  probing: z.boolean(),
-});
-export type TargetView = z.infer<typeof TargetViewSchema>;
-
-export const ConfigHealthSchema = z.object({
-  attempted_at: z.string(),
-  successful_at: z.string(),
-  source_path: z.string(),
-  modification_time: z.string(),
-  revision: z.string(),
-  valid: z.boolean(),
-  latest_error: z.string(),
-  last_known_good_revision: z.string(),
-});
-export type ConfigHealth = z.infer<typeof ConfigHealthSchema>;
-
-export const TargetsResponseSchema = z.object({
-  targets: z.array(TargetViewSchema),
-  config: ConfigHealthSchema,
-});
-export type TargetsResponse = z.infer<typeof TargetsResponseSchema>;
-
 export const JobActionResponseSchema = z.object({
   job_id: z.string(),
   state: z.string(),
@@ -110,7 +78,7 @@ export const JobActionResponseSchema = z.object({
 });
 export type JobActionResponse = z.infer<typeof JobActionResponseSchema>;
 
-export const CARD_STATES = ["todo", "in_progress", "in_review", "done", "cancelled"] as const;
+export const CARD_STATES = ["todo", "in_progress", "in_review", "done", "cancelled", "archived"] as const;
 export const CardStateSchema = z.enum(CARD_STATES);
 export type CardState = z.infer<typeof CardStateSchema>;
 
@@ -123,6 +91,8 @@ export const CardSummarySchema = z.object({
   job_ids: z.array(z.string()),
   created_at: z.string(),
   updated_at: z.string(),
+  /** Sent with card lists; the moves the server allows from `state`. */
+  next_states: z.array(CardStateSchema).optional(),
 });
 export type CardSummary = z.infer<typeof CardSummarySchema>;
 
@@ -164,55 +134,15 @@ export const CardDetailResponseSchema = z.object({
   card: CardDetailCardSchema,
   moves: z.array(CardMoveSchema),
   jobs: z.array(CardJobSchema),
+  next_states: z.array(CardStateSchema),
 });
 export type CardDetailResponse = z.infer<typeof CardDetailResponseSchema>;
 
-const TokenTotalsSchema = z.object({
-  input: z.number(),
-  uncached_input: z.number(),
-  output: z.number(),
-  cache_read: z.number(),
-  cache_write: z.number(),
-  jobs: z.number(),
-  cache_hit_ratio: z.number(),
+export const CardMoveResponseSchema = z.object({
+  card: CardSummarySchema,
+  moved: z.boolean(),
 });
-export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
-
-export const StatsResponseSchema = z.object({
-  days: z.number(),
-  work_delegated: z.object({
-    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
-    by_state: z.record(z.string(), z.number()),
-    breakdown: z.array(
-      z.object({
-        profile: z.string(),
-        agent: z.string(),
-        target: z.string(),
-        state: z.string(),
-        jobs: z.number(),
-      }),
-    ),
-    worker_hours: z.number(),
-    success_rate: z.number(),
-    daily: z.record(z.string(), z.object({ succeeded: z.number(), failed: z.number() })),
-  }),
-  failover_saves: z.object({
-    skipped_targets: z.number(),
-    retries: z.number(),
-    attempts_by_reason: z.record(z.string(), z.number()),
-    unknown_skipped_targets: z.number(),
-    unknown_attempts: z.number(),
-  }),
-  tokens: z.object({
-    by_backend: z.record(z.string(), TokenTotalsSchema),
-    by_model: z.record(z.string(), TokenTotalsSchema),
-    by_target: z.record(z.string(), TokenTotalsSchema),
-  }),
-});
-export const STATS_DAYS = [1, 7, 30, 365] as const;
-export type StatsDays = (typeof STATS_DAYS)[number];
-
-export type StatsResponse = z.infer<typeof StatsResponseSchema>;
+export type CardMoveResponse = z.infer<typeof CardMoveResponseSchema>;
 
 /** Job states after which a job never changes again (mirrors TERMINAL_STATES on the server). */
 export const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
@@ -301,22 +231,6 @@ export function getJobOutput(
   return request(OutputPageSchema, `${base}/jobs/${encodeURIComponent(id)}/output?after=${after}`, { signal }, fetcher);
 }
 
-export function getTargets(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<TargetsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(TargetsResponseSchema, `${base}/targets`, { signal }, fetcher);
-}
-
-/** `tzOffsetMinutes` is the UTC offset in minutes, east positive; `-new Date().getTimezoneOffset()` in a browser. */
-export function getStats(
-  days: StatsDays,
-  tzOffsetMinutes: number,
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
-  maybeSignal?: AbortSignal,
-): Promise<StatsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(StatsResponseSchema, `${base}/stats?days=${days}&tz_offset_minutes=${tzOffsetMinutes}`, { signal }, fetcher);
-}
-
 export function postJobAction(
   id: string,
   action: "cancel" | "answer",
@@ -353,6 +267,26 @@ export function submitFromJob(
       method: "POST",
       headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
       body: JSON.stringify({ from_job: fromJob, ...options }),
+      signal,
+    },
+    fetcher,
+  );
+}
+
+export function moveCard(
+  id: string,
+  state: CardState,
+  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
+  maybeSignal?: AbortSignal,
+): Promise<CardMoveResponse> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(
+    CardMoveResponseSchema,
+    `${base}/cards/${encodeURIComponent(id)}/move`,
+    {
+      method: "POST",
+      headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ state }),
       signal,
     },
     fetcher,
