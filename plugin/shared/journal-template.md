@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 4.1.2 -->
+<!-- refract-shared-version: 4.1.3 -->
 
 # Phase <N> Journal: <phase title>
 

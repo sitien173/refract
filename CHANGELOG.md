@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.3 - 2026-12-07
+
 - Removed the Board, Targets, and Insights views and view navigation bar from the web dashboard; `/dashboard/board`, `/dashboard/targets`, and `/dashboard/insights` now open the Console view.
 - Breaking: removed the `card_create`, `card_move`, and `card_list` MCP tools, the `unknown_card` error code, the `/dashboard/api/cards` and `/dashboard/api/cards/{card_id}` routes, and the card store. The server now exposes 8 MCP tools, and `refract tui` reads project roots from `options.projects` of `GET /dashboard/api/jobs?limit=1`.
 - Breaking: the database schema is now version 3. On start, the daemon backs up a version 2 database to `refract.db.2.bak` and migrates it in one transaction that drops `card_moves`, `card_jobs`, and `cards` and adds the nullable `attempts.steps` column. A version 1 database migrates to version 2 (with backup `refract.db.1.bak`) and then to version 3. Downgrading to an older daemon retires a version 3 database to `refract.db.3.bak` and starts an empty database.
