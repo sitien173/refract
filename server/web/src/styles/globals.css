@@ -273,11 +273,6 @@ body {
   animation-timing-function: var(--ease-out);
 }
 
-:root:has(.board-view)::view-transition-old(root),
-:root:has(.board-view)::view-transition-new(root) {
-  animation: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*),
   ::view-transition-old(*),

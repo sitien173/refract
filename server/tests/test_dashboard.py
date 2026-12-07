@@ -203,6 +203,7 @@ def test_routes_are_dashboard_routes_ask_and_actions():
         "/dashboard/assets",
         "/dashboard/assets/{path:path}",
         "/ask",
+        "/steps",
         "/dashboard/api/jobs/{job_id}/cancel",
         "/dashboard/api/events",
         "/dashboard/api/jobs/{job_id}/answer",
@@ -212,8 +213,6 @@ def test_routes_are_dashboard_routes_ask_and_actions():
         "/dashboard/api/jobs/{job_id}/output",
         "/dashboard/api/targets",
         "/dashboard/api/stats",
-        "/dashboard/api/cards",
-        "/dashboard/api/cards/{card_id}",
         "/dashboard/api",
         "/dashboard/api/{rest:path}",
     }
@@ -246,7 +245,7 @@ async def test_dashboard_assets_are_not_shell_fallback(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ["/dashboard", "/dashboard/jobs/job-run", "/dashboard/assets/a.js", "/dashboard/api/cards", "/dashboard/api/cards/c1"])
+@pytest.mark.parametrize("path", ["/dashboard", "/dashboard/jobs/job-run", "/dashboard/assets/a.js", "/dashboard/api/jobs"])
 async def test_dashboard_routes_reject_non_loopback(path):
     app = Starlette(routes=register_dashboard_routes(DashboardState()))
     status, _ = await request(app, path, client_host="192.0.2.10")

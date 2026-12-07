@@ -48,25 +48,23 @@ describe("useServerEvents", () => {
     expect(FakeSource.instances.map((s) => s.url)).toEqual(["/dashboard/api/events"]);
   });
 
-  it("invalidates the job, job list, and card queries for a job event", () => {
+  it("invalidates only the job and job list queries for a job event", () => {
     const { invalidate, source } = setup();
-    act(() => source().emit({ job_id: "job-1", kind: "terminal" }));
-    expect(keys(invalidate)).toEqual(expect.arrayContaining([["job", "job-1"], ["jobs"], ["cards"], ["card"]]));
+    act(() => source().emit({ job_id: "job-1", kind: "queued" }));
+    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"]]);
     expect(keys(invalidate)).not.toContainEqual(["job", "job-2"]);
   });
 
-  it("refreshes stats and targets when a job reaches a terminal state", () => {
+  it("does not invalidate removed card, stats, or targets queries when a job reaches a terminal state", () => {
     const { invalidate, source } = setup();
-    act(() => source().emit({ job_id: "job-1", kind: "queued" }));
-    expect(keys(invalidate)).not.toContainEqual(["stats"]);
     act(() => source().emit({ job_id: "job-1", kind: "terminal" }));
-    expect(keys(invalidate)).toEqual(expect.arrayContaining([["stats"], ["targets"]]));
+    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"]]);
   });
 
-  it("invalidates every job query on a resync frame", () => {
+  it("invalidates only job and job list queries on a resync frame", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "resync" }));
-    expect(keys(invalidate)).toEqual(expect.arrayContaining([["job"], ["jobs"], ["cards"], ["card"], ["stats"], ["targets"]]));
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"]]);
   });
 
   it("ignores frames that are not valid events", () => {
@@ -110,10 +108,10 @@ describe("useServerEvents", () => {
     expect(FakeSource.instances).toHaveLength(1);
   });
 
-  it("refetches on the first open, since queries may have read before the stream opened", () => {
+  it("refetches job queries on the first open, since queries may have read before the stream opened", () => {
     const { invalidate, source } = setup();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual(expect.arrayContaining([["job"], ["jobs"], ["cards"], ["card"], ["stats"], ["targets"]]));
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"]]);
   });
 
   it("closes the stream and cancels a pending reconnect on unmount", async () => {

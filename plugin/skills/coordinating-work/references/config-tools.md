@@ -19,7 +19,7 @@ Every tool takes `path`, `action` (`list`, `get`, `add`, `edit`, or `delete`), a
 3. `scope=project` writes only `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. It is the only write into the project checkout. A link that leaves `<repo>/.refract` is refused.
 4. With `scope=project`, `target` accepts only `env` for a global target.
 5. A null value removes an optional key. For `profile` and `agent`, an omitted argument keeps the current value.
-6. `target` returns `env` values into your context. Never write a credential into `args`, agent text, or rule text. Do not repeat an `env` value in a message, a card, or a plan file.
+6. `target` returns `env` values into your context. Never write a credential into `args`, agent text, or rule text. Do not repeat an `env` value in a message or a plan file.
 
 ## Profile issues
 

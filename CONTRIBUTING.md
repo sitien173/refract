@@ -63,7 +63,7 @@ Prefer module-private helpers. About 80% of module-level functions are private.
 
 ### Errors and logging
 
-- Raise a domain exception: `AskError`, `CardError`, `OrchestrationError`,
+- Raise a domain exception: `AskError`, `OrchestrationError`,
   `ConfigurationLoadError`, or a new subclass next to them. Chain with
   `raise ... from err` when translating an exception.
 - `DriverRegistry.execute` returns a `DriverResult` for worker failures instead of raising.
@@ -206,7 +206,7 @@ already editing nearby code. Do not open changes only to fix them.
 | Python blank lines | `models.py:16`, `dashboard.py:164`, `config.py:126`, `server.py:321` |
 | Python line length | `server.py:371` is 399 characters |
 | Python broad catches | Most `except Exception` sites lack `# noqa: BLE001` or `exc_info` |
-| TS imports | `JobActions.tsx` and `BoardView.tsx` mix `@/` and relative paths |
+| TS imports | `JobActions.tsx` mixes `@/` and relative paths |
 | TS schema names | `JobPageSchema`, `OutputPageSchema` lack the `Response` suffix |
 | TS constants | `const base` in `api.ts` is not `UPPER_SNAKE` |
 | TS helpers | `messageOf` has two different signatures in `App.tsx` and `useJobPages.ts` |

@@ -70,6 +70,23 @@ Targets whose tools exclude shell execution, such as Claude Code and Pi
 targets with `--tools` limited to read and search tools, cannot run
 `refract ask` and return `BLOCKED` instead.
 
+## Worker progress steps
+
+During a worker job, pipe `{"steps":[{"title":str,"status":str}]}` as UTF-8
+JSON into `refract update-steps` to report a live checklist for the running
+attempt. The command derives `/steps` from `REFRACT_ASK_URL` and sends
+`REFRACT_ASK_TOKEN` from the injected environment without adding new
+environment variables. Never print the token value or copy it into prompts.
+
+The daemon accepts 1 to 12 steps. Each `status` must be `pending`,
+`in_progress`, `done`, `skipped`, or `failed`, and each `title` must be
+non-blank, at most 80 characters, and free of control characters. On success,
+`refract update-steps` prints nothing and exits 0. On invalid input, missing
+environment, connection failure, or HTTP rejection (400 `invalid_request` or
+403 `forbidden` for an unknown or revoked token or a non-running attempt), it
+prints the error message to standard error and exits 1. Unchanged step lists
+skip the database write and publish no hub event.
+
 ## Target configuration
 
 Every target accepts an `args` array for backend-specific options that do not

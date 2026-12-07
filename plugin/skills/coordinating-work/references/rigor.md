@@ -5,12 +5,12 @@ value. [executors.md](executors.md) owns who runs each job.
 
 ## Values
 
-| Rigor | Plan files and anchors | Spec check and verification | Quality review | Review-fix loop | Cards |
-|---|---|---|---|---|---|
-| `quick` | No | `verifying-before-completion` only | No | No | No |
-| `reviewed` | No | Yes | One | One cycle | No |
-| `planned` | Yes | Yes | No | One cycle, spec findings only | Yes |
-| `full` | Yes | Yes | Yes | One cycle | Yes |
+| Rigor | Plan files and anchors | Spec check and verification | Quality review | Review-fix loop |
+|---|---|---|---|---|
+| `quick` | No | `verifying-before-completion` only | No | No |
+| `reviewed` | No | Yes | One | One cycle |
+| `planned` | Yes | Yes | No | One cycle, spec findings only |
+| `full` | Yes | Yes | Yes | One cycle |
 
 `full` is the default and keeps the behavior from before Rigor existed. Rigor
 values have no order, so an override names a value. A plan records its Rigor in

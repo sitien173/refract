@@ -27,15 +27,14 @@ checklist: [{ phase, step, status: todo|doing|done|blocked }, ...]
 completed_tasks: [{ phase, task, summary }, ...]
 completed_phases: [{ phase, base_ref, impl_ref, summary }, ...]
 debt: [{ phase, item, owner }, ...]
-card_refs: [{ phase, card_id }, ...]
 ---
 ```
 
 ## Initial values
 
 `writing-plans` initializes the file with `status: ACTIVE`, `current_phase: 0`,
-`next_action: "Execute Phase 1"`, null job fields, empty lists,
-`card_refs: []`, and `wave_base: null`, `wave: []`.
+`next_action: "Execute Phase 1"`, null job fields, empty lists, and
+`wave_base: null`, `wave: []`.
 `current_phase: 0` means no phase has started. It sets `executor` per
 [executors.md](executors.md#selection), and `rigor` to `full`, or to `planned`
 when the user asked for it.
@@ -47,7 +46,6 @@ when the user asked for it.
   as `full`.
 - `wave_base` and `wave` record a multi-phase wave and stay `null` and `[]`
   outside one. A missing `wave_base` or `wave` key reads as `null` or `[]`.
-- A missing `card_refs` key reads as `[]`.
 - Set `implementation_job` immediately after `submit` returns, before waiting.
 - `current_phase` and `job_refs` describe the phase running gates on the main
   checkout.
