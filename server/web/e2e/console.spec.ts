@@ -501,15 +501,31 @@ test("arriving and updating steps via server events do not shift a scrolled tran
     node.scrollTop = Math.floor(node.scrollTop / 2);
   });
 
-  const visibleRowText = await transcript.evaluate((el) => {
+  // Rows use an estimated height (content-visibility: auto) until they render, so let the layout settle first.
+  await expect
+    .poll(() =>
+      scroller.evaluate(async (el) => {
+        const node = el as HTMLElement;
+        const height = node.scrollHeight;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return node.scrollHeight === height;
+      }),
+    )
+    .toBe(true);
+
+  // Pick a row inside the scroller's visible area; window coordinates include the area the scroller clips.
+  const visibleRowText = await transcript.evaluate((el, scrollerElement) => {
+    const box = (scrollerElement as HTMLElement).getBoundingClientRect();
+    const top = Math.max(box.top, 0) + 100;
+    const bottom = Math.min(box.bottom, window.innerHeight) - 100;
     for (const item of el.querySelectorAll("li")) {
       const rect = item.getBoundingClientRect();
-      if (rect.top >= 100 && rect.bottom <= window.innerHeight - 100) {
+      if (rect.top >= top && rect.bottom <= bottom) {
         return item.querySelector("p")?.textContent ?? null;
       }
     }
     return null;
-  });
+  }, scroller);
   expect(visibleRowText).not.toBeNull();
   const anchorRow = transcript.getByText(visibleRowText as string, { exact: true });
   await expect(anchorRow).toBeInViewport();
