@@ -320,10 +320,12 @@ class ContractDaemon:
 
     @asynccontextmanager
     async def mcp_session(self) -> AsyncIterator[ClientSession]:
-        async with streamable_http_client(self.mcp_url) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                yield session
+        async with (
+            streamable_http_client(self.mcp_url) as (read_stream, write_stream),
+            ClientSession(read_stream, write_stream) as session,
+        ):
+            await session.initialize()
+            yield session
 
     def query_db(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         """Read-only SQLite query against the daemon DB for state not yet exposed via MCP/HTTP."""

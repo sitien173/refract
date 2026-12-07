@@ -24,16 +24,17 @@ TARGET_KEYS = frozenset({
     "backend", "model", "reasoning", "backend_profile", "system_prompt", "args", "max_concurrency", "retry", "env",
 })
 PROJECT_KEYS = frozenset({"env"})
+ENV_MASK = "***"
 
 
 def target_view(target: TargetConfig) -> dict[str, Any]:
-    """Every field of the target, including its `env` values."""
+    """Every field of the target, with `env` values masked."""
     return {
         "id": target.id, "backend": target.backend, "model": target.model, "reasoning": target.reasoning,
         "backend_profile": target.backend_profile, "system_prompt": target.system_prompt, "args": list(target.args),
         "max_concurrency": target.max_concurrency,
         "retry": {"attempts": target.retry.attempts, "codes": list(target.retry.codes), "patterns": list(target.retry.patterns)},
-        "env": dict(target.env),
+        "env": dict.fromkeys(target.env, ENV_MASK),
     }
 
 
@@ -93,19 +94,51 @@ def run_target(
     return _item(effective_config(runtime, project, scope), target_id)
 
 
+def _resolve_env(action: str, env: Any, existing: Any = None) -> Any:
+    if not isinstance(env, dict):
+        return env
+    masked = [key for key, value in env.items() if value == ENV_MASK]
+    if not masked:
+        return env
+    if action == "add":
+        names = ", ".join(sorted(str(key) for key in masked))
+        raise fail(
+            "invalid_request",
+            f"env cannot use {ENV_MASK!r} on add ({names}).",
+            "Pass literal env values when adding a target, then call the tool again.",
+        )
+    stored = existing if isinstance(existing, dict) else {}
+    missing = [key for key in masked if key not in stored]
+    if missing:
+        names = ", ".join(sorted(str(key) for key in missing))
+        raise fail(
+            "invalid_request",
+            f"env cannot use {ENV_MASK!r} for keys not stored in this file ({names}).",
+            "Pass literal values for new env keys or omit keys from other scopes, "
+            "then call the tool again.",
+        )
+    return {key: stored[key] if value == ENV_MASK else value for key, value in env.items()}
+
+
 def _apply(file: ConfigFile, action: str, target_id: str, values: dict[str, Any]) -> None:
     document = file.document
     present = target_id in document.target_ids()
     if action == "add":
         if present:
             raise fail("already_exists", f"Target {target_id!r} already exists in this scope.", "Use action=edit.")
-        document.add_target({"id": target_id, **{key: value for key, value in values.items() if value is not None}})
+        resolved = {**values, "env": _resolve_env(action, values["env"])} if "env" in values else values
+        document.add_target({"id": target_id, **{key: value for key, value in resolved.items() if value is not None}})
         return
     if not present:
         hint = "Use action=add." if file.scope == "project" else "Call target with action=list."
         raise fail("not_found", f"Target {target_id!r} has no entry in this scope.", hint)
     if action == "edit":
-        for key, value in values.items():
+        resolved = (
+            {**values, "env": _resolve_env(action, values["env"], document.get_target(target_id).get("env"))}
+            if "env" in values
+            else values
+        )
+        for key, value in resolved.items():
             document.set_target_value(target_id, key, value)
         return
     references = document.target_references(target_id) if file.scope == "global" else []

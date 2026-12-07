@@ -8,12 +8,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from refract.config import DaemonConfig, ProfileDeclaration, TargetConfig, TargetSelection
-from refract.runner.drivers import DriverResult
 from refract.models import ProjectView
+from refract.runner.drivers import DriverResult
 
 
 def git(path: Path, *args: str) -> str:
-    completed = subprocess.run(["git", "-C", str(path), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    completed = subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, text=True)
     return completed.stdout.strip()
 
 

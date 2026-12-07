@@ -6,7 +6,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from refract.store.database import Database
@@ -75,7 +75,7 @@ def seed(home: Path) -> None:
         database.finish_job(
             old, "succeeded", text="Seeded old result", target="e2e", model="e2e", duration_ms=1000, tokens=_TOKENS
         )
-        finished = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+        finished = (datetime.now(UTC) - timedelta(days=20)).isoformat()
         with database._connection:
             database._connection.execute(
                 "UPDATE jobs SET finished_at=?, updated_at=? WHERE id=?", (finished, finished, old)

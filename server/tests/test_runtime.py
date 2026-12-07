@@ -1,15 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import threading
 from dataclasses import replace
+from datetime import UTC
 
 import pytest
 
 from refract.config import load_config
+from refract.runner.planning import (
+    execution_plan_data,
+    resolve_execution_plan,
+    target_execution_key,
+)
 from refract.runtime import OrchestrationError, Runtime
-from refract.runner.planning import execution_plan_data, resolve_execution_plan, target_execution_key
-from tests.orchestration_helpers import config as make_config, git, register_project
+from refract.store.database import Database
+from tests.orchestration_helpers import FakeDrivers, git, register_project
+from tests.orchestration_helpers import config as make_config
 
 
 def test_runtime_rejects_removed_marked_target_without_echoing_identifier(tmp_path) -> None:
@@ -693,7 +702,7 @@ async def test_project_override_runtime_activation_and_plan_preservation(tmp_pat
 
 @pytest.mark.asyncio
 async def test_runtime_start_prunes_expired_terminal_transcripts_without_pruning_active_jobs(tmp_path) -> None:
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     home = tmp_path / "home"
     home.mkdir()
@@ -705,7 +714,7 @@ async def test_runtime_start_prunes_expired_terminal_transcripts_without_pruning
     project = register_project(runtime, str(project_root))
 
     # 1. Expired terminal job (10 days old)
-    old_ts = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
+    old_ts = (datetime.now(UTC) - timedelta(days=10)).isoformat()
     runtime.database.create_job(
         job_id="job-expired-term",
         project_id=project.id,
@@ -727,7 +736,7 @@ async def test_runtime_start_prunes_expired_terminal_transcripts_without_pruning
     }])
 
     # 2. Recent terminal job (2 days old)
-    recent_ts = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    recent_ts = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     runtime.database.create_job(
         job_id="job-recent-term",
         project_id=project.id,
@@ -813,7 +822,7 @@ def test_resolve_project_rereads_concurrent_root_winner(tmp_path, monkeypatch) -
         nonlocal simulated_race
         if kwargs["root"] == root.resolve().as_posix() and not simulated_race:
             simulated_race = True
-            winner = original_upsert(project_id="concurrent-winner", root=kwargs["root"])
+            original_upsert(project_id="concurrent-winner", root=kwargs["root"])
             raise sqlite3.IntegrityError("UNIQUE constraint failed: projects.root")
         return original_upsert(**kwargs)
 
@@ -933,6 +942,7 @@ adviser = "primary"
 @pytest.mark.asyncio
 async def test_manual_retry_receives_fresh_policy_budget_on_new_job(tmp_path) -> None:
     from dataclasses import replace
+
     from refract.config import RetryPolicy, TargetConfig, TargetSelection
     from refract.runner.drivers import DriverResult
     from tests.orchestration_helpers import FakeDrivers, config, repository
@@ -983,7 +993,7 @@ async def test_manual_retry_receives_fresh_policy_budget_on_new_job(tmp_path) ->
 
 
 def test_live_routing_dynamic_routing_and_context_overflow(tmp_path) -> None:
-    from refract.models import JobView, JobResult
+    from refract.models import JobResult, JobView
 
     config_path = tmp_path / "config.toml"
     _config(config_path)
@@ -1144,3 +1154,104 @@ def test_admit_submission_retry_rejects_unlisted_target_and_exhausted_order(tmp_
     finally:
         import asyncio
         asyncio.run(runtime.close())
+
+
+@pytest.mark.asyncio
+async def test_submit_runs_db_work_on_db_pool_thread(tmp_path, monkeypatch) -> None:
+    runtime, project = _admission_runtime(tmp_path)
+    loop_thread = threading.get_ident()
+    prepare_threads: list[tuple[int, str]] = []
+    create_job_threads: list[tuple[int, str]] = []
+    connection_threads: list[tuple[int, str]] = []
+
+    original_prepare = runtime.admission.prepare
+    original_create_job = runtime.database.create_job
+    original_connection = Database._connection.fget
+    assert original_connection is not None
+
+    def tracked_prepare(*args, **kwargs):
+        prepare_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_prepare(*args, **kwargs)
+
+    def tracked_create_job(*args, **kwargs):
+        create_job_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_create_job(*args, **kwargs)
+
+    def tracked_connection(self):
+        connection_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_connection(self)
+
+    monkeypatch.setattr(runtime.admission, "prepare", tracked_prepare)
+    monkeypatch.setattr(runtime.database, "create_job", tracked_create_job)
+    try:
+        with monkeypatch.context() as ctx:
+            ctx.setattr(Database, "_connection", property(tracked_connection))
+            result = await runtime.submit(project.id, "adviser", "check db executor")
+        assert result.state == "queued"
+        assert prepare_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in prepare_threads
+        )
+        assert create_job_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in create_job_threads
+        )
+        assert connection_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in connection_threads
+        )
+        stored = runtime.database.job_record(result.job_id)
+        assert stored is not None
+        assert stored["state"] == "queued"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_submit_cancelled_mid_call_commits_and_enqueues_job(tmp_path, monkeypatch) -> None:
+    runtime, project = _admission_runtime(tmp_path)
+    runtime.drivers = FakeDrivers()
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    create_job_threads: list[str] = []
+    enqueued: list[str] = []
+
+    original_create_job = runtime.database.create_job
+    original_enqueue = runtime.scheduler.enqueue
+
+    def blocking_create_job(*args, **kwargs):
+        create_job_threads.append(threading.current_thread().name)
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+        return original_create_job(*args, **kwargs)
+
+    def tracked_enqueue(job_id: str, key: tuple[str, str, str]) -> None:
+        enqueued.append(job_id)
+        original_enqueue(job_id, key)
+
+    monkeypatch.setattr(runtime.database, "create_job", blocking_create_job)
+    monkeypatch.setattr(runtime.scheduler, "enqueue", tracked_enqueue)
+    await runtime.start()
+    try:
+        task = asyncio.create_task(runtime.submit(project.id, "adviser", "cancel mid submit"))
+        await asyncio.wait_for(entered.wait(), 5)
+        task.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert create_job_threads and all(
+            name.startswith("refract-db") for name in create_job_threads
+        )
+        jobs = runtime.database.jobs(project.id)
+        assert len(jobs) == 1
+        assert enqueued == [jobs[0].id]
+        completed = await runtime.wait(jobs[0].id, 5)
+        assert completed.state == "succeeded"
+    finally:
+        release.set()
+        await runtime.close()

@@ -21,8 +21,6 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from tests.contract.conftest import SERVER_DIR, doctor_command, write_config
 
 
@@ -37,6 +35,7 @@ def _run_doctor(home: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         timeout=30,
+        check=False,
     )
 
 

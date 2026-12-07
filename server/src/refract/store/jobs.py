@@ -42,8 +42,8 @@ def decode_cursor(cursor: str) -> tuple[str, str]:
         data = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8"))
         if isinstance(data, list) and len(data) == 2 and all(isinstance(item, str) for item in data):
             return data[0], data[1]
-    except Exception:
-        pass
+    except Exception as exc:
+        raise ValueError("Invalid cursor") from exc
     raise ValueError("Invalid cursor")
 
 

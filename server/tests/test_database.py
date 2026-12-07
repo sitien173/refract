@@ -7,8 +7,8 @@ from contextlib import closing
 
 import pytest
 
-from refract.store.database import Database
 from refract.store import schema
+from refract.store.database import Database
 
 
 def table_columns(database: Database, table: str) -> set[str]:

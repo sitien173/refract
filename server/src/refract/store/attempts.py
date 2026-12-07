@@ -142,7 +142,10 @@ def _insert(conn: sqlite3.Connection, job_id: str, seq: int, reason: str, target
             model: str | None) -> int:
     plan = conn.execute("SELECT plan_json FROM jobs WHERE id=?", (job_id,)).fetchone()
     backend = backend_for_target(plan["plan_json"], target) if plan else ""
-    return conn.execute(
+    rowid = conn.execute(
         "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (job_id, seq, reason, target, backend, model, state, utc_now()),
     ).lastrowid
+    if rowid is None:
+        raise RuntimeError("INSERT INTO attempts did not return a rowid")
+    return rowid

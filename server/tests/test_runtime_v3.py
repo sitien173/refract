@@ -15,7 +15,6 @@ from refract.runtime import OrchestrationError, Runtime
 from refract.scheduling.cancel import CancelEvent
 from tests.orchestration_helpers import register_project, repository
 
-
 _CONFIG = '''schema_version = 4
 
 [daemon]

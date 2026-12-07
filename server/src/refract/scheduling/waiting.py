@@ -6,7 +6,13 @@ import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from refract.models import LIST_JOB_ID_ACTION, TERMINAL_STATES, UNKNOWN_JOB_MESSAGE, JobView, OrchestrationError
+from refract.models import (
+    LIST_JOB_ID_ACTION,
+    TERMINAL_STATES,
+    UNKNOWN_JOB_MESSAGE,
+    JobView,
+    OrchestrationError,
+)
 from refract.scheduling.hub import Hub
 from refract.store.database import Database
 from refract.store.pool import run_db
@@ -51,10 +57,11 @@ async def wait_jobs(
             snapshot = await run_db(database.wait_snapshot, ids)
             if any(job is None for job, _ in snapshot):
                 raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
-            for job, has_question in snapshot:
+            resolved = [(job, has_question) for job, has_question in snapshot if job is not None]
+            for job, has_question in resolved:
                 if job.state in TERMINAL_STATES or has_question:
                     return WaitResult(job, True)
             remaining = None if deadline is None else deadline - loop.time()
             if is_closing() or (remaining is not None and remaining <= 0):
-                return WaitResult(snapshot[0][0], False)
+                return WaitResult(resolved[0][0], False)
             await subscription.wait(remaining)

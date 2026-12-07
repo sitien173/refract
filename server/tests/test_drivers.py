@@ -6,9 +6,8 @@ from pathlib import Path
 import pytest
 from coding_agent_cli import Capabilities, Diagnostic, Outcome, Result, Usage, events
 
-from refract.runner import drivers
 from refract.config import TargetConfig
-from refract.scheduling.cancel import CancelEvent
+from refract.runner import drivers
 from refract.runner.drivers import (
     DriverRegistry,
     DriverResult,
@@ -16,6 +15,7 @@ from refract.runner.drivers import (
     _normalize,
     _target_args,
 )
+from refract.scheduling.cancel import CancelEvent
 from tests.orchestration_helpers import Raised, outcome, plain
 
 TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read", "cache_write")

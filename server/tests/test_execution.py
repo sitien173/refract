@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 import inspect
 import json
 import os
@@ -9,26 +8,38 @@ import shutil
 import subprocess
 import sys
 import threading
-from datetime import datetime, timezone
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from coding_agent_cli import Capabilities
 
 from refract.config import NotificationsConfig, RetryPolicy, TargetConfig, TargetSelection
-from refract.store.database import Database
-from refract.runner.drivers import DriverRegistry, DriverResult
-from refract.runner.planning import execution_plan_data, resolve_execution_plan, target_execution_key
-from refract.runtime import OrchestrationError, Runtime
 from refract.runner.attempts import TargetExecutor
+from refract.runner.drivers import DriverRegistry, DriverResult
+from refract.runner.planning import (
+    execution_plan_data,
+    resolve_execution_plan,
+    target_execution_key,
+)
+from refract.runtime import OrchestrationError, Runtime
 from refract.scheduling.cancel import CancelEvent
+from refract.store.database import Database
 from tests.claude_cli import stub_claude
 from tests.cli_stub import stub_cli
 from tests.launchers import install_launcher
-from tests.orchestration_helpers import BlockingDrivers, FakeDrivers, config, git, repository
-from tests.orchestration_helpers import register_project
+from tests.orchestration_helpers import (
+    BlockingDrivers,
+    FakeDrivers,
+    config,
+    git,
+    register_project,
+    repository,
+)
 
 
 def _stream_events(database: Database, job_id: str) -> list[dict]:
@@ -313,6 +324,154 @@ env = { SHARED_ONLY = "project-value", PROJECT_ONLY = "project-only", LAYERED = 
 
 
 @pytest.mark.asyncio
+async def test_serve_scrubs_refract_token_before_worker_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import uvicorn
+
+    from refract import cli
+    from refract.api.mcp import app as mcp_app
+
+    root = repository(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = "primary"
+""",
+        encoding="utf-8",
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    captured_path = tmp_path / "worker-env.json"
+    fake_codex = tmp_path / "fake_codex_scrub.py"
+    fake_codex.write_text(
+        f"""import json, os, pathlib, sys
+if '--help' in sys.argv:
+    print('--json')
+    raise SystemExit(0)
+capture = pathlib.Path({str(captured_path)!r})
+capture.write_text(json.dumps({{
+    'has_refract_token': 'REFRACT_TOKEN' in os.environ,
+    'REFRACT_TOKEN': os.environ.get('REFRACT_TOKEN'),
+    'SYNTHETIC_INHERITED_VALUE': os.environ.get('SYNTHETIC_INHERITED_VALUE'),
+    'REFRACT_ASK_URL': os.environ.get('REFRACT_ASK_URL'),
+    'REFRACT_ASK_TOKEN': os.environ.get('REFRACT_ASK_TOKEN'),
+}}))
+if '-o' in sys.argv:
+    pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_text('fake provider response')
+print(json.dumps({{'type': 'thread.started', 'thread_id': '00000000-0000-4000-8000-000000000002'}}))
+print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'agent_message', 'text': 'scrubbed ok'}}}}))
+""",
+        encoding="utf-8",
+    )
+    install_launcher(bin_dir, "codex", fake_codex)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    fake_codex_home = tmp_path / "codex-home"
+    (fake_codex_home / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(fake_codex_home))
+    monkeypatch.setenv("REFRACT_HOME", str(home))
+    monkeypatch.setenv("REFRACT_TOKEN", "inherited-coordinator-token")
+    monkeypatch.setenv("SYNTHETIC_INHERITED_VALUE", "inherited-marker")
+
+    captured_config: list[Any] = []
+    application = SimpleNamespace(state=SimpleNamespace(refract_dashboard=SimpleNamespace()))
+
+    def fake_application(cfg: Any, *, host: str, port: int, logging_overrides: Any) -> Any:
+        captured_config.append(cfg)
+        return application
+
+    def fake_run(self: Any) -> None:
+        self.started = True
+
+    monkeypatch.setattr(mcp_app, "create_application", fake_application)
+    monkeypatch.setattr(uvicorn.Server, "run", fake_run)
+
+    cli.main(["serve"])
+
+    assert len(captured_config) == 1
+    runtime = Runtime(captured_config[0])
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(root))
+        submitted = await runtime.submit(project.id, "worker-implement", "check scrubbed env")
+        job = await runtime.wait(submitted.job_id, 15)
+        assert job.state == "succeeded"
+        child_env = json.loads(captured_path.read_text(encoding="utf-8"))
+        assert child_env["has_refract_token"] is False
+        assert child_env["REFRACT_TOKEN"] is None
+        assert child_env["SYNTHETIC_INHERITED_VALUE"] == "inherited-marker"
+        assert child_env["REFRACT_ASK_URL"] == f"http://{runtime.config.host}:{runtime.config.port}/ask"
+        assert child_env["REFRACT_ASK_TOKEN"]
+        assert "REFRACT_TOKEN" not in os.environ
+    finally:
+        await runtime.close()
+
+
+def test_default_serve_command_scrubs_refract_token_while_other_commands_keep_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from urllib.error import URLError
+
+    import uvicorn
+
+    from refract import cli
+    from refract.api.mcp import app as mcp_app
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = "primary"
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("REFRACT_HOME", str(home))
+    monkeypatch.setenv("REFRACT_TOKEN", "keep-for-non-serve")
+
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise URLError("refused")
+
+    monkeypatch.setattr(cli, "urlopen", refused)
+    with pytest.raises(SystemExit) as status_exit:
+        cli.main(["status"])
+    assert status_exit.value.code == 1
+    assert os.environ.get("REFRACT_TOKEN") == "keep-for-non-serve"
+
+    application = SimpleNamespace(state=SimpleNamespace(refract_dashboard=SimpleNamespace()))
+    monkeypatch.setattr(mcp_app, "create_application", lambda *_args, **_kwargs: application)
+
+    def fake_run(self: Any) -> None:
+        self.started = True
+
+    monkeypatch.setattr(uvicorn.Server, "run", fake_run)
+    cli.main([])
+
+    assert "REFRACT_TOKEN" not in os.environ
+
+
+@pytest.mark.asyncio
 async def test_environment_configuration_failure_is_sanitized_and_not_provider_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = repository(tmp_path)
     base = config(tmp_path / "home")
@@ -362,7 +521,8 @@ async def test_environment_binding_reaches_driver_without_persisting_values(tmp_
         async def execute(self, *, env=None, **kwargs):
             received.append(dict(env or {}))
             child_env = {**os.environ, **(env or {})}
-            child = subprocess.run(
+            child = await asyncio.to_thread(
+                subprocess.run,
                 [sys.executable, "-c", "import os; print(os.environ.get('SYNTHETIC_INHERITED_VALUE', '')); print(os.environ.get('SHARED_ONLY', '')); print(os.environ.get('LOCAL_ONLY', '')); print(os.environ.get('PROJECT_ONLY', ''))"],
                 env=child_env, capture_output=True, text=True, check=True,
             )
@@ -1005,7 +1165,6 @@ async def test_target_semaphore_released_after_post_acquire_failures(tmp_path, m
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
     plan = resolve_execution_plan("consult", catalog, "balanced")
-    target = plan.target("primary")
     runtime.database.create_job(
         job_id="target-lease",
         project_id=project.id,
@@ -1035,7 +1194,6 @@ async def test_target_semaphore_released_after_post_acquire_failures(tmp_path, m
                 cwd=root,
                 cancel_event=cancel_event,
             )
-        target_key = target_execution_key(target)
         assert not runtime.target_executor._target_active
         assert not runtime.target_executor._target_semaphores
     finally:
@@ -1365,7 +1523,7 @@ async def test_restart_releases_orphaned_probe_to_half_open(tmp_path) -> None:
         health = restarted.database.target_health(key)
         assert health["probe_job_id"] == ""
         assert not restarted.target_executor.is_circuit_open(
-            health["circuit_open_until"], datetime.now(timezone.utc)
+            health["circuit_open_until"], datetime.now(UTC)
         )
     finally:
         await restarted.close()
@@ -2273,7 +2431,6 @@ async def test_single_failed_attempt_transcript_uses_attempt_one(tmp_path) -> No
 async def test_attempt_finished_records_driver_exception_as_request_failure(tmp_path) -> None:
     """A driver exception produces one failed recorder event rather than retrying."""
     root = repository(tmp_path)
-    selection = TargetSelection(("primary",))
     cat = config(tmp_path / "home", (TargetConfig(id="primary", backend="codex", model="configured-model"),))
 
     class CrashingDrivers(FakeDrivers):
@@ -4844,11 +5001,11 @@ def test_outcome_model_prefers_result_then_target_then_empty() -> None:
 
 async def _invoke(runtime: Runtime, root: Path, drivers, tokens, **overrides):
     runtime.target_executor.drivers = drivers
-    options = dict(
-        job_id="inv-job", attempt=1, attempt_tokens=tokens,
-        target=runtime.config.targets[0], prompt="p", session_id="", cwd=root,
-        timeout_s=5.0, cancel_event=CancelEvent(), supports_streaming=True,
-    )
+    options: dict[str, Any] = {
+        "job_id": "inv-job", "attempt": 1, "attempt_tokens": tokens,
+        "target": runtime.config.targets[0], "prompt": "p", "session_id": "", "cwd": root,
+        "timeout_s": 5, "cancel_event": CancelEvent(), "supports_streaming": True,
+    }
     options.update(overrides)
     return await runtime.target_executor._run_target_invocation(**options)
 
@@ -4886,6 +5043,10 @@ def _reasoning_runtime(tmp_path):
 
 def _think(text: str, entity_id: str = "m1") -> dict:
     return {"kind": "assistant.reasoning.delta", "entity_id": entity_id, "data": {"text": text}}
+
+
+def _text(text: str, entity_id: str = "m1") -> dict:
+    return {"kind": "assistant.text.delta", "entity_id": entity_id, "data": {"text": text}}
 
 
 @pytest.mark.asyncio
@@ -4982,7 +5143,7 @@ def _thinking_rows(runtime) -> list[dict]:
 
 @pytest.mark.asyncio
 async def test_long_thinking_flushes_periodically_and_keeps_all_text(tmp_path, monkeypatch) -> None:
-    import refract.runner.invocation as invocation
+    from refract.runner import invocation
 
     clock = _Clock()
     monkeypatch.setattr(invocation, "_monotonic", clock)
@@ -5006,7 +5167,7 @@ async def test_long_thinking_flushes_periodically_and_keeps_all_text(tmp_path, m
 
 @pytest.mark.asyncio
 async def test_thinking_cap_spans_flushes_with_one_marker_and_drops_the_rest(tmp_path, monkeypatch) -> None:
-    import refract.runner.invocation as invocation
+    from refract.runner import invocation
 
     clock = _Clock()
     monkeypatch.setattr(invocation, "_monotonic", clock)
@@ -5030,7 +5191,7 @@ async def test_thinking_cap_spans_flushes_with_one_marker_and_drops_the_rest(tmp
 
 @pytest.mark.asyncio
 async def test_thinking_exactly_at_the_cap_has_no_marker_until_more_arrives(tmp_path, monkeypatch) -> None:
-    import refract.runner.invocation as invocation
+    from refract.runner import invocation
 
     clock = _Clock()
     monkeypatch.setattr(invocation, "_monotonic", clock)
@@ -5152,7 +5313,7 @@ async def test_reasoning_is_not_stored_when_streaming_is_unsupported(tmp_path) -
     ],
 )
 async def test_attempt_finished_carries_cost_and_turns_only_when_reported(tmp_path, result, expected) -> None:
-    runtime, root = _reasoning_runtime(tmp_path)
+    runtime, _root = _reasoning_runtime(tmp_path)
     try:
         await runtime.target_executor._record_attempt_finished(
             "inv-job", 1, runtime.config.targets[0], True, result, None, CancelEvent(),
@@ -5271,5 +5432,138 @@ async def test_invocation_cancel_event_overrides_driver_result(tmp_path) -> None
     try:
         result, _ = await _invoke(runtime, root, Cancelling(), [], supports_streaming=False, cancel_event=cancel_event)
         assert result.outcome == "CANCELLED"
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_text_deltas_within_window_batch_and_split_on_window_or_entity(tmp_path, monkeypatch) -> None:
+    from refract.runner import invocation
+
+    clock = _Clock()
+    monkeypatch.setattr(invocation, "_monotonic", clock)
+
+    class Burst(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            for i in range(10):
+                clock.now += 0.01
+                await on_event(_text(f"{i}", "m1"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    class PeriodicAndEntity(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            clock.now = 0.0
+            await on_event(_text("a", "m1"))
+            clock.now = 0.10
+            await on_event(_text("b", "m1"))
+            clock.now = 0.20
+            await on_event(_text("c", "m1"))
+            clock.now = 0.25
+            await on_event(_text("d", "m1"))
+            clock.now = 0.26
+            await on_event(_text("e", "m2"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Burst(), [])
+        first = [r for r in _stream_events(runtime.database, "inv-job") if r["kind"] == "assistant.text.delta"]
+        assert [(r["entity_id"], r["data"]["text"]) for r in first] == [("m1", "0123456789")]
+
+        await _invoke(runtime, root, PeriodicAndEntity(), [], attempt=2)
+        second = [
+            r for r in _stream_events(runtime.database, "inv-job")
+            if r["attempt"] == 2 and r["kind"] == "assistant.text.delta"
+        ]
+        assert [(r["entity_id"], r["data"]["text"]) for r in second] == [
+            ("m1", "abc"),
+            ("m1", "d"),
+            ("m2", "e"),
+        ]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_alternating_text_and_reasoning_keep_order_without_flushing_on_telemetry(tmp_path, monkeypatch) -> None:
+    from refract.runner import invocation
+
+    clock = _Clock()
+    monkeypatch.setattr(invocation, "_monotonic", clock)
+
+    class Interleaved(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_text("t1a", "m1"))
+            await on_event({"kind": "telemetry.updated", "data": {"input": 10}})
+            await on_event(_text("t1b", "m1"))
+            await on_event(_think("r1a", "m1"))
+            await on_event({"kind": "telemetry.updated", "data": {"input": 20}})
+            await on_event(_think("r1b", "m1"))
+            await on_event(_text("t2", "m1"))
+            await on_event({"kind": "tool.started", "entity_id": "tool-1", "data": {"tool": "Read"}})
+            await on_event(_text("t3", "m2"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Interleaved(), [])
+        rows = _stream_events(runtime.database, "inv-job")
+        assert [(r["kind"], r["entity_id"], r["data"].get("text")) for r in rows] == [
+            ("telemetry.updated", "", None),
+            ("assistant.text.delta", "m1", "t1at1b"),
+            ("telemetry.updated", "", None),
+            ("assistant.reasoning.delta", "m1", "r1ar1b"),
+            ("assistant.text.delta", "m1", "t2"),
+            ("tool.started", "tool-1", None),
+            ("assistant.text.delta", "m2", "t3"),
+        ]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_pending_text_is_flushed_on_cancel_task_cancel_and_driver_failure(tmp_path, monkeypatch) -> None:
+    from refract.runner import invocation
+
+    clock = _Clock()
+    monkeypatch.setattr(invocation, "_monotonic", clock)
+
+    class Cancelled(FakeDrivers):
+        async def execute(self, *, on_event, cancel_event, **kwargs):
+            await on_event(_text("cancel "))
+            await on_event(_text("tail"))
+            cancel_event.set()
+            return DriverResult("CANCELLED", "", "", "cancelled", "cancelled")
+
+    class Exploding(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_text("before "))
+            await on_event(_text("crash"))
+            raise RuntimeError("driver exploded")
+
+    class Hanging(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_text("still "))
+            await on_event(_text("writing"))
+            await asyncio.sleep(30)
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Cancelled(), [])
+        with pytest.raises(RuntimeError):
+            await _invoke(runtime, root, Exploding(), [], attempt=2)
+        task = asyncio.create_task(_invoke(runtime, root, Hanging(), [], attempt=3))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        rows = [r for r in _stream_events(runtime.database, "inv-job") if r["kind"] == "assistant.text.delta"]
+        assert [(r["attempt"], r["data"]["text"]) for r in rows] == [
+            (1, "cancel tail"),
+            (2, "before crash"),
+            (3, "still writing"),
+        ]
     finally:
         runtime.database.close()

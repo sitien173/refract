@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+import inspect
 import itertools
+import json
+import threading
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from refract.api.mcp.tools import card_create as mcp_card_create
+from refract.api.mcp.tools import card_move as mcp_card_move
+from refract.runtime import Runtime
 from refract.store.cards import CardError
 from refract.store.database import Database
+from tests.orchestration_helpers import config as make_config
+from tests.orchestration_helpers import register_project, repository
 
 STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
 EDGES = {
@@ -330,3 +339,132 @@ def test_card_detail_card_keeps_its_keys(database: Database, project_id: str) ->
     assert set(database.card_detail("c1")["card"]) == {
         "id", "project_id", "project_root", "title", "body", "state", "created_at", "updated_at",
     }
+
+
+@pytest.mark.asyncio
+async def test_mcp_card_create_and_move_run_db_writes_on_db_pool_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = repository(tmp_path)
+    runtime = Runtime(make_config(tmp_path / "home"))
+    project = register_project(runtime, str(root))
+    job_id = _job(runtime.database, project.id)
+    loop_thread = threading.get_ident()
+    create_threads: list[tuple[int, str]] = []
+    move_threads: list[tuple[int, str]] = []
+    connection_threads: list[tuple[int, str]] = []
+
+    original_create = runtime.database.create_card
+    original_move = runtime.database.move_card
+    original_connection = Database._connection.fget
+    assert original_connection is not None
+
+    def tracked_create(**kwargs):
+        create_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_create(**kwargs)
+
+    def tracked_move(**kwargs):
+        move_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_move(**kwargs)
+
+    def tracked_connection(self):
+        connection_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_connection(self)
+
+    monkeypatch.setattr(runtime.database, "create_card", tracked_create)
+    monkeypatch.setattr(runtime.database, "move_card", tracked_move)
+    ctx = SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtime))
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(Database, "_connection", property(tracked_connection))
+            created = json.loads(
+                await mcp_card_create(str(root), "Ship", ctx, body="details", job_ids=(job_id,))
+            )
+            card_id = created["card"]["id"]
+            moved = json.loads(
+                await mcp_card_move(card_id, "in_progress", ctx, job_ids=(job_id,), note="go")
+            )
+            same = json.loads(await mcp_card_move(card_id, "in_progress", ctx))
+
+        assert created["card"]["title"] == "Ship"
+        assert created["card"]["state"] == "todo"
+        assert created["card"]["project"] == root.resolve().as_posix()
+        assert created["card"]["job_ids"] == [job_id]
+        assert moved["moved"] is True
+        assert moved["card"]["id"] == card_id
+        assert moved["card"]["state"] == "in_progress"
+        assert same["moved"] is False
+        assert same["card"]["state"] == "in_progress"
+        assert connection_threads and all(ident != loop_thread for ident, _ in connection_threads)
+        assert create_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in create_threads
+        )
+        assert move_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in move_threads
+        )
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_card_create_and_move_run_on_db_pool_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = repository(tmp_path)
+    runtime = Runtime(make_config(tmp_path / "home"))
+    project = register_project(runtime, str(root))
+    job_id = _job(runtime.database, project.id)
+    loop_thread = threading.get_ident()
+    create_threads: list[tuple[int, str]] = []
+    move_threads: list[tuple[int, str]] = []
+
+    original_create = runtime.database.create_card
+    original_move = runtime.database.move_card
+
+    def tracked_create(**kwargs):
+        create_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_create(**kwargs)
+
+    def tracked_move(**kwargs):
+        move_threads.append((threading.get_ident(), threading.current_thread().name))
+        return original_move(**kwargs)
+
+    monkeypatch.setattr(runtime.database, "create_card", tracked_create)
+    monkeypatch.setattr(runtime.database, "move_card", tracked_move)
+    try:
+        assert inspect.iscoroutinefunction(runtime.card_create)
+        assert inspect.iscoroutinefunction(runtime.card_move)
+
+        created = await runtime.card_create(str(root), "Ship", "details", [job_id])
+        assert created["project_id"] == project.id
+        assert created["project_root"] == root.resolve().as_posix()
+        assert created["title"] == "Ship"
+        assert created["state"] == "todo"
+        assert created["job_ids"] == [job_id]
+
+        moved = await runtime.card_move(created["id"], "in_progress", [job_id], "go")
+        assert moved["moved"] is True
+        assert moved["card"]["id"] == created["id"]
+        assert moved["card"]["state"] == "in_progress"
+        assert moved["card"]["job_ids"] == [job_id]
+
+        with pytest.raises(CardError) as unknown:
+            await runtime.card_move("missing", "in_progress", [], "")
+        assert unknown.value.code == "unknown_card"
+
+        with pytest.raises(CardError) as invalid:
+            await runtime.card_move(created["id"], "todo", [], "")
+        assert invalid.value.code == "invalid_state"
+
+        assert create_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in create_threads
+        )
+        assert move_threads and all(
+            ident != loop_thread and name.startswith("refract-db")
+            for ident, name in move_threads
+        )
+    finally:
+        await runtime.close()

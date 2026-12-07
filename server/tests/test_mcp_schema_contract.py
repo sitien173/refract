@@ -5,10 +5,10 @@ import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from refract.runner.drivers import DriverResult
-from refract.models import FAILURE_KINDS
-from refract.api.mcp.app import create_mcp
+from refract.api.mcp.app import INSTRUCTIONS, create_mcp
 from refract.api.mcp.responses import _raw_argument_error
+from refract.models import FAILURE_KINDS
+from refract.runner.drivers import DriverResult
 from tests.orchestration_helpers import FakeDrivers, repository
 from tests.test_server import _connected_client
 
@@ -139,7 +139,13 @@ async def test_mcp_surface_is_exactly_eleven_tools_with_exact_input_schemas():
         assert (hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint, hints.open_world_hint) == (
             False, True, False, False,
         ), name
-    assert "env values" in tools["target"].description
+    assert "mask env values" in tools["target"].description
+    assert "'***'" in tools["target"].description
+    assert "enter the model context" not in tools["target"].description
+    assert "masks env values" in INSTRUCTIONS
+    assert "'***'" in INSTRUCTIONS
+    assert "enter the model context" not in INSTRUCTIONS
+    assert len(INSTRUCTIONS) <= 2048
     for name, (properties, required) in TOOL_SCHEMAS.items():
         schema = tools[name].input_schema
         assert set(schema["properties"]) == properties, name

@@ -5,16 +5,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-from typing import Any
+from datetime import UTC, datetime
 
 from refract.config import DaemonConfig, TargetConfig
-from refract.store.database import Database
 from refract.logging_setup import get_logger
 from refract.models import TargetView
 from refract.runner.drivers import DriverRegistry, DriverResult
 from refract.runner.planning import ExecutionPlan, target_execution_key
 from refract.scheduling.cancel import CancelEvent
+from refract.store.database import Database
 from refract.store.pool import run_db, run_on
 
 log = get_logger("targets")
@@ -63,7 +62,7 @@ class TargetPool:
 
     def eligible_targets(self, target_ids: tuple[str, ...], plan: ExecutionPlan) -> list[str]:
         """Targets of `target_ids`, in order, that are available and have a closed circuit; claims nothing."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         eligible = []
         for target_id in target_ids:
             target = plan.target(target_id)
@@ -77,7 +76,7 @@ class TargetPool:
         """Admit a target the job already ran on for another attempt: (admitted, holds the half-open probe)."""
         claimed: list[str] = []
         key = target_execution_key(target)
-        admitted = self._admit_target(target, key, datetime.now(timezone.utc), job_id, claimed)
+        admitted = self._admit_target(target, key, datetime.now(UTC), job_id, claimed)
         return admitted, bool(claimed)
 
     def _release_capacity(self, target_id: str) -> None:
@@ -127,7 +126,7 @@ class TargetPool:
 
 
     def _select_target(self, target_ids: tuple[str, ...], plan: ExecutionPlan, job_id: str = "") -> tuple[TargetConfig | None, int]:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         healthy: list[TargetConfig] = []
         claimed_probes: list[str] = []
         rejected = 0
@@ -194,7 +193,7 @@ class TargetPool:
             return False
 
     def views(self, targets: tuple[TargetConfig, ...]) -> list[TargetView]:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         result: list[TargetView] = []
         for target in targets:
             target_key = target_execution_key(target)

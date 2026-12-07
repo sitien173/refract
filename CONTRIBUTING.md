@@ -20,7 +20,11 @@ example config, and credentials. Read it first. This guide covers style only.
 
 ## 2. Python: `server/`
 
-Python 3.12. No formatter, linter, or type checker runs in CI, so these rules
+Python 3.12. Ruff (`[tool.ruff]` in `server/pyproject.toml`, default rule set
+without `E501`) checks `src` and `tests`, and Pyright (`[tool.pyright]` in
+`server/pyproject.toml`, `basic` mode) checks `src` in CI. Run
+`uv run ruff check src tests` and `uv run pyright` from `server/` before
+committing. Formatting is not auto-enforced in CI, so formatting rules below
 are enforced by review.
 
 ### Formatting
@@ -29,7 +33,8 @@ are enforced by review.
   literals.
 - Keep lines under 100 characters. About 97% of current lines comply.
 - Two blank lines between top-level definitions.
-- Imports in three groups separated by blank lines: stdlib, third-party, local.
+- Imports in three groups separated by blank lines: stdlib, third-party, local
+  (enforced by Ruff).
 - Use absolute `from refract...` imports.
 - Start each module with `from __future__ import annotations`.
 
@@ -53,7 +58,9 @@ Prefer module-private helpers. About 80% of module-level functions are private.
   `Iterable`.
 - Use `@dataclass(slots=True, frozen=True)` for value objects.
 - Use Pydantic `BaseModel` only for API-facing models in `models.py`.
-- Avoid `# type: ignore`. Source code has three, all in `updater.py`.
+- Avoid `# type: ignore` and `# pyright: ignore`. Use a narrow
+  `# type: ignore[code]` or `# pyright: ignore[rule]` with a reason only where
+  a fix would change behavior.
 
 ### Docstrings and comments
 
@@ -77,13 +84,15 @@ Prefer module-private helpers. About 80% of module-level functions are private.
 ### Backends
 
 The `coding_agent_cli` library runs the worker CLIs. Refract has no backend
-modules. `server/src/refract/drivers.py` is the adapter: it builds the library
-`Request`, adds the Refract-owned permission flags, and maps each library
-outcome to a `DriverOutcome`. Change worker behavior in the library, not here.
+modules. `server/src/refract/runner/drivers.py` is the adapter: it builds the
+library `Request`, adds the Refract-owned permission flags, and maps each
+library outcome to a `DriverOutcome`. Change worker behavior in the library,
+not here.
 
 ### Tests
 
-- pytest. Module-level `test_*` functions only, no test classes.
+- pytest (`uv run pytest -n auto` in CI via `pytest-xdist`). Module-level
+  `test_*` functions only, no test classes.
 - Name tests as behavior sentences: `test_notes_does_not_match_version_prefix`.
   Prefix live tests with `test_live_` and mark them `@pytest.mark.live`.
 - Mark async tests with `@pytest.mark.asyncio`. `asyncio_mode` is strict.

@@ -20,7 +20,7 @@ async def test_overflow_is_flagged_once_and_wake_stays_set() -> None:
         await asyncio.sleep(0.05)
 
         assert await subscription.wait(1.0)
-        assert [job for job, _ in subscription.drain()][0] == "job-1"
+        assert next(job for job, _ in subscription.drain()) == "job-1"
         assert subscription.take_overflow() is True
         assert subscription.take_overflow() is False
 

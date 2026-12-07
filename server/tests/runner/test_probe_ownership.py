@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -29,7 +29,7 @@ def _half_open(runtime, tgt) -> str:
 
 
 def _claim(runtime, key: str, job_id: str) -> bool:
-    return runtime.database.claim_target_probe(key, job_id, datetime.now(timezone.utc).isoformat())
+    return runtime.database.claim_target_probe(key, job_id, datetime.now(UTC).isoformat())
 
 
 class _Observing(ScriptedDrivers):
@@ -177,7 +177,7 @@ async def test_a_running_rival_job_keeps_its_probe_when_the_other_job_fails(tmp_
         failed = await runtime.wait(job_a, 10)
         assert failed.state == "failed"
         health = runtime.database.target_health(key)
-        assert health["circuit_open_until"] > datetime.now(timezone.utc).isoformat()
+        assert health["circuit_open_until"] > datetime.now(UTC).isoformat()
         assert health["probe_job_id"] == job_b
         assert runtime.database.job(job_b).state == "running"
 

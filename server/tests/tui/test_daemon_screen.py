@@ -6,8 +6,8 @@ import pytest
 
 pytest.importorskip("textual")
 
-from refract.tui.app import RefractApp  # noqa: E402
-from tests.tui.support import FakeClient, FakeOps, settle, text  # noqa: E402
+from refract.tui.app import RefractApp
+from tests.tui.support import FakeClient, FakeOps, settle, text
 
 SIZE = (140, 45)
 

@@ -5,12 +5,12 @@ from __future__ import annotations
 import difflib
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
@@ -77,12 +77,13 @@ SECTION_KEYS = {
         "breaker_base_cooldown_s",
         "breaker_max_cooldown_s",
         "ask_timeout_s",
+        "mcp_auth",
     ),
     "logging": ("level", "file", "max_bytes", "backup_count"),
     "notifications": ("enabled",),
 }
 STARTER_AGENT_KEYS = ("worker-implement", "code-review", "adviser", "general")
-RESTART_DAEMON_KEYS = ("host", "port", "max_jobs", "ask_timeout_s")
+RESTART_DAEMON_KEYS = ("host", "port", "max_jobs", "ask_timeout_s", "mcp_auth")
 NEW_TARGET = {"backend": "claude", "model": "sonnet"}
 MISSING_HINT = (
     "The global config file does not exist: {path}. Run /refract:setting-up-refract, or copy "
@@ -157,7 +158,7 @@ def _selection(text: str) -> tuple[list[str] | None, int | None]:
 class ProjectScreen(ModalScreen[str | None]):
     """Pick a known project root or type a path inside a Git repository."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
     DEFAULT_CSS = (
         "ProjectScreen > Vertical { width: 90; height: auto; border: thick $accent; padding: 1; }"
     )
@@ -190,7 +191,7 @@ class ProjectScreen(ModalScreen[str | None]):
 class ConfigPane(Vertical):
     """Edits the global config file or one project file. Only config/write.py writes files."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("n", "new", "New"),
         Binding("c", "clone", "Clone"),
         Binding("d", "delete", "Delete"),
@@ -341,7 +342,7 @@ class ConfigPane(Vertical):
         await form.remove_children()
         self.selected = entry
         keys, values = self._fields(entry)
-        widgets = [Label(f"{entry[0]} {entry[1]}", markup=False)]
+        widgets: list[Label | Input] = [Label(f"{entry[0]} {entry[1]}", markup=False)]
         for key in keys:
             widgets.append(Label(key, markup=False))
             field = Input(
@@ -550,17 +551,19 @@ class ConfigPane(Vertical):
             )
         )
 
+        def confirm_unchecked(again: bool | None) -> None:
+            if again:
+                self._commit(data, roots, restart)
+            else:
+                self.message("Save cancelled.")
+
         def confirmed(save: bool | None) -> None:
             if not save:
                 self.message("Save cancelled.")
             elif unchecked:
                 self.app.push_screen(
                     ConfirmScreen("Project files were not checked. Save anyway?"),
-                    lambda again: (
-                        self._commit(data, roots, restart)
-                        if again
-                        else self.message("Save cancelled.")
-                    ),
+                    confirm_unchecked,
                 )
             else:
                 self._commit(data, roots, restart)
@@ -653,9 +656,11 @@ class ConfigPane(Vertical):
     @work(thread=True, exclusive=True, group="config-project")
     def _pick_project(self) -> None:
         roots = self.app.client.project_roots()  # type: ignore[attr-defined]
-        self.app.call_from_thread(
-            lambda: self.app.push_screen(ProjectScreen(roots), self._resolve_project)
-        )
+
+        def resolve(path: str | None) -> None:
+            self._resolve_project(path)
+
+        self.app.call_from_thread(lambda: self.app.push_screen(ProjectScreen(roots), resolve))
 
     @work(thread=True, exclusive=True, group="config-project")
     def _resolve_project(self, path: str | None) -> None:

@@ -6,13 +6,13 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import DataTable, Input, RichLog  # noqa: E402
+from textual.widgets import DataTable, Input, RichLog
 
-from refract.tui.app import RefractApp  # noqa: E402
-from refract.tui.client import ApiError  # noqa: E402
-from refract.tui.screens import PromptScreen  # noqa: E402
-from refract.tui.screens.jobs import DISCONNECTED, DOWN, JobsPane, parse_filter  # noqa: E402
-from tests.tui.support import FakeClient, FakeOps, settle, text  # noqa: E402
+from refract.tui.app import RefractApp
+from refract.tui.client import ApiError
+from refract.tui.screens import PromptScreen
+from refract.tui.screens.jobs import DISCONNECTED, DOWN, JobsPane, parse_filter
+from tests.tui.support import FakeClient, FakeOps, settle, text
 
 SIZE = (160, 45)
 

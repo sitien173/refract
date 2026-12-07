@@ -9,10 +9,11 @@ breaker_failure_threshold = 3
 breaker_base_cooldown_s = 60
 breaker_max_cooldown_s = 900
 ask_timeout_s = 300
+mcp_auth = false
 
 [logging]
 level = "INFO"
-file = "openmcp.log"
+file = "refract.log"
 max_bytes = 10485760
 backup_count = 5
 

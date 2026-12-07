@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import secrets
 import asyncio
+import secrets
 import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 
-from refract.store.database import Database
-from refract.scheduling.hub import Hub
-from refract.store.questions import JobNotRunning
 from refract.models import (
     LIST_JOB_ID_ACTION,
     TERMINAL_STATES,
@@ -20,8 +17,10 @@ from refract.models import (
     ActionResult,
     OrchestrationError,
 )
+from refract.scheduling.hub import Hub
+from refract.store.database import Database
 from refract.store.pool import run_db, run_on
-
+from refract.store.questions import JobNotRunning
 
 NO_ANSWER_TEXT = "No answer from coordinator; use your best judgment or end with BLOCKED."
 

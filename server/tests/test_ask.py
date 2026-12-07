@@ -12,8 +12,8 @@ from refract.scheduling.asks import (
     AskConflictError,
     AskRegistry,
 )
-from refract.store.database import Database
 from refract.scheduling.hub import Hub
+from refract.store.database import Database
 
 
 def _make(tmp_path: Path, *job_ids: str) -> tuple[AskRegistry, Database, Hub]:
@@ -223,7 +223,6 @@ async def test_revoked_tokens_are_not_retained(tmp_path) -> None:
 
 
 def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None:
-    import socket
 
     from refract import cli
 
@@ -231,7 +230,7 @@ def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None
 
     def unresponsive(request, timeout=None):
         seen["timeout"] = timeout
-        raise socket.timeout("timed out")
+        raise TimeoutError("timed out")
 
     monkeypatch.setattr(cli, "urlopen", unresponsive)
     monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:1/ask")
@@ -254,11 +253,11 @@ def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None
 @pytest.mark.asyncio
 async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_path, caplog) -> None:
     import logging
-    from refract.config import DaemonConfig, TargetConfig
-    from refract.store.database import Database
-    from refract.runner.drivers import DriverRegistry
+
+    from refract.config import TargetConfig
     from refract.runner.attempts import TargetExecutor
-    from tests.orchestration_helpers import config, register_project
+    from refract.store.database import Database
+    from tests.orchestration_helpers import config
 
     caplog.set_level(logging.DEBUG)
     from refract.agents import seed_starter_files
@@ -302,8 +301,8 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     db.start_job(job_id)
 
     target = TargetConfig(id="primary", backend="codex")
-    from refract.runner.planning import ExecutionPlan
     from refract.config import TargetSelection
+    from refract.runner.planning import ExecutionPlan
     plan = ExecutionPlan(
         profile="balanced",
         agent="implement",
@@ -347,7 +346,6 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_cancel_releases_pending_ask(tmp_path) -> None:
-    from refract.config import load_config
     from refract.runtime import Runtime
     from tests.orchestration_helpers import config
 

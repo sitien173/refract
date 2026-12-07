@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from refract.agents import AgentDefinition
 from refract.config import (
@@ -19,7 +19,6 @@ from refract.config import (
 )
 from refract.config.models import NAME_PATTERN
 from refract.models import LEGACY_AGENT_NAMES
-from refract.runner.drivers import DriverRegistry
 
 
 def _target_identity_data(target: TargetConfig) -> dict[str, Any]:
@@ -55,10 +54,10 @@ def _selection_data(selection: TargetSelection) -> dict[str, Any]:
 
 def _parse_selection(value: Any) -> TargetSelection:
     if not isinstance(value, dict):
-        raise ValueError("Execution plan selection must be a mapping")
+        raise ValueError("Execution plan selection must be a mapping")  # noqa: TRY004 - plan parser contract raises ValueError
     raw_targets = value.get("targets", [])
     if not isinstance(raw_targets, list):
-        raise ValueError("Execution plan selection targets must be a list")
+        raise ValueError("Execution plan selection targets must be a list")  # noqa: TRY004 - plan parser contract raises ValueError
     if not all(isinstance(item, str) and item for item in raw_targets):
         raise ValueError("Execution plan target identifiers must be strings")
     target_ids = tuple(raw_targets)
@@ -96,11 +95,11 @@ def _parse_retry(raw: Any) -> RetryPolicy:
 
 def _parse_targets(raw: Any) -> tuple[TargetConfig, ...]:
     if not isinstance(raw, list):
-        raise ValueError("Execution plan targets must be a list")
+        raise ValueError("Execution plan targets must be a list")  # noqa: TRY004 - plan parser contract raises ValueError
     targets: list[TargetConfig] = []
     for value in raw:
         if not isinstance(value, dict):
-            raise ValueError("Execution plan targets must contain mappings")
+            raise ValueError("Execution plan targets must contain mappings")  # noqa: TRY004 - plan parser contract raises ValueError
         try:
             target_id = value["id"]
             backend = value["backend"]
@@ -193,7 +192,7 @@ def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
 
 def parse_execution_plan(data: Any) -> ExecutionPlan:
     if not isinstance(data, dict):
-        raise ValueError("Execution plan must be a mapping")
+        raise ValueError("Execution plan must be a mapping")  # noqa: TRY004 - plan parser contract raises ValueError
     if "selection" not in data:
         raise ValueError("Execution plan requires one agent selection")
     agent = str(data.get("agent", ""))

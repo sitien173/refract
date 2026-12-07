@@ -140,7 +140,7 @@ class ConfigDocument:
 
     # Profiles
 
-    def _profiles(self, create: bool = False) -> Table | None:
+    def _profiles(self, create: bool = False) -> Table | InlineTable | None:
         profiles = self.document.get("profiles")
         if profiles is None and create:
             self.document["profiles"] = tomlkit.table(is_super_table=True)

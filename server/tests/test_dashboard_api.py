@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from types import SimpleNamespace
-from urllib.parse import unquote
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from starlette.applications import Starlette
@@ -12,7 +12,7 @@ from starlette.applications import Starlette
 from refract.api.http.common import DASHBOARD_HEADER, DASHBOARD_HEADER_VALUE, DashboardState
 from refract.api.http.events import event_stream
 from refract.api.http.routes import register_dashboard_routes
-from refract.models import ActionResult, SubmissionResult
+from refract.models import ActionResult
 from refract.runtime import OrchestrationError
 from refract.scheduling.hub import Hub
 from refract.store.schema import DDL
@@ -70,7 +70,7 @@ async def api_request(
     resp_headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in start.get("headers", [])}
     try:
         parsed_json = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-    except Exception:
+    except ValueError:
         parsed_json = {"raw": raw_body.decode("utf-8", errors="replace")}
     return status_code, parsed_json, resp_headers
 
@@ -623,6 +623,7 @@ async def test_get_jobs_filters_and_pagination(tmp_path: Any) -> None:
 @pytest.mark.asyncio
 async def test_get_jobs_reads_no_result_files(tmp_path: Any, monkeypatch: Any) -> None:
     from pathlib import Path
+
     from refract.store.database import Database
 
     db = Database(tmp_path / "refract.db")
@@ -1222,20 +1223,20 @@ def _csrf_request(headers: tuple[tuple[str, str], ...], *, scheme: str = "http",
 
 
 _CSRF_REJECTIONS = [
-    pytest.param(dict(origin=""), {}, 403, "csrf_rejected", "CSRF check failed: Origin header required", id="empty-origin"),
-    pytest.param(dict(origin="NULL"), {}, 403, "csrf_rejected", "CSRF check failed: Origin header required", id="null-origin"),
-    pytest.param(dict(origin="not-a-url"), {}, 403, "csrf_rejected", "CSRF check failed: non-loopback Origin", id="origin-without-host"),
-    pytest.param(dict(origin="http://evil.example:8765"), {}, 403, "csrf_rejected", "CSRF check failed: non-loopback Origin", id="foreign-origin"),
-    pytest.param(dict(origin="https://127.0.0.1:8765"), {}, 403, "csrf_rejected", "CSRF check failed: scheme mismatch", id="scheme-mismatch"),
-    pytest.param(dict(origin="http://localhost:8765"), {}, 403, "csrf_rejected", "CSRF check failed: host mismatch", id="host-mismatch"),
-    pytest.param(dict(origin="http://127.0.0.1:abc"), {}, 403, "csrf_rejected", "CSRF check failed: invalid Origin port", id="invalid-port"),
-    pytest.param(dict(origin="http://127.0.0.1:9999"), {}, 403, "csrf_rejected", "CSRF check failed: port mismatch", id="port-mismatch"),
-    pytest.param(dict(origin="http://127.0.0.1"), {}, 403, "csrf_rejected", "CSRF check failed: port mismatch", id="default-port-mismatch"),
+    pytest.param({"origin": ""}, {}, 403, "csrf_rejected", "CSRF check failed: Origin header required", id="empty-origin"),
+    pytest.param({"origin": "NULL"}, {}, 403, "csrf_rejected", "CSRF check failed: Origin header required", id="null-origin"),
+    pytest.param({"origin": "not-a-url"}, {}, 403, "csrf_rejected", "CSRF check failed: non-loopback Origin", id="origin-without-host"),
+    pytest.param({"origin": "http://evil.example:8765"}, {}, 403, "csrf_rejected", "CSRF check failed: non-loopback Origin", id="foreign-origin"),
+    pytest.param({"origin": "https://127.0.0.1:8765"}, {}, 403, "csrf_rejected", "CSRF check failed: scheme mismatch", id="scheme-mismatch"),
+    pytest.param({"origin": "http://localhost:8765"}, {}, 403, "csrf_rejected", "CSRF check failed: host mismatch", id="host-mismatch"),
+    pytest.param({"origin": "http://127.0.0.1:abc"}, {}, 403, "csrf_rejected", "CSRF check failed: invalid Origin port", id="invalid-port"),
+    pytest.param({"origin": "http://127.0.0.1:9999"}, {}, 403, "csrf_rejected", "CSRF check failed: port mismatch", id="port-mismatch"),
+    pytest.param({"origin": "http://127.0.0.1"}, {}, 403, "csrf_rejected", "CSRF check failed: port mismatch", id="default-port-mismatch"),
     # Pins current behavior, not intended behavior: a loopback IPv6 origin is rejected today.
-    pytest.param(dict(origin="http://[::1]:8765"), {"host": "[::1]:8765"}, 403, "csrf_rejected", "CSRF check failed: non-loopback Origin", id="ipv6-origin-currently-rejected"),
-    pytest.param(dict(sec_fetch_site="cross-site"), {}, 403, "csrf_rejected", "CSRF check failed: Sec-Fetch-Site must be same-origin", id="cross-site"),
-    pytest.param(dict(token_header="0"), {}, 403, "csrf_rejected", "CSRF check failed: missing or invalid dashboard header", id="wrong-dashboard-header"),
-    pytest.param(dict(content_type="text/plain"), {}, 415, "unsupported_media_type", "Content-Type must be application/json", id="wrong-media-type"),
+    pytest.param({"origin": "http://[::1]:8765"}, {"host": "[::1]:8765"}, 403, "csrf_rejected", "CSRF check failed: non-loopback Origin", id="ipv6-origin-currently-rejected"),
+    pytest.param({"sec_fetch_site": "cross-site"}, {}, 403, "csrf_rejected", "CSRF check failed: Sec-Fetch-Site must be same-origin", id="cross-site"),
+    pytest.param({"token_header": "0"}, {}, 403, "csrf_rejected", "CSRF check failed: missing or invalid dashboard header", id="wrong-dashboard-header"),
+    pytest.param({"content_type": "text/plain"}, {}, 415, "unsupported_media_type", "Content-Type must be application/json", id="wrong-media-type"),
 ]
 
 

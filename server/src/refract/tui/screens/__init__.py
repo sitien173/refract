@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from textual.app import ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
@@ -12,7 +14,7 @@ from textual.widgets import Button, Input, Label, Static
 class ConfirmScreen(ModalScreen[bool]):
     """Ask a yes or no question."""
 
-    BINDINGS = [Binding("y", "answer(True)", "Yes"), Binding("n,escape", "answer(False)", "No")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("y", "answer(True)", "Yes"), Binding("n,escape", "answer(False)", "No")]
     DEFAULT_CSS = (
         "ConfirmScreen > Vertical { width: 70; height: auto; border: thick $accent; padding: 1; }"
     )
@@ -38,7 +40,7 @@ class ConfirmScreen(ModalScreen[bool]):
 class PromptScreen(ModalScreen[str | None]):
     """Ask for one line of text. Escape cancels."""
 
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "cancel", "Cancel")]
     DEFAULT_CSS = (
         "PromptScreen > Vertical { width: 80; height: auto; border: thick $accent; padding: 1; }"
     )
@@ -63,7 +65,7 @@ class PromptScreen(ModalScreen[str | None]):
 class DiffScreen(ModalScreen[bool]):
     """Show the full byte diff and notes before a save."""
 
-    BINDINGS = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("y", "answer(True)", "Save"),
         Binding("n,escape", "answer(False)", "Cancel"),
     ]

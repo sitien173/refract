@@ -24,7 +24,7 @@ async def notify_job(database: Database, config: DaemonConfig, notifier: JobNoti
     if config.notifications.enabled:
         try:
             job = await run_db(database.job, job_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - deferred and logged below after resource notifier runs
             lookup_error = exc
     try:
         await notifier(job_id)

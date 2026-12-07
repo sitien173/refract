@@ -9,7 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
 
@@ -24,7 +24,7 @@ SIDECARS = ("", "-wal", "-shm")
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -32,6 +32,10 @@ def _in(values: tuple[str, ...]) -> str:
 
 
 _STATES = _in(get_args(JobState))
+_STATS_INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS jobs_state_finished_idx "
+    "ON jobs(state, COALESCE(finished_at, updated_at))"
+)
 DDL = f"""
 BEGIN;
 CREATE TABLE projects (
@@ -144,6 +148,7 @@ CREATE TABLE card_moves (
     at TEXT NOT NULL
 );
 CREATE INDEX jobs_state_idx ON jobs(state, created_at);
+{_STATS_INDEX_DDL};
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at);
 CREATE INDEX attempts_job_idx ON attempts(job_id, seq);
 CREATE INDEX questions_job_idx ON questions(job_id, state);
@@ -159,21 +164,25 @@ def initialize(path: Path) -> None:
     """Make `path` a schema v2 database; migrate v1 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
-    if version == SCHEMA_VERSION:
-        return
     if version == 1:
         _migrate_v1_to_v2(path)
-        return
-    if version is not None:
-        _retire(path, version)
+    elif version != SCHEMA_VERSION:
+        if version is not None:
+            _retire(path, version)
+        with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            try:
+                connection.executescript(DDL)
+            except BaseException:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+    _ensure_indexes(path)
+
+
+def _ensure_indexes(path: Path) -> None:
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
-        connection.execute("PRAGMA journal_mode=WAL")
-        try:
-            connection.executescript(DDL)
-        except BaseException:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            raise
+        connection.execute(_STATS_INDEX_DDL)
 
 
 def _probe_version(path: Path) -> int | None:

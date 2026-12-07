@@ -5,8 +5,9 @@ from __future__ import annotations
 import inspect
 import ipaddress
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, cast
+from typing import Any, cast
 from urllib.parse import SplitResult, urlsplit
 
 from starlette.requests import Request
@@ -235,7 +236,7 @@ def check_same_origin_get(request: Request) -> Response | None:
 async def parse_json_body(request: Request, unchanged: str = "No job was changed.") -> tuple[dict[str, Any] | None, Response | None]:
     try:
         raw_body = await request.body()
-    except Exception:
+    except Exception:  # noqa: BLE001 - HTTP body read boundary maps any failure to 400
         return None, api_error(MALFORMED_BODY, 400, code="invalid_request", unchanged=unchanged)
 
     if not raw_body:
@@ -243,7 +244,7 @@ async def parse_json_body(request: Request, unchanged: str = "No job was changed
 
     try:
         body = json.loads(raw_body.decode("utf-8"))
-    except Exception:
+    except Exception:  # noqa: BLE001 - HTTP JSON parse boundary maps any failure to 400
         return None, api_error("Malformed JSON body", 400, code="invalid_request", unchanged=unchanged)
 
     if not isinstance(body, dict):

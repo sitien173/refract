@@ -43,7 +43,7 @@ class RefractError(ToolError):
         super().__init__(self.to_json())
 
     def to_payload(self) -> dict[str, Any]:
-        payload = {
+        payload: dict[str, Any] = {
             "code": self.code,
             "message": self.message,
             "next_action": self.next_action,
@@ -197,12 +197,12 @@ def _raw_argument_error(schema: Mapping[str, Any], arguments: Mapping[str, Any] 
             return spec["type"] if spec["type"] in kinds else None
         return next((option["type"] for option in spec.get("anyOf", ()) if option.get("type") in kinds), None)
 
-    if any(
-        type(value) is not kinds[scalar_kind(allowed[name])]
-        for name, value in arguments.items()
-        if scalar_kind(allowed[name]) is not None and value is not None
-    ):
-        return True
+    for name, value in arguments.items():
+        if value is None:
+            continue
+        kind = scalar_kind(allowed[name])
+        if kind is not None and type(value) is not kinds[kind]:
+            return True
     for name, value in arguments.items():
         spec = allowed[name]
         if spec.get("type") != "array":
@@ -285,7 +285,8 @@ async def _dispatch_tool_request(
         return await call_next(ctx)
     request_id = _request_id(ctx)
     tool_name = _tool_name(ctx)
-    if tool_name == "submit" and isinstance(_raw_arguments(ctx), Mapping) and "workflow" in _raw_arguments(ctx):
+    raw_arguments = _raw_arguments(ctx)
+    if tool_name == "submit" and isinstance(raw_arguments, Mapping) and "workflow" in raw_arguments:
         return _refract_error_result(
             RefractError(
                 "invalid_request",
@@ -293,7 +294,7 @@ async def _dispatch_tool_request(
                 "Pass agent instead of workflow. Call list for the agent names.",
             )
         )
-    if tool_name in schemas and _raw_argument_error(schemas[tool_name], _raw_arguments(ctx)):
+    if tool_name in schemas and _raw_argument_error(schemas[tool_name], raw_arguments):
         return _refract_error_result(
             RefractError(
                 "invalid_request",
@@ -315,7 +316,7 @@ async def _dispatch_tool_request(
         )
     except MCPError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - MCP boundary logs error type and returns internal_error
         log.warning(
             "MCP request failed before tool dispatch",
             extra={"event": "mcp.request_failed", "request_id": request_id, "error_type": type(exc).__name__},

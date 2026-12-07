@@ -226,14 +226,15 @@ async def test_subscription_is_released_when_the_response_never_starts() -> None
     async def send(_message: dict[str, Any]) -> None:
         raise OSError("client went away before the response started")
 
-    with pytest.raises(BaseException):
+    with pytest.raises((OSError, BaseExceptionGroup)):
         await asyncio.wait_for(app(_scope([]), receive, send), 2.0)
     assert hub.subscriber_count == 0
 
 
 def test_dropped_response_releases_its_subscription() -> None:
-    from refract.api.http.events import _events
     from starlette.requests import Request
+
+    from refract.api.http.events import _events
 
     async def build() -> tuple[Hub, object]:
         hub = Hub()

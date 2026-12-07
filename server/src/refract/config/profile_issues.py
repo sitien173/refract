@@ -89,14 +89,14 @@ def inherit_entry_issues(
     for start in declared:
         path: list[str] = []
         name: str | None = start
-        while name in declared and name not in done and name not in path:
+        while name is not None and name in declared and name not in done and name not in path:
             path.append(name)
             parent = declared[name].extends
             name = None if parent == path[-1] else parent
         for profile in reversed(path):
             declaration = declared[profile]
             parent = declaration.extends
-            if parent in declared and parent != profile:
+            if parent is not None and parent in declared and parent != profile:
                 inherited = done[parent]
             else:
                 inherited = _entries(base, parent)

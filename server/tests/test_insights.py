@@ -1,12 +1,11 @@
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 import sqlite3
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from refract.api.http.insights import get_stats
+from refract.api.http.insights import _ROWS, _TERMINAL, get_stats
 from refract.store.schema import DDL
-
 
 _METRIC_COLUMNS = (
     "job_id", "finished_at", "agent", "target", "backend", "model", "state", "failure_kind", "duration_ms",
@@ -64,7 +63,7 @@ def metrics_db():
 
 
 def test_stats_aggregates_work_failover_tokens_and_normalizes_codex(metrics_db):
-    result = get_stats(metrics_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=timezone.utc))
+    result = get_stats(metrics_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))
     work = result["work_delegated"]
     assert work["by_agent"] == {"implement": {"failed": 1, "succeeded": 1}, "review": {"succeeded": 1}}
     assert work["by_state"] == {"failed": 1, "succeeded": 2}
@@ -96,7 +95,7 @@ def test_stats_normalizes_backend_input_with_cache_components(metrics_db):
     )
     result = get_stats(
         metrics_db, 7, 0,
-        now=datetime(2026, 1, 3, tzinfo=timezone.utc),
+        now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     by_backend = result["tokens"]["by_backend"]
     assert (by_backend["claude"]["input"], by_backend["claude"]["uncached_input"]) == (250, 200)
@@ -106,7 +105,7 @@ def test_stats_normalizes_backend_input_with_cache_components(metrics_db):
 
 
 def test_stats_timezone_offsets_produce_exact_daily_buckets(metrics_db):
-    now = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 3, tzinfo=UTC)
     utc = get_stats(metrics_db, 7, 0, now=now)["work_delegated"]["daily"]
     ahead = get_stats(metrics_db, 7, 120, now=now)["work_delegated"]["daily"]
     behind = get_stats(metrics_db, 7, -60, now=now)["work_delegated"]["daily"]
@@ -130,7 +129,7 @@ def test_retry_after_failed_job_outside_window_counts_as_failover_save(metrics_d
     )
     result = get_stats(
         metrics_db, 1,
-        now=datetime(2026, 1, 2, 12, tzinfo=timezone.utc),
+        now=datetime(2026, 1, 2, 12, tzinfo=UTC),
     )
     assert "retries_after_failure" not in result["failover_saves"]
     assert result["failover_saves"]["attempts_by_reason"] == {"initial": 1}
@@ -142,7 +141,7 @@ def test_stats_rejects_timezone_offset_outside_supported_range(metrics_db):
 
 
 def test_stats_window_includes_just_inside_and_excludes_just_outside(metrics_db):
-    now = datetime(2026, 1, 10, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 10, 12, tzinfo=UTC)
     _add_jobs(
         metrics_db._connection,
         [
@@ -166,7 +165,7 @@ def test_stats_zero_success_and_failure_count_has_zero_success_rate(metrics_db):
     )
     result = get_stats(
         metrics_db, 7,
-        now=datetime(2026, 1, 3, tzinfo=timezone.utc),
+        now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     assert result["work_delegated"]["success_rate"] == 0.0
     assert result["work_delegated"]["daily"] == {}
@@ -184,7 +183,7 @@ def _insert_models(metrics_db, *models):
 
 def test_stats_merges_provider_prefixed_models_in_tokens(metrics_db):
     _insert_models(metrics_db, "gpt-6-luna", "openai-codex/gpt-6-luna")
-    result = get_stats(metrics_db, 7, now=datetime(2026, 1, 3, tzinfo=timezone.utc))
+    result = get_stats(metrics_db, 7, now=datetime(2026, 1, 3, tzinfo=UTC))
     by_model = result["tokens"]["by_model"]
     assert list(by_model) == ["gpt-6-luna"]
     assert (by_model["gpt-6-luna"]["input"], by_model["gpt-6-luna"]["jobs"]) == (200, 2)
@@ -197,7 +196,7 @@ def test_stats_labels_empty_backend_and_model_as_unassigned(metrics_db):
          "succeeded", None, 0, 100, 0, 0, 0, 1, 0, ""),
     )
     result = get_stats(
-        metrics_db, 7, now=datetime(2026, 1, 3, tzinfo=timezone.utc),
+        metrics_db, 7, now=datetime(2026, 1, 3, tzinfo=UTC),
     )
     # the fixture job without attempt rows is unassigned too
     assert result["tokens"]["by_backend"]["unassigned"]["jobs"] == 2
@@ -236,7 +235,7 @@ def breakdown_db():
 
 
 def test_breakdown_counts_rows_sorted_with_unknown_fallbacks(breakdown_db):
-    result = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=timezone.utc))
+    result = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))
     assert result["work_delegated"]["breakdown"] == [
         {"profile": "alpha", "agent": "review", "target": "t1", "state": "succeeded", "jobs": 1},
         {"profile": "balanced", "agent": "implement", "target": "t1", "state": "failed", "jobs": 1},
@@ -247,7 +246,7 @@ def test_breakdown_counts_rows_sorted_with_unknown_fallbacks(breakdown_db):
 
 
 def test_breakdown_leaves_by_agent_and_by_state_unchanged(breakdown_db):
-    work = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=timezone.utc))["work_delegated"]
+    work = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))["work_delegated"]
     assert work["by_agent"] == {
         "implement": {"failed": 1, "succeeded": 3},
         "review": {"failed": 1, "succeeded": 1},
@@ -256,5 +255,64 @@ def test_breakdown_leaves_by_agent_and_by_state_unchanged(breakdown_db):
 
 
 def test_breakdown_is_empty_without_jobs_in_window(breakdown_db):
-    result = get_stats(breakdown_db, 1, 0, now=datetime(2026, 3, 1, tzinfo=timezone.utc))
+    result = get_stats(breakdown_db, 1, 0, now=datetime(2026, 3, 1, tzinfo=UTC))
     assert result["work_delegated"]["breakdown"] == []
+
+
+def test_stats_query_uses_stats_index_and_handles_zero_and_multiple_attempts(metrics_db):
+    conn = metrics_db._connection
+    start = "2026-01-01T00:00:00+00:00"
+    plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_ROWS}", (*_TERMINAL, start))]
+    assert any("jobs_state_finished_idx" in step for step in plan), plan
+
+    conn.execute("DELETE FROM jobs")
+    conn.execute(
+        "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
+        " created_at, finished_at, updated_at)"
+        " VALUES ('zero-att', 'p', 'review', 'balanced', 's', 'succeeded', '{}',"
+        " '2026-01-02T00:00:00+00:00', NULL, '2026-01-02T01:00:00+00:00')"
+    )
+    conn.execute(
+        "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
+        " created_at, finished_at, updated_at)"
+        " VALUES ('multi-att', 'p', 'implement', 'balanced', 's', 'succeeded', '{}',"
+        " '2026-01-02T00:00:00+00:00', '2026-01-02T02:00:00+00:00', '2026-01-02T02:00:00+00:00')"
+    )
+    # Insert out of seq order to verify the latest seq determines target, backend, and model.
+    conn.execute(
+        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, started_at,"
+        " duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write)"
+        " VALUES ('multi-att', 3, 'fallback', 't3', 'pi', NULL, 'succeeded', '2026-01-02T02:00:00+00:00',"
+        " 300, 30, 3, 2, 1)"
+    )
+    conn.execute(
+        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, started_at,"
+        " duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write)"
+        " VALUES ('multi-att', 1, 'initial', 't1', 'claude', 'm1', 'failed', '2026-01-02T01:58:00+00:00',"
+        " 100, 10, 1, 0, 0)"
+    )
+    conn.execute(
+        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, started_at,"
+        " duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write)"
+        " VALUES ('multi-att', 2, 'retry', 't2', 'codex', 'm2', 'failed', '2026-01-02T01:59:00+00:00',"
+        " 200, 20, 2, 1, 0)"
+    )
+
+    rows = {row["job_id"]: dict(row) for row in conn.execute(_ROWS, (*_TERMINAL, start))}
+    zero = rows["zero-att"]
+    assert zero["attempt_count"] == 0
+    assert zero["fallback_count"] == 0
+    assert zero["backend"] == ""
+    assert zero["target"] == ""
+    assert zero["model"] is None
+    assert zero["duration_ms"] is None
+    assert zero["finished_at"] == "2026-01-02T01:00:00+00:00"
+
+    multi = rows["multi-att"]
+    assert multi["attempt_count"] == 3
+    assert multi["fallback_count"] == 1
+    assert multi["target"] == "t3"
+    assert multi["backend"] == "pi"
+    assert multi["model"] is None
+    assert multi["duration_ms"] == 600
+    assert (multi["tok_input"], multi["tok_output"], multi["tok_cache_read"], multi["tok_cache_write"]) == (60, 6, 3, 1)

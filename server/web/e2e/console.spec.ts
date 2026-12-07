@@ -225,6 +225,154 @@ test("scrolling up stops following and Jump to latest resumes it", async ({ page
   await expect(pill).toHaveCount(0);
 });
 
+const longMessage = (n: number) => [
+  { attempt: 1, kind: "assistant.message.started", entity_id: `lm${n}`, data: {} },
+  {
+    attempt: 1,
+    kind: "assistant.text.delta",
+    entity_id: `lm${n}`,
+    data: { text: `long message ${n}\n\nLine two for row ${n}.\n\nLine three for row ${n}.\n\nLine four for row ${n}.` },
+  },
+  { attempt: 1, kind: "assistant.message.completed", entity_id: `lm${n}`, data: {} },
+];
+
+const mixedRowEvents = (index: number, tallTailStart: number): Record<string, unknown>[] => {
+  if (index >= tallTailStart || index === 250 || index % 10 === 0) return longMessage(index);
+  if (index % 3 === 0) {
+    return [
+      { attempt: 1, kind: "tool.started", entity_id: `t${index}`, data: { tool: "Read", input: { file_path: `src/file-${index}.ts` } } },
+      { attempt: 1, kind: "tool.completed", entity_id: `t${index}`, data: { status: "completed", output: `tool output ${index}` } },
+    ];
+  }
+  if (index % 3 === 1) return [{ attempt: 1, kind: "assistant.reasoning.delta", entity_id: `r${index}`, data: { text: `thinking ${index}` } }];
+  return [{ attempt: 1, kind: "file.changed", data: { path: `src/changed-${index}.ts` } }];
+};
+
+test("a 500-row contained transcript lands at the bottom on Jump to latest, keeps expanded state, and supports find-in-page", async ({ page }) => {
+  const BOTTOM_THRESHOLD_PX = 24;
+  const topToolEvents = [
+    { attempt: 1, kind: "tool.started", entity_id: "c0", data: { tool: "Bash", input: { command: "echo top" } } },
+    { attempt: 1, kind: "tool.completed", entity_id: "c0", data: { status: "completed", output: "top tool output" } },
+  ];
+  const initialRows = 50;
+  const appendedRows = 500;
+  const tailRows = 5;
+  const totalGenerated = initialRows + appendedRows + tailRows;
+  const tallTailStart = initialRows + appendedRows - 25;
+  const groups = Array.from({ length: totalGenerated }, (_, i) => mixedRowEvents(i, tallTailStart));
+  const initialEventCount = topToolEvents.length + groups.slice(0, initialRows).flat().length;
+  const appendedEventCount = groups.slice(initialRows, initialRows + appendedRows).flat().length;
+  const tailEventCount = groups.slice(initialRows + appendedRows).flat().length;
+  const events = [...topToolEvents, ...groups.flat()];
+  const stub = await stubOutput(page, "e2e-seed-042", events, {
+    terminal: false,
+    released: initialEventCount,
+  });
+  await page.route(/\/dashboard\/api\/jobs\/e2e-seed-042(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), state: "running" } });
+  });
+
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const transcript = page.getByRole("region", { name: "Output transcript" });
+  const pill = page.getByRole("button", { name: "Jump to latest" });
+  const rows = transcript.locator("ol > li");
+  await expect(rows).toHaveCount(initialRows + 1);
+
+  for (const rowLocator of [rows.first(), rows.nth(3)]) {
+    const containment = await rowLocator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        contentVisibility: style.contentVisibility,
+        containIntrinsicWidth: style.containIntrinsicWidth,
+        containIntrinsicHeight: style.containIntrinsicHeight,
+      };
+    });
+    expect(containment.contentVisibility).toBe("auto");
+    expect(containment.containIntrinsicWidth).toBe("auto none");
+    expect(containment.containIntrinsicHeight).toMatch(/^auto \d+(\.\d+)?px$/);
+  }
+
+  const scroller = await transcript.evaluateHandle((el) => {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (["auto", "scroll"].includes(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node;
+    }
+    return document.scrollingElement as HTMLElement;
+  });
+  const overshoot = () =>
+    transcript.evaluate((section, el) => {
+      const target = el as HTMLElement;
+      const visibleBottom = target === document.scrollingElement ? window.innerHeight : target.getBoundingClientRect().bottom;
+      return section.getBoundingClientRect().bottom - visibleBottom;
+    }, scroller);
+  const waitAnimationFrames = (count: number) =>
+    page.evaluate(
+      (frames) =>
+        new Promise<void>((resolve) => {
+          let left = frames;
+          const step = () => (--left <= 0 ? resolve() : requestAnimationFrame(step));
+          requestAnimationFrame(step);
+        }),
+      count,
+    );
+
+  await expect(rows.last()).toBeInViewport();
+  await expect.poll(overshoot).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+
+  await scroller.evaluate((el) => {
+    (el as HTMLElement).scrollTop = 0;
+  });
+  const topTool = transcript.getByRole("button", { name: /^Bash/ });
+  await expect(topTool).toBeInViewport();
+  await topTool.click();
+  await expect(topTool).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("top tool output")).toBeVisible();
+
+  // Append 500 unrendered rows (ending in tall multi-line messages) while scrolled to the top.
+  stub.release(appendedEventCount);
+  await expect(rows).toHaveCount(initialRows + appendedRows + 1);
+  await expect(pill).toBeVisible();
+  expect(await scroller.evaluate((el) => (el as HTMLElement).scrollTop)).toBe(0);
+
+  await pill.click();
+  await expect(pill).toHaveCount(0);
+  const jumpedIndex = initialRows + appendedRows - 1;
+  await expect(transcript.getByText(`long message ${jumpedIndex}`, { exact: true })).toBeInViewport();
+  await expect.poll(overshoot).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+  await waitAnimationFrames(10);
+  expect(await overshoot()).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+
+  // Tail-following stays active after Jump to latest settles.
+  stub.release(tailEventCount);
+  await expect(rows).toHaveCount(totalGenerated + 1);
+  await expect(transcript.getByText(`long message ${totalGenerated - 1}`, { exact: true })).toBeInViewport();
+  await expect.poll(overshoot).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+  await expect(pill).toHaveCount(0);
+
+  // Off-screen row in the middle remains findable by browser find-in-page.
+  const match = await page.evaluate(() => {
+    const find = (window as Window & { find?: (text: string, caseSensitive?: boolean, backwards?: boolean, wrapAround?: boolean) => boolean }).find;
+    const found = find?.call(window, "long message 250", false, true, true) ?? false;
+    return { found, selection: window.getSelection()?.toString() ?? "" };
+  });
+  expect(match.found).toBe(true);
+  expect(match.selection).toBe("long message 250");
+
+  // Expanded state on the top row survives jumping past 500+ off-screen rows and returning.
+  await scroller.evaluate((el) => {
+    (el as HTMLElement).scrollTop = 0;
+  });
+  await expect(topTool).toBeInViewport();
+  await expect(topTool).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("top tool output")).toBeVisible();
+
+  // Off-screen rows stay reachable by keyboard focus across content-visibility boundaries.
+  const lastTrigger = rows.last().getByRole("button", { name: /^Assistant/ });
+  await lastTrigger.focus();
+  await expect(lastTrigger).toBeFocused();
+  await expect(transcript.getByText(`long message ${totalGenerated - 1}`, { exact: true })).toBeInViewport();
+});
+
 const detailRoute = /\/dashboard\/api\/jobs\/e2e-seed-042(\?.*)?$/;
 
 test("a running job shows the progress strip with a shimmer that stops under reduced motion", async ({ page }) => {

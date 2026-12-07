@@ -35,7 +35,7 @@ uv run refract --help
 | `refract stats [--days N] [--json]` | Show local usage stats. `--days` is `1`, `7`, `30`, or `365`; the default is `7`. `--json` prints the API response unchanged. Needs a running daemon. |
 
 > [!WARNING]
-> The MCP endpoint has no authentication. `refract serve` refuses a non-loopback host and has no override flag. `/mcp` rejects a request with a non-loopback Host or Origin.
+> MCP authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` to require a bearer token on `/mcp`. `refract serve` refuses a non-loopback host and has no override flag. `/mcp` rejects a request with a non-loopback Host or Origin.
 
 ## Configuration
 
@@ -43,7 +43,7 @@ The daemon reads `~/.refract/config.toml`. Set `REFRACT_HOME` to use another sta
 
 The file must set `schema_version = 4` at the top level. A missing `schema_version` or an unknown key stops the daemon with `config_invalid`, a `loc`, and a fix hint.
 
-The daemon reloads targets and profiles on the next tool call after the file changes. A `[daemon]` host or port change needs a restart.
+The daemon reloads targets and profiles on the next tool call after the file changes. Changes to `[daemon]` `host`, `port`, `max_jobs`, `ask_timeout_s`, or `mcp_auth` need a restart.
 
 ### `[daemon]`
 
@@ -57,6 +57,7 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 | `breaker_base_cooldown_s` | `60` | First cooldown for an open circuit |
 | `breaker_max_cooldown_s` | `900` | Cooldown ceiling |
 | `ask_timeout_s` | `300` | How long `refract ask` waits for an answer |
+| `mcp_auth` | `false` | Require `Authorization: Bearer <token>` on `/mcp` using `~/.refract/mcp_token` |
 
 ### `[logging]` and `[notifications]`
 
@@ -75,7 +76,7 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 | `args` | Extra CLI options, one token per array item |
 | `max_concurrency` | Jobs this target runs at once; default `1` |
 | `retry` | `{ attempts, codes, patterns }`: retry a matching failure on the same target. A policy without `codes` or `patterns` retries nothing. |
-| `env` | Environment variables for the worker process |
+| `env` | Environment variables for the worker process (rejects `REFRACT_ASK_*` and `REFRACT_TOKEN`) |
 
 > [!IMPORTANT]
 > Put credentials in each CLI's own login or in `env`. Every target setting except `env` is copied into job records.
@@ -210,9 +211,27 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
-Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, agent, and target run one at a time.
+Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
 `wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+
+### MCP authentication
+
+MCP bearer authentication is opt-in (`[daemon] mcp_auth = false` by default). When `mcp_auth = true`:
+
+- On start, the daemon creates `~/.refract/mcp_token` once (`0600` on POSIX; inherited folder ACL on Windows) and reuses it across restarts.
+- `~/.refract/daemon.json` gains an `mcp_token` key only while `mcp_auth = true`. Its `token` key stays fresh on every start for ownership and `/dashboard/api/shutdown`.
+- Requests to `/mcp` must send `Authorization: Bearer <token>` (compared with `hmac.compare_digest`); missing or invalid headers return HTTP 401. When `mcp_auth = false`, the `Authorization` header is ignored.
+- `/ask`, `/dashboard`, and `/dashboard/api/*` do not use the MCP bearer token. `refract status` still reports running when `/mcp` answers 401.
+
+Host support when `mcp_auth = true`:
+
+| Host | Behavior |
+| --- | --- |
+| Claude Code | `plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`. Export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code. |
+| Pi | `plugin/pi/extensions/refract.ts` reads `~/.refract/mcp_token` (or `REFRACT_TOKEN` if set) and passes the `Authorization` header to `registerMcpServer`. |
+| Codex | `plugin/.codex-plugin/plugin.json` shares `plugin/.mcp.json`, and Codex does not expand `${REFRACT_TOKEN:-}`. Keep `mcp_auth = false` with the plugin `.mcp.json`, or configure a manual `[mcp_servers.refract]` entry with `bearer_token_env_var = "REFRACT_TOKEN"` in `~/.codex/config.toml` and export `REFRACT_TOKEN`. |
+| Antigravity | `plugin/mcp_config.json` does not send auth headers. Keep `mcp_auth = false`. |
 
 ### Config tools
 
@@ -228,7 +247,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 - With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
 - A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
 - `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
-- Target data includes `env` values. The tools return them, so they enter the model context and can appear in transcripts. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
+- `target` masks `env` values as `"***"` while keeping keys. On `edit`, passing `"***"` keeps the value stored in that file; `"***"` on `add` or for a key missing from the written file returns `invalid_request`. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
 - `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
 - `agent` `get` returns the start of a long body with `body_truncated`. A list that does not fit the 9,000-byte limit returns `truncated` and `omitted`.
 - The tools are not read-only and not idempotent. Their annotations say so.
@@ -247,13 +266,15 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 On daemon start, `running` jobs become `interrupted`, `open` questions become `expired`, and `queued` jobs resume. Refract never re-runs an interrupted job by itself. The Coordinator calls `submit(from_job=...)` to run it again. A blocked `wait` sees the new state on its next DB read.
 
-On the first start, a database with a `user_version` other than 1 is renamed to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and a new database is created. Refract never deletes the `.bak` file, and the old job history does not appear in the dashboard.
+On start, a database with `user_version` 1 is copied to `refract.db.1.bak`, with its `-wal` and `-shm` files, and migrated in place to schema 2. A database with any other `user_version` besides 2 is retired: Refract copies it and its `-wal` and `-shm` files to `refract.db.<user_version>.bak`, removes the old files, and creates a new schema 2 database. Existing `.bak` files are never overwritten or deleted, and old job history from a retired database does not appear in the dashboard.
 
 The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/skills/coordinating-work/references/tool-contract.md).
 
 ## Worker questions
 
 Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. The worker's tool shell must have `refract` on `PATH`.
+
+`refract serve` removes `REFRACT_TOKEN` from its environment at startup, and target `env` rejects `REFRACT_TOKEN` alongside `REFRACT_ASK_*` keys, so workers do not inherit `REFRACT_TOKEN` through the process environment. Workers still run as the same local user and can read `~/.refract/daemon.json`.
 
 ## Dashboard
 
@@ -283,9 +304,9 @@ Uncached input is `max(0, input - cache components)`, where the components are t
 
 `refract stats` prints the job count, worker hours, success rate, failover saves, and model count. Use `--json` for every field.
 
-### Database schema 1
+### Database schema 2
 
-The database has `PRAGMA user_version=1`. A database created by a Refract version that predates schema 1, or by a schema 1 build before commit `45139dd5`, must be recreated; see [Restart policy](#restart-policy) for the `.bak` rename.
+The database uses `PRAGMA user_version=2`. On start, a schema 1 database is backed up to `refract.db.1.bak`, with its `-wal` and `-shm` files, and migrated in place to schema 2 in one transaction. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 2 database; see [Restart policy](#restart-policy).
 
 ## Environment variables
 
@@ -293,6 +314,7 @@ The database has `PRAGMA user_version=1`. A database created by a Refract versio
 | --- | --- |
 | `REFRACT_HOME` | State directory; default `~/.refract` |
 | `REFRACT_URL` | MCP endpoint the plugin connects to |
+| `REFRACT_TOKEN` | Bearer token sent by Claude Code (and optionally Pi) when `[daemon] mcp_auth = true`; removed from `refract serve` at startup |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
 | `REFRACT_DISABLE` | Plugin ignores Refract for the session |

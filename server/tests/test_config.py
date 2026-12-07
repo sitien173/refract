@@ -1209,6 +1209,7 @@ def test_retry_code_literal_matches_library_codes() -> None:
     from typing import get_args
 
     from coding_agent_cli import ErrorCode
+
     from refract.config.models import RetryCode
 
     # Codes that never reach a retryable failure: limits and parser errors are target fatal, the rest are warnings.

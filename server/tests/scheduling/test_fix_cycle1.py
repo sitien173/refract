@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from refract.scheduling.asks import NO_ANSWER_TEXT, AskAuthError, AskRegistry
-from refract.store.database import Database
 from refract.runtime import OrchestrationError, Runtime
+from refract.scheduling.asks import NO_ANSWER_TEXT, AskAuthError, AskRegistry
 from refract.scheduling.cancel import CancelEvent
 from refract.scheduling.hub import Hub
+from refract.store.database import Database
 from tests.orchestration_helpers import FakeDrivers, config, register_project, repository
 
 

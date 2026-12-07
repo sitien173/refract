@@ -98,10 +98,10 @@ body {
     color: var(--color-warning-foreground);
   }
 
-  /* Off-screen rows skip layout and paint; `auto` remembers the last rendered height. */
+  /* Off-screen rows skip layout and paint; `auto none` leaves width unconstrained while `auto 2.5rem` remembers height. */
   .transcript-row {
     content-visibility: auto;
-    contain-intrinsic-size: auto 2.5rem;
+    contain-intrinsic-size: auto none auto 2.5rem;
   }
   .transcript-chevron {
     transition: transform var(--duration-fast) var(--ease-out);

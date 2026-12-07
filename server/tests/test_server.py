@@ -3,25 +3,25 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import asynccontextmanager, suppress
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from refract.api.mcp import responses, tools
+from refract.api.mcp.app import mcp
+from refract.api.mcp.responses import RefractError
+from refract.api.mcp.tools import answer, wait
 from refract.config import load_config
 from refract.models import JobSummary, JobView, SubmissionResult
 from refract.runtime import OrchestrationError, Runtime
-from refract.scheduling.waiting import WaitResult
 from refract.scheduling.scheduler import _Dispatch
-from refract.api.mcp.app import mcp
-from refract.api.mcp.responses import RefractError
-from refract.api.mcp import responses, tools
-from refract.api.mcp.tools import answer, wait
+from refract.scheduling.waiting import WaitResult
 from tests.orchestration_helpers import git, register_project
 
 
@@ -56,6 +56,7 @@ general = "primary"
 async def _connected_client(tmp_path, monkeypatch):
     from mcp.client.session import ClientSession
     from mcp.shared.memory import create_client_server_memory_streams
+
     from refract.api.mcp import app as server
 
     home = tmp_path / "refract-home"
@@ -132,15 +133,17 @@ def test_server_import_does_not_load_daemon_config(tmp_path) -> None:
         env=env,
         capture_output=True,
         text=True,
+        check=False,
     )
 
     assert completed.returncode == 0, completed.stderr
 
 
 def test_serve_uses_configured_transport(tmp_path, monkeypatch) -> None:
+    import uvicorn
+
     from refract import cli
     from refract.api.mcp import app as server
-    import uvicorn
 
     home = tmp_path / "refract"
     home.mkdir()
@@ -176,9 +179,10 @@ def test_serve_uses_configured_transport(tmp_path, monkeypatch) -> None:
 
 
 def test_serve_cli_transport_overrides_config(tmp_path, monkeypatch) -> None:
+    import uvicorn
+
     from refract import cli
     from refract.api.mcp import app as server
-    import uvicorn
 
     home = tmp_path / "refract"
     home.mkdir()
@@ -214,9 +218,10 @@ def test_serve_cli_transport_overrides_config(tmp_path, monkeypatch) -> None:
 
 
 def test_serve_refuses_non_loopback_host(tmp_path, monkeypatch, capsys) -> None:
+    import uvicorn
+
     from refract import cli
     from refract.api.mcp import app as server
-    import uvicorn
 
     home = tmp_path / "refract"
     home.mkdir()
@@ -635,7 +640,6 @@ _STUB_ASK_REGISTRY = SimpleNamespace(get_pending=lambda _job_id: None, pending=_
 
 
 def test_wait_constants() -> None:
-    from refract.api.mcp import app as server
 
     assert tools._MCP_WAIT_TIMEOUT_S == 3600
     assert tools._MCP_HEARTBEAT_INTERVAL_S == 30
@@ -693,7 +697,6 @@ async def test_wait_uses_timeout_and_returns_result_shape(timeout_s: int) -> Non
 
 @pytest.mark.asyncio
 async def test_wait_heartbeat_loop_reports_progress_until_terminal(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     current_job = _job_view("running")
@@ -757,7 +760,6 @@ async def test_wait_rejects_negative_timeout_before_job_lookup(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_wait_non_terminal_timeout(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     current_job = _job_view("running")
@@ -849,7 +851,6 @@ async def test_wait_cancellation_cleanup() -> None:
 
 @pytest.mark.asyncio
 async def test_wait_propagates_cancellation_during_child_cleanup(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     current_job = _job_view("running")
@@ -898,7 +899,6 @@ async def test_wait_propagates_cancellation_during_child_cleanup(monkeypatch) ->
 
 @pytest.mark.asyncio
 async def test_wait_response_truncates_long_text_and_keeps_result_path() -> None:
-    from refract.api.mcp import app as server
     from refract.models import JobResult
 
     terminal = _job_view("succeeded").model_copy(update={"result": JobResult(text="x" * 200_000)})
@@ -985,6 +985,7 @@ async def test_wait_returns_terminal_job_without_waiting() -> None:
 )
 async def test_wait_logs_progress_token_presence(caplog, wire_meta, expected_present) -> None:
     import logging
+
     from mcp.server.runner import _extract_meta
 
     terminal = _job_view("succeeded")
@@ -1412,11 +1413,10 @@ async def test_wait_oversized_pending_question_raises_response_too_large(tmp_pat
 @pytest.mark.asyncio
 async def test_real_asgi_ask_and_mcp_wait_answer_integration(tmp_path, monkeypatch) -> None:
     from starlette.applications import Starlette
+
     from refract.api.http.routes import register_dashboard_routes
 
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        from refract.api.mcp import app as server
-        state = [obj for obj in gc.get_objects() if type(obj).__name__ == "DashboardState" and getattr(obj, "runtime", None) is runtime][0] if "gc" in globals() else None
         # Build ASGI app with real dashboard routes pointing to the same runtime
         from refract.api.http.common import DashboardState
         dash_state = DashboardState()
@@ -1605,7 +1605,7 @@ async def test_wait_subscriber_cleanup_on_timeout_and_cancellation(tmp_path) -> 
 
 @pytest.mark.asyncio
 async def test_list_recovery_string_names_config_toml(tmp_path, monkeypatch) -> None:
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
         root = tmp_path / "proj"
         root.mkdir()
         git(root, "init", "-q")
@@ -1709,7 +1709,7 @@ async def test_card_tool_error_codes(tmp_path, monkeypatch) -> None:
     root = _project(tmp_path)
     plain = tmp_path / "plain"
     plain.mkdir()
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
         _, created = await _card_call(client, "card_create", {"path": str(root), "title": "t"})
         card_id = created["card"]["id"]
 
@@ -1755,7 +1755,6 @@ async def test_card_list_is_scoped_to_the_resolved_project(tmp_path, monkeypatch
 
 @pytest.mark.asyncio
 async def test_card_list_returns_largest_fitting_prefix(tmp_path, monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     root = _project(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
@@ -1782,7 +1781,6 @@ async def test_card_list_returns_largest_fitting_prefix(tmp_path, monkeypatch) -
 
 @pytest.mark.asyncio
 async def test_oversized_card_create_and_move_report_the_applied_card(tmp_path, monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     root = _project(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -1853,7 +1851,6 @@ def _progress_context(reports: list[tuple[float, float | None, str]], runtime: _
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_reports_each_heartbeat_with_incrementing_progress(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([_job_view("running")] * 2)
@@ -1864,7 +1861,6 @@ async def test_wait_with_progress_reports_each_heartbeat_with_incrementing_progr
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_stops_without_report_when_job_is_terminal(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([_job_view("succeeded")])
@@ -1875,7 +1871,6 @@ async def test_wait_with_progress_stops_without_report_when_job_is_terminal(monk
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_unknown_job_raises_and_cancels_wait(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([None])
@@ -1887,7 +1882,6 @@ async def test_wait_with_progress_unknown_job_raises_and_cancels_wait(monkeypatc
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_logs_wait_cleanup_failure(monkeypatch, caplog) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([None], wait_error=RuntimeError("cleanup broke"))
@@ -1901,7 +1895,6 @@ async def test_wait_with_progress_logs_wait_cleanup_failure(monkeypatch, caplog)
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_nonpositive_heartbeat_uses_thirty_seconds(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0)
     timeouts: list[float] = []
@@ -1991,7 +1984,6 @@ def test_v2026_http_tools_list_returns_the_eleven_tools(v2026_http) -> None:
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
-    from refract.api.mcp import app as server
     from tests.orchestration_helpers import BlockingDrivers, repository
 
     client, runtime = v2026_http

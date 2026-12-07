@@ -323,7 +323,9 @@ def _host_json(executable: str, *args: str) -> tuple[str, Any]:
         return "failed", "malformed output"
 
 
-def _parse_source(value: object, base: Path | None) -> tuple[str, Path | None] | None:
+def _parse_source(
+    value: object, base: Path | None,
+) -> tuple[Literal["github"], None] | tuple[Literal["clone"], Path] | None:
     """Return ("github", None), ("clone", path), or None when the source is untrusted."""
     if not isinstance(value, str):
         return None
@@ -655,7 +657,7 @@ def _plan_market_install(host: str, source: str, scope: str) -> _Plan:
     if installed:
         return _Plan([], noop="already installed")
     verbs = _VERBS[host]
-    steps: list[_Step] = []
+    steps: list[_Step | _FileStep] = []
     markets = _probe(host, "plugin", "marketplace", "list", "--json")
     if markets is None:
         return _Plan([], error="cannot list marketplaces")

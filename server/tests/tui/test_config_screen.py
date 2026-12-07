@@ -8,14 +8,14 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Input, Tree  # noqa: E402
+from textual.widgets import Input, Tree
 
-from refract.config.load import load_config, load_project_config  # noqa: E402
-from refract.tui.app import RefractApp  # noqa: E402
-from refract.tui.screens import ConfirmScreen, DiffScreen  # noqa: E402
-from refract.tui.screens.config import ConfigPane, ProjectScreen  # noqa: E402
-from tests.orchestration_helpers import repository  # noqa: E402
-from tests.tui.support import GLOBAL, FakeClient, FakeOps, settle, text  # noqa: E402
+from refract.config.load import load_config, load_project_config
+from refract.tui.app import RefractApp
+from refract.tui.screens import ConfirmScreen, DiffScreen
+from refract.tui.screens.config import ConfigPane, ProjectScreen
+from tests.orchestration_helpers import repository
+from tests.tui.support import GLOBAL, FakeClient, FakeOps, settle, text
 
 SIZE = (140, 45)
 

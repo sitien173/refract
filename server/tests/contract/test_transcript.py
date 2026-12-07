@@ -12,7 +12,6 @@ from typing import get_args
 import pytest
 
 from refract.models import JobState
-
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 
 

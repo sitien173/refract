@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import replace
+from datetime import UTC
 
 import pytest
 
@@ -8,7 +8,7 @@ from refract.runtime import Runtime
 
 
 def test_retention_prunes_content_at_7_days_and_rows_at_365_days(tmp_path):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     runtime = Runtime(DaemonConfig(home=tmp_path))
     database = runtime.database
@@ -20,7 +20,7 @@ def test_retention_prunes_content_at_7_days_and_rows_at_365_days(tmp_path):
                 prompt="hello", plan_json="{}", session=job_id,
             )
             database.finish_job(job_id, "succeeded")
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         eight_days = (now - timedelta(days=8)).isoformat()
         four_hundred_days = (now - timedelta(days=400)).isoformat()
         with database._connection:

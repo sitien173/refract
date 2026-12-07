@@ -19,17 +19,18 @@ from pathlib import Path
 from typing import Any
 
 from refract.config import DaemonConfig, TargetConfig
-from refract.store.database import Database
 from refract.logging_setup import get_logger
 from refract.models import ProjectView
 from refract.runner.drivers import DriverRegistry, DriverResult
-from refract.runner.planning import ExecutionPlan, target_execution_key
-from refract.runner.replay import Attempt, next_step, replay_safe
 from refract.runner.instructions import agent_instructions, remove_run_dir
 from refract.runner.invocation import Invocation
+from refract.runner.planning import ExecutionPlan, target_execution_key
+from refract.runner.replay import Attempt, next_step, replay_safe
 from refract.runner.targets import TargetPool
-from refract.runner.tokens import TokenCounters, attempt_tokens as tokens_of
+from refract.runner.tokens import TokenCounters
+from refract.runner.tokens import attempt_tokens as tokens_of
 from refract.scheduling.cancel import CancelEvent
+from refract.store.database import Database
 from refract.store.pool import run_db, run_on, run_sync
 
 log = get_logger("execution")
@@ -152,7 +153,7 @@ class TargetExecutor(Invocation, TargetPool):
         except asyncio.CancelledError:
             await self._release_probe(target_key, job_id)
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001 - resolver boundary converts any failure to configuration_error
             await self._release_probe(target_key, job_id)
             return self._configuration_failure(target, target_key, "Target environment configuration is invalid")
 
@@ -346,13 +347,13 @@ class TargetExecutor(Invocation, TargetPool):
                     )
                 finally:
                     remove_run_dir(run_dir)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - captured and re-raised as primary_exc in finally
             driver_exc = exc
         finally:
             revoke_exc: BaseException | None = None
             try:
                 self._revoke_ask_token(job.id)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - captured and re-raised as primary_exc in finally
                 revoke_exc = exc
             if job.cancel_event.is_set() or isinstance(driver_exc, asyncio.CancelledError):
                 result = _CANCELLED
@@ -360,7 +361,7 @@ class TargetExecutor(Invocation, TargetPool):
             try:
                 await self._record_attempt_finished(job.id, number, target, streams, result, driver_exc,
                                                     job.cancel_event)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - captured and re-raised as primary_exc in finally
                 rec_exc = exc
             self._log_attempt_finished(job, target, number, started_at, result, driver_exc)
             primary_exc = driver_exc or rec_exc or revoke_exc
@@ -442,7 +443,7 @@ class TargetExecutor(Invocation, TargetPool):
             "cancelled" if cancelled else "execution_error",
         )
         try:
-            setattr(exc, "_refract_outcome", cls._outcome(result, target, duration_ms, attempt_tokens=attempt_tokens))
+            setattr(exc, "_refract_outcome", cls._outcome(result, target, duration_ms, attempt_tokens=attempt_tokens))  # noqa: B010 - dynamic attribute on BaseException
         except (AttributeError, TypeError):
             pass
 

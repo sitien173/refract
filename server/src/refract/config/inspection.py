@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -185,6 +185,8 @@ def _section_type(loc: Loc, code: str) -> str:
         return "[daemon].port must not exceed 65535"
     if tail in {"host", "default_profile"}:
         return f"[daemon].{tail} must be a non-empty string"
+    if tail == "mcp_auth":
+        return "[daemon].mcp_auth must be true or false"
     return "Configuration setting must be a positive integer"
 
 
@@ -244,7 +246,7 @@ def issues_from_validation_error(error: ValidationError, scope: Scope = "global"
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -255,7 +257,7 @@ def sha256_bytes(data: bytes) -> str:
 def modification_time(path: Path) -> str:
     """Return an ISO timestamp for display; it is not revision identity."""
     try:
-        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+        return datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
     except OSError:
         return ""
 
@@ -323,10 +325,10 @@ def sanitize_config_error(error: object) -> str:
 
 
 __all__ = [
+    "MAX_CONFIG_ERROR_LENGTH",
     "ConfigIssue",
     "ConfigSource",
     "ConfigurationLoadError",
-    "MAX_CONFIG_ERROR_LENGTH",
     "bound_error",
     "describe",
     "issues_from_validation_error",

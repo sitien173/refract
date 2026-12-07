@@ -15,7 +15,14 @@ from refract.agent_files import (
 )
 from refract.agents import load_catalog
 from refract.api.mcp.listing import agent_entries, agent_entry
-from refract.api.mcp.manage_common import Scope, fail, fit_list, global_path, reject_arguments, require
+from refract.api.mcp.manage_common import (
+    Scope,
+    fail,
+    fit_list,
+    global_path,
+    reject_arguments,
+    require,
+)
 from refract.api.mcp.responses import _fits_response, _json
 from refract.config.edit import ConfigDocument, DocumentError
 from refract.config.write import project_config_path

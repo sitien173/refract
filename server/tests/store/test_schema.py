@@ -99,12 +99,22 @@ def seed_job(connection: sqlite3.Connection, job_id: str = "j", state: str = "qu
 @pytest.mark.parametrize(
     ("sql", "params"),
     [
-        ("INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
-         "VALUES ('b', 'p', 'w', 'x', 's', 'hi', 'bogus', '{}', 'now', 'now')", ()),
+        (
+            (
+                "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
+                "VALUES ('b', 'p', 'w', 'x', 's', 'hi', 'bogus', '{}', 'now', 'now')"
+            ),
+            (),
+        ),
         ("INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j', 1, 'bogus', 't', 'running', 'now')", ()),
         ("INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j', 1, 'initial', 't', 'bogus', 'now')", ()),
-        ("INSERT INTO attempts(job_id, seq, reason, target, state, replay_safe, started_at) "
-         "VALUES ('j', 1, 'initial', 't', 'running', 2, 'now')", ()),
+        (
+            (
+                "INSERT INTO attempts(job_id, seq, reason, target, state, replay_safe, started_at) "
+                "VALUES ('j', 1, 'initial', 't', 'running', 2, 'now')"
+            ),
+            (),
+        ),
         ("INSERT INTO questions(job_id, text, state, asked_at) VALUES ('j', 'q', 'bogus', 'now')", ()),
         ("INSERT INTO target_health(target_id, consecutive_failures) VALUES ('t', -1)", ()),
         ("INSERT INTO target_health(target_id, cooldown_s) VALUES ('t', -1)", ()),
@@ -245,10 +255,9 @@ def test_pool_runs_each_transaction_on_one_of_a_fixed_set_of_threads(tmp_path):
 
 def test_transaction_rolls_back_on_error_and_close_closes_every_connection(tmp_path):
     pool = open_pool(tmp_path)
-    with pytest.raises(RuntimeError):
-        with pool.transaction() as tx:
-            tx.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
-            raise RuntimeError("boom")
+    with pytest.raises(RuntimeError), pool.transaction() as tx:
+        tx.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
+        raise RuntimeError("boom")
     assert pool.connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0
     worker_connection = pool.run(lambda c: c)
     main_connection = pool.connection
@@ -258,7 +267,7 @@ def test_transaction_rolls_back_on_error_and_close_closes_every_connection(tmp_p
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             connection.execute("SELECT 1")
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        pool.connection
+        _ = pool.connection
 
 
 @pytest.mark.parametrize(("from_state", "to_state"), [("bogus", "done"), ("todo", "bogus"), (None, "bogus")])
@@ -561,3 +570,35 @@ def test_v1_migration_failure_rolls_back_and_names_backup(tmp_path, monkeypatch)
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
         cols = [row[1] for row in conn.execute("PRAGMA table_info(jobs)")]
         assert "workflow" in cols and "agent" not in cols
+
+
+def test_fresh_and_existing_v2_databases_have_stats_index_without_bumping_version(tmp_path):
+    path = tmp_path / "refract.db"
+    schema.initialize(path)
+    with closing(sqlite3.connect(path)) as conn:
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
+        assert "jobs_state_idx" in indexes
+        assert "jobs_state_finished_idx" in indexes
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        conn.execute("DROP INDEX jobs_state_finished_idx")
+        conn.commit()
+        after_drop = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
+        assert "jobs_state_finished_idx" not in after_drop
+
+    schema.initialize(path)
+    with closing(sqlite3.connect(path)) as conn:
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
+        assert "jobs_state_idx" in indexes
+        assert "jobs_state_finished_idx" in indexes
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert [p.name for p in tmp_path.iterdir() if ".bak" in p.name] == []
+
+
+def test_v1_migration_creates_stats_index_without_bumping_version(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v1_db(path, wal=False)
+    schema.initialize(path)
+    with closing(sqlite3.connect(path)) as conn:
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
+        assert "jobs_state_finished_idx" in indexes
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2

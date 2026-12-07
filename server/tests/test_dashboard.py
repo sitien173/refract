@@ -110,8 +110,8 @@ async def test_ask_malformed_body_and_empty_question() -> None:
 def _registry(tmp_path, job_id: str):
     """A DB-backed AskRegistry; questions need a job row."""
     from refract.scheduling.asks import AskRegistry
-    from refract.store.database import Database
     from refract.scheduling.hub import Hub
+    from refract.store.database import Database
 
     db = Database(tmp_path / "refract.db")
     db.upsert_project(project_id="proj", root=str(tmp_path))

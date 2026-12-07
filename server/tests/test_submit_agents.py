@@ -15,7 +15,8 @@ from refract.agents import load_catalog
 from refract.config.edit import ConfigDocument, EditError
 from refract.models import OrchestrationError
 from refract.runtime import Runtime
-from tests.orchestration_helpers import config as make_config, register_project
+from tests.orchestration_helpers import config as make_config
+from tests.orchestration_helpers import register_project
 
 STARTER_AGENTS = {"worker-implement.md", "code-review.md", "adviser.md", "general.md"}
 STARTER_RULES = {"testing.md", "coding-style.md", "security.md"}

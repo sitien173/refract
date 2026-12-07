@@ -14,6 +14,7 @@ from refract.models import TERMINAL_STATES
 from refract.store.pool import tx
 
 _MAX_CURSORS_PER_JOB = 8
+_LOCK_STRIPES = 16
 
 
 class Transcripts:
@@ -22,13 +23,20 @@ class Transcripts:
     def __init__(self, streams_dir: Path, results_dir: Path) -> None:
         self.streams_dir = streams_dir
         self.results_dir = results_dir
-        self._offsets: dict[str, tuple[int, int]] = {}
+        self._offsets: tuple[dict[str, tuple[int, int]], ...] = tuple({} for _ in range(_LOCK_STRIPES))
         # job_id -> {seq: byte offset just after line seq}; a reader at cursor `seq` seeks instead of scanning.
         # Guarded by its own lock so reads never wait on an append; `_epoch` counts drops.
         self._cursors: dict[str, dict[int, int]] = {}
         self._cursor_lock = threading.Lock()
         self._epoch = 0
-        self._lock = threading.Lock()
+        self._locks: tuple[threading.Lock, ...] = tuple(threading.Lock() for _ in range(_LOCK_STRIPES))
+
+    @staticmethod
+    def _stripe(job_id: str) -> int:
+        return hash(job_id) % _LOCK_STRIPES
+
+    def _lock_for(self, job_id: str) -> threading.Lock:
+        return self._locks[self._stripe(job_id)]
 
     def stream_path(self, job_id: str) -> Path:
         return self.streams_dir / f"{job_id}.jsonl"
@@ -46,10 +54,12 @@ class Transcripts:
         payload = "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events).encode("utf-8")
         self.streams_dir.mkdir(mode=0o700, exist_ok=True)
         path = self.stream_path(job_id)
-        with self._lock:
+        stripe = self._stripe(job_id)
+        with self._locks[stripe]:
+            offsets = self._offsets[stripe]
             row = conn.execute("SELECT events_committed FROM jobs WHERE id=?", (job_id,)).fetchone()
             committed = row["events_committed"] if row else 0
-            cached = self._offsets.get(job_id)
+            cached = offsets.get(job_id)
             offset = cached[1] if cached and cached[0] == committed else self._committed_offset(path, committed)
             descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
             with os.fdopen(descriptor, "r+b") as handle:
@@ -58,7 +68,7 @@ class Transcripts:
                 handle.write(payload)
             with tx(conn):
                 conn.execute("UPDATE jobs SET events_committed=events_committed+? WHERE id=?", (len(events), job_id))
-            self._offsets[job_id] = (committed + len(events), offset + len(payload))
+            offsets[job_id] = (committed + len(events), offset + len(payload))
 
     @staticmethod
     def _committed_offset(path: Path, committed: int) -> int:
@@ -161,6 +171,7 @@ class Transcripts:
     def remove(self, job_id: str) -> None:
         self.stream_path(job_id).unlink(missing_ok=True)
         self.result_path(job_id).unlink(missing_ok=True)
-        with self._lock:
-            self._offsets.pop(job_id, None)
+        stripe = self._stripe(job_id)
+        with self._locks[stripe]:
+            self._offsets[stripe].pop(job_id, None)
         self._drop_cursors(job_id)

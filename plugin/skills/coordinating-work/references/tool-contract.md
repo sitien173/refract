@@ -36,7 +36,7 @@ Call only these tools and the config tools in [config-tools.md](config-tools.md)
 
 ## Admission
 
-Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, agent, and target run one at a time.
+Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, and agent run one at a time.
 
 ## Sessions
 

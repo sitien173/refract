@@ -5,7 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -44,7 +44,7 @@ class FakeResponse:
     def read(self, size: int = -1) -> bytes:
         return self.body if size < 0 else self.body[:size]
 
-    def __enter__(self) -> FakeResponse:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_a: object) -> None:
@@ -295,7 +295,7 @@ def test_incomplete_read_returns_failed_and_keeps_check_silent(
         def read(self, _size: int = -1) -> bytes:
             raise http.client.IncompleteRead(b'{"tag_name":')
 
-        def __enter__(self) -> BrokenResponse:
+        def __enter__(self) -> Self:
             return self
 
         def __exit__(self, *_a: object) -> None:

@@ -117,6 +117,7 @@ class DaemonConfig:
     breaker_base_cooldown_s: int = 60
     breaker_max_cooldown_s: int = 900
     ask_timeout_s: int = DEFAULT_ASK_TIMEOUT_S
+    mcp_auth: bool = False
 
     @property
     def database_path(self) -> Path:
@@ -144,7 +145,9 @@ def _stripped(value: str) -> str:
     return text
 
 
-def args_violation(backend: str, args: list[str] | tuple[str, ...]) -> str | None:
+def args_violation(
+    backend: str, args: list[str] | tuple[str, ...],
+) -> Literal["args_nul", "args_reserved_token", "args_workspace_override"] | None:
     """Return the error code for argv that overrides transport or workspace limits."""
     if any("\x00" in item for item in args):
         return "args_nul"
@@ -248,8 +251,8 @@ def _check_env(value: Any) -> Any:
             raise PydanticCustomError("env_key_equals", "key must not contain '='")
         if "\x00" in key:
             raise PydanticCustomError("env_key_nul", "key must not contain NUL")
-        if key.startswith("REFRACT_ASK_"):
-            raise PydanticCustomError("env_key_reserved", "key uses a protected prefix")
+        if key.startswith("REFRACT_ASK_") or key == "REFRACT_TOKEN":
+            raise PydanticCustomError("env_key_reserved", "key uses a protected name or prefix")
         if isinstance(item, str):
             if "\x00" in item:
                 raise PydanticCustomError("env_value_nul", "value must not contain NUL")
@@ -298,6 +301,7 @@ class DaemonFile(_Model):
     breaker_base_cooldown_s: PositiveInt = 60
     breaker_max_cooldown_s: PositiveInt = 900
     ask_timeout_s: PositiveInt = DEFAULT_ASK_TIMEOUT_S
+    mcp_auth: bool = False
 
     @field_validator("host", "default_profile")
     @classmethod

@@ -20,7 +20,7 @@ def create_job(db):
 
 def test_fresh_success_rolls_back_session_and_result(database):
     create_job(database)
-    session = dict(project_id="p", session="k", agent="consult", target="t", target_key="t")
+    session = {"project_id": "p", "session": "k", "agent": "consult", "target": "t", "target_key": "t"}
     database.store_session(project_id="p", session="k", agent="consult", target_key="t", backend_session_id="old")
     original = database.job_record("j")
     database._connection.execute("""CREATE TRIGGER reject_job_update BEFORE UPDATE ON jobs

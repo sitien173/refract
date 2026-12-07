@@ -14,21 +14,29 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Iterator, Mapping, Protocol
+from typing import Any, Protocol
 
 
 class LoggingOptions(Protocol):
     """Structural type accepted by :func:`configure`."""
 
-    level: str
-    file: Path | None
-    max_bytes: int
-    backup_count: int
+    @property
+    def level(self) -> str: ...
+
+    @property
+    def file(self) -> Path | None: ...
+
+    @property
+    def max_bytes(self) -> int: ...
+
+    @property
+    def backup_count(self) -> int: ...
 
 
 @dataclass(slots=True, frozen=True)

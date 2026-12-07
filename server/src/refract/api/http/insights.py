@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from refract.models import TERMINAL_STATES
 from refract.store import attempts as attempt_rows
-from refract.store.jobs import DERIVED
 
 INPUT_INCLUDES_CACHE_COMPONENTS = {
     "codex": frozenset({"cache_read"}),
@@ -18,7 +17,7 @@ VALID_DAYS = frozenset({1, 7, 30, 365})
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _strip_provider_prefix(raw: str) -> str:
@@ -27,14 +26,26 @@ def _strip_provider_prefix(raw: str) -> str:
 
 
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
+# SQLite selects bare columns (target, model, backend) from the row that achieves the single MAX(a.seq).
 _ROWS = (
-    "SELECT j.id AS job_id, COALESCE(j.finished_at, j.updated_at) AS finished_at, j.profile, j.agent, j.state,"
-    f" j.failure_kind, {DERIVED},"
-    " COALESCE((SELECT a.backend FROM attempts a WHERE a.job_id=j.id ORDER BY a.seq DESC LIMIT 1), '') AS backend,"
-    " (SELECT COUNT(*) FROM attempts a WHERE a.job_id=j.id) AS attempt_count,"
-    " (SELECT COUNT(*) FROM attempts a WHERE a.job_id=j.id AND a.reason='fallback') AS fallback_count"
-    f" FROM jobs j WHERE j.state IN ({','.join('?' for _ in _TERMINAL)})"
-    " AND COALESCE(j.finished_at, j.updated_at) >= ? ORDER BY finished_at, j.id"
+    "SELECT job_id, finished_at, profile, agent, state, failure_kind,"
+    " target, model, duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write,"
+    " backend, attempt_count, fallback_count"
+    " FROM ("
+    " SELECT j.id AS job_id, COALESCE(j.finished_at, j.updated_at) AS finished_at,"
+    " j.profile, j.agent, j.state, j.failure_kind,"
+    " COALESCE(a.target, '') AS target, a.model AS model,"
+    " SUM(a.duration_ms) AS duration_ms, SUM(a.tok_input) AS tok_input,"
+    " SUM(a.tok_output) AS tok_output, SUM(a.tok_cache_read) AS tok_cache_read,"
+    " SUM(a.tok_cache_write) AS tok_cache_write,"
+    " COALESCE(a.backend, '') AS backend, COUNT(a.id) AS attempt_count,"
+    " SUM(CASE WHEN a.reason='fallback' THEN 1 ELSE 0 END) AS fallback_count,"
+    " MAX(a.seq) AS _max_seq"
+    " FROM jobs j LEFT JOIN attempts a ON a.job_id=j.id"
+    f" WHERE j.state IN ({','.join('?' for _ in _TERMINAL)})"
+    " AND COALESCE(j.finished_at, j.updated_at) >= ?"
+    " GROUP BY j.id"
+    ") ORDER BY finished_at, job_id"
 )
 
 
@@ -78,7 +89,7 @@ def get_stats(database: Any, days: int = 7,
             succeeded += 1
         elif state == "failed":
             failures += 1
-        local = datetime.fromisoformat(row["finished_at"].replace("Z", "+00:00")) + timedelta(minutes=tz_offset_minutes)
+        local = datetime.fromisoformat(row["finished_at"]) + timedelta(minutes=tz_offset_minutes)
         day = local.date().isoformat()
         if state in {"succeeded", "failed"}:
             daily.setdefault(day, {"succeeded": 0, "failed": 0})

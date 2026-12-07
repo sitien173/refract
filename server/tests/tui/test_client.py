@@ -9,7 +9,6 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 import uvicorn
@@ -127,7 +126,7 @@ def test_events_yield_data_frames_and_stop_on_request(monkeypatch: pytest.Monkey
         def __enter__(self) -> Iterator[bytes]:
             return iter(lines)
 
-        def __exit__(self, *_: Any) -> None:
+        def __exit__(self, *_: object) -> None:
             return None
 
     monkeypatch.setattr(DaemonClient, "_open", lambda *_args, **_kwargs: Response())
@@ -142,7 +141,7 @@ def test_events_turn_a_dropped_stream_into_unavailable(monkeypatch: pytest.Monke
         def __enter__(self) -> Iterator[bytes]:
             raise ConnectionResetError("reset")
 
-        def __exit__(self, *_: Any) -> None:
+        def __exit__(self, *_: object) -> None:
             return None
 
     monkeypatch.setattr(DaemonClient, "_open", lambda *_args, **_kwargs: Response())

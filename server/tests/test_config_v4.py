@@ -8,7 +8,6 @@ import pytest
 from refract.config import (
     DaemonConfig,
     LoggingConfig,
-    ProfileDeclaration,
     RetryPolicy,
     TargetConfig,
     TargetSelection,
@@ -17,7 +16,6 @@ from refract.config import (
     resolve_target_environment,
 )
 from refract.runner.planning import resolve_execution_plan
-
 
 _BASE = """{schema}[daemon]
 default_profile = "balanced"
@@ -261,7 +259,7 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert set().union(*(set(item) for item in raw["targets"])) == set(TargetFile.model_fields)
     assert set(raw["daemon"]) == {
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
-        "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s",
+        "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
     }
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
@@ -678,3 +676,20 @@ backend = "codex"
         "other -> general",
     ):
         assert token in issue.hint
+
+
+def test_target_env_rejects_refract_token_in_global_and_project_config(tmp_path) -> None:
+    with pytest.raises(ValueError) as global_caught:
+        _load_global(tmp_path, _global(target_extra='env = { REFRACT_TOKEN = "secret" }'))
+    assert _issues(global_caught) == [("env_key_reserved", ("targets", 0, "env"))]
+
+    base = _load_global(tmp_path, _global())
+    with pytest.raises(ValueError) as project_caught:
+        _load_project(tmp_path, base, '[[targets]]\nid = "primary"\nenv = { REFRACT_TOKEN = "secret" }\n')
+    assert _issues(project_caught) == [("env_key_reserved", ("targets", 0, "env"))]
+
+    loaded = _load_global(
+        tmp_path,
+        _global(target_extra='env = { REFRACT_TOKEN_OTHER = "ok", MY_REFRACT_TOKEN = "ok" }'),
+    )
+    assert loaded.targets[0].env == {"REFRACT_TOKEN_OTHER": "ok", "MY_REFRACT_TOKEN": "ok"}

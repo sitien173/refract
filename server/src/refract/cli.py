@@ -15,8 +15,8 @@ from urllib.request import Request, urlopen
 
 from refract.agents import load_catalog
 from refract.config import DEFAULT_ASK_TIMEOUT_S, ConfigurationLoadError, DaemonConfig, load_config
-from refract.logging_setup import configure as configure_logging, get_logger, resolve_config
-
+from refract.logging_setup import configure as configure_logging
+from refract.logging_setup import get_logger, resolve_config
 
 log = get_logger("cli")
 
@@ -332,9 +332,11 @@ def _stats(args: argparse.Namespace) -> int:
             saves = payload["failover_saves"]
             tokens = payload["tokens"]["by_model"]
             lines = (
-                f"Work delegated ({args.days} days): {sum(work['by_state'].values())} jobs; "
-                f"{work['worker_hours']:.2f} worker hours; "
-                f"{work['success_rate']:.1%} success rate\n",
+                (
+                    f"Work delegated ({args.days} days): {sum(work['by_state'].values())} jobs; "
+                    f"{work['worker_hours']:.2f} worker hours; "
+                    f"{work['success_rate']:.1%} success rate\n"
+                ),
                 f"Failover saves: {sum(saves[key] for key in ('skipped_targets', 'retries'))}\n",
                 f"Tokens by model: {len(tokens)} models\n",
             )
@@ -427,6 +429,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.command not in {None, "serve"}:
         raise SystemExit(2)
 
+    # Remove REFRACT_TOKEN once at daemon start so child worker processes do not inherit it.
+    os.environ.pop("REFRACT_TOKEN", None)
     logging_overrides = _logging_overrides(args)
     _refuse_non_loopback(getattr(args, "host", None))
     try:

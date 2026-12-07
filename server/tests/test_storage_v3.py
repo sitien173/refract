@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-from contextlib import closing
 import shutil
 import sqlite3
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -394,7 +394,7 @@ def test_read_stream_keeps_no_cursors_for_a_finished_job(tmp_path: Path) -> None
 def test_read_stream_keeps_at_most_eight_recent_cursors_per_job(tmp_path: Path) -> None:
     database, job_id = _transcript(tmp_path, 100)
 
-    for after in range(0, 100):
+    for after in range(100):
         database.read_stream(job_id, after, 1)
 
     cursors = database._transcripts._cursors[job_id]
@@ -439,7 +439,7 @@ def test_read_stream_rescans_when_the_file_was_replaced_under_a_cached_cursor(tm
 def test_read_stream_reads_never_take_the_append_lock(tmp_path: Path) -> None:
     database, job_id = _transcript(tmp_path)
 
-    with database._transcripts._lock:
+    with database._transcripts._lock_for(job_id):
         assert database.read_stream(job_id, 0, 5)[1] == 5
         assert database.read_stream(job_id, 5, 5)[1] == 10
 

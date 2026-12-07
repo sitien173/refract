@@ -6,12 +6,12 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import DataTable  # noqa: E402
+from textual.widgets import DataTable
 
-from refract.tui.app import RefractApp  # noqa: E402
-from refract.tui.client import ApiError  # noqa: E402
-from refract.tui.screens.targets import TargetsPane  # noqa: E402
-from tests.tui.support import FakeClient, FakeOps, settle, text  # noqa: E402
+from refract.tui.app import RefractApp
+from refract.tui.client import ApiError
+from refract.tui.screens.targets import TargetsPane
+from tests.tui.support import FakeClient, FakeOps, settle, text
 
 SIZE = (160, 45)
 TARGET = {

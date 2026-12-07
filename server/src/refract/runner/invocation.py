@@ -3,26 +3,32 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from refract.config import TargetConfig
 from refract.logging_setup import get_logger, log_context, redact_text
-from refract.runner.drivers import STREAM_TEXT_CAP, DriverResult
+from refract.runner.drivers import STREAM_TEXT_CAP, DriverRegistry, DriverResult
 from refract.runner.tokens import CONSUMPTION_KEYS, TokenCounters, counters_from
 from refract.scheduling.cancel import CancelEvent
 from refract.store.pool import run_db
 
+if TYPE_CHECKING:
+    from refract.store.database import Database
+
 log = get_logger("execution")
 _THINKING_FLUSH_S = 1.0
+_TEXT_FLUSH_S = 0.15
 _monotonic = time.monotonic
 _CANCELLED = DriverResult("CANCELLED", "", "", "cancelled", "cancelled")
 
 
 class Invocation:
     """Mixin for `TargetExecutor`: needs `self.database` and `self.drivers`."""
+
+    database: Database
+    drivers: DriverRegistry
 
     async def _record_stream_event(self, job_id: str, attempt: int, target: TargetConfig, event: dict[str, Any]) -> None:
         try:
@@ -38,7 +44,7 @@ class Invocation:
 
     async def _run_target_invocation(
         self, *, job_id: str, attempt: int, attempt_tokens: list[TokenCounters], target: TargetConfig, prompt: str,
-        session_id: str, cwd: Path, timeout_s: float, cancel_event: threading.Event, supports_streaming: bool,
+        session_id: str, cwd: Path, timeout_s: int, cancel_event: CancelEvent, supports_streaming: bool,
         env: dict[str, str] | None = None, instructions: str = "", run_dir: Path | None = None,
     ) -> tuple[DriverResult, bool]:
         attempt_tokens.append(TokenCounters())
@@ -47,6 +53,8 @@ class Invocation:
 
         thinking: list[str] = []
         block = {"entity": None, "held": 0, "stored": 0, "overflow": False, "done": False, "flushed_at": 0.0}
+        text_parts: list[str] = []
+        text_block: dict[str, Any] = {"entity": None, "active": False, "flushed_at": 0.0}
 
         async def flush_thinking(*, end: bool = True) -> None:
             """Write pending thinking, redacted then capped across the block's flushes; `end` closes the block."""
@@ -71,10 +79,26 @@ class Invocation:
             if end:
                 block.update(entity=None, stored=0, overflow=False, done=False)
 
+        async def flush_text(*, end: bool = True) -> None:
+            """Write pending assistant text deltas as one row; `end` closes the entity batch."""
+            if not text_parts and not text_block["active"]:
+                return
+            if text_parts:
+                row: dict[str, Any] = {"kind": "assistant.text.delta", "data": {"text": "".join(text_parts)}}
+                if text_block["entity"] is not None:
+                    row["entity_id"] = text_block["entity"]
+                await self._record_stream_event(job_id, attempt, target, row)
+            text_parts.clear()
+            if end:
+                text_block.update(entity=None, active=False, flushed_at=0.0)
+            else:
+                text_block["flushed_at"] = _monotonic()
+
         async def consume(event: dict[str, Any]) -> None:
             """Apply one stream event to telemetry and the stream log."""
             nonlocal consumed_tool_activity, streamed_consumption
             if self._is_event_kind(event, "assistant.reasoning.delta"):
+                await flush_text()
                 entity = event.get("entity_id")
                 if block["entity"] != entity and (thinking or block["stored"]):
                     await flush_thinking()
@@ -89,8 +113,20 @@ class Invocation:
                 if block["overflow"] or _monotonic() - block["flushed_at"] >= _THINKING_FLUSH_S:
                     await flush_thinking(end=False)
                 return
+            if self._is_event_kind(event, "assistant.text.delta"):
+                await flush_thinking()
+                entity = event.get("entity_id")
+                if text_block["active"] and text_block["entity"] != entity:
+                    await flush_text()
+                if not text_block["active"]:
+                    text_block.update(entity=entity, active=True, flushed_at=_monotonic())
+                text_parts.append(str(event.get("data", {}).get("text", "")))
+                if _monotonic() - text_block["flushed_at"] >= _TEXT_FLUSH_S:
+                    await flush_text(end=False)
+                return
             if not self._is_event_kind(event, "telemetry.updated"):
                 await flush_thinking()
+                await flush_text()
             consumed_tool_activity = consumed_tool_activity or self._is_event_kind(event, "tool.started")
             if self._is_event_kind(event, "telemetry.updated"):
                 streamed_consumption = self._apply_telemetry(attempt_tokens, event) or streamed_consumption
@@ -112,6 +148,7 @@ class Invocation:
             raise
         finally:
             await flush_thinking()
+            await flush_text()
             if cancel_event.is_set() or isinstance(driver_exc, asyncio.CancelledError):
                 attempt_result = _CANCELLED
             # Returned counts apply only when stream events did not already report consumption.

@@ -23,7 +23,7 @@ async def _post(app: Starlette, payload: object) -> tuple[int, dict, dict[str, s
 
 @pytest.mark.asyncio
 async def test_from_job_queues_a_copy_and_reports_the_source(tmp_path) -> None:
-    runtime, project, drivers = await _runtime(tmp_path)
+    runtime, project, _drivers = await _runtime(tmp_path)
     try:
         source = await _run(runtime, project, prompt="original")
         app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
@@ -42,7 +42,7 @@ async def test_from_job_queues_a_copy_and_reports_the_source(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_from_job_target_and_fresh_override_the_source(tmp_path) -> None:
-    runtime, project, drivers = await _runtime(tmp_path)
+    runtime, project, _drivers = await _runtime(tmp_path)
     try:
         source = await _run(runtime, project)
         app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
@@ -166,7 +166,7 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_excluded_target(tmp_path) -> None:
-    runtime, project, drivers = await _runtime(tmp_path)
+    runtime, project, _drivers = await _runtime(tmp_path)
     try:
         impl_sub = await runtime.submit(project.id, "worker-implement", "build it")
         impl = await runtime.wait(impl_sub.job_id, 5)

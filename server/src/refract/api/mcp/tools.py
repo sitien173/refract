@@ -19,25 +19,29 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from refract.api.mcp.listing import agent_entries, profiles_payload
 from refract.api.mcp.responses import (
     RefractError,
-    _internal_error,
     _fits_response,
+    _internal_error,
     _json,
     _render_payload,
     _request_id,
     render_result,
 )
-from refract.store.cards import CardError
 from refract.logging_setup import get_logger, log_context
-from refract.api.mcp.listing import agent_entries, profiles_payload
-from refract.models import TERMINAL_STATES, JobSummary, JobView
-from refract.models import UNKNOWN_JOB_MESSAGE, OrchestrationError
+from refract.models import (
+    TERMINAL_STATES,
+    UNKNOWN_JOB_MESSAGE,
+    JobSummary,
+    JobView,
+    OrchestrationError,
+)
 from refract.runner.submission import validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
+from refract.store.cards import CardError
 from refract.store.pool import run_db, run_sync
-
 
 log = get_logger("server")
 _MCP_WAIT_TIMEOUT_S = 3600
@@ -99,7 +103,7 @@ def _progress_token_present(context: Any) -> bool:
         if not isinstance(meta, Mapping):
             return False
         return type(meta.get("progressToken")) in (str, int)
-    except Exception:
+    except Exception:  # noqa: BLE001 - best-effort logging metadata check must not fail tool calls
         return False
 
 
@@ -303,9 +307,10 @@ async def wait(
 ) -> str:
     runtime = _runtime(ctx)
     ids = validate_job_ids(job_ids)
-    jobs = [await run_db(runtime.database.job, job_id) for job_id in ids]
-    if any(candidate is None for candidate in jobs):
+    fetched = [await run_db(runtime.database.job, job_id) for job_id in ids]
+    if any(candidate is None for candidate in fetched):
         raise _unknown_job()
+    jobs = [candidate for candidate in fetched if candidate is not None]
     job = next((candidate for candidate in jobs if candidate.state in TERMINAL_STATES), jobs[0])
     await _report_progress(ctx, jobs[0], 0.0)
     if job.state not in TERMINAL_STATES and timeout_s > 0:
@@ -418,7 +423,7 @@ async def card_create(
     job_ids: _JOB_IDS = (),
 ) -> str:
     runtime = _runtime(ctx)
-    card = _card_payload(await run_sync(runtime.card_create, path, title, body, job_ids))
+    card = _card_payload(await runtime.card_create(path, title, body, job_ids))
     return _render_payload(
         {"card": card},
         applied=("Card creation", card["id"], "Inspect the card with card_list before retrying. The card was created."),
@@ -440,7 +445,7 @@ async def card_move(
     note: Annotated[str, Field(description="Reason for the move, at most 1000 characters.")] = "",
 ) -> str:
     runtime = _runtime(ctx)
-    result = await run_sync(runtime.card_move, card_id, state, job_ids, note)
+    result = await runtime.card_move(card_id, state, job_ids, note)
     card = _card_payload(result["card"])
     return _render_payload(
         {"card": card, "moved": result["moved"]},

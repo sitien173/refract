@@ -99,7 +99,7 @@ for detail in (
     "`tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.",
     "Unknown tool arguments return `invalid_request`.",
     "`path` is any directory inside the project; Refract resolves its Git root. A path outside Git returns `invalid_path`.",
-    "Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, agent, and target run one at a time.",
+    "Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, and agent run one at a time.",
     "An agent that the profile does not map returns `agent_unrouted`.",
     "A `submit` call with the removed `workflow` argument also returns `invalid_request`.",
     "`timeout_s` accepts 0..3600.",
@@ -182,6 +182,9 @@ mcp = documents[root / ".mcp.json"]["mcpServers"]["refract"]
 assert mcp == {
     "type": "http",
     "url": "${REFRACT_URL:-http://127.0.0.1:8765/mcp}",
+    "headers": {
+        "Authorization": "Bearer ${REFRACT_TOKEN:-}",
+    },
 }
 assert "/home/" not in json.dumps(mcp)
 default_port = int(re.search(
@@ -194,19 +197,49 @@ assert default_endpoint in mcp["url"]
 assert documents[root / "mcp_config.json"]["mcpServers"]["refract"] == {
     "url": default_endpoint,
 }
+expected_agy_hook_cmd = (
+    'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
+    '"$py" ./hooks/refract-session-start.py --antigravity'
+)
+expected_claude_hook_cmd = (
+    'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
+    '"$py" "${CLAUDE_PLUGIN_ROOT}/hooks/refract-session-start.py"'
+)
 assert documents[root / "hooks.json"] == {
     "refract-session-start": {
         "SessionStart": [
             {
                 "type": "command",
-                "command": "python3 ./hooks/refract-session-start.py --antigravity",
+                "command": expected_agy_hook_cmd,
                 "timeout": 10,
             }
         ]
     }
 }
+assert documents[root / "hooks/hooks.json"] == {
+    "hooks": {
+        "SessionStart": [
+            {
+                "matcher": "startup|resume|clear|compact",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": expected_claude_hook_cmd,
+                        "timeout": 10,
+                    }
+                ],
+            }
+        ]
+    }
+}
 assert default_endpoint in contract
-assert f'"{default_endpoint}"' in (root / "pi/extensions/refract.ts").read_text()
+pi_extension = (root / "pi/extensions/refract.ts").read_text()
+assert f'"{default_endpoint}"' in pi_extension
+assert '"mcp_token"' in pi_extension
+assert "Authorization" in pi_extension
+assert '"--version"' in pi_extension
+assert '"python3"' in pi_extension and '"python"' in pi_extension
+assert 'execFileSync("python3", [resolve(' not in pi_extension
 assert "dependent jobs" not in coordinator
 assert "consolidation procedure" in (root / "skills/executing-plans/SKILL.md").read_text()
 assert "consolidation procedure" in (root / "skills/coordinating-work/references/review.md").read_text()
