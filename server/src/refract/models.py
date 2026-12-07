@@ -15,7 +15,7 @@ TERMINAL_STATES: frozenset[str] = frozenset(
 ERROR_CODES = Literal[
     "unknown_project", "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
     "daemon_stopping", "invalid_request", "response_too_large", "internal_error", "targets_unavailable",
-    "unknown_card", "csrf_rejected", "forbidden", "unauthorized", "conflict", "invalid_args", "not_found",
+    "csrf_rejected", "forbidden", "unauthorized", "conflict", "invalid_args", "not_found",
     "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type", "unknown_agent", "agent_unrouted",
     "already_exists", "in_use", "revision_conflict",
 ]
@@ -152,25 +152,25 @@ class DashboardJob(BaseModel):
 
 
 __all__ = [
-    "LIST_JOB_ID_ACTION",
-    "UNKNOWN_JOB_MESSAGE",
-    "OrchestrationError",
     "ERROR_CODES",
+    "FAILURE_KINDS",
+    "LEGACY_AGENT_NAMES",
+    "LIST_JOB_ID_ACTION",
+    "TERMINAL_STATES",
+    "UNKNOWN_JOB_MESSAGE",
     "ActionResult",
     "ConfigHealth",
+    "DaemonStatusResult",
     "DashboardError",
     "DashboardJob",
     "DashboardOverview",
-    "DaemonStatusResult",
-    "FAILURE_KINDS",
     "JobResult",
     "JobState",
     "JobSummary",
+    "OrchestrationError",
     "ProjectView",
     "SubmissionResult",
-    "TERMINAL_STATES",
     "TargetView",
-    "LEGACY_AGENT_NAMES",
 ]
 
 

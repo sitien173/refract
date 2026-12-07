@@ -5,21 +5,21 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator, Sequence
 from concurrent.futures import Executor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any
 
 from refract.logging_setup import get_logger
 from refract.models import JobResult, JobView, ProjectView
-from refract.store import attempts, cards, health, jobs, questions, schema, sessions
+from refract.store import attempts, health, jobs, questions, schema, sessions
 from refract.store.attempts import TOKEN_COLUMNS as _TOKEN_COLUMNS
-from refract.store.cards import CardError
 from refract.store.jobs import decode_cursor, encode_cursor
 from refract.store.pool import Pool
 from refract.store.transcripts import Transcripts
 
-__all__ = ["CardError", "Database", "decode_cursor", "encode_cursor"]
+__all__ = ["Database", "decode_cursor", "encode_cursor"]
 log = get_logger("database")
 
 
@@ -127,6 +127,14 @@ class Database:
 
     def attempt_asked_question(self, attempt_id: int) -> bool:
         return questions.asked_during(self._connection, attempt_id)
+
+    def update_attempt_steps(self, attempt_id: int, steps: list[dict[str, str]]) -> bool:
+        """Persist `steps` on a running attempt; returns False when equal, raises `AttemptNotRunning` otherwise."""
+        return attempts.update_steps(self._connection, attempt_id, steps)
+
+    def job_steps(self, job_id: str) -> list[dict[str, str]] | None:
+        """Return the parsed steps of the job's latest attempt, or None."""
+        return attempts.latest_steps(self._connection, job_id)
 
     def mark_attempt_replay_safe(self, job_id: str, replay_safe: bool) -> None:
         """Record whether the job's open attempt streamed and ran no tool."""
@@ -279,6 +287,7 @@ class Database:
         timeout_s, targets = selection.get("timeout_s"), selection.get("targets")
         return {
             **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
+            "steps": attempts.parse_steps(row["steps"]),
             "timeout_s": timeout_s if type(timeout_s) is int else None,
             "target_count": len(targets) if isinstance(targets, list) else None,
         }
@@ -350,19 +359,3 @@ class Database:
             max_cooldown_s=max_cooldown_s, failed_probe=failed_probe, immediate=immediate,
             job_id=job_id,
         )
-
-    # Cards
-
-    def create_card(self, *, card_id: str, project_id: str, title: str, body: str,
-                    job_ids: Sequence[str]) -> dict[str, Any]:
-        return cards.create(self._connection, card_id=card_id, project_id=project_id, title=title, body=body,
-                            job_ids=job_ids)
-
-    def move_card(self, *, card_id: str, state: str, job_ids: Sequence[str], note: str) -> dict[str, Any]:
-        return cards.move(self._connection, card_id=card_id, state=state, job_ids=job_ids, note=note)
-
-    def list_cards(self, *, project_id: str | None, limit: int | None) -> dict[str, Any]:
-        return cards.list_cards(self._connection, project_id=project_id, limit=limit)
-
-    def card_detail(self, card_id: str) -> dict[str, Any] | None:
-        return cards.detail(self._connection, card_id)

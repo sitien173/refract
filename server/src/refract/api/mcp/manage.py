@@ -9,7 +9,6 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from refract.api.mcp.manage_agents import run_agent
-from refract.api.mcp.manage_common import Scope
 from refract.api.mcp.manage_profiles import run_profile
 from refract.api.mcp.manage_targets import run_target
 from refract.api.mcp.responses import _render_payload
@@ -18,11 +17,11 @@ from refract.store.pool import run_sync
 
 _TARGET_DESCRIPTION = (
     "List, get, add, edit, or delete the targets in the global config or, with scope=project, the env override of a global "
-    "target in <repo>/.refract/config.toml. Target data includes env values, so they enter the model context and can appear in "
-    "transcripts; keep credentials in the CLI login where possible. A null value removes an optional key. delete returns "
-    "in_use while a profile selects the target. Returns {targets} for list, {target,profiles} for get, add, and edit, and "
-    "{deleted,scope} for delete. Errors: invalid_path, invalid_request, not_found, already_exists, in_use, config_invalid, "
-    "revision_conflict, response_too_large."
+    "target in <repo>/.refract/config.toml. Target responses mask env values as '***' while keeping keys; pass '***' on edit to "
+    "keep a key stored in that file ('***' on add or for a key missing from that file returns invalid_request). Keep credentials "
+    "in the CLI login where possible. A null value removes an optional key. delete returns in_use while a profile selects the "
+    "target. Returns {targets} for list, {target,profiles} for get, add, and edit, and {deleted,scope} for delete. Errors: "
+    "invalid_path, invalid_request, not_found, already_exists, in_use, config_invalid, revision_conflict, response_too_large."
 )
 _PROFILE_DESCRIPTION = (
     "List, get, add, edit, or delete the profiles in the global config or, with scope=project, in <repo>/.refract/config.toml. "

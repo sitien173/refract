@@ -10,6 +10,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from refract.api.http.common import (
+    RUNTIME_INACTIVE,
     DashboardState,
     api_error,
     api_json_response,
@@ -18,7 +19,6 @@ from refract.api.http.common import (
     map_orchestration_error,
     parse_json_body,
     runtime_of,
-    RUNTIME_INACTIVE,
 )
 from refract.models import OrchestrationError
 

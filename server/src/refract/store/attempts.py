@@ -9,6 +9,11 @@ from typing import Any
 from refract.store.pool import writes
 from refract.store.schema import utc_now
 
+
+class AttemptNotRunning(Exception):
+    """The attempt is missing or no longer running, so its steps cannot be updated."""
+
+
 TOKEN_COLUMNS = (
     ("context_used", "tok_context_used"),
     ("context_window", "tok_context_window"),
@@ -125,6 +130,43 @@ def mark_replay_safe(conn: sqlite3.Connection, job_id: str, replay_safe: bool) -
     conn.execute("UPDATE attempts SET replay_safe=? WHERE job_id=? AND state='running'", (int(replay_safe), job_id))
 
 
+def parse_steps(raw: str | None) -> list[dict[str, str]] | None:
+    """Decode a stored steps JSON column, or return None when absent or malformed."""
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, list) else None
+
+
+def latest_steps(conn: sqlite3.Connection, job_id: str) -> list[dict[str, str]] | None:
+    """Return the parsed steps of the job's latest attempt, or None."""
+    row = conn.execute(
+        "SELECT steps FROM attempts WHERE job_id=? ORDER BY seq DESC LIMIT 1", (job_id,)
+    ).fetchone()
+    return None if row is None else parse_steps(row["steps"])
+
+
+@writes
+def update_steps(conn: sqlite3.Connection, attempt_id: int, steps: list[dict[str, str]]) -> bool:
+    """Write `steps` to a running attempt; return False when equal, raise `AttemptNotRunning` otherwise."""
+    row = conn.execute("SELECT state, steps FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+    if row is None or row["state"] != "running":
+        raise AttemptNotRunning(str(attempt_id))
+    encoded = json.dumps(steps, ensure_ascii=False, separators=(",", ":"))
+    if row["steps"] is not None and (row["steps"] == encoded or parse_steps(row["steps"]) == steps):
+        return False
+    changed = conn.execute(
+        "UPDATE attempts SET steps=? WHERE id=? AND state='running'",
+        (encoded, attempt_id),
+    ).rowcount
+    if changed != 1:
+        raise AttemptNotRunning(str(attempt_id))
+    return True
+
+
 def close_running(conn: sqlite3.Connection, job_id: str, state: str) -> None:
     conn.execute(
         "UPDATE attempts SET state=?, finished_at=? WHERE job_id=? AND state='running'", (state, utc_now(), job_id)
@@ -142,7 +184,10 @@ def _insert(conn: sqlite3.Connection, job_id: str, seq: int, reason: str, target
             model: str | None) -> int:
     plan = conn.execute("SELECT plan_json FROM jobs WHERE id=?", (job_id,)).fetchone()
     backend = backend_for_target(plan["plan_json"], target) if plan else ""
-    return conn.execute(
+    rowid = conn.execute(
         "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (job_id, seq, reason, target, backend, model, state, utc_now()),
     ).lastrowid
+    if rowid is None:
+        raise RuntimeError("INSERT INTO attempts did not return a rowid")
+    return rowid

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
 
 from refract.tui.client import ApiError, DaemonClient, DaemonUnavailable
@@ -22,7 +22,7 @@ MAX_BACKOFF_S = 30.0
 
 class RefractApp(App[None]):
     TITLE = "Refract"
-    BINDINGS = [Binding("q", "quit_app", "Quit")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("q", "quit_app", "Quit")]
     CSS = "#app-status { height: 1; background: $panel; padding: 0 1; }"
 
     def __init__(
@@ -66,7 +66,7 @@ class RefractApp(App[None]):
         try:
             pane = self.query_one(ConfigPane)
             status = self.query_one("#app-status", Static)
-        except Exception:
+        except Exception:  # noqa: BLE001 - widgets may not be mounted yet during startup or teardown
             return
         endpoint = None
         try:

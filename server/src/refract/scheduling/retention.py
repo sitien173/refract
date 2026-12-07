@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from refract.logging_setup import get_logger
 from refract.store.database import Database
@@ -17,7 +17,7 @@ JOB_ROWS_RETENTION_DAYS = 365
 
 
 def prune(database: Database, days: int = DEFAULT_RETENTION_DAYS) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     database.prune_retention(
         content_before=(now - timedelta(days=days)).isoformat(),
         rows_before=(now - timedelta(days=JOB_ROWS_RETENTION_DAYS)).isoformat(),

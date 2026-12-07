@@ -205,8 +205,8 @@ Record debt with its owner in the journal `Review Result` and in handover.
 ## Handover
 
 Read [references/handover.md](references/handover.md) before creating or
-editing `.handover.md`. Make card calls at the moments listed in
-[references/board.md](references/board.md).
+editing `.handover.md`. Track plan progress per
+[references/progress.md](references/progress.md).
 
 | Status | Meaning | Action |
 |---|---|---|

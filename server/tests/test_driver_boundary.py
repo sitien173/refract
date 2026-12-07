@@ -18,8 +18,8 @@ from typing import Any
 import pytest
 
 from refract.config import TargetConfig
-from refract.scheduling.cancel import CancelEvent
 from refract.runner.drivers import DriverRegistry, DriverResult
+from refract.scheduling.cancel import CancelEvent
 from tests.cli_stub import stub_cli
 
 BACKENDS = ("claude", "codex", "pi", "agy")

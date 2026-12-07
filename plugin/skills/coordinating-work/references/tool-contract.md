@@ -2,23 +2,21 @@
 
 Follow these rules for every Refract MCP call. Default endpoint is `http://127.0.0.1:8765/mcp`.
 
-## Eight job tools
+## Five job tools
 
 | Tool | Parameters | Returns |
 |---|---|---|
 | `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""`, `review_of=()` | `{job}` |
-| `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}` |
+| `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}` |
 | `cancel` | `job_id` | `{job, cancel_status}` |
 | `answer` | `job_id`, `answer` | `{job}` |
-| `list` | `path` | `{active, recent, agents, profiles}` |
-| `card_create` | `path`, `title`, `body=""`, `job_ids=()` | `{card}` |
-| `card_move` | `card_id`, `state`, `job_ids=()`, `note=""` | `{card, moved}` |
-| `card_list` | `path` | `{cards, truncated, omitted}` |
+| `list` | `path` | `{active, recent, agents, profiles}` (`active` rows carry `steps`) |
 
 Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
 - `job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`. `project` is the Git root path.
-- `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
+- `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`. `steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.
+- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
 - `submit` with `from_job` takes only `path`, `target`, and `fresh`. `submit(review_of=[...])` removes each target whose backend and model match an attempt of a listed job, and returns `agent_unrouted` when no independent target remains. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
 - `tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.
 
@@ -36,7 +34,7 @@ Call only these tools and the config tools in [config-tools.md](config-tools.md)
 
 ## Admission
 
-Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, agent, and target run one at a time.
+Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the same project may run concurrently. Concurrent jobs share the project checkout and can edit the same files. Jobs that share a project, `session`, and agent run one at a time.
 
 ## Sessions
 
@@ -86,5 +84,4 @@ Expected failures return compact JSON with `isError: true` and `code`, `message`
 | `invalid_request` | Match the schema; pick a listed target. |
 | `targets_unavailable` | Wait at least `retry_after_s` seconds before retrying. |
 | `response_too_large` | Honor the applied outcome and job ID; do not blindly retry. |
-| `unknown_card` | Call `card_list` to find the card ID. |
 | `internal_error` | Retry once, then report the request ID only. |

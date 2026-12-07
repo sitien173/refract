@@ -81,7 +81,7 @@ async def test_restart_kills_worker_group_of_interrupted_job(tmp_path: Path) -> 
     job_id = str(uuid.uuid4())
     worker = _spawn_group(job_id)
     try:
-        time.sleep(0.2)
+        await asyncio.sleep(0.2)
         _running_job(runtime, root, worker.pid, job_id)
         await runtime.start()
         try:
@@ -89,7 +89,7 @@ async def test_restart_kills_worker_group_of_interrupted_job(tmp_path: Path) -> 
             worker.wait(timeout=5)
             deadline = time.monotonic() + 5
             while _group_alive(worker.pid) and time.monotonic() < deadline:
-                time.sleep(0.05)
+                await asyncio.sleep(0.05)
             assert not _group_alive(worker.pid)
         finally:
             await runtime.close()
@@ -107,12 +107,12 @@ async def test_restart_leaves_group_without_matching_job_id(tmp_path: Path, mark
     runtime.drivers = FakeDrivers()
     unrelated = _spawn_group(marker)
     try:
-        time.sleep(0.2)
+        await asyncio.sleep(0.2)
         job_id = _running_job(runtime, root, unrelated.pid, str(uuid.uuid4()))
         await runtime.start()
         try:
             assert runtime.database.job_record(job_id)["state"] == "interrupted"
-            time.sleep(0.2)
+            await asyncio.sleep(0.2)
             assert unrelated.poll() is None
             assert _group_alive(unrelated.pid)
         finally:

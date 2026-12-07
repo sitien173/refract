@@ -3,7 +3,11 @@ from __future__ import annotations
 import pytest
 
 from refract.config import load_config
-from refract.runner.planning import execution_plan_data, parse_execution_plan, resolve_execution_plan
+from refract.runner.planning import (
+    execution_plan_data,
+    parse_execution_plan,
+    resolve_execution_plan,
+)
 from tests.orchestration_helpers import config
 
 

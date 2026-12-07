@@ -5,8 +5,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
 REFRACT_SRC = Path(__file__).resolve().parents[2] / "src" / "refract"
 FORBIDDEN_STORE_IMPORTS = (
     "refract.config.load",
@@ -41,9 +39,8 @@ def test_store_imports_no_upper_layer() -> None:
                 for alias in node.names:
                     if alias.name.startswith(FORBIDDEN_STORE_IMPORTS):
                         violations.append(f"{path.name}: import {alias.name}")
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                if node.module.startswith(FORBIDDEN_STORE_IMPORTS):
-                    violations.append(f"{path.name}: from {node.module} import ...")
+            elif isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(FORBIDDEN_STORE_IMPORTS):
+                violations.append(f"{path.name}: from {node.module} import ...")
     assert not violations, f"Forbidden store imports: {violations}"
 
 

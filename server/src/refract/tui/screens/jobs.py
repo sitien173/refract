@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, ClassVar
 
 from textual import work
 from textual.app import ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.timer import Timer
 from textual.widgets import DataTable, Input, RichLog, Static
@@ -43,7 +43,7 @@ def _event_text(event: dict[str, Any]) -> str:
 
 
 class JobsPane(Vertical):
-    BINDINGS = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("x", "cancel_job", "Cancel"),
         Binding("t", "retry_job", "Retry"),
         Binding("a", "answer_job", "Answer"),
@@ -194,8 +194,10 @@ class JobsPane(Vertical):
         question = job.get("pending_question")
         lines = [
             f"Job {job.get('id')}  state {job.get('state')}",
-            f"Agent {job.get('agent')}  profile {job.get('profile')}  "
-            f"target {job.get('target') or '-'}",
+            (
+                f"Agent {job.get('agent')}  profile {job.get('profile')}  "
+                f"target {job.get('target') or '-'}"
+            ),
             f"Project {job.get('project_root') or '-'}",
             f"Created {job.get('created_at')}  updated {job.get('updated_at')}",
         ]
@@ -235,10 +237,12 @@ class JobsPane(Vertical):
             self.message("This job has no pending question.")
             return
         job_id, question_id = self.current_id, str(question.get("question_id"))
-        self.app.push_screen(
-            PromptScreen(f"Answer: {question.get('text')}"),
-            lambda text: self._act("answer", job_id, question_id, text) if text else None,
-        )
+
+        def submit_answer(text: str | None) -> None:
+            if text:
+                self._act("answer", job_id, question_id, text)
+
+        self.app.push_screen(PromptScreen(f"Answer: {question.get('text')}"), submit_answer)
 
     @work(thread=True, group="job-actions")
     def _act(self, action: str, job_id: str, question_id: str = "", text: str = "") -> None:

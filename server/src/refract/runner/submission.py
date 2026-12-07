@@ -7,7 +7,7 @@ import math
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -370,7 +370,7 @@ class Admission:
         """Return the next target after ``after`` in profile order whose circuit is closed."""
         ids = [target.id for target in plan.targets]
         start = ids.index(after) + 1 if after in ids else 0
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         for target in plan.targets[start:]:
             health = self.database.target_health(target_execution_key(target))
             if not self.executor.is_circuit_open(health.get("circuit_open_until", ""), now, health.get("probe_job_id", "")):
@@ -378,7 +378,7 @@ class Admission:
         return None
 
     def ensure_candidates_available(self, plan: ExecutionPlan) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         opened = []
         for target in plan.targets:
             health = self.database.target_health(target_execution_key(target))

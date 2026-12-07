@@ -23,6 +23,7 @@ _TARGET = "COALESCE((" + _LATEST.format(column="target", extra="") + "), '')"
 DERIVED = ", ".join([
     f"{_TARGET} AS target",
     "(" + _LATEST.format(column="model", extra="") + ") AS model",
+    "(" + _LATEST.format(column="steps", extra="") + ") AS steps",
     "(SELECT SUM(a.duration_ms) FROM attempts a WHERE a.job_id=j.id) AS duration_ms",
     *(f"(SELECT SUM(a.{column}) FROM attempts a WHERE a.job_id=j.id) AS {column}"
       for column in ("tok_input", "tok_output", "tok_cache_read", "tok_cache_write")),
@@ -42,8 +43,8 @@ def decode_cursor(cursor: str) -> tuple[str, str]:
         data = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8"))
         if isinstance(data, list) and len(data) == 2 and all(isinstance(item, str) for item in data):
             return data[0], data[1]
-    except Exception:
-        pass
+    except Exception as exc:
+        raise ValueError("Invalid cursor") from exc
     raise ValueError("Invalid cursor")
 
 
@@ -269,6 +270,9 @@ def prune(
     pruned.content = [job_id for job_id in stale if _removed(remove, job_id)]
     conn.executemany(
         "UPDATE jobs SET prompt=NULL, result=NULL, content_pruned=1 WHERE id=?", [(job_id,) for job_id in pruned.content]
+    )
+    conn.executemany(
+        "UPDATE attempts SET steps=NULL WHERE job_id=?", [(job_id,) for job_id in pruned.content]
     )
     return pruned
 

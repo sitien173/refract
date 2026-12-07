@@ -15,8 +15,8 @@ from coding_agent_cli import Outcome, Request, Result, Usage, events
 
 from refract.config import TargetConfig, validate_target_args
 from refract.logging_setup import get_logger, is_sensitive_key, redact_text
-from refract.scheduling.cancel import CancelEvent
 from refract.runner.tokens import TOKEN_KEYS
+from refract.scheduling.cancel import CancelEvent
 
 log = get_logger("drivers")
 _DRIVERS = frozenset(coding_agent_cli.DriverRegistry().names())
@@ -198,6 +198,7 @@ def redact_and_cap(value: Any, *, redact_keys: bool = False) -> tuple[Any, bool]
 
 def _event_dict(event: Any) -> dict[str, Any] | None:
     """Convert a library event to the stored stream row, or ``None`` for events Refract does not store."""
+    data: dict[str, Any]
     match event:
         case events.TextDelta():
             kind, data = event.kind, {"text": event.text}

@@ -58,6 +58,16 @@ def process_group_kwargs() -> Mapping[str, Any]:
     return {"start_new_session": True}
 
 
+def detached_kwargs() -> Mapping[str, Any]:
+    """Return ``Popen`` options for a process detached from the caller's console."""
+    kwargs = dict(process_group_kwargs())
+    if os.name == "nt":
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+    return kwargs
+
+
 def _taskkill(process_id: int, *, force: bool, timeout_s: float) -> None:
     taskkill = shutil.which("taskkill")
     if taskkill is None:
@@ -130,4 +140,10 @@ def kill_stale_group(group_id: int, job_id: str) -> bool:
     return False
 
 
-__all__ = ["kill_process_tree", "kill_stale_group", "prepare_command", "process_group_kwargs"]
+__all__ = [
+    "detached_kwargs",
+    "kill_process_tree",
+    "kill_stale_group",
+    "prepare_command",
+    "process_group_kwargs",
+]

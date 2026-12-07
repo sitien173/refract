@@ -12,6 +12,24 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint / Type check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - run: uv lock --check
+      - run: uv sync --all-extras --frozen
+      - run: uv run ruff check src tests
+      - run: uv run pyright
+
   web:
     name: Web / Node
     runs-on: ubuntu-latest
@@ -50,7 +68,7 @@ jobs:
           if-no-files-found: ignore
 
   cross-platform:
-    needs: [web]
+    needs: [lint, web]
     defaults:
       run:
         working-directory: server
@@ -70,5 +88,5 @@ jobs:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
       - run: uv sync --all-extras --frozen
-      - run: uv run pytest
+      - run: uv run pytest -n auto
       - run: uv build

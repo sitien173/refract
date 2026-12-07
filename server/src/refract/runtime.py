@@ -32,7 +32,7 @@ from refract.runner.recovery import recover_interrupted
 from refract.runner.submission import Admission
 from refract.scheduling import retention
 from refract.scheduling.asks import AskRegistry, answer_job
-from refract.scheduling.cancellation import CancelStatus, Canceller
+from refract.scheduling.cancellation import Canceller, CancelStatus
 from refract.scheduling.hub import Hub
 from refract.scheduling.scheduler import ProjectScheduler
 from refract.scheduling.waiting import WaitResult, wait_jobs
@@ -157,19 +157,6 @@ class Runtime:
     def resolve_project(self, path: str) -> ProjectView:
         return resolve_project(self.database, self.config, path)
 
-    def card_create(self, path: str, title: str, body: str, job_ids: Sequence[str]) -> dict[str, Any]:
-        project = self.resolve_project(path)
-        return self.database.create_card(
-            card_id=str(uuid.uuid4()), project_id=project.id, title=title, body=body, job_ids=job_ids,
-        )
-
-    def card_move(self, card_id: str, state: str, job_ids: Sequence[str], note: str) -> dict[str, Any]:
-        return self.database.move_card(card_id=card_id, state=state, job_ids=job_ids, note=note)
-
-    def card_list(self, path: str) -> dict[str, Any]:
-        project = self.resolve_project(path)
-        return self.database.list_cards(project_id=project.id, limit=None)
-
     async def submit(
         self,
         project_id: str,
@@ -183,8 +170,8 @@ class Runtime:
     ) -> SubmissionResult:
         job_id = str(uuid.uuid4())
         try:
-            project, agent, selected_profile = await run_sync(
-                self.admission.prepare, job_id, project_id, agent_name, prompt,
+            project, agent, selected_profile = await run_on(
+                self.database.executor, self.admission.prepare, job_id, project_id, agent_name, prompt,
                 session=session, profile=profile, fresh=fresh, review_of=review_of,
             )
         finally:

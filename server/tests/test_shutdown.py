@@ -9,7 +9,7 @@ import stat
 import threading
 import time
 from contextlib import closing
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 from starlette.applications import Starlette
@@ -20,7 +20,8 @@ from refract.api.http.routes import register_dashboard_routes
 from refract.runtime import OrchestrationError, Runtime
 from refract.store.pool import run_sync
 from tests.cli_stub import stub_cli
-from tests.orchestration_helpers import config as make_config, repository, register_project
+from tests.orchestration_helpers import config as make_config
+from tests.orchestration_helpers import register_project, repository
 
 
 def _runtime(tmp_path) -> tuple[Runtime, str]:
@@ -181,10 +182,10 @@ async def test_forced_shutdown_reports_real_counts_and_latches_admission(tmp_pat
         await runtime.close()
 
 
-def _application(tmp_path, port: int = 9321):
+def _application(tmp_path, port: int = 9321, *, mcp_auth: bool = False):
     from refract.api.mcp.app import create_application
 
-    settings = make_config(tmp_path / "home")
+    settings = replace(make_config(tmp_path / "home"), mcp_auth=mcp_auth)
     return create_application(settings, host="127.0.0.1", port=port), settings.home
 
 
@@ -220,6 +221,23 @@ async def test_daemon_json_is_private_complete_and_removed_on_exit(tmp_path, mon
     assert not path.exists()
     assert not list(home.glob(".daemon*"))
     assert token not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_daemon_json_includes_mcp_token_when_mcp_auth_enabled(tmp_path, caplog) -> None:
+    application, home = _application(tmp_path, mcp_auth=True)
+    path = home / "daemon.json"
+    token_path = home / "mcp_token"
+    async with application.router.lifespan_context(application):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert set(data) == {"token", "host", "port", "version", "pid", "mcp_token"}
+        assert data["mcp_token"] == token_path.read_text(encoding="utf-8").strip()
+        assert data["token"] != data["mcp_token"]
+        assert application.state.refract_dashboard.shutdown_token == data["token"]
+        mcp_token = data["mcp_token"]
+    assert not path.exists()
+    assert token_path.is_file()
+    assert mcp_token not in caplog.text
 
 
 @pytest.mark.asyncio

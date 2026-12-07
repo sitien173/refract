@@ -7,8 +7,8 @@ from contextlib import closing
 
 import pytest
 
-from refract.store.database import Database
 from refract.store import schema
+from refract.store.database import Database
 
 
 def table_columns(database: Database, table: str) -> set[str]:
@@ -591,11 +591,13 @@ def test_interrupt_active_jobs_leaves_a_job_that_turned_terminal_after_the_selec
     database.close()
 
 
-def test_fresh_database_is_schema_v2_without_removed_tables(tmp_path) -> None:
+def test_fresh_database_is_schema_v3_without_removed_tables(tmp_path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
     with closing(sqlite3.connect(path)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert not tables & {"job_metrics", "telemetry_outbox", "sessions", "target_sessions"}
+    assert not tables & {
+        "job_metrics", "telemetry_outbox", "sessions", "target_sessions", "cards", "card_jobs", "card_moves",
+    }

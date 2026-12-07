@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 import time
@@ -14,7 +15,6 @@ from refract.runner.planning import target_execution_key
 from refract.runtime import OrchestrationError, Runtime
 from refract.scheduling.cancel import CancelEvent
 from tests.orchestration_helpers import register_project, repository
-
 
 _CONFIG = '''schema_version = 4
 
@@ -73,6 +73,15 @@ async def _runtime(tmp_path: Path, drivers: _Drivers | None = None) -> tuple[Run
 async def _run(runtime: Runtime, project, prompt: str = "x", session: str = "s") -> object:
     submitted = await runtime.submit(project.id, "consult", prompt, session=session)
     return await runtime.wait(submitted.job_id, 5)
+
+
+async def _result_file(runtime: Runtime, job_id: str, text: str) -> bytes:
+    """Return the result file once it holds `text`; the runner writes it after the terminal commit."""
+    path = runtime.database.result_path(job_id)
+    deadline = time.monotonic() + 5
+    while not (path.exists() and path.read_bytes() == text.encode("utf-8")) and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    return path.read_bytes()
 
 
 def _set_sticky(runtime: Runtime, project, target: str, session: str = "s", agent: str = "adviser") -> None:
@@ -200,7 +209,7 @@ async def test_retry_creates_new_job_and_never_mutates_source(tmp_path, state) -
         source = await _run(runtime, project, prompt="original")
         runtime.database.finish_job(source.id, state, text="source text", target="a")
         before = runtime.database.job_record(source.id)
-        source_file = runtime.database.result_path(source.id).read_bytes()
+        source_file = await _result_file(runtime, source.id, source.result.text)
 
         retried = await runtime.submit_from_job(source.id)
         job = await runtime.wait(retried.job_id, 5)

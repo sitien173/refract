@@ -92,9 +92,8 @@ class DaemonPane(Vertical):
             self.ops.stop(False, out)
         elif action == "force-stop":
             self.ops.stop(True, out)
-        elif action == "restart":
-            if self.ops.restart(False, out):
-                self.app.restart_required = False  # type: ignore[attr-defined]
+        elif action == "restart" and self.ops.restart(False, out):
+            self.app.restart_required = False  # type: ignore[attr-defined]
         text = "\n".join(str(line) for line in lines)
         if any(str(line).startswith("Refused:") for line in lines):
             text += "\nPress Force stop to stop the daemon and its running jobs."

@@ -11,12 +11,13 @@ import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from refract.agents import load_catalog
 from refract.config import DEFAULT_ASK_TIMEOUT_S, ConfigurationLoadError, DaemonConfig, load_config
-from refract.logging_setup import configure as configure_logging, get_logger, resolve_config
-
+from refract.logging_setup import configure as configure_logging
+from refract.logging_setup import get_logger, resolve_config
 
 log = get_logger("cli")
 
@@ -46,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
     ask = commands.add_parser("ask", help="Ask the coordinator during a worker job")
     ask.add_argument("question")
+    commands.add_parser("update-steps", help="Update progress steps for the current worker job")
     update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
     update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
     for name, verb in (("install", "Install"), ("uninstall", "Remove")):
@@ -104,6 +106,63 @@ def _ask(question: str) -> int:
         sys.stderr.write("Coordinator response or ask environment is invalid.\n")
         return 1
     sys.stdout.write(answer + "\n")
+    return 0
+
+
+_STEPS_TIMEOUT_S = 10
+
+
+def _steps_url(ask_url: str) -> str:
+    parts = urlsplit(ask_url)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise ValueError("Invalid REFRACT_ASK_URL")
+    path = parts.path.rstrip("/")
+    new_path = path[: -len("/ask")] + "/steps" if path.endswith("/ask") else "/steps"
+    return urlunsplit((parts.scheme, parts.netloc, new_path, "", ""))
+
+
+def _update_steps() -> int:
+    ask_url = os.environ.get("REFRACT_ASK_URL")
+    token = os.environ.get("REFRACT_ASK_TOKEN")
+    if not ask_url or not token:
+        sys.stderr.write("refract update-steps requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+        return 1
+    try:
+        url = _steps_url(ask_url)
+    except ValueError:
+        sys.stderr.write("REFRACT_ASK_URL is invalid.\n")
+        return 1
+    try:
+        raw = sys.stdin.buffer.read()
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        sys.stderr.write("Standard input must be valid UTF-8 JSON.\n")
+        return 1
+    if not isinstance(payload, dict) or "steps" not in payload:
+        sys.stderr.write("Standard input must be a JSON object with a 'steps' key.\n")
+        return 1
+    try:
+        request = Request(
+            url,
+            data=json.dumps({"token": token, "steps": payload["steps"]}, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=_STEPS_TIMEOUT_S) as response:
+            response.read()
+    except HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode("utf-8", errors="replace")).get("error")
+        except (ValueError, AttributeError):
+            detail = None
+        message = detail if isinstance(detail, str) and detail else f"HTTP {exc.code}"
+        if token in message:
+            message = f"HTTP {exc.code}"
+        sys.stderr.write(f"Failed to update steps: {message}\n")
+        return 1
+    except (OSError, URLError):
+        sys.stderr.write("Coordinator connection failed.\n")
+        return 1
     return 0
 
 
@@ -332,9 +391,11 @@ def _stats(args: argparse.Namespace) -> int:
             saves = payload["failover_saves"]
             tokens = payload["tokens"]["by_model"]
             lines = (
-                f"Work delegated ({args.days} days): {sum(work['by_state'].values())} jobs; "
-                f"{work['worker_hours']:.2f} worker hours; "
-                f"{work['success_rate']:.1%} success rate\n",
+                (
+                    f"Work delegated ({args.days} days): {sum(work['by_state'].values())} jobs; "
+                    f"{work['worker_hours']:.2f} worker hours; "
+                    f"{work['success_rate']:.1%} success rate\n"
+                ),
                 f"Failover saves: {sum(saves[key] for key in ('skipped_targets', 'retries'))}\n",
                 f"Tokens by model: {len(tokens)} models\n",
             )
@@ -408,6 +469,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
     if args.command == "ask":
         raise SystemExit(_ask(args.question))
+    if args.command == "update-steps":
+        raise SystemExit(_update_steps())
     if args.command == "doctor":
         raise SystemExit(_doctor())
     if args.command == "status":
@@ -427,6 +490,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.command not in {None, "serve"}:
         raise SystemExit(2)
 
+    # Remove REFRACT_TOKEN once at daemon start so child worker processes do not inherit it.
+    os.environ.pop("REFRACT_TOKEN", None)
     logging_overrides = _logging_overrides(args)
     _refuse_non_loopback(getattr(args, "host", None))
     try:

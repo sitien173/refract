@@ -34,9 +34,12 @@ tui = [
 
 [dependency-groups]
 dev = [
+    "pyright>=1.1.414",
     "pytest>=8",
     "pytest-asyncio>=0.23",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
+    "ruff>=0.17.6",
 ]
 [project.scripts]
 refract = "refract.cli:main"
@@ -61,3 +64,15 @@ source = ["src/refract"]
 
 [tool.coverage.xml]
 output = "coverage.xml"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+# Use ruff's default rule set (E501 is not enabled).
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"

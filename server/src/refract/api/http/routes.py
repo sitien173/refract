@@ -23,6 +23,7 @@ from refract.api.http.common import (
 )
 from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
+from refract.api.http.steps import steps_routes
 from refract.models import TERMINAL_STATES
 
 _APP_STATIC_DIR = Path(__file__).resolve().parents[2] / "dashboard_static" / "app"
@@ -65,41 +66,6 @@ def _jobs(state: DashboardState, request: Request) -> Response:
         "jobs": jobs,
         "next_cursor": next_cursor,
         "options": options,
-    })
-
-
-def _cards(state: DashboardState, request: Request) -> Response:
-    runtime = api_runtime(state)
-    if isinstance(runtime, Response):
-        return runtime
-
-    listing = runtime.database.list_cards(project_id=request.query_params.get("project") or None, limit=200)
-    projects = [{"id": project.id, "root": project.root} for project in runtime.database.projects()]
-    return api_json_response({
-        "cards": listing["cards"],
-        "truncated": listing["truncated"],
-        "options": {"projects": projects},
-    })
-
-
-def _card(state: DashboardState, request: Request) -> Response:
-    runtime = api_runtime(state)
-    if isinstance(runtime, Response):
-        return runtime
-
-    detail = runtime.database.card_detail(request.path_params["card_id"])
-    if detail is None:
-        return api_error("Card not found", 404, code="unknown_card", unchanged=NOTHING_MODIFIED)
-
-    jobs = [
-        {"agent": job["agent"], "state": job["state"], "target": job["target"],
-         "available": job["available"], "id": job["job_id"]}
-        for job in detail["jobs"]
-    ]
-    return api_json_response({
-        "card": {**detail["card"], "job_ids": [job["id"] for job in jobs]},
-        "moves": [{key: move[key] for key in ("from_state", "to_state", "note", "at")} for move in detail["moves"]],
-        "jobs": jobs,
     })
 
 
@@ -244,8 +210,6 @@ def _api_routes(state: DashboardState) -> list[Route]:
         loopback_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),
         loopback_route("/dashboard/api/jobs/{job_id}", bound(_job_detail), methods=["GET"]),
         loopback_route("/dashboard/api/targets", bound(_targets), methods=["GET"]),
-        loopback_route("/dashboard/api/cards", bound(_cards), methods=["GET"]),
-        loopback_route("/dashboard/api/cards/{card_id}", bound(_card), methods=["GET"]),
         loopback_route("/dashboard/api", _api_fallback, methods=all_methods),
         loopback_route("/dashboard/api/{rest:path}", _api_fallback, methods=all_methods),
     ]
@@ -258,6 +222,7 @@ def register_dashboard_routes(state: DashboardState) -> list[Route]:
         *_api_routes(state),
         *_app_routes(),
         *ask_routes(state),
+        *steps_routes(state),
     ]
 
 

@@ -46,8 +46,8 @@ This skill owns the folder-plan phase procedure. Load
    `phase-<NN>/prompt.md`, `notes.md`, and `journal.md` from the bundled
    templates. Write the phase `checklist` in handover per
    [handover.md](../coordinating-work/references/handover.md#checklist)
-   and keep it current through steps 8 and 9. Make card calls at the moments
-   listed in [board.md](../coordinating-work/references/board.md). Under
+   and keep it current through steps 8 and 9. Track plan progress per
+   [progress.md](../coordinating-work/references/progress.md). Under
    `tracked`, checkpoint coordination files only; any other change blocks
    execution until the user resolves it. Under `untracked`, leave plan
    artifacts excluded.

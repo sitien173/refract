@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 
 from refract.config import DEFAULT_PORT, refract_home
+from refract.runner.processes import detached_kwargs
 
 DAEMON_FILE = "daemon.json"
 MAX_REPLY_BYTES = 64 * 1024
@@ -95,8 +96,13 @@ def configured_endpoint() -> Endpoint:
         daemon = None
     daemon = daemon if isinstance(daemon, dict) else {}
     host, port = daemon.get("host"), daemon.get("port")
-    ok_port = isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536
-    return (host if isinstance(host, str) and host else "127.0.0.1"), (port if ok_port else DEFAULT_PORT)
+    resolved_host = host if isinstance(host, str) and host else "127.0.0.1"
+    resolved_port = (
+        port
+        if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536
+        else DEFAULT_PORT
+    )
+    return resolved_host, resolved_port
 
 
 def post_shutdown(
@@ -154,7 +160,7 @@ def spawn_serve() -> None:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        **detached_kwargs(),
     )
 
 

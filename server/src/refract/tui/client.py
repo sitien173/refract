@@ -91,10 +91,10 @@ class DaemonClient:
             ) from exc
 
     def project_roots(self) -> list[Path] | None:
-        """Known project roots from the cards options, or None when the daemon cannot say."""
+        """Known project roots from the jobs filter options, or None when the daemon cannot say."""
         try:
-            cards = self._json("GET", f"{API}/cards")
-            return [Path(project["root"]) for project in cards["options"]["projects"]]
+            page = self._json("GET", f"{API}/jobs?limit=1")
+            return [Path(project["root"]) for project in page["options"]["projects"]]
         except (DaemonUnavailable, ApiError, KeyError, TypeError):
             return None
 

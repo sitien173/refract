@@ -9,7 +9,7 @@ import pytest
 from coding_agent_cli import Outcome, Result, Usage, events
 
 import refract.runner.drivers as drivers_module
-import refract.runner.invocation as invocation
+from refract.runner import invocation
 from refract.runtime import Runtime
 from tests.orchestration_helpers import config, register_project, repository
 

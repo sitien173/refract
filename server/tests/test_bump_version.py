@@ -47,7 +47,7 @@ def _ensure_unreleased_entry(root):
     """Give `## Unreleased` an entry when the copied section is empty, as it is right after a release."""
     path = root / "CHANGELOG.md"
     text = path.read_text(encoding="utf-8")
-    match = re.search(r"^## Unreleased\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    match = re.search(r"^## Unreleased\n(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
     if match and not match.group(1).strip():
         path.write_text(
             text[: match.start(1)] + "\n- Fixture entry.\n\n" + text[match.end(1) :], encoding="utf-8"
@@ -67,7 +67,7 @@ def tree(tmp_path):
 @pytest.fixture
 def current(tree):
     text = (tree / "server/pyproject.toml").read_text(encoding="utf-8")
-    return re.search(r'^version = "([^"]+)"$', text, re.M).group(1)
+    return re.search(r'^version = "([^"]+)"$', text, re.MULTILINE).group(1)
 
 
 def _snapshot(root):
@@ -156,7 +156,7 @@ def test_drift_refused_naming_file_and_writing_nothing(bump, tree, current, rel,
     path = tree / rel
     text = path.read_text(encoding="utf-8")
     pattern = dict(bump.TARGETS)[rel]
-    start, end = re.search(pattern, text, re.M).span("v")
+    start, end = re.search(pattern, text, re.MULTILINE).span("v")
     path.write_text(text[:start] + "0.0.1" + text[end:], encoding="utf-8")
     before = _snapshot(tree)
     assert bump.main(["minor"], root=tree, today=TODAY) != 0
@@ -218,7 +218,7 @@ def test_unknown_part_and_bad_usage_exit_nonzero(bump, tree):
 
 def test_script_imports_neither_subprocess_nor_socket():
     source = SCRIPT.read_text(encoding="utf-8")
-    assert not re.search(r"^\s*(import|from)\s+(subprocess|socket|urllib)", source, re.M)
+    assert not re.search(r"^\s*(import|from)\s+(subprocess|socket|urllib)", source, re.MULTILINE)
 
 
 def test_notes_prints_section_body_exactly(bump, tree, capsys):
@@ -265,7 +265,7 @@ def test_notes_empty_section_exits_nonzero(bump, tree, capsys):
 
 
 def _holds(root, rel, pattern):
-    return re.findall(pattern, (root / rel).read_text(encoding="utf-8"), re.M)
+    return re.findall(pattern, (root / rel).read_text(encoding="utf-8"), re.MULTILINE)
 
 
 def _assert_all_hold(tree, new):

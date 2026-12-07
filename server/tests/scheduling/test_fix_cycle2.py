@@ -87,7 +87,7 @@ async def test_r1_cancel_job_does_not_wait_for_blocked_answer_delivery(tmp_path)
 
 @pytest.mark.asyncio
 async def test_r1_ask_wait_loop_does_not_wait_for_blocked_answer_delivery(tmp_path) -> None:
-    registry, db, hub = _registry(tmp_path)
+    registry, db, _hub = _registry(tmp_path)
     token = registry.issue_token("job-1")
     asker = asyncio.create_task(registry.ask(token, "q?", 30))
     await _wait_open(registry, "job-1")

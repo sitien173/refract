@@ -15,10 +15,13 @@ class JobNotRunning(Exception):
 
 @writes
 def ask(conn: sqlite3.Connection, job_id: str, text: str, attempt_id: int | None = None) -> int:
-    return conn.execute(
+    rowid = conn.execute(
         "INSERT INTO questions(job_id, attempt_id, text, state, asked_at) VALUES (?, ?, ?, 'open', ?)",
         (job_id, attempt_id, text, utc_now()),
     ).lastrowid
+    if rowid is None:
+        raise RuntimeError("INSERT INTO questions did not return a rowid")
+    return rowid
 
 
 @writes

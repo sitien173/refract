@@ -11,13 +11,13 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
-from refract.store.database import Database
 from refract.logging_setup import get_logger
-from refract.models import ProjectView, TERMINAL_STATES
+from refract.models import TERMINAL_STATES, ProjectView
 from refract.runner.attempts import TargetExecutionResult, TargetExecutor
 from refract.runner.drivers import DriverResult
 from refract.runner.planning import parse_execution_plan
 from refract.scheduling.cancel import CancelEvent
+from refract.store.database import Database
 from refract.store.pool import run_db, run_on
 
 log = get_logger("execution")
@@ -156,7 +156,7 @@ class JobRunner:
         except asyncio.CancelledError as exc:
             await self._finish_cancelled_job(job_id, exc, committed_state)
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - delegated to _finish_failed_job which logs exception
             await self._finish_failed_job(job_id, exc, final_state, committed_state, outcome)
         finally:
             await session_scope.aclose()
@@ -229,10 +229,10 @@ class JobRunner:
             log.warning(
                 "Post-terminal job operation failed",
                 extra={"event": "job.post_terminal_failed", "job_id": job_id, "state": committed_state},
-                exc_info=True,
+                exc_info=exc,
             )
             return
-        outcome = (
+        resolved_outcome: dict[str, Any] = (
             getattr(exc, "_refract_outcome", None)
             or outcome
             or self.targets._outcome(
@@ -243,7 +243,7 @@ class JobRunner:
             "Unexpected job failure",
             extra={"event": "job.exception", "job_id": job_id},
         )
-        await self._finish_reporting(job_id, final_state, error=str(exc), **outcome)
+        await self._finish_reporting(job_id, final_state, error=str(exc), **resolved_outcome)
 
 
 __all__ = ["JobNotifier", "JobRunner"]

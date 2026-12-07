@@ -269,7 +269,7 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
         {behind ? "New events below" : ""}
       </p>
       {behind && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 flex justify-center">
+        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-10 flex justify-center">
           <Button size="sm" className="pointer-events-auto shadow-card" onClick={jump}>
             Jump to latest
           </Button>

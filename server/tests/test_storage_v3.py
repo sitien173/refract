@@ -1,24 +1,23 @@
-"""Storage contract through the facade: schema v1, old-database retirement, token columns, result files."""
+"""Storage contract through the facade: schema v3, old-database retirement, token columns, result files."""
 
 from __future__ import annotations
 
 import json
 import os
-from contextlib import closing
 import shutil
 import sqlite3
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from refract.store.database import Database
 
-V1_TABLES = {
+V3_TABLES = {
     "projects", "jobs", "attempts", "questions", "session_routes", "backend_sessions", "target_health",
-    "cards", "card_jobs", "card_moves",
 }
-V1_COLUMNS = {
+V3_COLUMNS = {
     "projects": {"id", "root", "created_at"},
     "jobs": {
         "id", "project_id", "agent", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
@@ -28,7 +27,7 @@ V1_COLUMNS = {
     "attempts": {
         "id", "job_id", "seq", "reason", "target", "backend", "model", "state", "failure_kind", "replay_safe",
         "started_at", "finished_at", "duration_ms", "tok_context_used", "tok_context_window", "tok_input",
-        "tok_output", "tok_cache_read", "tok_cache_write",
+        "tok_output", "tok_cache_read", "tok_cache_write", "steps",
     },
     "questions": {"id", "job_id", "attempt_id", "text", "state", "answer", "asked_at", "answered_at"},
     "session_routes": {"project_id", "session", "agent", "sticky_target", "updated_at"},
@@ -36,9 +35,6 @@ V1_COLUMNS = {
     "target_health": {
         "target_id", "consecutive_failures", "circuit_open_until", "last_success_at", "cooldown_s", "probe_job_id",
     },
-    "cards": {"id", "project_id", "title", "body", "state", "created_at", "updated_at"},
-    "card_jobs": {"card_id", "job_id", "linked_at"},
-    "card_moves": {"id", "card_id", "from_state", "to_state", "note", "at"},
 }
 TOKEN_COLUMNS = ("tok_context_used", "tok_context_window", "tok_input", "tok_output", "tok_cache_read", "tok_cache_write")
 
@@ -95,7 +91,7 @@ def test_old_database_is_renamed_with_wal_and_shm_and_fresh_schema_created(tmp_p
 
     for suffix, content in original.items():
         assert Path(f"{path}.16.bak{suffix}").read_bytes() == content
-    assert _tables(path) == V1_TABLES
+    assert _tables(path) == V3_TABLES
     restored = tmp_path / "restored"
     restored.mkdir()
     for suffix in ("", "-wal", "-shm"):
@@ -124,15 +120,15 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 2
+    assert _user_version(path) == 3
 
 
-def test_fresh_schema_has_exact_v1_tables_and_columns(tmp_path: Path) -> None:
+def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path)
 
-    assert _tables(path) == V1_TABLES
-    for table, columns in V1_COLUMNS.items():
+    assert _tables(path) == V3_TABLES
+    for table, columns in V3_COLUMNS.items():
         assert _columns(path, table) == columns, table
 
 
@@ -198,37 +194,11 @@ def test_result_file_is_private_and_pruning_deletes_job_stream_and_result(tmp_pa
     assert not database.result_path(job_id).exists()
 
 
-def test_fresh_database_reports_schema_v2(tmp_path: Path) -> None:
+def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 2
-
-
-def test_cards_survive_close_and_reopen(tmp_path: Path) -> None:
-    path = tmp_path / "refract.db"
-    database = Database(path)
-    project = database.upsert_project(project_id="p1", root=tmp_path.as_posix())
-    with database.transaction():
-        database._connection.execute(
-            "INSERT INTO cards(id, project_id, title, state, created_at, updated_at) VALUES ('c1', ?, 't', 'todo', 'a', 'a')",
-            (project.id,),
-        )
-    database.close()
-
-    reopened = Database(path)
-
-    assert reopened._connection.execute("SELECT id FROM cards").fetchall()[0]["id"] == "c1"
-
-
-def test_card_jobs_has_only_the_foreign_key_to_cards(tmp_path: Path) -> None:
-    path = tmp_path / "refract.db"
-    Database(path).close()
-
-    with closing(sqlite3.connect(path)) as connection:
-        keys = connection.execute("PRAGMA foreign_key_list(card_jobs)").fetchall()
-
-    assert [key[2] for key in keys] == ["cards"]
+    assert _user_version(path) == 3
 
 
 def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:
@@ -394,7 +364,7 @@ def test_read_stream_keeps_no_cursors_for_a_finished_job(tmp_path: Path) -> None
 def test_read_stream_keeps_at_most_eight_recent_cursors_per_job(tmp_path: Path) -> None:
     database, job_id = _transcript(tmp_path, 100)
 
-    for after in range(0, 100):
+    for after in range(100):
         database.read_stream(job_id, after, 1)
 
     cursors = database._transcripts._cursors[job_id]
@@ -439,7 +409,7 @@ def test_read_stream_rescans_when_the_file_was_replaced_under_a_cached_cursor(tm
 def test_read_stream_reads_never_take_the_append_lock(tmp_path: Path) -> None:
     database, job_id = _transcript(tmp_path)
 
-    with database._transcripts._lock:
+    with database._transcripts._lock_for(job_id):
         assert database.read_stream(job_id, 0, 5)[1] == 5
         assert database.read_stream(job_id, 5, 5)[1] == 10
 

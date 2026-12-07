@@ -6,9 +6,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+
 from refract.config import TargetConfig
-from refract.scheduling.cancel import CancelEvent
 from refract.runner.drivers import DriverRegistry, DriverResult
+from refract.scheduling.cancel import CancelEvent
 
 PROMPT = "Reply with exactly the word PONG and nothing else."
 

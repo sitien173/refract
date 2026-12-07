@@ -9,6 +9,7 @@ import pytest
 
 from refract import daemon_control
 from refract.daemon_control import ShutdownFailure
+from refract.runner import processes
 
 
 @pytest.fixture
@@ -190,14 +191,48 @@ def test_daemon_answers_returns_false_when_unreachable(monkeypatch: pytest.Monke
     assert daemon_control.daemon_answers("example", 12) is False
 
 
-def test_spawn_serve_starts_detached_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = []
+def test_detached_kwargs_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(processes.os, "name", "posix")
+    assert processes.process_group_kwargs() == {"start_new_session": True}
+    assert processes.detached_kwargs() == {"start_new_session": True}
+
+
+def test_detached_kwargs_on_windows_adds_detached_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(processes.os, "name", "nt")
+    monkeypatch.setattr(processes.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(processes.subprocess, "DETACHED_PROCESS", 0x8, raising=False)
+    assert processes.process_group_kwargs() == {"creationflags": 0x200}
+    assert processes.detached_kwargs() == {"creationflags": 0x200 | 0x8}
+
+
+def test_spawn_serve_starts_detached_process_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(processes.os, "name", "posix")
     monkeypatch.setattr(daemon_control.shutil, "which", lambda _name: "/bin/refract")
     monkeypatch.setattr(daemon_control.subprocess, "Popen", lambda *args, **kwargs: seen.append((args, kwargs)))
     daemon_control.spawn_serve()
     assert seen[0][0] == (["/bin/refract", "serve"],)
     assert seen[0][1]["start_new_session"] is True
+    assert "creationflags" not in seen[0][1]
     assert seen[0][1]["stdin"] is daemon_control.subprocess.DEVNULL
+    assert seen[0][1]["stdout"] is daemon_control.subprocess.DEVNULL
+    assert seen[0][1]["stderr"] is daemon_control.subprocess.DEVNULL
+
+
+def test_spawn_serve_starts_detached_process_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(processes.os, "name", "nt")
+    monkeypatch.setattr(processes.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(processes.subprocess, "DETACHED_PROCESS", 0x8, raising=False)
+    monkeypatch.setattr(daemon_control.shutil, "which", lambda _name: "C:\\refract.exe")
+    monkeypatch.setattr(daemon_control.subprocess, "Popen", lambda *args, **kwargs: seen.append((args, kwargs)))
+    daemon_control.spawn_serve()
+    assert seen[0][0] == (["C:\\refract.exe", "serve"],)
+    assert seen[0][1]["creationflags"] == 0x200 | 0x8
+    assert "start_new_session" not in seen[0][1]
+    assert seen[0][1]["stdin"] is daemon_control.subprocess.DEVNULL
+    assert seen[0][1]["stdout"] is daemon_control.subprocess.DEVNULL
+    assert seen[0][1]["stderr"] is daemon_control.subprocess.DEVNULL
 
 
 def test_configured_endpoint_reads_valid_config(home: Path) -> None:

@@ -41,9 +41,11 @@ from refract.config.models import (
 from refract.config.profile_issues import (
     ProfileIssues,
     collect_issues,
-    declarations as valid_declarations,
     inherit_entry_issues,
     with_descendants,
+)
+from refract.config.profile_issues import (
+    declarations as valid_declarations,
 )
 
 _ARGS_MESSAGES = {
@@ -185,7 +187,11 @@ def _resolve_tolerant(
             break
         except ProfileResolutionError as exc:
             parent = live[exc.profile].extends
-            issue = base_issues.get((parent, None)) if exc.code == "unknown_parent" else None
+            issue = (
+                base_issues.get((parent, None))
+                if exc.code == "unknown_parent" and parent is not None
+                else None
+            )
             drop(exc.profile, issue or make_issue(exc.code, ("profiles", exc.profile, "extends"), scope))
     entries = inherit_entry_issues(live, own, base_issues)
     issues.update(entries)
@@ -346,6 +352,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         breaker_base_cooldown_s=daemon.breaker_base_cooldown_s,
         breaker_max_cooldown_s=daemon.breaker_max_cooldown_s,
         ask_timeout_s=daemon.ask_timeout_s,
+        mcp_auth=daemon.mcp_auth,
     )
 
 
@@ -420,7 +427,8 @@ def resolve_target_environment(
 ) -> dict[str, str]:
     """Return the literal environment overrides configured for a target."""
     if isinstance(target, str):
-        target = next((item for item in catalog.targets if item.id == target), None)
-        if target is None:
+        resolved = next((item for item in catalog.targets if item.id == target), None)
+        if resolved is None:
             raise ValueError("Unknown target")
+        return dict(resolved.env)
     return dict(target.env)

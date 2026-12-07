@@ -10,7 +10,7 @@ The daemon reads `~/.refract/config.toml`. Set `REFRACT_HOME` to use another sta
 
 The file must set `schema_version = 4` at the top level. A missing `schema_version` or an unknown key stops the daemon with `config_invalid`, a `loc`, and a fix hint. An unknown `retry.codes` value fails at its `loc`.
 
-The daemon reloads targets and profiles on the next tool call after the file changes. A `[daemon]` host or port change needs a restart.
+The daemon reloads targets and profiles on the next tool call after the file changes. Changes to `[daemon]` `host`, `port`, `max_jobs`, `ask_timeout_s`, or `mcp_auth` need a restart.
 
 ## `[daemon]`
 
@@ -24,6 +24,7 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 | `breaker_base_cooldown_s` | `60` | First cooldown for an open circuit |
 | `breaker_max_cooldown_s` | `900` | Cooldown ceiling |
 | `ask_timeout_s` | `300` | How long `refract ask` waits for an answer |
+| `mcp_auth` | `false` | Require `Authorization: Bearer <token>` on `/mcp` using `~/.refract/mcp_token` |
 
 ## `[logging]` and `[notifications]`
 
@@ -157,6 +158,7 @@ On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 i
 | --- | --- |
 | `REFRACT_HOME` | State directory; default `~/.refract` |
 | `REFRACT_URL` | MCP endpoint the plugin connects to |
+| `REFRACT_TOKEN` | Bearer token sent by Claude Code (and optionally Pi) when `[daemon] mcp_auth = true`; removed from `refract serve` at startup |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
 | `REFRACT_DISABLE` | Plugin ignores Refract for the session |

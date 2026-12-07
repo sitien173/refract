@@ -3,25 +3,24 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import asynccontextmanager, suppress
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import uuid
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from refract.api.mcp import tools
+from refract.api.mcp.app import mcp
+from refract.api.mcp.responses import RefractError
+from refract.api.mcp.tools import answer, wait
 from refract.config import load_config
 from refract.models import JobSummary, JobView, SubmissionResult
 from refract.runtime import OrchestrationError, Runtime
-from refract.scheduling.waiting import WaitResult
 from refract.scheduling.scheduler import _Dispatch
-from refract.api.mcp.app import mcp
-from refract.api.mcp.responses import RefractError
-from refract.api.mcp import responses, tools
-from refract.api.mcp.tools import answer, wait
+from refract.scheduling.waiting import WaitResult
 from tests.orchestration_helpers import git, register_project
 
 
@@ -56,6 +55,7 @@ general = "primary"
 async def _connected_client(tmp_path, monkeypatch):
     from mcp.client.session import ClientSession
     from mcp.shared.memory import create_client_server_memory_streams
+
     from refract.api.mcp import app as server
 
     home = tmp_path / "refract-home"
@@ -90,9 +90,6 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
         "answer": {"job_id", "answer"},
         "cancel": {"job_id"},
         "list": {"path"},
-        "card_create": {"path", "title", "body", "job_ids"},
-        "card_move": {"card_id", "state", "job_ids", "note"},
-        "card_list": {"path"},
         "target": {"path", "action", "scope", "id", "values"},
         "profile": {"path", "action", "scope", "id", "extends", "agents"},
         "agent": {"path", "action", "scope", "name", "description", "body", "body_path", "rules", "fallback"},
@@ -106,6 +103,7 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
     assert mcp.instructions
     assert len(mcp.instructions) <= 2048
     assert all(name in mcp.instructions for name in expected)
+    assert all(name not in mcp.instructions for name in ("card_create", "card_move", "card_list"))
     for tool in tools.values():
         assert tool.title
         assert tool.description
@@ -132,15 +130,17 @@ def test_server_import_does_not_load_daemon_config(tmp_path) -> None:
         env=env,
         capture_output=True,
         text=True,
+        check=False,
     )
 
     assert completed.returncode == 0, completed.stderr
 
 
 def test_serve_uses_configured_transport(tmp_path, monkeypatch) -> None:
+    import uvicorn
+
     from refract import cli
     from refract.api.mcp import app as server
-    import uvicorn
 
     home = tmp_path / "refract"
     home.mkdir()
@@ -176,9 +176,10 @@ def test_serve_uses_configured_transport(tmp_path, monkeypatch) -> None:
 
 
 def test_serve_cli_transport_overrides_config(tmp_path, monkeypatch) -> None:
+    import uvicorn
+
     from refract import cli
     from refract.api.mcp import app as server
-    import uvicorn
 
     home = tmp_path / "refract"
     home.mkdir()
@@ -214,9 +215,10 @@ def test_serve_cli_transport_overrides_config(tmp_path, monkeypatch) -> None:
 
 
 def test_serve_refuses_non_loopback_host(tmp_path, monkeypatch, capsys) -> None:
+    import uvicorn
+
     from refract import cli
     from refract.api.mcp import app as server
-    import uvicorn
 
     home = tmp_path / "refract"
     home.mkdir()
@@ -252,7 +254,7 @@ def test_serve_refuses_non_loopback_host(tmp_path, monkeypatch, capsys) -> None:
 async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert set(tools) == {
-        "submit", "wait", "answer", "cancel", "list", "card_create", "card_move", "card_list",
+        "submit", "wait", "answer", "cancel", "list",
         "target", "profile", "agent",
     }
     assert "list" in tools["submit"].input_schema["properties"]["agent"]["description"]
@@ -270,9 +272,6 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         "answer": (False, False, False, False),
         "cancel": (False, True, True, False),
         "list": (True, False, True, False),
-        "card_create": (False, False, False, False),
-        "card_move": (False, False, True, False),
-        "card_list": (True, False, True, False),
         "target": (False, True, False, False),
         "profile": (False, True, False, False),
         "agent": (False, True, False, False),
@@ -635,7 +634,6 @@ _STUB_ASK_REGISTRY = SimpleNamespace(get_pending=lambda _job_id: None, pending=_
 
 
 def test_wait_constants() -> None:
-    from refract.api.mcp import app as server
 
     assert tools._MCP_WAIT_TIMEOUT_S == 3600
     assert tools._MCP_HEARTBEAT_INTERVAL_S == 30
@@ -693,7 +691,6 @@ async def test_wait_uses_timeout_and_returns_result_shape(timeout_s: int) -> Non
 
 @pytest.mark.asyncio
 async def test_wait_heartbeat_loop_reports_progress_until_terminal(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     current_job = _job_view("running")
@@ -757,7 +754,6 @@ async def test_wait_rejects_negative_timeout_before_job_lookup(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_wait_non_terminal_timeout(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     current_job = _job_view("running")
@@ -849,7 +845,6 @@ async def test_wait_cancellation_cleanup() -> None:
 
 @pytest.mark.asyncio
 async def test_wait_propagates_cancellation_during_child_cleanup(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     current_job = _job_view("running")
@@ -898,7 +893,6 @@ async def test_wait_propagates_cancellation_during_child_cleanup(monkeypatch) ->
 
 @pytest.mark.asyncio
 async def test_wait_response_truncates_long_text_and_keeps_result_path() -> None:
-    from refract.api.mcp import app as server
     from refract.models import JobResult
 
     terminal = _job_view("succeeded").model_copy(update={"result": JobResult(text="x" * 200_000)})
@@ -985,6 +979,7 @@ async def test_wait_returns_terminal_job_without_waiting() -> None:
 )
 async def test_wait_logs_progress_token_presence(caplog, wire_meta, expected_present) -> None:
     import logging
+
     from mcp.server.runner import _extract_meta
 
     terminal = _job_view("succeeded")
@@ -1412,11 +1407,10 @@ async def test_wait_oversized_pending_question_raises_response_too_large(tmp_pat
 @pytest.mark.asyncio
 async def test_real_asgi_ask_and_mcp_wait_answer_integration(tmp_path, monkeypatch) -> None:
     from starlette.applications import Starlette
+
     from refract.api.http.routes import register_dashboard_routes
 
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        from refract.api.mcp import app as server
-        state = [obj for obj in gc.get_objects() if type(obj).__name__ == "DashboardState" and getattr(obj, "runtime", None) is runtime][0] if "gc" in globals() else None
         # Build ASGI app with real dashboard routes pointing to the same runtime
         from refract.api.http.common import DashboardState
         dash_state = DashboardState()
@@ -1605,7 +1599,7 @@ async def test_wait_subscriber_cleanup_on_timeout_and_cancellation(tmp_path) -> 
 
 @pytest.mark.asyncio
 async def test_list_recovery_string_names_config_toml(tmp_path, monkeypatch) -> None:
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
         root = tmp_path / "proj"
         root.mkdir()
         git(root, "init", "-q")
@@ -1642,172 +1636,11 @@ def test_raw_argument_error_checks_array_fields() -> None:
     assert _raw_argument_error(_ARRAY_SCHEMA, {"path": 1, "job_ids": []})
 
 
-def _project(tmp_path, name: str = "card-project"):
-    root = tmp_path / name
-    root.mkdir()
-    git(root, "init", "-q")
-    return root
-
-
-def _linkable_job(runtime, path, job_id: str) -> str:
-    project = register_project(runtime, str(path))
-    runtime.database.create_job(
-        job_id=job_id, project_id=project.id, agent="implement", profile="default",
-        prompt="p", plan_json="{}", session="s",
-    )
-    return job_id
-
-
-async def _card_call(client, name: str, arguments: dict) -> tuple[bool, dict]:
-    response = await client.call_tool(name, arguments)
-    return response.is_error, json.loads(response.content[0].text)
-
-
-CARD_KEYS = {"id", "project", "title", "state", "job_ids", "created_at", "updated_at"}
-
-
-@pytest.mark.asyncio
-async def test_card_create_move_list_round_trip(tmp_path, monkeypatch) -> None:
-    root = _project(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        _linkable_job(runtime, root, "job-1")
-        error, created = await _card_call(client, "card_create", {"path": str(root), "title": "Ship", "body": "secret body", "job_ids": ["job-1"]})
-        assert not error
-        assert set(created) == {"card"}
-        card = created["card"]
-        assert set(card) == CARD_KEYS
-        assert card["state"] == "todo"
-        assert card["job_ids"] == ["job-1"]
-        assert card["project"] == root.resolve().as_posix()
-        assert uuid.UUID(card["id"]).version == 4
-        assert "secret body" not in json.dumps(created)
-
-        error, moved = await _card_call(client, "card_move", {"card_id": card["id"], "state": "in_progress", "note": "go"})
-        assert not error
-        assert set(moved) == {"card", "moved"}
-        assert moved["moved"] is True
-        assert set(moved["card"]) == CARD_KEYS
-        assert moved["card"]["state"] == "in_progress"
-
-        error, same = await _card_call(client, "card_move", {"card_id": card["id"], "state": "in_progress"})
-        assert not error
-        assert same["moved"] is False
-
-        error, listed = await _card_call(client, "card_list", {"path": str(root)})
-        assert not error
-        assert set(listed) == {"cards", "truncated", "omitted"}
-        assert listed["truncated"] is False
-        assert listed["omitted"] == 0
-        assert listed["cards"] == [{
-            "id": card["id"], "title": "Ship", "state": "in_progress", "job_ids": ["job-1"],
-            "updated_at": same["card"]["updated_at"],
-        }]
-
-
-@pytest.mark.asyncio
-async def test_card_tool_error_codes(tmp_path, monkeypatch) -> None:
-    root = _project(tmp_path)
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        _, created = await _card_call(client, "card_create", {"path": str(root), "title": "t"})
-        card_id = created["card"]["id"]
-
-        cases = [
-            ("card_create", {"path": str(plain), "title": "t"}, "invalid_path"),
-            ("card_list", {"path": str(plain)}, "invalid_path"),
-            ("card_create", {"path": str(root), "title": "t", "job_ids": ["missing"]}, "unknown_job"),
-            ("card_create", {"path": str(root), "title": "   "}, "invalid_request"),
-            ("card_create", {"path": str(root), "title": "x" * 201}, "invalid_request"),
-            ("card_create", {"path": str(root), "title": "t", "body": "b" * 4001}, "invalid_request"),
-            ("card_create", {"path": str(root), "title": "t", "job_ids": ["a"] * 17}, "invalid_request"),
-            ("card_create", {"path": str(root), "title": "t", "job_ids": [""]}, "invalid_request"),
-            ("card_create", {"path": str(root), "title": "t", "job_ids": ["j" * 65]}, "invalid_request"),
-            ("card_create", {"path": str(root), "title": "t", "job_ids": "job-1"}, "invalid_request"),
-            ("card_move", {"card_id": "nope", "state": "done"}, "unknown_card"),
-            ("card_move", {"card_id": card_id, "state": "bogus"}, "invalid_state"),
-            ("card_move", {"card_id": card_id, "state": "done"}, "invalid_state"),
-            ("card_move", {"card_id": card_id, "state": "in_progress", "job_ids": ["missing"]}, "unknown_job"),
-            ("card_move", {"card_id": card_id, "state": "in_progress", "note": "n" * 1001}, "invalid_request"),
-            ("card_move", {"card_id": card_id, "state": "in_progress", "job_ids": ["a"] * 17}, "invalid_request"),
-        ]
-        for name, arguments, code in cases:
-            error, payload = await _card_call(client, name, arguments)
-            assert error, (name, arguments)
-            assert payload["code"] == code, (name, arguments, payload)
-            assert payload["next_action"]
-
-        _, bad = await _card_call(client, "card_move", {"card_id": card_id, "state": "done"})
-        assert "todo" in bad["message"]
-        _, unknown = await _card_call(client, "card_move", {"card_id": "nope", "state": "done"})
-        assert "card_list" in unknown["next_action"]
-
-
-@pytest.mark.asyncio
-async def test_card_list_is_scoped_to_the_resolved_project(tmp_path, monkeypatch) -> None:
-    first, second = _project(tmp_path, "one"), _project(tmp_path, "two")
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        await _card_call(client, "card_create", {"path": str(first), "title": "first"})
-        await _card_call(client, "card_create", {"path": str(second), "title": "second"})
-        _, listed = await _card_call(client, "card_list", {"path": str(first)})
-        assert [card["title"] for card in listed["cards"]] == ["first"]
-
-
-@pytest.mark.asyncio
-async def test_card_list_returns_largest_fitting_prefix(tmp_path, monkeypatch) -> None:
-    from refract.api.mcp import app as server
-
-    root = _project(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        for number in range(8):
-            await _card_call(client, "card_create", {"path": str(root), "title": f"card {number} " + "x" * 100})
-        _, full = await _card_call(client, "card_list", {"path": str(root)})
-        assert len(full["cards"]) == 8
-        assert full["truncated"] is False
-        assert full["omitted"] == 0
-
-        monkeypatch.setattr(responses, "MAX_RESPONSE_BYTES", 1500)
-        error, partial = await _card_call(client, "card_list", {"path": str(root)})
-        assert not error
-        kept = partial["cards"]
-        assert 0 < len(kept) < 8
-        assert kept == full["cards"][: len(kept)]
-        assert partial["truncated"] is True
-        assert partial["omitted"] == 8 - len(kept)
-        assert responses._fits_response(responses._json(partial))
-        assert not responses._fits_response(
-            responses._json({"cards": full["cards"][: len(kept) + 1], "truncated": True, "omitted": 8 - len(kept) - 1})
-        )
-
-
-@pytest.mark.asyncio
-async def test_oversized_card_create_and_move_report_the_applied_card(tmp_path, monkeypatch) -> None:
-    from refract.api.mcp import app as server
-
-    root = _project(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        monkeypatch.setattr(responses, "_fits_response", lambda text, *, is_error=False: is_error or not text.startswith('{"card"'))
-        error, created = await _card_call(client, "card_create", {"path": str(root), "title": "big"})
-        assert error
-        assert created["code"] == "response_too_large"
-        card_id = runtime.database.list_cards(project_id=None, limit=None)["cards"][0]["id"]
-        assert card_id in created["message"]
-        assert "Card creation was applied" in created["message"]
-        assert "card_list" in created["next_action"]
-
-        error, moved = await _card_call(client, "card_move", {"card_id": card_id, "state": "in_progress"})
-        assert error
-        assert moved["code"] == "response_too_large"
-        assert card_id in moved["message"]
-        assert "Card move was applied" in moved["message"]
-        assert runtime.database.card_detail(card_id)["card"]["state"] == "in_progress"
-
-
-def test_instructions_name_card_tools_within_limit() -> None:
+def test_instructions_omit_removed_card_tools_within_limit() -> None:
     from refract.api.mcp.app import INSTRUCTIONS as _INSTRUCTIONS
 
     assert len(_INSTRUCTIONS) <= 2048
-    assert all(name in _INSTRUCTIONS for name in ("card_create", "card_move", "card_list"))
+    assert all(name not in _INSTRUCTIONS for name in ("card_create", "card_move", "card_list"))
 
 
 def test_unknown_tool_hint_does_not_state_a_count() -> None:
@@ -1853,7 +1686,6 @@ def _progress_context(reports: list[tuple[float, float | None, str]], runtime: _
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_reports_each_heartbeat_with_incrementing_progress(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([_job_view("running")] * 2)
@@ -1864,7 +1696,6 @@ async def test_wait_with_progress_reports_each_heartbeat_with_incrementing_progr
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_stops_without_report_when_job_is_terminal(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([_job_view("succeeded")])
@@ -1875,7 +1706,6 @@ async def test_wait_with_progress_stops_without_report_when_job_is_terminal(monk
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_unknown_job_raises_and_cancels_wait(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([None])
@@ -1887,7 +1717,6 @@ async def test_wait_with_progress_unknown_job_raises_and_cancels_wait(monkeypatc
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_logs_wait_cleanup_failure(monkeypatch, caplog) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0.005)
     runtime = _ProgressRuntime([None], wait_error=RuntimeError("cleanup broke"))
@@ -1901,7 +1730,6 @@ async def test_wait_with_progress_logs_wait_cleanup_failure(monkeypatch, caplog)
 
 @pytest.mark.asyncio
 async def test_wait_with_progress_nonpositive_heartbeat_uses_thirty_seconds(monkeypatch) -> None:
-    from refract.api.mcp import app as server
 
     monkeypatch.setattr(tools, "_MCP_HEARTBEAT_INTERVAL_S", 0)
     timeouts: list[float] = []
@@ -1978,20 +1806,19 @@ def test_v2026_http_discover_lists_protocol_version(v2026_http) -> None:
     assert _V2026_VERSION in _v2026_messages(response)[-1]["result"]["supportedVersions"]
 
 
-def test_v2026_http_tools_list_returns_the_eleven_tools(v2026_http) -> None:
+def test_v2026_http_tools_list_returns_the_eight_tools(v2026_http) -> None:
     client, _runtime = v2026_http
     response = _v2026_post(client, "tools/list")
     assert response.status_code == 200, response.text
     tools = _v2026_messages(response)[-1]["result"]["tools"]
     assert {tool["name"] for tool in tools} == {
-        "submit", "wait", "answer", "cancel", "list", "card_create", "card_move", "card_list",
+        "submit", "wait", "answer", "cancel", "list",
         "target", "profile", "agent",
     }
-    assert len(tools) == 11
+    assert len(tools) == 8
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
-    from refract.api.mcp import app as server
     from tests.orchestration_helpers import BlockingDrivers, repository
 
     client, runtime = v2026_http
@@ -2079,4 +1906,4 @@ def test_2025_http_session_round_trip(v2026_http) -> None:
 
     listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
     assert listed.status_code == 200, listed.text
-    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 11
+    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 8

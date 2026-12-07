@@ -12,8 +12,8 @@ from refract.scheduling.asks import (
     AskConflictError,
     AskRegistry,
 )
-from refract.store.database import Database
 from refract.scheduling.hub import Hub
+from refract.store.database import Database
 
 
 def _make(tmp_path: Path, *job_ids: str) -> tuple[AskRegistry, Database, Hub]:
@@ -223,7 +223,6 @@ async def test_revoked_tokens_are_not_retained(tmp_path) -> None:
 
 
 def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None:
-    import socket
 
     from refract import cli
 
@@ -231,7 +230,7 @@ def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None
 
     def unresponsive(request, timeout=None):
         seen["timeout"] = timeout
-        raise socket.timeout("timed out")
+        raise TimeoutError("timed out")
 
     monkeypatch.setattr(cli, "urlopen", unresponsive)
     monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:1/ask")
@@ -254,11 +253,11 @@ def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None
 @pytest.mark.asyncio
 async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_path, caplog) -> None:
     import logging
-    from refract.config import DaemonConfig, TargetConfig
-    from refract.store.database import Database
-    from refract.runner.drivers import DriverRegistry
+
+    from refract.config import TargetConfig
     from refract.runner.attempts import TargetExecutor
-    from tests.orchestration_helpers import config, register_project
+    from refract.store.database import Database
+    from tests.orchestration_helpers import config
 
     caplog.set_level(logging.DEBUG)
     from refract.agents import seed_starter_files
@@ -302,8 +301,8 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     db.start_job(job_id)
 
     target = TargetConfig(id="primary", backend="codex")
-    from refract.runner.planning import ExecutionPlan
     from refract.config import TargetSelection
+    from refract.runner.planning import ExecutionPlan
     plan = ExecutionPlan(
         profile="balanced",
         agent="implement",
@@ -347,7 +346,6 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
 
 @pytest.mark.asyncio
 async def test_runtime_cancel_releases_pending_ask(tmp_path) -> None:
-    from refract.config import load_config
     from refract.runtime import Runtime
     from tests.orchestration_helpers import config
 
@@ -461,3 +459,72 @@ async def test_ask_with_no_time_left_returns_no_answer_without_writing_a_row(tmp
     assert await registry.ask(token, "Question", timeout_s=0) == NO_ANSWER_TEXT
     assert _states(db, "job-1") == []
     db.close()
+
+
+@pytest.mark.asyncio
+async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None:
+    from refract.agents import seed_starter_files
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.attempts import TargetExecutor
+    from refract.runner.drivers import DriverResult
+    from refract.runner.planning import ExecutionPlan
+    from refract.scheduling.cancel import CancelEvent
+    from tests.orchestration_helpers import config
+
+    home = tmp_path / "home"
+    home.mkdir()
+    seed_starter_files(home)
+    cfg = config(home)
+    db = Database(cfg.database_path)
+    registry = AskRegistry(db, Hub())
+    observed: list[int | None] = []
+
+    class RecordingDrivers:
+        def available(self, target):
+            return True
+
+        async def supports_structured_streaming(self, target, cancel_event=None):
+            return False
+
+        async def execute(self, *, env=None, **_kwargs):
+            bound = registry._tokens.get("job-bind-attempt")
+            observed.append(getattr(bound, "attempt_id", None) if bound is not None else None)
+            return DriverResult("SUCCESS", "sess-1", "Done", "", "")
+
+    try:
+        executor = TargetExecutor(cfg, db, RecordingDrivers(), ask_registry=registry)
+        project = db.upsert_project(project_id="proj-bind", root=str(tmp_path))
+        db.create_job(
+            job_id="job-bind-attempt",
+            project_id="proj-bind",
+            session="main",
+            agent="implement",
+            profile="balanced",
+            prompt="do work",
+            plan_json="{}",
+            fresh=True,
+        )
+        db.start_job("job-bind-attempt")
+        target = TargetConfig(id="primary", backend="codex")
+        plan = ExecutionPlan(
+            profile="balanced",
+            agent="implement",
+            selection=TargetSelection(targets=("primary",)),
+            targets=(target,),
+        )
+        result = await executor.execute(
+            job_id="job-bind-attempt",
+            project=project,
+            agent="implement",
+            session="main",
+            plan=plan,
+            prompt="do work",
+            cwd=tmp_path,
+            cancel_event=CancelEvent(),
+        )
+        assert result.result.outcome == "SUCCESS"
+        attempts = db.job_attempts("job-bind-attempt")
+        assert len(attempts) == 1
+        assert observed == [attempts[0]["id"]]
+    finally:
+        db.close()

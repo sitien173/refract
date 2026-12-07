@@ -3,7 +3,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python3 ./hooks/refract-session-start.py --antigravity",
+        "command": "if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; \"$py\" ./hooks/refract-session-start.py --antigravity",
         "timeout": 10
       }
     ]

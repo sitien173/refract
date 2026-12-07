@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from refract.api.mcp.tools import list_jobs, submit, wait
 from refract.config import load_config
-from refract.store.database import Database
 from refract.runner.drivers import DriverResult
 from refract.runtime import Runtime
-from refract.api.mcp.tools import list_jobs, submit, wait
+from refract.store.database import Database
 from refract.store.pool import run_sync
 from tests.orchestration_helpers import git
 

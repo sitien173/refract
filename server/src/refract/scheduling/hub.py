@@ -10,9 +10,9 @@ import asyncio
 import threading
 from collections import deque
 from collections.abc import Callable, Iterable
-from typing import Literal, get_args
+from typing import Literal, Self, get_args
 
-Kind = Literal["queued", "running", "terminal", "question", "answer"]
+Kind = Literal["queued", "running", "terminal", "question", "answer", "steps"]
 KINDS: frozenset[str] = frozenset(get_args(Kind))
 Signal = tuple[str, str]
 _BACKLOG = 1024
@@ -39,7 +39,7 @@ class Subscription:
         self._signals: deque[Signal] = deque(maxlen=_BACKLOG)
         self._overflowed = False
 
-    def __enter__(self) -> Subscription:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -119,4 +119,4 @@ class Hub:
             self._subscribers.discard(subscription)
 
 
-__all__ = ["Hub", "Kind", "KINDS", "Signal", "Subscription"]
+__all__ = ["KINDS", "Hub", "Kind", "Signal", "Subscription"]

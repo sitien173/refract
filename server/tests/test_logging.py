@@ -5,11 +5,10 @@ import logging
 import logging.handlers
 import os
 from contextvars import Context
-from pathlib import Path
 
 import pytest
 
-import refract.logging_setup as logging_setup
+from refract import logging_setup
 from refract.config import LoggingConfig, load_config
 from refract.logging_setup import (
     configure,

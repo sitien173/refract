@@ -8,14 +8,14 @@ import pytest
 
 pytest.importorskip("tomlkit")
 
-from refract.config.edit import (  # noqa: E402
+from refract.config.edit import (
     ConfigDocument,
     DocumentError,
     EditError,
     literal,
     parse_literal,
 )
-from refract.config.load import load_config_bytes  # noqa: E402
+from refract.config.load import load_config_bytes
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.v4.toml"
 

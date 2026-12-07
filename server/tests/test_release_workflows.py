@@ -58,7 +58,7 @@ def test_bump_dispatch_input():
 def test_bump_permissions_and_concurrency():
     text = read("bump.yml")
     assert re.search(r"permissions:\n\s+contents: read\n", text)
-    assert not re.search(r"^\s+actions: write$", text, re.M)
+    assert not re.search(r"^\s+actions: write$", text, re.MULTILINE)
     assert re.search(r"concurrency:\n\s+group: bump-version\n\s+cancel-in-progress: false", text)
     checkout = step_with(text, "actions/checkout@v4")
     assert "token: ${{ secrets.BUMP_TOKEN }}" in checkout
@@ -102,12 +102,12 @@ def test_release_dispatch_and_notes():
     assert "--verify-tag" in text
     assert "--generate-notes" not in text
     assert 'bump_version.py notes "$version" > notes.md' in text
-    assert not re.search(r"^\s+if:", text, re.M)
+    assert not re.search(r"^\s+if:", text, re.MULTILINE)
 
 
 def test_release_permissions():
     text = read("release.yml")
-    assert re.search(r"^permissions:\n  contents: read\n", text, re.M)
+    assert re.search(r"^permissions:\n  contents: read\n", text, re.MULTILINE)
     assert re.search(r"release:\n(?:.*\n)*?    permissions:\n      contents: write\n", text)
 
 

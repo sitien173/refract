@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from refract.store.pool import writes
@@ -80,7 +80,7 @@ def record_failure(
         cooldown = min(max_cooldown_s, cooldown * 2)
     opened = immediate or failed_probe or failures >= threshold
     until = circuit_open_until or (
-        (datetime.now(timezone.utc) + timedelta(seconds=cooldown)).isoformat() if opened else ""
+        (datetime.now(UTC) + timedelta(seconds=cooldown)).isoformat() if opened else ""
     )
     conn.execute(
         """INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, probe_job_id)

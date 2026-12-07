@@ -102,10 +102,3 @@ A sub-agent launch counts as a submission for the source freeze.
 | `subagent` | Create worktrees and branches through [waves.md](waves.md). Launch one sub-agent per worktree with that worktree as its code root. Skip the round-robin `timeout_s=60` wait, because the host reports completion. |
 | `inline` | Run the wave phases sequentially in the main checkout. Create no worktree. |
 | `hybrid` | Implement as `subagent`. Integrate and review serially through Refract per [waves.md](waves.md). |
-
-## Cards
-
-Card calls are Refract tools. Make them under Rigor `planned` and `full` while
-`list(path)` works, and link only Refract job IDs in `job_ids`. When Refract is
-unavailable for the run, skip the board for the whole run. Write one journal
-line and one handover `debt` entry instead of one per failed call.

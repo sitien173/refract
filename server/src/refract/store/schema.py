@@ -1,4 +1,4 @@
-"""Schema v2: one DDL, `open` for a fresh file, v1->v2 migration, and `.bak` retire for others."""
+"""Schema v3: one DDL, `open` for a fresh file, v1/v2 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -9,22 +9,21 @@ import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
 
 from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback")
 QUESTION_STATES = ("open", "answered", "expired")
-CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
 SIDECARS = ("", "-wal", "-shm")
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -32,6 +31,10 @@ def _in(values: tuple[str, ...]) -> str:
 
 
 _STATES = _in(get_args(JobState))
+_STATS_INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS jobs_state_finished_idx "
+    "ON jobs(state, COALESCE(finished_at, updated_at))"
+)
 DDL = f"""
 BEGIN;
 CREATE TABLE projects (
@@ -83,6 +86,7 @@ CREATE TABLE attempts (
     tok_output INTEGER,
     tok_cache_read INTEGER,
     tok_cache_write INTEGER,
+    steps TEXT,
     UNIQUE (job_id, seq)
 );
 CREATE TABLE questions (
@@ -120,60 +124,42 @@ CREATE TABLE target_health (
     cooldown_s INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_s >= 0),
     probe_job_id TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE cards (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL REFERENCES projects(id),
-    title TEXT NOT NULL,
-    body TEXT NOT NULL DEFAULT '',
-    state TEXT NOT NULL CHECK (state IN ({_in(CARD_STATES)})),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE card_jobs (
-    card_id TEXT NOT NULL REFERENCES cards(id),
-    job_id TEXT NOT NULL,
-    linked_at TEXT NOT NULL,
-    PRIMARY KEY (card_id, job_id)
-);
-CREATE TABLE card_moves (
-    id INTEGER PRIMARY KEY,
-    card_id TEXT NOT NULL REFERENCES cards(id),
-    from_state TEXT CHECK (from_state IS NULL OR from_state IN ({_in(CARD_STATES)})),
-    to_state TEXT NOT NULL CHECK (to_state IN ({_in(CARD_STATES)})),
-    note TEXT NOT NULL DEFAULT '',
-    at TEXT NOT NULL
-);
 CREATE INDEX jobs_state_idx ON jobs(state, created_at);
+{_STATS_INDEX_DDL};
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at);
 CREATE INDEX attempts_job_idx ON attempts(job_id, seq);
 CREATE INDEX questions_job_idx ON questions(job_id, state);
-CREATE INDEX cards_project_idx ON cards(project_id, updated_at);
-CREATE INDEX card_moves_card_idx ON card_moves(card_id, id);
-CREATE INDEX card_jobs_job_idx ON card_jobs(job_id);
 PRAGMA user_version={SCHEMA_VERSION};
 COMMIT;
 """
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v2 database; migrate v1 in place or retire any other user_version."""
+    """Make `path` a schema v3 database; migrate v1/v2 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
-    if version == SCHEMA_VERSION:
-        return
     if version == 1:
         _migrate_v1_to_v2(path)
-        return
-    if version is not None:
-        _retire(path, version)
+        _migrate_v2_to_v3(path)
+    elif version == 2:
+        _migrate_v2_to_v3(path)
+    elif version != SCHEMA_VERSION:
+        if version is not None:
+            _retire(path, version)
+        with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            try:
+                connection.executescript(DDL)
+            except BaseException:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+    _ensure_indexes(path)
+
+
+def _ensure_indexes(path: Path) -> None:
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
-        connection.execute("PRAGMA journal_mode=WAL")
-        try:
-            connection.executescript(DDL)
-        except BaseException:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            raise
+        connection.execute(_STATS_INDEX_DDL)
 
 
 def _probe_version(path: Path) -> int | None:
@@ -278,7 +264,7 @@ def _migrate_v1_to_v2(path: Path) -> None:
             _map_legacy_agent_names(connection, "session_routes")
             _map_legacy_agent_names(connection, "backend_sessions")
             _rewrite_plan_json(connection)
-            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("PRAGMA user_version = 2")
             connection.execute("COMMIT")
         except BaseException as exc:
             if connection.in_transaction:
@@ -287,7 +273,31 @@ def _migrate_v1_to_v2(path: Path) -> None:
                 f"Database migration from v1 to v2 failed; backup at {backup}"
             ) from exc
     log.info(
-        "Migrated database from schema 1 to %s (backup at %s)", SCHEMA_VERSION, backup,
+        "Migrated database from schema 1 to 2 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v2_to_v3(path: Path) -> None:
+    """Back up a v2 database to `<name>.2.bak*` and migrate it to v3 in one transaction."""
+    backup, _ = _backup_files(path, 2)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("DROP TABLE IF EXISTS card_moves")
+            connection.execute("DROP TABLE IF EXISTS card_jobs")
+            connection.execute("DROP TABLE IF EXISTS cards")
+            connection.execute("ALTER TABLE attempts ADD COLUMN steps TEXT")
+            connection.execute("PRAGMA user_version = 3")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v2 to v3 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 2 to 3 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

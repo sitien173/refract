@@ -1,14 +1,15 @@
 import json
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from refract.runner.drivers import DriverResult
-from refract.models import FAILURE_KINDS
-from refract.api.mcp.app import create_mcp
+from refract.api.mcp.app import INSTRUCTIONS, create_mcp
 from refract.api.mcp.responses import _raw_argument_error
+from refract.models import ERROR_CODES, FAILURE_KINDS
+from refract.runner.drivers import DriverResult
 from tests.orchestration_helpers import FakeDrivers, repository
 from tests.test_server import _connected_client
 
@@ -47,9 +48,6 @@ TOOL_SCHEMAS = {
     "answer": ({"job_id", "answer"}, {"job_id", "answer"}),
     "cancel": ({"job_id"}, {"job_id"}),
     "list": ({"path"}, {"path"}),
-    "card_create": ({"path", "title", "body", "job_ids"}, {"path", "title"}),
-    "card_move": ({"card_id", "state", "job_ids", "note"}, {"card_id", "state"}),
-    "card_list": ({"path"}, {"path"}),
     "target": ({"path", "action", "scope", "id", "values"}, {"path", "action"}),
     "profile": ({"path", "action", "scope", "id", "extends", "agents"}, {"path", "action"}),
     "agent": (
@@ -58,35 +56,11 @@ TOOL_SCHEMAS = {
     ),
 }
 CONFIG_TOOLS = {"target", "profile", "agent"}
-JOB_IDS_SCHEMA = {
-    "type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 64}, "maxItems": 16, "default": [],
-}
-CARD_INPUT_SCHEMAS = {
-    "card_create": {
-        "path": {"type": "string", "minLength": 1},
-        "title": {"type": "string", "minLength": 1, "maxLength": 200},
-        "body": {"type": "string", "default": ""},
-        "job_ids": JOB_IDS_SCHEMA,
-    },
-    "card_move": {
-        "card_id": {"type": "string", "minLength": 1},
-        "state": {"type": "string", "minLength": 1},
-        "job_ids": JOB_IDS_SCHEMA,
-        "note": {"type": "string", "default": ""},
-    },
-    "card_list": {"path": {"type": "string", "minLength": 1}},
-}
-
-
-def _bare(schema):
-    if isinstance(schema, dict):
-        return {key: _bare(value) for key, value in schema.items() if key not in {"description", "title"} or isinstance(value, dict)}
-    return schema
 JOB_KEYS = {"id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at"}
 WAIT_JOB_KEYS = JOB_KEYS | {"route_agent"}
 WAIT_KEYS = {
     "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
-    "duration_ms", "tokens", "attempts",
+    "duration_ms", "tokens", "attempts", "steps",
 }
 TOKEN_KEYS = {"context_used", "context_window", "input", "output", "cache_read", "cache_write"}
 ERROR_KEYS = {"code", "message", "next_action", "retry_after_s"}
@@ -129,17 +103,24 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_surface_is_exactly_eleven_tools_with_exact_input_schemas():
+async def test_mcp_surface_is_exactly_eight_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == set(TOOL_SCHEMAS)
-    assert len(tools) == 11
+    assert len(tools) == 8
+    assert "unknown_card" not in get_args(ERROR_CODES)
     for name in CONFIG_TOOLS:
         hints = tools[name].annotations
         assert (hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint, hints.open_world_hint) == (
             False, True, False, False,
         ), name
-    assert "env values" in tools["target"].description
+    assert "mask env values" in tools["target"].description
+    assert "'***'" in tools["target"].description
+    assert "enter the model context" not in tools["target"].description
+    assert "masks env values" in INSTRUCTIONS
+    assert "'***'" in INSTRUCTIONS
+    assert "enter the model context" not in INSTRUCTIONS
+    assert len(INSTRUCTIONS) <= 2048
     for name, (properties, required) in TOOL_SCHEMAS.items():
         schema = tools[name].input_schema
         assert set(schema["properties"]) == properties, name
@@ -151,9 +132,6 @@ async def test_mcp_surface_is_exactly_eleven_tools_with_exact_input_schemas():
     assert tools["wait"].input_schema["properties"]["job_ids"]["type"] == "array"
     assert tools["wait"].input_schema["properties"]["timeout_s"]["default"] == 3600
     assert tools["answer"].input_schema["properties"]["answer"]["maxLength"] == 8192
-    for name, properties in CARD_INPUT_SCHEMAS.items():
-        assert _bare(tools[name].input_schema["properties"]) == properties, name
-        assert tools[name].input_schema["properties"].get("job_ids", {"maxItems": 16})["maxItems"] == 16
 
 
 def test_failure_kinds_match_design():
@@ -191,6 +169,7 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         assert waited["result_path"] is None
         assert waited["failure_kind"] is None
         assert waited["pending_question"] is None
+        assert waited["steps"] is None
         assert waited["model"] == "model-1"
         relisted = await _call(client, "list", {"path": str(root)})
         assert [item["id"] for item in relisted["recent"]] == [job["id"]]

@@ -2,11 +2,11 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime
-from urllib.parse import parse_qs, urlsplit
-import threading
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -28,7 +28,7 @@ def test_refract_version_is_1_and_lock_matches_without_dependency_changes() -> N
 
 
 def test_imports() -> None:
-    import refract.api.mcp.app  # noqa: F401
+    import refract.api.mcp.app
     import refract.cli  # noqa: F401
 
 
@@ -486,8 +486,10 @@ def test_stats_malformed_response_exits_nonzero_without_traceback(monkeypatch, t
     "body",
     [
         b"{}", b"[]", b"null", b'{"work_delegated":{"by_state":1}}',
-        b'{"work_delegated":{"by_state":{},"worker_hours":"x","success_rate":0},'
-        b'"failover_saves":{},"tokens":{"by_model":{}}}',
+        (
+            b'{"work_delegated":{"by_state":{},"worker_hours":"x","success_rate":0},'
+            b'"failover_saves":{},"tokens":{"by_model":{}}}'
+        ),
     ],
     ids=["missing-keys", "list-payload", "null-payload", "wrong-field-type", "non-numeric-field"],
 )
@@ -520,6 +522,7 @@ def test_stats_unexpected_payload_shape_exits_nonzero_without_traceback(monkeypa
 
 def test_stats_without_daemon_exits_nonzero(monkeypatch, tmp_path, capsys) -> None:
     from urllib.error import URLError
+
     from refract import cli
     home = tmp_path / "refract"
     home.mkdir()
@@ -792,8 +795,8 @@ def test_ask_successful_answer(monkeypatch, capsys) -> None:
 def test_ask_timeout_prints_exact_no_answer_text(monkeypatch, capsys) -> None:
     import http.server
 
-    from refract.scheduling.asks import NO_ANSWER_TEXT
     from refract.cli import main
+    from refract.scheduling.asks import NO_ANSWER_TEXT
 
     class TimeoutHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):

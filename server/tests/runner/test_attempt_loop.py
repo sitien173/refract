@@ -5,7 +5,17 @@ from __future__ import annotations
 import pytest
 
 from refract.config import RetryPolicy
-from tests.runner.support import FATAL, OK, OVERFLOW, TRANSIENT, ScriptedDrivers, Step, open_circuit, run_job, target
+from tests.runner.support import (
+    FATAL,
+    OK,
+    OVERFLOW,
+    TRANSIENT,
+    ScriptedDrivers,
+    Step,
+    open_circuit,
+    run_job,
+    target,
+)
 
 RETRY = RetryPolicy(2, ("rate_limit",), ())
 
@@ -48,7 +58,7 @@ async def test_row2_retry_stops_when_attempts_are_exhausted(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_row2_empty_retry_policy_matches_nothing(tmp_path) -> None:
-    runtime, job, rows = await _run(
+    runtime, _job, rows = await _run(
         tmp_path, ScriptedDrivers(TRANSIENT, OK), (target("a", retry=RetryPolicy(2, (), ())), target("b")),
     )
     try:
@@ -98,7 +108,7 @@ async def test_row4_transient_falls_back_to_next_target(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_row4_target_fatal_falls_back_to_next_target(tmp_path) -> None:
-    runtime, job, rows = await _run(tmp_path, ScriptedDrivers(FATAL, OK), (target("a"), target("b")))
+    runtime, _job, rows = await _run(tmp_path, ScriptedDrivers(FATAL, OK), (target("a"), target("b")))
     try:
         assert [(r[0], r[1], r[3]) for r in rows] == [("initial", "a", "target_fatal"), ("fallback", "b", None)]
     finally:
@@ -109,7 +119,7 @@ async def test_row4_target_fatal_falls_back_to_next_target(tmp_path) -> None:
 async def test_row4_fallback_skips_open_circuit_target(tmp_path) -> None:
     a, b, c = target("a"), target("b"), target("c")
     drivers = ScriptedDrivers(TRANSIENT, OK)
-    runtime, job, rows = await run_job(tmp_path, drivers, (a, b, c), prepare=lambda rt, _p: open_circuit(rt, b))
+    runtime, _job, rows = await run_job(tmp_path, drivers, (a, b, c), prepare=lambda rt, _p: open_circuit(rt, b))
     try:
         assert [(r[0], r[1]) for r in rows] == [("initial", "a"), ("fallback", "c")]
     finally:
@@ -156,7 +166,7 @@ async def test_row5_failure_with_no_recovery_reports_next_target(tmp_path) -> No
 
 @pytest.mark.asyncio
 async def test_row5_no_next_target_when_none_remains(tmp_path) -> None:
-    runtime, job, rows = await _run(tmp_path, ScriptedDrivers(Step(TRANSIENT, tool=True)), (target("a"),))
+    runtime, job, _rows = await _run(tmp_path, ScriptedDrivers(Step(TRANSIENT, tool=True)), (target("a"),))
     try:
         assert job.state == "failed"
         assert runtime.live_routing(job)["retry"]["next_target"] is None
@@ -188,9 +198,10 @@ async def test_row5_next_target_follows_the_sticky_routing_order(tmp_path) -> No
 @pytest.mark.asyncio
 async def test_row5_reported_next_target_ignores_a_config_change_after_submission(tmp_path) -> None:
     from dataclasses import replace
+
     from refract.config import TargetSelection
 
-    runtime, job, rows = await _run(
+    runtime, job, _rows = await _run(
         tmp_path, ScriptedDrivers(Step(TRANSIENT, tool=True)), (target("a"), target("b")),
     )
     try:
@@ -208,7 +219,7 @@ async def test_row5_reported_next_target_ignores_a_config_change_after_submissio
 @pytest.mark.asyncio
 async def test_each_attempt_releases_target_capacity_before_the_next(tmp_path) -> None:
     class Probe(ScriptedDrivers):
-        active: list[int] = []
+        active: list[int]
 
         async def execute(self, *, target, **kwargs):
             self.active.append(self.runtime.target_executor._target_active.get(target.id, 0))
@@ -216,7 +227,7 @@ async def test_each_attempt_releases_target_capacity_before_the_next(tmp_path) -
 
     drivers = Probe(TRANSIENT, OK)
     drivers.active = []
-    runtime, job, rows = await _run(tmp_path, drivers, (target("a", retry=RETRY),))
+    runtime, job, _rows = await _run(tmp_path, drivers, (target("a", retry=RETRY),))
     try:
         assert job.state == "succeeded"
         assert drivers.active == [1, 1]

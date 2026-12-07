@@ -1,4 +1,4 @@
-"""The job and card MCP tools: submit, wait, cancel, answer, list, card_create, card_move, card_list.
+"""The job MCP tools: submit, wait, cancel, answer, list.
 
 The config tools target, profile, and agent live in `manage.py` and register through `tool_definitions`.
 """
@@ -19,48 +19,41 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from refract.api.mcp.listing import agent_entries, profiles_payload, steps_summary
 from refract.api.mcp.responses import (
     RefractError,
     _internal_error,
-    _fits_response,
-    _json,
     _render_payload,
     _request_id,
     render_result,
 )
-from refract.store.cards import CardError
 from refract.logging_setup import get_logger, log_context
-from refract.api.mcp.listing import agent_entries, profiles_payload
-from refract.models import TERMINAL_STATES, JobSummary, JobView
-from refract.models import UNKNOWN_JOB_MESSAGE, OrchestrationError
+from refract.models import (
+    TERMINAL_STATES,
+    UNKNOWN_JOB_MESSAGE,
+    JobSummary,
+    JobView,
+    OrchestrationError,
+)
 from refract.runner.submission import validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
+from refract.store.attempts import parse_steps
 from refract.store.pool import run_db, run_sync
-
 
 log = get_logger("server")
 _MCP_WAIT_TIMEOUT_S = 3600
 _MCP_HEARTBEAT_INTERVAL_S: float = 30.0
 _LIST_JOB_ID_ACTION = "Call list with the project path and use a listed job ID."
-_CARD_NEXT_ACTIONS = {
-    "unknown_card": "Call card_list to find the card ID.",
-    "invalid_state": "Call card_list to read the current state before retrying.",
-    "unknown_job": "Check each job ID with list before retrying.",
-    "invalid_request": "Correct the card input and retry.",
-}
 _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of")
 _TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read", "cache_write")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
 _SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, session, and review_of. With from_job, set only target and fresh. Without target, the new job uses the target after the source job's last attempt. A from_job copy of a review job keeps its review_of exclusion. Pass review_of with 1 to 16 distinct terminal job IDs to exclude each target whose backend and model match any attempt of a listed job. An empty review_of list equals omitting it. When no independent target remains, submit returns agent_unrouted. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
-_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts}. result is text; when truncated is true the full text is at result_path. Errors: unknown_job, invalid_request, response_too_large."
-_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
+_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts,steps}. result is text; when truncated is true the full text is at result_path. steps is the latest attempt's step list or null. Errors: unknown_job, invalid_request, response_too_large."
+_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each active row includes steps ({done,total,current} or null). Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
 _ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
-_CARD_CREATE_DESCRIPTION = "Create a card in the todo state for the Git repository that contains path. Optional job_ids link existing jobs. Returns {card}. Errors: invalid_path, unknown_job, invalid_request, response_too_large."
-_CARD_MOVE_DESCRIPTION = "Move a card to a state: todo, in_progress, in_review, done, or cancelled. Allowed moves: todo to in_progress or cancelled; in_progress to in_review or cancelled; in_review to done, in_progress, or cancelled. The same state is a no-op that still links new job_ids. Returns {card,moved}. Errors: unknown_card, invalid_state, unknown_job, invalid_request, response_too_large."
-_CARD_LIST_DESCRIPTION = "List the cards of the Git repository that contains path, open cards first. Returns {cards,truncated,omitted}; when truncated is true, omitted counts the cards left out. Errors: invalid_path."
 
 
 def _tool(**options: Any):
@@ -99,7 +92,7 @@ def _progress_token_present(context: Any) -> bool:
         if not isinstance(meta, Mapping):
             return False
         return type(meta.get("progressToken")) in (str, int)
-    except Exception:
+    except Exception:  # noqa: BLE001 - best-effort logging metadata check must not fail tool calls
         return False
 
 
@@ -133,11 +126,6 @@ def _logged_request[**P, R](operation: str) -> Callable[[Callable[P, Awaitable[R
                 except OrchestrationError as exc:
                     error_type = type(exc).__name__
                     raise RefractError(exc.code, str(exc), exc.next_action, exc.retry_after_s) from exc
-                except CardError as exc:
-                    error_type = type(exc).__name__
-                    raise RefractError(
-                        exc.code, exc.message, _CARD_NEXT_ACTIONS.get(exc.code, _CARD_NEXT_ACTIONS["invalid_request"])
-                    ) from exc
                 except Exception as exc:
                     error_type = type(exc).__name__
                     raise _internal_error(request_id) from exc
@@ -183,6 +171,8 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
     pending = await runtime.ask_registry.pending(job.id)
     job_payload = await _job_payload(runtime, job)
     job_payload["route_agent"] = job.route_agent or job.agent
+    attempt_rows = await run_db(runtime.database.job_attempts, job.id)
+    latest_steps = parse_steps(attempt_rows[-1].get("steps")) if attempt_rows else None
     payload: dict[str, Any] = {
         "job": job_payload,
         "result": full,
@@ -194,9 +184,10 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
         "model": job.result.model,
         "duration_ms": job.result.duration_ms,
         "tokens": job.result.tokens or dict.fromkeys(_TOKEN_KEYS),
+        "steps": latest_steps,
     }
     if attempts:
-        payload["attempts"] = [_attempt(row) for row in await run_db(runtime.database.job_attempts, job.id)]
+        payload["attempts"] = [_attempt(row) for row in attempt_rows]
     return render_result(payload, full, runtime.database.results_dir, job.id)
 
 
@@ -303,9 +294,10 @@ async def wait(
 ) -> str:
     runtime = _runtime(ctx)
     ids = validate_job_ids(job_ids)
-    jobs = [await run_db(runtime.database.job, job_id) for job_id in ids]
-    if any(candidate is None for candidate in jobs):
+    fetched = [await run_db(runtime.database.job, job_id) for job_id in ids]
+    if any(candidate is None for candidate in fetched):
         raise _unknown_job()
+    jobs = [candidate for candidate in fetched if candidate is not None]
     job = next((candidate for candidate in jobs if candidate.state in TERMINAL_STATES), jobs[0])
     await _report_progress(ctx, jobs[0], 0.0)
     if job.state not in TERMINAL_STATES and timeout_s > 0:
@@ -384,92 +376,10 @@ async def list_jobs(
             next_action="Fix the configuration in .refract/config.toml.",
         ) from exc
     return _render_payload(profiles_payload({
-        "active": [_summary(runtime.database.job_view(record), project.root) for record in active],
+        "active": [
+            {**_summary(runtime.database.job_view(record), project.root), "steps": steps_summary(record.get("steps"))}
+            for record in active
+        ],
         "recent": [_summary(runtime.database.job_view(record), project.root) for record in recent],
         "agents": await run_sync(agent_entries, catalog.home, Path(project.root)),
     }, catalog))
-
-
-def _card_payload(card: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "id": card["id"], "project": card["project_root"], "title": card["title"], "state": card["state"],
-        "job_ids": card["job_ids"], "created_at": card["created_at"], "updated_at": card["updated_at"],
-    }
-
-
-_JOB_IDS = Annotated[
-    tuple[Annotated[str, Field(min_length=1, max_length=64)], ...],
-    Field(description="Existing job IDs to link; at most 16 per call.", max_length=16),
-]
-
-
-@_tool(
-    title="Create Card",
-    description=_CARD_CREATE_DESCRIPTION,
-    annotations=_annotations("Create Card", read_only=False, destructive=False, idempotent=False, open_world=False),
-    structured_output=False,
-)
-@_logged_request("card_create")
-async def card_create(
-    path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
-    title: Annotated[str, Field(description="Card title, 1 to 200 characters.", min_length=1, max_length=200)],
-    ctx: Context,
-    body: Annotated[str, Field(description="Card details, at most 4000 characters.")] = "",
-    job_ids: _JOB_IDS = (),
-) -> str:
-    runtime = _runtime(ctx)
-    card = _card_payload(await run_sync(runtime.card_create, path, title, body, job_ids))
-    return _render_payload(
-        {"card": card},
-        applied=("Card creation", card["id"], "Inspect the card with card_list before retrying. The card was created."),
-    )
-
-
-@_tool(
-    title="Move Card",
-    description=_CARD_MOVE_DESCRIPTION,
-    annotations=_annotations("Move Card", read_only=False, destructive=False, idempotent=True, open_world=False),
-    structured_output=False,
-)
-@_logged_request("card_move")
-async def card_move(
-    card_id: Annotated[str, Field(description="Card ID returned by card_create or card_list.", min_length=1)],
-    state: Annotated[str, Field(description="Target state: todo, in_progress, in_review, done, or cancelled.", min_length=1)],
-    ctx: Context,
-    job_ids: _JOB_IDS = (),
-    note: Annotated[str, Field(description="Reason for the move, at most 1000 characters.")] = "",
-) -> str:
-    runtime = _runtime(ctx)
-    result = await run_sync(runtime.card_move, card_id, state, job_ids, note)
-    card = _card_payload(result["card"])
-    return _render_payload(
-        {"card": card, "moved": result["moved"]},
-        applied=("Card move", card["id"], "Inspect the card with card_list before retrying. The move was applied."),
-    )
-
-
-@_tool(
-    title="List Cards",
-    description=_CARD_LIST_DESCRIPTION,
-    annotations=_annotations("List Cards", read_only=True, destructive=False, idempotent=True, open_world=False),
-    structured_output=False,
-)
-@_logged_request("card_list")
-async def card_list(
-    path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
-    ctx: Context,
-) -> str:
-    runtime = _runtime(ctx)
-    listing = await run_sync(runtime.card_list, path)
-    cards = [
-        {key: card[key] for key in ("id", "title", "state", "job_ids", "updated_at")}
-        for card in listing["cards"]
-    ]
-    low, high = 0, len(cards)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if _fits_response(_json({"cards": cards[:middle], "truncated": middle < len(cards), "omitted": len(cards) - middle})):
-            low = middle
-        else:
-            high = middle - 1
-    return _render_payload({"cards": cards[:low], "truncated": low < len(cards), "omitted": len(cards) - low})

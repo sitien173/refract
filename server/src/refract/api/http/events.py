@@ -11,7 +11,12 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
-from refract.api.http.common import DashboardState, api_runtime, check_same_origin_get, loopback_route
+from refract.api.http.common import (
+    DashboardState,
+    api_runtime,
+    check_same_origin_get,
+    loopback_route,
+)
 from refract.scheduling.hub import Subscription
 
 KEEPALIVE_S = 15.0

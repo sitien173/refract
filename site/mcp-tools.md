@@ -6,7 +6,7 @@ nav_order: 5
 
 # MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP tools cover the job lifecycle and the config:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle and the config:
 
 | Tool | Purpose |
 | --- | --- |
@@ -15,12 +15,29 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
 | `list` | Active and recent jobs, agents, and profiles for a project |
-| `card_create`, `card_move`, `card_list` | Track work on a per-repository board |
 | `target`, `profile`, `agent` | List, get, add, edit, and delete targets, profiles, and agent files. See [Config tools](#config-tools) |
 
-Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, agent, and target run one at a time.
+Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
-`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`; `timeout_s=0` reads a job at once. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null, and `timeout_s=0` reads a job at once. `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+
+## Authentication
+
+MCP bearer authentication is opt-in (`[daemon] mcp_auth = false` by default). When `mcp_auth = true`:
+
+- On start, the daemon creates `~/.refract/mcp_token` once (`0600` on POSIX; inherited folder ACL on Windows) and reuses it across restarts.
+- `~/.refract/daemon.json` includes `mcp_token` only while `mcp_auth = true`. Its `token` key remains fresh on each start for ownership and `/dashboard/api/shutdown`.
+- Requests to `/mcp` must send `Authorization: Bearer <token>`; missing or wrong headers return HTTP 401. When `mcp_auth = false`, the `Authorization` header is ignored.
+- `/ask`, `/dashboard`, and `/dashboard/api/*` do not use the MCP bearer token, and `refract status` still reports running when `/mcp` answers 401.
+
+Host support when `mcp_auth = true`:
+
+| Host | Behavior |
+| --- | --- |
+| Claude Code | `plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`. Export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code. |
+| Pi | `plugin/pi/extensions/refract.ts` reads `~/.refract/mcp_token` (or `REFRACT_TOKEN` if set) and passes the `Authorization` header to `registerMcpServer`. |
+| Codex | `plugin/.codex-plugin/plugin.json` shares `plugin/.mcp.json`, and Codex does not expand `${REFRACT_TOKEN:-}`. Keep `mcp_auth = false` with the plugin `.mcp.json`, or configure a manual `[mcp_servers.refract]` entry with `bearer_token_env_var = "REFRACT_TOKEN"` in `~/.codex/config.toml` and export `REFRACT_TOKEN`. |
+| Antigravity | `plugin/mcp_config.json` does not send auth headers. Keep `mcp_auth = false`. |
 
 ## Config tools
 
@@ -36,7 +53,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 - With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
 - A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
 - `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
-- Target data includes `env` values. The tools return them, so they enter the model context and can appear in transcripts. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
+- `target` masks `env` values as `"***"` while keeping keys. On `edit`, passing `"***"` keeps the value stored in that file; `"***"` on `add` or for a key missing from the written file returns `invalid_request`. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
 - `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
 - `agent` `get` returns the start of a long body with `body_truncated`. A list that does not fit the 9,000-byte limit returns `truncated` and `omitted`.
 - The tools are not read-only and not idempotent. Their annotations say so.
@@ -55,6 +72,8 @@ The full contract for Coordinator agents is in [`tool-contract.md`](https://gith
 
 ## Worker questions
 
-Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. The worker's tool shell must have `refract` on `PATH`.
+Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. Running `refract update-steps` reads `{"steps":[{"title":str,"status":str}]}` from standard input and updates the live checklist for the running attempt on `/steps`. The worker's tool shell must have `refract` on `PATH`.
+
+`refract serve` removes `REFRACT_TOKEN` from its environment at startup, and target `env` rejects `REFRACT_TOKEN` alongside `REFRACT_ASK_*` keys, so workers do not inherit `REFRACT_TOKEN` through the process environment. Workers still run as the same local user and can read `~/.refract/daemon.json`.
 
 Source: [server/README.md](https://github.com/sitien173/refract/blob/main/server/README.md)

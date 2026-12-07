@@ -10,10 +10,6 @@ const api = vi.hoisted(() => ({
   getJobs: vi.fn(),
   getJob: vi.fn(),
   getJobOutput: vi.fn(),
-  getTargets: vi.fn(),
-  getCards: vi.fn(),
-  getCard: vi.fn(),
-  getStats: vi.fn(),
   postJobAction: vi.fn(),
   submitFromJob: vi.fn(),
 }));
@@ -51,12 +47,6 @@ const detailOf = (id: string, state = "failed", pending_question: unknown = null
   result: { text: "r" },
   pending_question,
 });
-const emptyStats = {
-  days: 7,
-  work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
-  failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
-  tokens: { by_backend: {}, by_model: {}, by_target: {} },
-};
 const announcements = () => screen.getByRole("status", { name: "Announcements" });
 
 let queryClient = createTestQueryClient();
@@ -69,9 +59,6 @@ beforeEach(() => {
   api.getJobs.mockResolvedValue(jobsPage([]));
   api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id)));
   api.getJobOutput.mockResolvedValue({ events: [], next: 0, has_more: false, available: true, state: "failed", terminal: true });
-  api.getCards.mockResolvedValue({ cards: [], truncated: false, options: { projects: [] } });
-  api.getCard.mockResolvedValue({ card: {}, moves: [], jobs: [] });
-  api.getStats.mockResolvedValue(emptyStats);
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
   api.submitFromJob.mockResolvedValue({ job_id: "new-job", state: "queued", from_job: "old" });
 });
@@ -120,134 +107,28 @@ it("discards a late load-more response after the filter changes", async () => {
   expect(location.search).toBe("?q=fresh");
 });
 
-it("navigates to targets in-app and reports fetch failures", async () => {
-  api.getTargets.mockRejectedValue(Error("targets offline"));
-  history.replaceState({}, "", "/dashboard/");
-  renderApp();
-  fireEvent.click(screen.getByRole("link", { name: "Targets" }));
-  await settle();
-  expect(screen.getByRole("alert")).toHaveTextContent("targets offline");
-  expect(screen.queryByText("No targets configured.")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Back to console" }));
-  expect(location.pathname).toBe("/dashboard/");
-});
-
-it("shows navigation links in the header with aria-current on the active view", async () => {
+it("renders the console heading and region without view navigation links", async () => {
   history.replaceState({}, "", "/dashboard/");
   renderApp();
   await settle();
-  expect(screen.getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Targets" })).not.toHaveAttribute("aria-current");
-
-  cleanup();
-  history.replaceState({}, "", "/dashboard/jobs/old");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Targets" })).not.toHaveAttribute("aria-current");
-
-  cleanup();
-  api.getTargets.mockResolvedValue({ targets: [], config: null });
-  history.replaceState({}, "", "/dashboard/targets");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Targets" })).toHaveAttribute("aria-current", "page");
-
-  cleanup();
-  history.replaceState({}, "", "/dashboard/board");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("link", { name: "Targets" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Insights" })).not.toHaveAttribute("aria-current");
-
-  cleanup();
-  history.replaceState({}, "", "/dashboard/insights");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("link", { name: "Console" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Targets" })).not.toHaveAttribute("aria-current");
-  expect(screen.getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
+  expect(screen.queryByRole("navigation", { name: "Views" })).not.toBeInTheDocument();
 });
 
-it("makes no job-list request and sends the UTC offset when visiting the insights view", async () => {
-  vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-330);
-  history.replaceState({}, "", "/dashboard/insights");
-  renderApp();
-  await settle();
-  expect(api.getJobs).not.toHaveBeenCalled();
-  expect(api.getStats).toHaveBeenCalledWith(7, 330, expect.anything());
-});
-
-it("navigates to insights in-app from the console nav", async () => {
-  history.replaceState({}, "", "/dashboard/");
-  renderApp();
-  await settle();
-  fireEvent.click(screen.getByRole("link", { name: "Insights" }));
-  await settle();
-  expect(location.pathname).toBe("/dashboard/insights");
-  expect(screen.getByRole("heading", { name: "Insights" })).toBeInTheDocument();
-});
-
-it("makes no job-list request when visiting the board view", async () => {
-  history.replaceState({}, "", "/dashboard/board");
-  renderApp();
-  await settle();
-  expect(api.getJobs).not.toHaveBeenCalled();
-});
-
-it("shows correct column counts for cards returned by getCards in multiple states", async () => {
-  api.getCards.mockResolvedValue({
-    cards: [
-      {
-        id: "c1",
-        project_id: "p1",
-        project_root: "/repo",
-        title: "Card 1",
-        state: "todo",
-        job_ids: [],
-        created_at: "2026-11-08T01:00:00Z",
-        updated_at: "2026-11-08T01:00:00Z",
-      },
-      {
-        id: "c2",
-        project_id: "p1",
-        project_root: "/repo",
-        title: "Card 2",
-        state: "in_progress",
-        job_ids: [],
-        created_at: "2026-11-08T02:00:00Z",
-        updated_at: "2026-11-08T02:00:00Z",
-      },
-      {
-        id: "c3",
-        project_id: "p1",
-        project_root: "/repo",
-        title: "Card 3",
-        state: "in_progress",
-        job_ids: [],
-        created_at: "2026-11-08T03:00:00Z",
-        updated_at: "2026-11-08T03:00:00Z",
-      },
-    ],
-    truncated: false,
-    options: { projects: [{ id: "p1", root: "/repo" }] },
-  });
-  history.replaceState({}, "", "/dashboard/board");
-  renderApp();
-  await settle();
-
-  expect(screen.getByRole("heading", { level: 2, name: /TODO\s*1/ })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 2, name: /IN PROGRESS\s*2/ })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 2, name: /IN REVIEW\s*0/ })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 2, name: /DONE\s*0/ })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 2, name: /CANCELLED\s*0/ })).toBeInTheDocument();
+it("renders the console view for legacy board, targets, and insights paths", async () => {
+  for (const path of ["/dashboard/board", "/dashboard/board?card=card-1", "/dashboard/targets", "/dashboard/insights"]) {
+    cleanup();
+    queryClient = createTestQueryClient();
+    api.getJobs.mockClear();
+    history.replaceState({}, "", path);
+    renderApp();
+    await settle();
+    expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Views" })).not.toBeInTheDocument();
+    expect(api.getJobs).toHaveBeenCalled();
+  }
 });
 
 it("keeps a failed answer draft and refetches a stale pending question", async () => {
@@ -507,56 +388,6 @@ it("starts no view transition under reduced motion or without startViewTransitio
   fireEvent.click(screen.getByRole("tab", { name: "Result" }));
   expect(screen.getByRole("tab", { name: "Result" })).toHaveAttribute("aria-selected", "true");
   vi.unstubAllGlobals();
-});
-
-it("renders card detail on /dashboard/board?card=<id>", async () => {
-  api.getCards.mockResolvedValue({
-    cards: [
-      {
-        id: "card-1",
-        project_id: "p1",
-        project_root: "/repo",
-        title: "Test Card 1",
-        state: "todo",
-        job_ids: [],
-        created_at: "2026-11-08T00:00:00Z",
-        updated_at: "2026-11-08T00:00:00Z",
-      },
-    ],
-    truncated: false,
-    options: { projects: [] },
-  });
-  api.getCard.mockResolvedValue({
-    card: {
-      id: "card-1",
-      project_id: "p1",
-      project_root: "/repo",
-      title: "Test Card 1",
-      state: "todo",
-      body: "Card body description",
-      job_ids: [],
-      created_at: "2026-11-08T00:00:00Z",
-      updated_at: "2026-11-08T00:00:00Z",
-    },
-    moves: [],
-    jobs: [],
-  });
-  history.replaceState({}, "", "/dashboard/board?card=card-1");
-  renderApp();
-  await settle();
-  expect(screen.getByRole("dialog", { name: "Card detail" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 2, name: "Test Card 1" })).toBeInTheDocument();
-});
-
-it("clears card selection and announces Card not found on 404", async () => {
-  api.getCard.mockRejectedValue(new DashboardApiError("Card not found", 404, "unknown_card"));
-  history.replaceState({}, "", "/dashboard/board?project=p1&card=missing-card");
-  renderApp();
-  await settle();
-  expect(location.pathname).toBe("/dashboard/board");
-  expect(location.search).toBe("?project=p1");
-  expect(announcements()).toHaveTextContent("Card not found");
-  expect(screen.queryByRole("dialog", { name: "Card detail" })).not.toBeInTheDocument();
 });
 
 it("refetches the open job when the server signals a change", async () => {

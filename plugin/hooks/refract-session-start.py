@@ -39,6 +39,19 @@ Bundled worker contracts:
 - {plugin_root}/shared/journal-template.md"""
 
 
+# Same flags as server/src/refract/runner/processes.py; the hook cannot import refract.
+def detached_kwargs():
+    """Return Popen options for a detached process."""
+    if os.name == "nt":
+        return {
+            "creationflags": (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+            ),
+        }
+    return {"start_new_session": True}
+
+
 def ensure_daemon():
     """Start a detached refract daemon when `refract status` reports none."""
     refract = shutil.which("refract")
@@ -52,7 +65,7 @@ def ensure_daemon():
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            **detached_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         pass
@@ -132,7 +145,7 @@ def update_notice():
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                    **detached_kwargs(),
                 )
             except OSError:
                 pass

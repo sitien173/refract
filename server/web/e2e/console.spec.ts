@@ -5,14 +5,17 @@ const sessionOf = (id: string) => id.replace(/^e2e-seed-0*(\d+)$/, "e2e-seed-$1"
 // Relies on the row's title and meta spans producing a whitespace-separated accessible name.
 const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^consult · ${sessionOf(id)}(\\s|$)`) });
 
-test("deep links open a job and the targets view", async ({ page }) => {
+test("deep links open a job and legacy view paths show the console", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-042");
   await expect(page.getByRole("heading", { name: "Job e2e-seed-042" })).toBeVisible();
   await expect(page.getByText("Seeded output 42")).toBeVisible();
 
-  await page.goto("/dashboard/targets");
-  await expect(page.getByRole("heading", { name: "Targets", level: 2 })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "e2e-next", level: 3 })).toBeVisible();
+  for (const path of ["/dashboard/board", "/dashboard/targets", "/dashboard/insights"]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Views" })).toHaveCount(0);
+  }
 });
 
 test("filters narrow the list and load more reveals the oldest seeded job", async ({ page }) => {
@@ -225,6 +228,154 @@ test("scrolling up stops following and Jump to latest resumes it", async ({ page
   await expect(pill).toHaveCount(0);
 });
 
+const longMessage = (n: number) => [
+  { attempt: 1, kind: "assistant.message.started", entity_id: `lm${n}`, data: {} },
+  {
+    attempt: 1,
+    kind: "assistant.text.delta",
+    entity_id: `lm${n}`,
+    data: { text: `long message ${n}\n\nLine two for row ${n}.\n\nLine three for row ${n}.\n\nLine four for row ${n}.` },
+  },
+  { attempt: 1, kind: "assistant.message.completed", entity_id: `lm${n}`, data: {} },
+];
+
+const mixedRowEvents = (index: number, tallTailStart: number): Record<string, unknown>[] => {
+  if (index >= tallTailStart || index === 250 || index % 10 === 0) return longMessage(index);
+  if (index % 3 === 0) {
+    return [
+      { attempt: 1, kind: "tool.started", entity_id: `t${index}`, data: { tool: "Read", input: { file_path: `src/file-${index}.ts` } } },
+      { attempt: 1, kind: "tool.completed", entity_id: `t${index}`, data: { status: "completed", output: `tool output ${index}` } },
+    ];
+  }
+  if (index % 3 === 1) return [{ attempt: 1, kind: "assistant.reasoning.delta", entity_id: `r${index}`, data: { text: `thinking ${index}` } }];
+  return [{ attempt: 1, kind: "file.changed", data: { path: `src/changed-${index}.ts` } }];
+};
+
+test("a 500-row contained transcript lands at the bottom on Jump to latest, keeps expanded state, and supports find-in-page", async ({ page }) => {
+  const BOTTOM_THRESHOLD_PX = 24;
+  const topToolEvents = [
+    { attempt: 1, kind: "tool.started", entity_id: "c0", data: { tool: "Bash", input: { command: "echo top" } } },
+    { attempt: 1, kind: "tool.completed", entity_id: "c0", data: { status: "completed", output: "top tool output" } },
+  ];
+  const initialRows = 50;
+  const appendedRows = 500;
+  const tailRows = 5;
+  const totalGenerated = initialRows + appendedRows + tailRows;
+  const tallTailStart = initialRows + appendedRows - 25;
+  const groups = Array.from({ length: totalGenerated }, (_, i) => mixedRowEvents(i, tallTailStart));
+  const initialEventCount = topToolEvents.length + groups.slice(0, initialRows).flat().length;
+  const appendedEventCount = groups.slice(initialRows, initialRows + appendedRows).flat().length;
+  const tailEventCount = groups.slice(initialRows + appendedRows).flat().length;
+  const events = [...topToolEvents, ...groups.flat()];
+  const stub = await stubOutput(page, "e2e-seed-042", events, {
+    terminal: false,
+    released: initialEventCount,
+  });
+  await page.route(/\/dashboard\/api\/jobs\/e2e-seed-042(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), state: "running" } });
+  });
+
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const transcript = page.getByRole("region", { name: "Output transcript" });
+  const pill = page.getByRole("button", { name: "Jump to latest" });
+  const rows = transcript.locator("ol > li");
+  await expect(rows).toHaveCount(initialRows + 1);
+
+  for (const rowLocator of [rows.first(), rows.nth(3)]) {
+    const containment = await rowLocator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        contentVisibility: style.contentVisibility,
+        containIntrinsicWidth: style.containIntrinsicWidth,
+        containIntrinsicHeight: style.containIntrinsicHeight,
+      };
+    });
+    expect(containment.contentVisibility).toBe("auto");
+    expect(containment.containIntrinsicWidth).toBe("auto none");
+    expect(containment.containIntrinsicHeight).toMatch(/^auto \d+(\.\d+)?px$/);
+  }
+
+  const scroller = await transcript.evaluateHandle((el) => {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (["auto", "scroll"].includes(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node;
+    }
+    return document.scrollingElement as HTMLElement;
+  });
+  const overshoot = () =>
+    transcript.evaluate((section, el) => {
+      const target = el as HTMLElement;
+      const visibleBottom = target === document.scrollingElement ? window.innerHeight : target.getBoundingClientRect().bottom;
+      return section.getBoundingClientRect().bottom - visibleBottom;
+    }, scroller);
+  const waitAnimationFrames = (count: number) =>
+    page.evaluate(
+      (frames) =>
+        new Promise<void>((resolve) => {
+          let left = frames;
+          const step = () => (--left <= 0 ? resolve() : requestAnimationFrame(step));
+          requestAnimationFrame(step);
+        }),
+      count,
+    );
+
+  await expect(rows.last()).toBeInViewport();
+  await expect.poll(overshoot).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+
+  await scroller.evaluate((el) => {
+    (el as HTMLElement).scrollTop = 0;
+  });
+  const topTool = transcript.getByRole("button", { name: /^Bash/ });
+  await expect(topTool).toBeInViewport();
+  await topTool.click();
+  await expect(topTool).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("top tool output")).toBeVisible();
+
+  // Append 500 unrendered rows (ending in tall multi-line messages) while scrolled to the top.
+  stub.release(appendedEventCount);
+  await expect(rows).toHaveCount(initialRows + appendedRows + 1);
+  await expect(pill).toBeVisible();
+  expect(await scroller.evaluate((el) => (el as HTMLElement).scrollTop)).toBe(0);
+
+  await pill.click();
+  await expect(pill).toHaveCount(0);
+  const jumpedIndex = initialRows + appendedRows - 1;
+  await expect(transcript.getByText(`long message ${jumpedIndex}`, { exact: true })).toBeInViewport();
+  await expect.poll(overshoot).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+  await waitAnimationFrames(10);
+  expect(await overshoot()).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+
+  // Tail-following stays active after Jump to latest settles.
+  stub.release(tailEventCount);
+  await expect(rows).toHaveCount(totalGenerated + 1);
+  await expect(transcript.getByText(`long message ${totalGenerated - 1}`, { exact: true })).toBeInViewport();
+  await expect.poll(overshoot).toBeLessThanOrEqual(BOTTOM_THRESHOLD_PX);
+  await expect(pill).toHaveCount(0);
+
+  // Off-screen row in the middle remains findable by browser find-in-page.
+  const match = await page.evaluate(() => {
+    const find = (window as Window & { find?: (text: string, caseSensitive?: boolean, backwards?: boolean, wrapAround?: boolean) => boolean }).find;
+    const found = find?.call(window, "long message 250", false, true, true) ?? false;
+    return { found, selection: window.getSelection()?.toString() ?? "" };
+  });
+  expect(match.found).toBe(true);
+  expect(match.selection).toBe("long message 250");
+
+  // Expanded state on the top row survives jumping past 500+ off-screen rows and returning.
+  await scroller.evaluate((el) => {
+    (el as HTMLElement).scrollTop = 0;
+  });
+  await expect(topTool).toBeInViewport();
+  await expect(topTool).toHaveAttribute("aria-expanded", "true");
+  await expect(transcript.getByText("top tool output")).toBeVisible();
+
+  // Off-screen rows stay reachable by keyboard focus across content-visibility boundaries.
+  const lastTrigger = rows.last().getByRole("button", { name: /^Assistant/ });
+  await lastTrigger.focus();
+  await expect(lastTrigger).toBeFocused();
+  await expect(transcript.getByText(`long message ${totalGenerated - 1}`, { exact: true })).toBeInViewport();
+});
+
 const detailRoute = /\/dashboard\/api\/jobs\/e2e-seed-042(\?.*)?$/;
 
 test("a running job shows the progress strip with a shimmer that stops under reduced motion", async ({ page }) => {
@@ -268,4 +419,144 @@ test("a finished job shows final values without a shimmer", async ({ page }) => 
   await expect(page.getByRole("region", { name: "Output transcript" }).getByText("message 1")).toBeVisible();
   await expect(strip.locator("[data-shimmer]")).toHaveCount(0);
   await expect(strip.getByText(/Running/)).toHaveCount(0);
+});
+
+test("a seeded job with steps shows the checklist above the transcript and a job without steps hides it", async ({ page }) => {
+  await page.goto("/dashboard/jobs/e2e-seed-098");
+  const detail = page.getByRole("region", { name: "Job detail" });
+  await expect(detail.getByRole("heading", { name: "Job e2e-seed-098" })).toBeVisible();
+
+  const checklist = detail.getByRole("region", { name: "Steps" });
+  const transcript = detail.getByRole("region", { name: "Output transcript" });
+  await expect(checklist).toBeVisible();
+  await expect(transcript).toBeVisible();
+
+  const checklistBox = await checklist.boundingBox();
+  const transcriptBox = await transcript.boundingBox();
+  expect(checklistBox).not.toBeNull();
+  expect(transcriptBox).not.toBeNull();
+  if (checklistBox && transcriptBox) {
+    expect(checklistBox.y + checklistBox.height).toBeLessThanOrEqual(transcriptBox.y);
+  }
+
+  const items = checklist.getByRole("list", { name: "Steps" }).getByRole("listitem");
+  await expect(items).toHaveCount(5);
+  await expect(items.nth(0)).toHaveText("Done: Inspect current schema");
+  await expect(items.nth(1)).toHaveText("In progress: Implement live checklist");
+  await expect(items.nth(2)).toHaveText("Skipped: Skip optional benchmark");
+  await expect(items.nth(3)).toHaveText("Failed: Check fallback route");
+  await expect(items.nth(4)).toHaveText("Pending: Build dashboard bundle");
+
+  const distinctIcons = await items.evaluateAll((nodes) => new Set(nodes.map((node) => node.querySelector("svg")?.innerHTML ?? "")).size);
+  expect(distinctIcons).toBe(5);
+
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  await expect(page.getByRole("heading", { name: "Job e2e-seed-042" })).toBeVisible();
+  await expect(page.getByText("Seeded output 42")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Steps" })).toHaveCount(0);
+});
+
+test("arriving and updating steps via server events do not shift a scrolled transcript", async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeEventSource = window.EventSource;
+    const sources: EventSource[] = [];
+    class TrackedEventSource extends NativeEventSource {
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super(url, init);
+        sources.push(this);
+      }
+    }
+    window.EventSource = TrackedEventSource;
+    (window as unknown as { __emitServerEvent?: (payload: unknown) => void }).__emitServerEvent = (payload: unknown) => {
+      const event = new MessageEvent("message", { data: JSON.stringify(payload) });
+      for (const source of sources) {
+        source.onmessage?.(event);
+      }
+    };
+  });
+
+  const events = Array.from({ length: 80 }, (_, i) => message(i)).flat();
+  await stubOutput(page, "e2e-seed-042", events, { terminal: false, released: 60 * 3 });
+
+  let currentSteps: { title: string; status: string }[] | null = null;
+  await page.route(detailRoute, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), state: "running", steps: currentSteps } });
+  });
+
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  const transcript = page.getByRole("region", { name: "Output transcript" });
+  await expect(transcript.getByText("message 59", { exact: true })).toBeInViewport();
+  await expect(page.getByRole("region", { name: "Steps" })).toHaveCount(0);
+
+  const scroller = await transcript.evaluateHandle((el) => {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (["auto", "scroll"].includes(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node;
+    }
+    return document.scrollingElement as HTMLElement;
+  });
+  await expect.poll(() => scroller.evaluate((el) => (el as HTMLElement).scrollTop)).toBeGreaterThan(200);
+  await scroller.evaluate((el) => {
+    const node = el as HTMLElement;
+    node.scrollTop = Math.floor(node.scrollTop / 2);
+  });
+
+  // Rows use an estimated height (content-visibility: auto) until they render, so let the layout settle first.
+  await expect
+    .poll(() =>
+      scroller.evaluate(async (el) => {
+        const node = el as HTMLElement;
+        const height = node.scrollHeight;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return node.scrollHeight === height;
+      }),
+    )
+    .toBe(true);
+
+  // Pick a row inside the scroller's visible area; window coordinates include the area the scroller clips.
+  const visibleRowText = await transcript.evaluate((el, scrollerElement) => {
+    const box = (scrollerElement as HTMLElement).getBoundingClientRect();
+    const top = Math.max(box.top, 0) + 100;
+    const bottom = Math.min(box.bottom, window.innerHeight) - 100;
+    for (const item of el.querySelectorAll("li")) {
+      const rect = item.getBoundingClientRect();
+      if (rect.top >= top && rect.bottom <= bottom) {
+        return item.querySelector("p")?.textContent ?? null;
+      }
+    }
+    return null;
+  }, scroller);
+  expect(visibleRowText).not.toBeNull();
+  const anchorRow = transcript.getByText(visibleRowText as string, { exact: true });
+  await expect(anchorRow).toBeInViewport();
+  const before = await anchorRow.boundingBox();
+  expect(before).not.toBeNull();
+
+  currentSteps = [
+    { title: "Inspect current schema", status: "done" },
+    { title: "Implement live checklist", status: "in_progress" },
+    { title: "Skip optional benchmark", status: "skipped" },
+    { title: "Check fallback route", status: "failed" },
+    { title: "Build dashboard bundle", status: "pending" },
+  ];
+  await page.evaluate(() => (window as unknown as { __emitServerEvent?: (payload: unknown) => void }).__emitServerEvent?.({ job_id: "e2e-seed-042", kind: "steps" }));
+
+  const checklist = page.getByRole("region", { name: "Steps" });
+  await expect(checklist.getByRole("listitem")).toHaveCount(5);
+
+  const afterArrival = await anchorRow.boundingBox();
+  expect(afterArrival).not.toBeNull();
+  if (before && afterArrival) {
+    expect(Math.abs(afterArrival.y - before.y)).toBeLessThanOrEqual(1);
+  }
+
+  currentSteps = currentSteps.map((step, index) => (index === 1 ? { ...step, status: "done" } : index === 4 ? { ...step, status: "in_progress" } : step));
+  await page.evaluate(() => (window as unknown as { __emitServerEvent?: (payload: unknown) => void }).__emitServerEvent?.({ job_id: "e2e-seed-042", kind: "steps" }));
+  await expect(checklist.getByRole("listitem").nth(4)).toHaveText("In progress: Build dashboard bundle");
+
+  const afterUpdate = await anchorRow.boundingBox();
+  expect(afterUpdate).not.toBeNull();
+  if (before && afterUpdate) {
+    expect(Math.abs(afterUpdate.y - before.y)).toBeLessThanOrEqual(1);
+  }
 });

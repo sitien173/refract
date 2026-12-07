@@ -7,9 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
-from tests.contract.conftest import ContractDaemon, SERVER_DIR, write_config
+from tests.contract.conftest import SERVER_DIR, ContractDaemon, write_config
 
 
 def test_serve_refuses_non_loopback_and_removes_allow_remote(tmp_path: Path) -> None:
@@ -33,6 +31,7 @@ def test_serve_refuses_non_loopback_and_removes_allow_remote(tmp_path: Path) -> 
         capture_output=True,
         text=True,
         timeout=10,
+        check=False,
     )
     assert help_proc.returncode == 0
     assert "--allow-remote" not in help_proc.stdout
@@ -44,6 +43,7 @@ def test_serve_refuses_non_loopback_and_removes_allow_remote(tmp_path: Path) -> 
         capture_output=True,
         text=True,
         timeout=10,
+        check=False,
     )
     assert bad_proc.returncode != 0
 

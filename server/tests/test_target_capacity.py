@@ -47,11 +47,12 @@ async def test_capacity_task_cancellation_does_not_leak_permit():
 @pytest.mark.asyncio
 async def test_full_first_target_records_no_fallback_attempt(tmp_path):
     from dataclasses import replace
+
     from refract.config import TargetConfig, TargetSelection
     from refract.runner.drivers import DriverResult
     from refract.runner.planning import resolve_execution_plan
     from refract.runtime import Runtime
-    from tests.orchestration_helpers import FakeDrivers, config, repository, register_project
+    from tests.orchestration_helpers import FakeDrivers, config, register_project, repository
 
     root = repository(tmp_path)
     first = TargetConfig(id="full", backend="codex", max_concurrency=1)
@@ -91,11 +92,12 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
 @pytest.mark.asyncio
 async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_path):
     from dataclasses import replace
+
     from refract.config import RetryPolicy, TargetConfig, TargetSelection
     from refract.runner.drivers import DriverResult
     from refract.runner.planning import resolve_execution_plan, target_execution_key
     from refract.runtime import Runtime
-    from tests.orchestration_helpers import FakeDrivers, config, repository, register_project
+    from tests.orchestration_helpers import FakeDrivers, config, register_project, repository
 
     root = repository(tmp_path)
     base = config(tmp_path / "home")
@@ -156,10 +158,11 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
 @pytest.mark.asyncio
 async def test_same_project_jobs_run_concurrently_but_serialize_per_session(tmp_path):
     from dataclasses import replace
+
     from refract.config import TargetConfig
     from refract.runner.drivers import DriverResult
     from refract.runtime import Runtime
-    from tests.orchestration_helpers import FakeDrivers, config, repository, register_project
+    from tests.orchestration_helpers import FakeDrivers, config, register_project, repository
 
     root = repository(tmp_path)
     targets = (TargetConfig(id="primary", backend="codex", max_concurrency=3),)
@@ -202,10 +205,11 @@ async def test_same_project_jobs_run_concurrently_but_serialize_per_session(tmp_
 @pytest.mark.asyncio
 async def test_session_waiters_do_not_block_other_sessions_at_full_capacity(tmp_path):
     from dataclasses import replace
+
     from refract.config import TargetConfig
     from refract.runner.drivers import DriverResult
     from refract.runtime import Runtime
-    from tests.orchestration_helpers import FakeDrivers, config, repository, register_project
+    from tests.orchestration_helpers import FakeDrivers, config, register_project, repository
 
     root = repository(tmp_path)
     targets = (TargetConfig(id="primary", backend="codex", max_concurrency=4),)

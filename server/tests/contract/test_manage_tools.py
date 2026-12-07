@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,7 @@ async def test_target_add_edit_and_delete_change_the_global_file_and_keep_a_back
             daemon, session, "target", action="add", id="extra",
             values={"backend": "codex", "model": "m1", "env": {"API_KEY": PLACEHOLDER}, "args": ["--flag"]},
         )
+        added_global = tomllib.loads(_global_bytes(daemon).decode("utf-8"))
         duplicate = await _call(daemon, session, "target", action="add", id="extra", values={"backend": "codex"})
         edited = await _call(
             daemon, session, "target", action="edit", id="extra", values={"model": "m2", "env": None, "args": None},
@@ -73,7 +75,8 @@ async def test_target_add_edit_and_delete_change_the_global_file_and_keep_a_back
         deleted = await _call(daemon, session, "target", action="delete", id="extra")
         gone = await _call(daemon, session, "target", action="delete", id="extra")
 
-    assert added["target"]["env"] == {"API_KEY": PLACEHOLDER}
+    assert added["target"]["env"] == {"API_KEY": "***"}
+    assert next(t for t in added_global["targets"] if t["id"] == "extra")["env"] == {"API_KEY": PLACEHOLDER}
     assert added["target"]["args"] == ["--flag"]
     assert added["profiles"] == []
     assert duplicate["code"] == "already_exists"
@@ -153,6 +156,7 @@ async def test_project_scope_target_accepts_only_env_for_a_global_target(daemon:
         added = await _call(
             daemon, session, "target", action="add", scope="project", id="claude-primary", values={"env": {"MODE": "x"}},
         )
+        added_project = tomllib.loads(_project_file(daemon).read_text(encoding="utf-8"))
         shown = await _call(daemon, session, "target", action="get", scope="project", id="claude-primary")
         wrong_key = await _call(
             daemon, session, "target", action="add", scope="project", id="claude-secondary", values={"model": "m"},
@@ -166,18 +170,21 @@ async def test_project_scope_target_accepts_only_env_for_a_global_target(daemon:
         edited = await _call(
             daemon, session, "target", action="edit", scope="project", id="claude-primary", values={"env": {"MODE": "z"}},
         )
+        edited_project = tomllib.loads(_project_file(daemon).read_text(encoding="utf-8"))
         absent = await _call(
             daemon, session, "target", action="edit", scope="project", id="claude-secondary", values={"env": {"A": "b"}},
         )
         global_view = await _call(daemon, session, "target", action="get", id="claude-primary")
         deleted = await _call(daemon, session, "target", action="delete", scope="project", id="claude-primary")
 
-    assert added["target"]["env"] == {"MODE": "x"}
-    assert shown["target"]["env"] == {"MODE": "x"}
+    assert added["target"]["env"] == {"MODE": "***"}
+    assert added_project["targets"][0]["env"] == {"MODE": "x"}
+    assert shown["target"]["env"] == {"MODE": "***"}
     assert (wrong_key["code"], not_global["code"], duplicate["code"], absent["code"]) == (
         "invalid_request", "not_found", "already_exists", "not_found",
     )
-    assert edited["target"]["env"] == {"MODE": "z"}
+    assert edited["target"]["env"] == {"MODE": "***"}
+    assert edited_project["targets"][0]["env"] == {"MODE": "z"}
     assert global_view["target"]["env"] == {}
     assert deleted == {"deleted": "claude-primary", "scope": "project"}
     assert "claude-primary" not in _project_file(daemon).read_text(encoding="utf-8")
@@ -405,7 +412,7 @@ async def test_agent_invalid_input_is_refused_and_writes_nothing(daemon: Contrac
 
 @pytest.mark.asyncio
 async def test_agent_body_path_reads_a_temp_file_and_rejects_bad_paths(daemon: ContractDaemon, tmp_path: Path) -> None:
-    good = _temp_file("good.md", "Body from a file.\n".encode())
+    good = _temp_file("good.md", b"Body from a file.\n")
     outside = Path.home() / ".refract-contract-outside.md"
     bad_utf8 = _temp_file("bad.md", b"\xff\xfe")
     too_big = _temp_file("big.md", b"x" * 24_001)

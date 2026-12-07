@@ -175,6 +175,15 @@ Set `REFRACT_DISABLE=1` to skip the daemon check and tell the host agent to igno
 REFRACT_DISABLE=1 claude -p "Summarize this repository"
 ```
 
+## MCP authentication
+
+MCP bearer authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` under `[daemon]` in `~/.refract/config.toml` and restart the daemon to require `Authorization: Bearer <token>` on `/mcp`. The daemon creates `~/.refract/mcp_token` once (`0600` on POSIX; folder ACL on Windows), reuses it across restarts, and publishes `mcp_token` in `~/.refract/daemon.json` while keeping `/ask` and `/dashboard` unaffected.
+
+- **Claude Code:** export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code (`plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`).
+- **Pi:** the Pi extension reads `~/.refract/mcp_token` (or `REFRACT_TOKEN` if set) automatically.
+- **Codex:** keep `mcp_auth = false` with the plugin `.mcp.json`, or configure a manual `[mcp_servers.refract]` entry with `bearer_token_env_var = "REFRACT_TOKEN"` in `~/.codex/config.toml` and export `REFRACT_TOKEN`.
+- **Antigravity:** `plugin/mcp_config.json` does not send auth headers; keep `mcp_auth = false`.
+
 ## Repository layout
 
 ```text

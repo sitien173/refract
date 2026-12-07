@@ -60,3 +60,34 @@ environment variables; keep their values out of all output.
 When the command fails or a requirement stays blocked, list the questions under
 `CLARIFICATIONS NEEDED`, append the partial response to `journal.md`, and
 return it with `NEXT: BLOCKED`.
+
+## Progress steps
+
+Report live step progress by piping `{"steps":[{"title":"...","status":"..."}]}`
+as UTF-8 JSON on standard input to `refract update-steps`. Valid statuses are
+`pending`, `in_progress`, `done`, `skipped`, and `failed`. The command reads
+the same injected `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` environment
+variables; keep their values out of all output.
+
+Post the full list at the start of every run, because each new attempt starts
+with no list. A failed `update-steps` call never changes the work and never
+causes `BLOCKED`.
+
+1. Call once committed to an ordered list of 3 to 12 distinct steps, aiming for
+   3 to 8 steps by grouping small tasks. Skip it for 1 to 2 step tasks, pure
+   questions, and open-ended exploration before steps are clear.
+2. Send the complete ordered list on every call. When re-planning, splitting,
+   or adding steps, place each step at its execution position rather than
+   appending it at the end.
+3. Mark the active step `in_progress`. Mark multiple steps `in_progress` when
+   running work concurrently, such as parallel subagents.
+4. Call it in parallel with the first tool call of a step so it adds no extra
+   turn. Call it at the start with the first step `in_progress`, then on each
+   transition with the finished step `done` and the next step `in_progress`.
+5. Whenever a step changes to `done`, state in 1 to 2 sentences what completed
+   and what comes next in the same message.
+6. After the final step finishes, call it one last time with all steps set to
+   `done` before the final reply.
+7. Title: short imperative title of 2 to 6 words in plain user terms, such as
+   Merge branch into main. No plan numbers, IDs, labels like 0.1, Step 2:, P0,
+   or code identifiers unless the user named them.

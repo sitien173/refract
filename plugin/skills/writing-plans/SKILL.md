@@ -47,9 +47,8 @@ This skill owns plan structure. Load `coordinating-work` first.
 
 Every executable plan uses `docs/plans/<slug>/` holding `PLAN.md`, `DESIGN.md`,
 and `.handover.md`. Initialize handover with the
-[initial values](../coordinating-work/references/handover.md#initial-values),
-including `card_refs: []`. Card calls start at execution. Phase directories
-are created during execution. A documentation-only plan may
+[initial values](../coordinating-work/references/handover.md#initial-values).
+Phase directories are created during execution. A documentation-only plan may
 use `docs/plans/<slug>-plan.md`; convert it to folder layout before execution.
 
 ## Plan and Phase Template

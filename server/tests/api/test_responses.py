@@ -7,10 +7,9 @@ import os
 from pathlib import Path
 
 import pytest
-
-from refract.api.mcp import responses
 from mcp.types import CallToolResult, TextContent
 
+from refract.api.mcp import responses
 from refract.api.mcp.responses import (
     ENVELOPE_MARGIN_BYTES,
     MAX_RESPONSE_BYTES,
