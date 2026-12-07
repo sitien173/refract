@@ -9,6 +9,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import uvicorn
@@ -72,6 +73,24 @@ def test_reads_jobs_and_project_roots_from_the_daemon(daemon: Runtime) -> None:
     assert client.jobs(state="succeeded")["jobs"] == []
     assert client.job("job-1")["prompt"] == "hello"
     assert client.project_roots() == [Path("/p1")]
+
+
+def test_project_roots_reads_jobs_limit_one_and_returns_none_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def fake_json(_self: DaemonClient, method: str, path: str, _body: Any = None) -> dict[str, Any]:
+        seen.append((method, path))
+        return {"jobs": [], "next_cursor": None, "options": {"projects": [{"id": "p1", "root": "/p1"}]}}
+
+    monkeypatch.setattr(DaemonClient, "_json", fake_json)
+    assert DaemonClient().project_roots() == [Path("/p1")]
+    assert seen == [("GET", "/dashboard/api/jobs?limit=1")]
+
+    def fail(_self: DaemonClient, *_args: Any, **_kwargs: Any) -> Any:
+        raise ApiError(500, "internal_error", "boom")
+
+    monkeypatch.setattr(DaemonClient, "_json", fail)
+    assert DaemonClient().project_roots() is None
 
 
 def test_post_with_dashboard_headers_passes_the_csrf_check(daemon: Runtime) -> None:

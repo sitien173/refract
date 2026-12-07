@@ -357,7 +357,7 @@ def test_mcp_auth_on_accepts_valid_bearer_and_uses_hmac_compare_digest(
 
         allowed = _mcp_post(client, auth_header=f"Bearer {token}")
         assert allowed.status_code == 200, allowed.text
-        assert len(_mcp_messages(allowed)[-1]["result"]["tools"]) == 11
+        assert len(_mcp_messages(allowed)[-1]["result"]["tools"]) == 8
         assert len(calls) == 2
 
         lowercase_scheme = _mcp_post(client, auth_header=f"bearer {token}")
@@ -376,7 +376,7 @@ def test_mcp_auth_on_accepts_valid_bearer_and_uses_hmac_compare_digest(
     with TestClient(app2, base_url="http://127.0.0.1:9338") as client2:
         restarted = _mcp_post(client2, auth_header=f"Bearer {token}")
         assert restarted.status_code == 200, restarted.text
-        assert len(_mcp_messages(restarted)[-1]["result"]["tools"]) == 11
+        assert len(_mcp_messages(restarted)[-1]["result"]["tools"]) == 8
 
 
 def test_mcp_auth_on_leaves_ask_and_dashboard_unaffected(
@@ -464,7 +464,7 @@ def test_mcp_auth_off_ignores_authorization_header(
     with TestClient(application, base_url="http://127.0.0.1:9341") as client:
         response = _mcp_post(client, auth_header=auth_header)
         assert response.status_code == 200, response.text
-        assert len(_mcp_messages(response)[-1]["result"]["tools"]) == 11
+        assert len(_mcp_messages(response)[-1]["result"]["tools"]) == 8
 
 
 def test_mcp_auth_on_2025_session_round_trip(
@@ -505,7 +505,7 @@ def test_mcp_auth_on_2025_session_round_trip(
 
         listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
         assert listed.status_code == 200, listed.text
-        assert len(_mcp_messages(listed)[-1]["result"]["tools"]) == 11
+        assert len(_mcp_messages(listed)[-1]["result"]["tools"]) == 8
 
         # Dropping Authorization on an active session still returns 401.
         unauth_headers = {k: v for k, v in session_headers.items() if k != "Authorization"}

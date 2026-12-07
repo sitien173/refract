@@ -47,12 +47,25 @@ export const PendingQuestionSchema = z.object({
 });
 export type PendingQuestion = z.infer<typeof PendingQuestionSchema>;
 
+export const StepStatusSchema = z.enum(["pending", "in_progress", "done", "skipped", "failed"]);
+export type StepStatus = z.infer<typeof StepStatusSchema>;
+
+export const StepSchema = z.object({
+  title: z.string(),
+  status: StepStatusSchema,
+});
+export type Step = z.infer<typeof StepSchema>;
+
+export const StepsSchema = z.array(StepSchema);
+export type Steps = z.infer<typeof StepsSchema>;
+
 export const JobDetailSchema = JobSummarySchema.extend({
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
   prompt: z.string(),
   result: JobResultSchema,
   pending_question: PendingQuestionSchema.nullable(),
+  steps: StepsSchema.nullish(),
   timeout_s: z.number().nullish(),
   target_count: z.number().nullish(),
 });
@@ -70,38 +83,6 @@ export const OutputPageSchema = z.object({
 });
 export type OutputPage = z.infer<typeof OutputPageSchema>;
 
-export const TargetViewSchema = z.object({
-  id: z.string(),
-  model: z.string(),
-  backend: z.string(),
-  max_concurrency: z.number(),
-  active: z.number(),
-  healthy: z.boolean(),
-  circuit_open_until: z.string(),
-  breaker_state: z.string(),
-  cooldown_s: z.number(),
-  probing: z.boolean(),
-});
-export type TargetView = z.infer<typeof TargetViewSchema>;
-
-export const ConfigHealthSchema = z.object({
-  attempted_at: z.string(),
-  successful_at: z.string(),
-  source_path: z.string(),
-  modification_time: z.string(),
-  revision: z.string(),
-  valid: z.boolean(),
-  latest_error: z.string(),
-  last_known_good_revision: z.string(),
-});
-export type ConfigHealth = z.infer<typeof ConfigHealthSchema>;
-
-export const TargetsResponseSchema = z.object({
-  targets: z.array(TargetViewSchema),
-  config: ConfigHealthSchema,
-});
-export type TargetsResponse = z.infer<typeof TargetsResponseSchema>;
-
 export const JobActionResponseSchema = z.object({
   job_id: z.string(),
   state: z.string(),
@@ -109,110 +90,6 @@ export const JobActionResponseSchema = z.object({
   from_job: z.string().optional(),
 });
 export type JobActionResponse = z.infer<typeof JobActionResponseSchema>;
-
-export const CARD_STATES = ["todo", "in_progress", "in_review", "done", "cancelled"] as const;
-export const CardStateSchema = z.enum(CARD_STATES);
-export type CardState = z.infer<typeof CardStateSchema>;
-
-export const CardSummarySchema = z.object({
-  id: z.string(),
-  project_id: z.string(),
-  project_root: z.string(),
-  title: z.string(),
-  state: CardStateSchema,
-  job_ids: z.array(z.string()),
-  created_at: z.string(),
-  updated_at: z.string(),
-});
-export type CardSummary = z.infer<typeof CardSummarySchema>;
-
-export const CardOptionsSchema = z.object({
-  projects: z.array(z.object({ id: z.string(), root: z.string() })),
-});
-export type CardOptions = z.infer<typeof CardOptionsSchema>;
-
-export const CardsResponseSchema = z.object({
-  cards: z.array(CardSummarySchema),
-  truncated: z.boolean(),
-  options: CardOptionsSchema,
-});
-export type CardsResponse = z.infer<typeof CardsResponseSchema>;
-
-export const CardMoveSchema = z.object({
-  from_state: CardStateSchema.nullable(),
-  to_state: CardStateSchema,
-  note: z.string(),
-  at: z.string(),
-});
-export type CardMove = z.infer<typeof CardMoveSchema>;
-
-export const CardJobSchema = z.object({
-  id: z.string(),
-  agent: z.string().nullable(),
-  state: z.string().nullable(),
-  target: z.string().nullable(),
-  available: z.boolean(),
-});
-export type CardJob = z.infer<typeof CardJobSchema>;
-
-export const CardDetailCardSchema = CardSummarySchema.extend({
-  body: z.string(),
-});
-export type CardDetailCard = z.infer<typeof CardDetailCardSchema>;
-
-export const CardDetailResponseSchema = z.object({
-  card: CardDetailCardSchema,
-  moves: z.array(CardMoveSchema),
-  jobs: z.array(CardJobSchema),
-});
-export type CardDetailResponse = z.infer<typeof CardDetailResponseSchema>;
-
-const TokenTotalsSchema = z.object({
-  input: z.number(),
-  uncached_input: z.number(),
-  output: z.number(),
-  cache_read: z.number(),
-  cache_write: z.number(),
-  jobs: z.number(),
-  cache_hit_ratio: z.number(),
-});
-export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
-
-export const StatsResponseSchema = z.object({
-  days: z.number(),
-  work_delegated: z.object({
-    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
-    by_state: z.record(z.string(), z.number()),
-    breakdown: z.array(
-      z.object({
-        profile: z.string(),
-        agent: z.string(),
-        target: z.string(),
-        state: z.string(),
-        jobs: z.number(),
-      }),
-    ),
-    worker_hours: z.number(),
-    success_rate: z.number(),
-    daily: z.record(z.string(), z.object({ succeeded: z.number(), failed: z.number() })),
-  }),
-  failover_saves: z.object({
-    skipped_targets: z.number(),
-    retries: z.number(),
-    attempts_by_reason: z.record(z.string(), z.number()),
-    unknown_skipped_targets: z.number(),
-    unknown_attempts: z.number(),
-  }),
-  tokens: z.object({
-    by_backend: z.record(z.string(), TokenTotalsSchema),
-    by_model: z.record(z.string(), TokenTotalsSchema),
-    by_target: z.record(z.string(), TokenTotalsSchema),
-  }),
-});
-export const STATS_DAYS = [1, 7, 30, 365] as const;
-export type StatsDays = (typeof STATS_DAYS)[number];
-
-export type StatsResponse = z.infer<typeof StatsResponseSchema>;
 
 /** Job states after which a job never changes again (mirrors TERMINAL_STATES on the server). */
 export const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
@@ -301,22 +178,6 @@ export function getJobOutput(
   return request(OutputPageSchema, `${base}/jobs/${encodeURIComponent(id)}/output?after=${after}`, { signal }, fetcher);
 }
 
-export function getTargets(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<TargetsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(TargetsResponseSchema, `${base}/targets`, { signal }, fetcher);
-}
-
-/** `tzOffsetMinutes` is the UTC offset in minutes, east positive; `-new Date().getTimezoneOffset()` in a browser. */
-export function getStats(
-  days: StatsDays,
-  tzOffsetMinutes: number,
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
-  maybeSignal?: AbortSignal,
-): Promise<StatsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(StatsResponseSchema, `${base}/stats?days=${days}&tz_offset_minutes=${tzOffsetMinutes}`, { signal }, fetcher);
-}
-
 export function postJobAction(
   id: string,
   action: "cancel" | "answer",
@@ -357,23 +218,4 @@ export function submitFromJob(
     },
     fetcher,
   );
-}
-
-export function getCards(
-  project?: string,
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
-  maybeSignal?: AbortSignal,
-): Promise<CardsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  const query = project ? `?project=${encodeURIComponent(project)}` : "";
-  return request(CardsResponseSchema, `${base}/cards${query}`, { signal }, fetcher);
-}
-
-export function getCard(
-  id: string,
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
-  maybeSignal?: AbortSignal,
-): Promise<CardDetailResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(CardDetailResponseSchema, `${base}/cards/${encodeURIComponent(id)}`, { signal }, fetcher);
 }

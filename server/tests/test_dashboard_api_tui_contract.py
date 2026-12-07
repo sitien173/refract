@@ -113,12 +113,12 @@ async def test_output_page_keeps_the_cursor_fields(app) -> None:
 
 
 @pytest.mark.asyncio
-async def test_targets_and_cards_keep_the_fields_the_tui_reads(app) -> None:
+async def test_targets_and_job_project_options_keep_the_fields_the_tui_reads(app) -> None:
     status, body, _ = await api_request(app, "/dashboard/api/targets", method="GET")
     assert status == 200
     assert TARGET_ROW <= set(body["targets"][0])
     assert CONFIG <= set(body["config"])
-    status, body, _ = await api_request(app, "/dashboard/api/cards", method="GET")
+    status, body, _ = await api_request(app, "/dashboard/api/jobs?limit=1", method="GET")
     assert status == 200
     assert body["options"]["projects"] == [{"id": "p1", "root": "/p1"}]
 

@@ -721,7 +721,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     expected_keys = {
         "id", "state", "project_id", "project_root", "agent", "profile",
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
-        "started_at", "finished_at", "prompt", "result", "pending_question", "timeout_s", "target_count",
+        "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
     }
     assert set(body.keys()) == expected_keys
     assert body["id"] == "job-detail-test"
@@ -756,6 +756,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     }
 
     assert body["pending_question"] == {"question_id": "q-42", "text": "Should we continue?"}
+    assert body["steps"] is None
 
     # Assert forbidden keys are absent recursively at all depths
     assert_no_forbidden_keys(body)
@@ -1070,141 +1071,13 @@ async def test_api_fallback_404_and_loopback_matrix() -> None:
     assert status == 403
 
 
-def _card_app(tmp_path: Any) -> tuple[Starlette, Any]:
-    from refract.store.database import Database
-
-    db = Database(tmp_path / "refract.db")
-    app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
-    return app, db
-
-
-def _card_job(db: Any, project_id: str, job_id: str) -> None:
-    db.create_job(
-        job_id=job_id, project_id=project_id, agent="implement", profile="default",
-        prompt="p", plan_json="{}", session="s",
-    )
-
-
-@pytest.mark.asyncio
-async def test_get_cards_filter_options_and_no_body(tmp_path: Any) -> None:
-    app, db = _card_app(tmp_path)
-    p1 = db.upsert_project(project_id="p1", root=(tmp_path / "one").as_posix()).id
-    p2 = db.upsert_project(project_id="p2", root=(tmp_path / "two").as_posix()).id
-    _card_job(db, p1, "job-1")
-    db.create_card(card_id="a", project_id=p1, title="A", body="secret-body", job_ids=["job-1"])
-    db.create_card(card_id="b", project_id=p2, title="B", body="", job_ids=[])
-
-    status, body, headers = await api_request(app, "/dashboard/api/cards", method="GET")
-    assert status == 200
-    assert headers.get("cache-control") == "no-store"
-    assert set(body) == {"cards", "truncated", "options"}
-    assert body["truncated"] is False
-    assert {c["id"] for c in body["cards"]} == {"a", "b"}
-    for card in body["cards"]:
-        assert set(card) == {
-            "id", "project_id", "project_root", "title", "state", "job_ids", "created_at", "updated_at",
-        }
-    assert next(c for c in body["cards"] if c["id"] == "a")["job_ids"] == ["job-1"]
-    assert "secret-body" not in json.dumps(body)
-    projects = [{"id": p1, "root": (tmp_path / "one").as_posix()}, {"id": p2, "root": (tmp_path / "two").as_posix()}]
-    assert set(body["options"]) == {"projects"}
-    assert sorted(body["options"]["projects"], key=lambda p: p["id"]) == projects
-
-    status, body, _ = await api_request(app, f"/dashboard/api/cards?project={p1}", method="GET")
-    assert status == 200
-    assert [c["id"] for c in body["cards"]] == ["a"]
-    assert len(body["options"]["projects"]) == 2
-
-    status, body, _ = await api_request(app, "/dashboard/api/cards?project=", method="GET")
-    assert {c["id"] for c in body["cards"]} == {"a", "b"}
-
-    status, body, _ = await api_request(app, "/dashboard/api/cards?project=nope", method="GET")
-    assert status == 200
-    assert body["cards"] == []
-    assert body["truncated"] is False
-    assert len(body["options"]["projects"]) == 2
-    assert all(set(p) == {"id", "root"} for p in body["options"]["projects"])
-
-
-@pytest.mark.asyncio
-async def test_get_cards_truncates_at_200_and_orders_open_first(tmp_path: Any) -> None:
-    app, db = _card_app(tmp_path)
-    p1 = db.upsert_project(project_id="p1", root=tmp_path.as_posix()).id
-    for index in range(200):
-        db.create_card(card_id=f"c{index:03d}", project_id=p1, title="t", body="", job_ids=[])
-
-    status, body, _ = await api_request(app, "/dashboard/api/cards", method="GET")
-    assert status == 200
-    assert len(body["cards"]) == 200
-    assert body["truncated"] is False
-
-    db.create_card(card_id="c200", project_id=p1, title="t", body="", job_ids=[])
-    status, body, _ = await api_request(app, "/dashboard/api/cards", method="GET")
-    assert len(body["cards"]) == 200
-    assert body["truncated"] is True
-
-    (tmp_path / "order").mkdir()
-    app, db = _card_app(tmp_path / "order")
-    p1 = db.upsert_project(project_id="p1", root=tmp_path.as_posix()).id
-    for card_id in ("x", "y", "z"):
-        db.create_card(card_id=card_id, project_id=p1, title="t", body="", job_ids=[])
-    db.move_card(card_id="x", state="cancelled", job_ids=[], note="")
-    for step in ("in_progress", "in_review", "done"):
-        db.move_card(card_id="y", state=step, job_ids=[], note="")
-    status, body, _ = await api_request(app, "/dashboard/api/cards", method="GET")
-    states = [c["state"] for c in body["cards"]]
-    assert states[0] == "todo"
-    assert set(states[1:]) == {"cancelled", "done"}
-
-
-@pytest.mark.asyncio
-async def test_get_card_detail_shapes_and_pruned_job(tmp_path: Any) -> None:
-    app, db = _card_app(tmp_path)
-    p1 = db.upsert_project(project_id="p1", root=tmp_path.as_posix()).id
-    _card_job(db, p1, "job-live")
-    _card_job(db, p1, "job-old")
-    db.finish_job("job-old", "succeeded", text="x", target="primary")
-    db.create_card(card_id="c1", project_id=p1, title="T", body="the body", job_ids=["job-old", "job-live"])
-    db.move_card(card_id="c1", state="in_progress", job_ids=[], note="started")
-    db.prune_retention(content_before="9999-01-01T00:00:00Z", rows_before="9999-01-01T00:00:00Z")
-
-    status, body, headers = await api_request(app, "/dashboard/api/cards/c1", method="GET")
-    assert status == 200
-    assert headers.get("cache-control") == "no-store"
-    assert set(body) == {"card", "moves", "jobs"}
-    assert set(body["card"]) == {
-        "id", "project_id", "project_root", "title", "body", "state", "job_ids", "created_at", "updated_at",
-    }
-    assert body["card"]["body"] == "the body"
-    assert [m["to_state"] for m in body["moves"]] == ["todo", "in_progress"]
-    assert all(set(m) == {"from_state", "to_state", "note", "at"} for m in body["moves"])
-    assert body["moves"][1]["note"] == "started"
-    assert all(set(j) == {"id", "agent", "state", "target", "available"} for j in body["jobs"])
-    assert body["card"]["job_ids"] == [j["id"] for j in body["jobs"]]
-    assert sorted(body["card"]["job_ids"]) == ["job-live", "job-old"]
-    by_id = {j["id"]: j for j in body["jobs"]}
-    assert by_id["job-old"] == {"id": "job-old", "agent": None, "state": None, "target": None, "available": False}
-    assert by_id["job-live"]["available"] is True
-    assert by_id["job-live"]["agent"] == "implement"
-
-
-@pytest.mark.asyncio
-async def test_get_card_unknown_id_is_404(tmp_path: Any) -> None:
-    app, _ = _card_app(tmp_path)
-    status, body, headers = await api_request(app, "/dashboard/api/cards/nope", method="GET")
-    assert status == 404
-    assert body["code"] == "unknown_card"
-    assert body["unchanged"] == "Nothing was modified."
-    assert set(body) == {"error", "code", "unchanged", "recovery"}
-    assert headers.get("cache-control") == "no-store"
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/dashboard/api/cards", "/dashboard/api/cards/c1"])
-async def test_card_routes_reject_post_with_fallback_404(path: str) -> None:
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_removed_card_routes_return_fallback_404(path: str, method: str) -> None:
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace())))
 
-    status, body, headers = await api_request(app, path, method="POST")
+    status, body, headers = await api_request(app, path, method=method)
     assert status == 404
     assert body["code"] == "not_found"
     assert "unchanged" in body
@@ -1442,5 +1315,5 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
     assert "target_count" not in json.dumps(payload)
     assert set(payload) == {
         "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
-        "duration_ms", "tokens", "attempts",
+        "duration_ms", "tokens", "attempts", "steps",
     }

@@ -157,32 +157,6 @@ class Runtime:
     def resolve_project(self, path: str) -> ProjectView:
         return resolve_project(self.database, self.config, path)
 
-    async def card_create(self, path: str, title: str, body: str, job_ids: Sequence[str]) -> dict[str, Any]:
-        project = await run_sync(self.resolve_project, path)
-        return await run_on(
-            self.database.executor,
-            self.database.create_card,
-            card_id=str(uuid.uuid4()),
-            project_id=project.id,
-            title=title,
-            body=body,
-            job_ids=job_ids,
-        )
-
-    async def card_move(self, card_id: str, state: str, job_ids: Sequence[str], note: str) -> dict[str, Any]:
-        return await run_on(
-            self.database.executor,
-            self.database.move_card,
-            card_id=card_id,
-            state=state,
-            job_ids=job_ids,
-            note=note,
-        )
-
-    def card_list(self, path: str) -> dict[str, Any]:
-        project = self.resolve_project(path)
-        return self.database.list_cards(project_id=project.id, limit=None)
-
     async def submit(
         self,
         project_id: str,

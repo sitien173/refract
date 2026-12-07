@@ -6,12 +6,14 @@ The config keys are optional: ``name`` (executable name for the record), ``recor
 ``raw_hex`` (stdout lines written verbatim from hex, before ``lines``), ``lines``
 (stdout lines to print), ``log_text`` (written to the path after ``--log-file``), ``last_message`` (written to the path after ``-o``),
 ``sleep_s`` (seconds to sleep after printing), ``stderr_lines`` (stderr lines to print),
-``ask_question`` (run ``refract ask`` with this question), ``ready_file`` (path to write
+``ask_question`` (run ``refract ask`` with this question), ``update_steps`` (one or more
+JSON payloads piped as UTF-8 bytes to ``refract update-steps``), ``ready_file`` (path to write
 when ready), ``block_forever`` (sleep until terminated), and ``exit_code``.
 """
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -48,6 +50,26 @@ for err_line in config.get("stderr_lines", []):
 
 if config.get("ready_file"):
     Path(config["ready_file"]).write_text("ready\n", encoding="utf-8")
+
+if config.get("update_steps") and "--version" not in argv and "--help" not in argv:
+    refract_bin = shutil.which("refract") or "refract"
+    raw_calls = config["update_steps"]
+    if isinstance(raw_calls, dict):
+        calls = [raw_calls]
+    elif isinstance(raw_calls, list) and all(
+        isinstance(item, dict) and "steps" in item for item in raw_calls
+    ):
+        calls = raw_calls
+    else:
+        calls = [{"steps": raw_calls}]
+    for payload in calls:
+        subprocess.run(
+            [refract_bin, "update-steps"],
+            input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            check=True,
+            capture_output=True,
+            env=os.environ.copy(),
+        )
 
 if config.get("ask_question"):
     answer = subprocess.run(

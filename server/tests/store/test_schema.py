@@ -1,4 +1,4 @@
-"""Schema v1 DDL, state CHECKs, and the .bak rename of databases on any other user_version."""
+"""Schema v3 DDL, state CHECKs, in-place v1/v2 migrations, and `.bak` retire for other versions."""
 
 from __future__ import annotations
 
@@ -11,16 +11,19 @@ import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
+from refract.models import FAILURE_KINDS, JobState
 from refract.store import schema
 from refract.store.pool import Pool
 
-V1_TABLES = {
+V3_TABLES = {
     "projects", "jobs", "attempts", "questions", "session_routes", "backend_sessions",
-    "target_health", "cards", "card_jobs", "card_moves",
+    "target_health",
 }
+_V2_CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
 
 
 def open_pool(tmp_path: Path, name: str = "refract.db") -> Pool:
@@ -58,23 +61,25 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_fresh_database_is_schema_v2_with_foreign_keys(tmp_path):
+def test_fresh_database_is_schema_v3_with_foreign_keys(tmp_path):
     pool = open_pool(tmp_path)
     try:
         connection = pool.connection
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        assert tables(connection) == V1_TABLES
-        indexes = {row["name"] for row in connection.execute("PRAGMA index_list(card_jobs)")}
-        assert any(
-            [col["name"] for col in connection.execute(f"PRAGMA index_info({name})")] == ["job_id"]
-            for name in indexes
-        )
+        assert tables(connection) == V3_TABLES
+        attempt_columns = {
+            row["name"]: row for row in connection.execute("PRAGMA table_info(attempts)")
+        }
+        assert "steps" in attempt_columns
+        assert attempt_columns["steps"]["type"] == "TEXT"
+        assert attempt_columns["steps"]["notnull"] == 0
+        assert attempt_columns["steps"]["dflt_value"] is None
     finally:
         pool.close()
 
 
-def test_reopening_a_v2_database_keeps_it(tmp_path):
+def test_reopening_a_v3_database_keeps_it(tmp_path):
     pool = open_pool(tmp_path)
     pool.connection.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
     pool.connection.commit()
@@ -151,7 +156,7 @@ def test_attempts_and_questions_cascade_with_the_job_and_seq_is_unique(tmp_path)
         pool.close()
 
 
-@pytest.mark.parametrize("version", [21, 3, 0])
+@pytest.mark.parametrize("version", [21, 4, 0])
 def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplog):
     path = tmp_path / "refract.db"
     make_legacy(path, version, wal=True)
@@ -162,8 +167,8 @@ def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplo
         backup = tmp_path / f"refract.db.{version}.bak"
         for suffix in ("", "-wal", "-shm"):
             assert digest(Path(f"{backup}{suffix}")) == before[suffix]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
-        assert tables(pool.connection) == V1_TABLES
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert tables(pool.connection) == V3_TABLES
     finally:
         pool.close()
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING and str(backup) in r.getMessage()]
@@ -183,7 +188,7 @@ def test_missing_wal_and_shm_are_fine(tmp_path):
         assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("refract.db.21.bak")) == [
             "refract.db.21.bak", "refract.db.21.bak-shm", "refract.db.21.bak-wal",
         ]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 3
     finally:
         pool.close()
 
@@ -208,7 +213,7 @@ def test_empty_database_file_is_used_without_a_backup(tmp_path):
     (tmp_path / "refract.db").touch()
     pool = open_pool(tmp_path)
     try:
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert not [p for p in tmp_path.iterdir() if ".bak" in p.name]
     finally:
         pool.close()
@@ -270,25 +275,6 @@ def test_transaction_rolls_back_on_error_and_close_closes_every_connection(tmp_p
         _ = pool.connection
 
 
-@pytest.mark.parametrize(("from_state", "to_state"), [("bogus", "done"), ("todo", "bogus"), (None, "bogus")])
-def test_card_moves_reject_unknown_card_states(tmp_path, from_state, to_state):
-    pool = open_pool(tmp_path)
-    try:
-        seed_job(pool.connection)
-        pool.connection.execute(
-            "INSERT INTO cards(id, project_id, title, state, created_at, updated_at) VALUES ('c', 'p', 't', 'todo', 'now', 'now')"
-        )
-        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
-            pool.connection.execute(
-                "INSERT INTO card_moves(card_id, from_state, to_state, at) VALUES ('c', ?, ?, 'now')", (from_state, to_state)
-            )
-        pool.connection.execute(
-            "INSERT INTO card_moves(card_id, from_state, to_state, at) VALUES ('c', NULL, 'todo', 'now')"
-        )
-    finally:
-        pool.close()
-
-
 def test_retire_leaves_a_dangling_symlink_backup_intact_and_uses_the_next_name(tmp_path):
     path = tmp_path / "refract.db"
     make_legacy(path, 21, wal=False)
@@ -302,7 +288,7 @@ def test_retire_leaves_a_dangling_symlink_backup_intact_and_uses_the_next_name(t
     with closing(sqlite3.connect(tmp_path / "refract.db.21.bak.1")) as backup:
         assert backup.execute("SELECT note FROM legacy").fetchone()[0] == "kept"
     with closing(sqlite3.connect(path)) as fresh:
-        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_retire_retries_the_whole_set_and_removes_partial_copies_when_a_name_is_taken_mid_set(tmp_path, monkeypatch):
@@ -417,92 +403,194 @@ def test_retire_fsyncs_the_directory_after_the_backups_and_before_any_unlink(tmp
     assert len(Path(f"{path}.21.bak").read_bytes()) > 0
 
 
-def _make_v1_db(path: Path, *, wal: bool) -> None:
-    """Create a v1 database with rows for all four workflows in jobs and sessions."""
-    scratch = path.parent / ".scratch-v1"
+def _in_sql(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{value}'" for value in values)
+
+
+def _legacy_ddl(version: int) -> str:
+    """Authentic DDL for historical schema v1 (workflow column) or v2 (agent column)."""
+    col = "workflow" if version == 1 else "agent"
+    states = _in_sql(get_args(JobState))
+    failure_kinds = _in_sql(FAILURE_KINDS)
+    attempt_reasons = _in_sql(schema.ATTEMPT_REASONS)
+    question_states = _in_sql(schema.QUESTION_STATES)
+    card_states = _in_sql(_V2_CARD_STATES)
+    return f"""
+    CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        root TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        {col} TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        target_pin TEXT NOT NULL DEFAULT '',
+        session TEXT NOT NULL,
+        fresh INTEGER NOT NULL DEFAULT 0 CHECK (fresh IN (0, 1)),
+        from_job TEXT NOT NULL DEFAULT '',
+        prompt TEXT,
+        state TEXT NOT NULL CHECK (state IN ({states})),
+        failure_kind TEXT CHECK (failure_kind IS NULL OR failure_kind IN ({failure_kinds})),
+        error TEXT NOT NULL DEFAULT '',
+        next_target TEXT NOT NULL DEFAULT '',
+        result TEXT,
+        events_committed INTEGER NOT NULL DEFAULT 0 CHECK (events_committed >= 0),
+        content_pruned INTEGER NOT NULL DEFAULT 0 CHECK (content_pruned IN (0, 1)),
+        pgid INTEGER,
+        plan_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE attempts (
+        id INTEGER PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL CHECK (seq >= 1),
+        reason TEXT NOT NULL CHECK (reason IN ({attempt_reasons})),
+        target TEXT NOT NULL,
+        backend TEXT NOT NULL DEFAULT '',
+        model TEXT,
+        state TEXT NOT NULL CHECK (state IN ({states})),
+        failure_kind TEXT CHECK (failure_kind IS NULL OR failure_kind IN ({failure_kinds})),
+        replay_safe INTEGER NOT NULL DEFAULT 0 CHECK (replay_safe IN (0, 1)),
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        duration_ms INTEGER,
+        tok_context_used INTEGER,
+        tok_context_window INTEGER,
+        tok_input INTEGER,
+        tok_output INTEGER,
+        tok_cache_read INTEGER,
+        tok_cache_write INTEGER,
+        UNIQUE (job_id, seq)
+    );
+    CREATE TABLE questions (
+        id INTEGER PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        attempt_id INTEGER REFERENCES attempts(id) ON DELETE SET NULL,
+        text TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ({question_states})),
+        answer TEXT,
+        asked_at TEXT NOT NULL,
+        answered_at TEXT
+    );
+    CREATE TABLE session_routes (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        session TEXT NOT NULL,
+        {col} TEXT NOT NULL,
+        sticky_target TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, session, {col})
+    );
+    CREATE TABLE backend_sessions (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        session TEXT NOT NULL,
+        {col} TEXT NOT NULL,
+        target_key TEXT NOT NULL,
+        backend_session_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (project_id, session, {col}, target_key)
+    );
+    CREATE TABLE target_health (
+        target_id TEXT PRIMARY KEY,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+        circuit_open_until TEXT NOT NULL DEFAULT '',
+        last_success_at TEXT NOT NULL DEFAULT '',
+        cooldown_s INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_s >= 0),
+        probe_job_id TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE cards (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id),
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL CHECK (state IN ({card_states})),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE card_jobs (
+        card_id TEXT NOT NULL REFERENCES cards(id),
+        job_id TEXT NOT NULL,
+        linked_at TEXT NOT NULL,
+        PRIMARY KEY (card_id, job_id)
+    );
+    CREATE TABLE card_moves (
+        id INTEGER PRIMARY KEY,
+        card_id TEXT NOT NULL REFERENCES cards(id),
+        from_state TEXT CHECK (from_state IS NULL OR from_state IN ({card_states})),
+        to_state TEXT NOT NULL CHECK (to_state IN ({card_states})),
+        note TEXT NOT NULL DEFAULT '',
+        at TEXT NOT NULL
+    );
+    CREATE INDEX jobs_state_idx ON jobs(state, created_at);
+    CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at);
+    CREATE INDEX attempts_job_idx ON attempts(job_id, seq);
+    CREATE INDEX questions_job_idx ON questions(job_id, state);
+    CREATE INDEX cards_project_idx ON cards(project_id, updated_at);
+    CREATE INDEX card_moves_card_idx ON card_moves(card_id, id);
+    CREATE INDEX card_jobs_job_idx ON card_jobs(job_id);
+    PRAGMA user_version={version};
+    """
+
+
+def _seed_legacy_rows(conn: sqlite3.Connection, *, version: int) -> None:
+    col = "workflow" if version == 1 else "agent"
+    roles = ("implement", "review", "consult", "other") if version == 1 else (
+        "worker-implement", "code-review", "adviser", "general",
+    )
+    conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
+    for idx, role in enumerate(roles, start=1):
+        plan_key = "workflow" if version == 1 else "agent"
+        plan = json.dumps({"profile": "default", plan_key: role, "selection": {"targets": ["t1"]}, "targets": []})
+        conn.execute(
+            f"INSERT INTO jobs(id, project_id, {col}, profile, session, prompt, state, plan_json, created_at, updated_at) "
+            "VALUES (?, 'p1', ?, 'default', 's1', 'do work', 'succeeded', ?, 'now', 'now')",
+            (f"j{idx}", role, plan),
+        )
+        conn.execute(
+            f"INSERT INTO session_routes(project_id, session, {col}, sticky_target, updated_at) "
+            "VALUES ('p1', 's1', ?, 't1', 'now')",
+            (role,),
+        )
+        conn.execute(
+            f"INSERT INTO backend_sessions(project_id, session, {col}, target_key, backend_session_id, updated_at) "
+            "VALUES ('p1', 's1', ?, 't1', ?, 'now')",
+            (role, f"bs-{role}"),
+        )
+    conn.execute(
+        "INSERT INTO attempts(id, job_id, seq, reason, target, backend, model, state, started_at, duration_ms, tok_input) "
+        "VALUES (10, 'j1', 1, 'initial', 't1', 'claude', 'm1', 'succeeded', 'now', 120, 42)"
+    )
+    conn.execute(
+        "INSERT INTO questions(id, job_id, attempt_id, text, state, answer, asked_at, answered_at) "
+        "VALUES (20, 'j1', 10, 'proceed?', 'answered', 'yes', 'now', 'later')"
+    )
+    conn.execute(
+        "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, last_success_at, cooldown_s, probe_job_id) "
+        "VALUES ('t1', 2, '2030-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 60, 'j1')"
+    )
+    conn.execute(
+        "INSERT INTO cards(id, project_id, title, body, state, created_at, updated_at) "
+        "VALUES ('c1', 'p1', 'Card title', 'Card body', 'todo', 'now', 'now')"
+    )
+    conn.execute("INSERT INTO card_jobs(card_id, job_id, linked_at) VALUES ('c1', 'j1', 'now')")
+    conn.execute(
+        "INSERT INTO card_moves(id, card_id, from_state, to_state, note, at) VALUES (1, 'c1', NULL, 'todo', '', 'now')"
+    )
+
+
+def _make_legacy_schema_db(path: Path, version: int, *, wal: bool) -> None:
+    """Create a populated v1 or v2 database with optional WAL sidecars."""
+    scratch = path.parent / f".scratch-v{version}"
     scratch.mkdir()
     db_file = scratch / "refract.db"
     with closing(sqlite3.connect(db_file)) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(
-            """
-            CREATE TABLE projects (id TEXT PRIMARY KEY, root TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
-            CREATE TABLE jobs (
-                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
-                workflow TEXT NOT NULL, profile TEXT NOT NULL, target_pin TEXT NOT NULL DEFAULT '',
-                session TEXT NOT NULL, fresh INTEGER NOT NULL DEFAULT 0, from_job TEXT NOT NULL DEFAULT '',
-                prompt TEXT, state TEXT NOT NULL, failure_kind TEXT, error TEXT NOT NULL DEFAULT '',
-                next_target TEXT NOT NULL DEFAULT '', result TEXT, events_committed INTEGER NOT NULL DEFAULT 0,
-                content_pruned INTEGER NOT NULL DEFAULT 0, pgid INTEGER, plan_json TEXT NOT NULL,
-                created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, updated_at TEXT NOT NULL
-            );
-            CREATE TABLE attempts (
-                id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-                seq INTEGER NOT NULL, reason TEXT NOT NULL, target TEXT NOT NULL,
-                backend TEXT NOT NULL DEFAULT '', model TEXT, state TEXT NOT NULL,
-                failure_kind TEXT, replay_safe INTEGER NOT NULL DEFAULT 0,
-                started_at TEXT NOT NULL, finished_at TEXT, duration_ms INTEGER,
-                tok_context_used INTEGER, tok_context_window INTEGER, tok_input INTEGER,
-                tok_output INTEGER, tok_cache_read INTEGER, tok_cache_write INTEGER,
-                UNIQUE (job_id, seq)
-            );
-            CREATE TABLE questions (
-                id INTEGER PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-                attempt_id INTEGER REFERENCES attempts(id) ON DELETE SET NULL,
-                text TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,
-                asked_at TEXT NOT NULL, answered_at TEXT
-            );
-            CREATE TABLE session_routes (
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                session TEXT NOT NULL, workflow TEXT NOT NULL, sticky_target TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL, PRIMARY KEY (project_id, session, workflow)
-            );
-            CREATE TABLE backend_sessions (
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                session TEXT NOT NULL, workflow TEXT NOT NULL, target_key TEXT NOT NULL,
-                backend_session_id TEXT NOT NULL, updated_at TEXT NOT NULL,
-                PRIMARY KEY (project_id, session, workflow, target_key)
-            );
-            CREATE TABLE target_health (
-                target_id TEXT PRIMARY KEY, consecutive_failures INTEGER NOT NULL DEFAULT 0,
-                circuit_open_until TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '',
-                cooldown_s INTEGER NOT NULL DEFAULT 0, probe_job_id TEXT NOT NULL DEFAULT ''
-            );
-            CREATE TABLE cards (
-                id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
-                title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
-                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-            );
-            CREATE TABLE card_jobs (
-                card_id TEXT NOT NULL REFERENCES cards(id), job_id TEXT NOT NULL,
-                linked_at TEXT NOT NULL, PRIMARY KEY (card_id, job_id)
-            );
-            CREATE TABLE card_moves (
-                id INTEGER PRIMARY KEY, card_id TEXT NOT NULL REFERENCES cards(id),
-                from_state TEXT, to_state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
-                at TEXT NOT NULL
-            );
-            PRAGMA user_version=1;
-            """
-        )
-        conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
-        for idx, wf in enumerate(("implement", "review", "consult", "other"), start=1):
-            plan = json.dumps({"profile": "default", "workflow": wf, "selection": {"targets": ["t1"]}, "targets": []})
-            conn.execute(
-                "INSERT INTO jobs(id, project_id, workflow, profile, session, prompt, state, plan_json, created_at, updated_at) "
-                "VALUES (?, 'p1', ?, 'default', 's1', 'do work', 'succeeded', ?, 'now', 'now')",
-                (f"j{idx}", wf, plan),
-            )
-            conn.execute(
-                "INSERT INTO session_routes(project_id, session, workflow, sticky_target, updated_at) "
-                "VALUES ('p1', 's1', ?, 't1', 'now')",
-                (wf,),
-            )
-            conn.execute(
-                "INSERT INTO backend_sessions(project_id, session, workflow, target_key, backend_session_id, updated_at) "
-                "VALUES ('p1', 's1', ?, 't1', ?, 'now')",
-                (wf, f"bs-{wf}"),
-            )
+        conn.executescript(_legacy_ddl(version))
+        _seed_legacy_rows(conn, version=version)
         conn.commit()
         if wal:
             for suffix in ("", "-wal", "-shm"):
@@ -514,20 +602,141 @@ def _make_v1_db(path: Path, *, wal: bool) -> None:
     shutil.rmtree(scratch)
 
 
-def test_v1_database_migrates_to_v2_with_mapped_values_and_backup(tmp_path):
+def _make_v1_db(path: Path, *, wal: bool) -> None:
+    _make_legacy_schema_db(path, 1, wal=wal)
+
+
+def _make_v2_db(path: Path, *, wal: bool) -> None:
+    _make_legacy_schema_db(path, 2, wal=wal)
+
+
+def _schema_snapshot(connection: sqlite3.Connection) -> list[tuple[str, str, str, str | None]]:
+    rows = connection.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).fetchall()
+    return [
+        (row[0], row[1], row[2], " ".join(row[3].split()) if row[3] is not None else None)
+        for row in rows
+    ]
+
+
+def _table_infos(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
+    return {
+        table: [tuple(row) for row in connection.execute(f"PRAGMA table_info({table})").fetchall()]
+        for table in sorted(tables(connection))
+    }
+
+
+def _assert_matches_fresh_v3_schema(migrated: sqlite3.Connection, tmp_path: Path) -> None:
+    fresh_path = tmp_path / "fresh-v3.db"
+    schema.initialize(fresh_path)
+    with closing(sqlite3.connect(fresh_path)) as fresh:
+        assert _schema_snapshot(migrated) == _schema_snapshot(fresh)
+        assert _table_infos(migrated) == _table_infos(fresh)
+
+
+def test_v2_database_migrates_to_v3_with_backup_preserves_rows_and_matches_fresh_schema(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v2_db(path, wal=True)
+    before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
+
+    schema.initialize(path)
+
+    backup = tmp_path / "refract.db.2.bak"
+    for suffix in ("", "-wal", "-shm"):
+        assert digest(Path(f"{backup}{suffix}")) == before[suffix]
+    with closing(sqlite3.connect(backup)) as backup_conn:
+        assert backup_conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert backup_conn.execute("SELECT title FROM cards WHERE id='c1'").fetchone()[0] == "Card title"
+
+    with closing(sqlite3.connect(path)) as conn:
+        conn.row_factory = sqlite3.Row
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert tables(conn) == V3_TABLES
+        assert conn.execute("SELECT id, root FROM projects").fetchall()[0]["root"] == "/repo"
+        assert {row["id"]: row["agent"] for row in conn.execute("SELECT id, agent FROM jobs")} == {
+            "j1": "worker-implement",
+            "j2": "code-review",
+            "j3": "adviser",
+            "j4": "general",
+        }
+        attempt = dict(conn.execute("SELECT * FROM attempts WHERE id=10").fetchone())
+        assert attempt["job_id"] == "j1"
+        assert attempt["model"] == "m1"
+        assert attempt["tok_input"] == 42
+        assert attempt["steps"] is None
+        question = dict(conn.execute("SELECT * FROM questions WHERE id=20").fetchone())
+        assert (question["job_id"], question["attempt_id"], question["answer"]) == ("j1", 10, "yes")
+        assert {row["agent"] for row in conn.execute("SELECT agent FROM session_routes")} == {
+            "worker-implement", "code-review", "adviser", "general",
+        }
+        assert {row["agent"] for row in conn.execute("SELECT agent FROM backend_sessions")} == {
+            "worker-implement", "code-review", "adviser", "general",
+        }
+        health = dict(conn.execute("SELECT * FROM target_health WHERE target_id='t1'").fetchone())
+        assert (health["consecutive_failures"], health["cooldown_s"], health["probe_job_id"]) == (2, 60, "j1")
+        _assert_matches_fresh_v3_schema(conn, tmp_path)
+
+
+def test_v2_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v2_db(path, wal=False)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ALTER TABLE attempts ADD COLUMN steps TEXT")
+        conn.commit()
+    before = digest(path)
+
+    with pytest.raises(RuntimeError, match=r"refract\.db\.2\.bak"):
+        schema.initialize(path)
+
+    assert digest(path) == before
+    assert (tmp_path / "refract.db.2.bak").exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert {"cards", "card_jobs", "card_moves"}.issubset(tables(conn))
+        assert conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM card_jobs").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM card_moves").fetchone()[0] == 1
+
+
+def test_migrate_v1_to_v2_writes_literal_version_2_and_resumes_to_v3(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v1_db(path, wal=False)
+
+    schema._migrate_v1_to_v2(path)
+
+    assert (tmp_path / "refract.db.1.bak").exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert "cards" in tables(conn)
+
+    schema.initialize(path)
+
+    assert (tmp_path / "refract.db.2.bak").exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert tables(conn) == V3_TABLES
+
+
+def test_v1_database_migrates_to_v3_with_mapped_values_backups_and_preserves_rows(tmp_path):
     path = tmp_path / "refract.db"
     _make_v1_db(path, wal=True)
     before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
 
     schema.initialize(path)
 
-    backup = tmp_path / "refract.db.1.bak"
+    backup_v1 = tmp_path / "refract.db.1.bak"
     for suffix in ("", "-wal", "-shm"):
-        assert digest(Path(f"{backup}{suffix}")) == before[suffix]
+        assert digest(Path(f"{backup_v1}{suffix}")) == before[suffix]
+    backup_v2 = tmp_path / "refract.db.2.bak"
+    assert backup_v2.exists()
+    with closing(sqlite3.connect(backup_v2)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert tables(conn) == V3_TABLES
         expected = {
             "j1": "worker-implement",
             "j2": "code-review",
@@ -551,6 +760,14 @@ def test_v1_database_migrates_to_v2_with_mapped_values_and_backup(tmp_path):
         assert sr_pk == ["project_id", "session", "agent"]
         assert bs_pk == ["project_id", "session", "agent", "target_key"]
 
+        attempt = dict(conn.execute("SELECT * FROM attempts WHERE id=10").fetchone())
+        assert (attempt["job_id"], attempt["model"], attempt["tok_input"], attempt["steps"]) == ("j1", "m1", 42, None)
+        question = dict(conn.execute("SELECT * FROM questions WHERE id=20").fetchone())
+        assert (question["job_id"], question["attempt_id"], question["answer"]) == ("j1", 10, "yes")
+        health = dict(conn.execute("SELECT * FROM target_health WHERE target_id='t1'").fetchone())
+        assert (health["consecutive_failures"], health["cooldown_s"], health["probe_job_id"]) == (2, 60, "j1")
+        _assert_matches_fresh_v3_schema(conn, tmp_path)
+
 
 def test_v1_migration_failure_rolls_back_and_names_backup(tmp_path, monkeypatch):
     path = tmp_path / "refract.db"
@@ -572,14 +789,14 @@ def test_v1_migration_failure_rolls_back_and_names_backup(tmp_path, monkeypatch)
         assert "workflow" in cols and "agent" not in cols
 
 
-def test_fresh_and_existing_v2_databases_have_stats_index_without_bumping_version(tmp_path):
+def test_fresh_and_existing_databases_have_stats_index_without_bumping_version(tmp_path):
     path = tmp_path / "refract.db"
     schema.initialize(path)
     with closing(sqlite3.connect(path)) as conn:
         indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
         assert "jobs_state_idx" in indexes
         assert "jobs_state_finished_idx" in indexes
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         conn.execute("DROP INDEX jobs_state_finished_idx")
         conn.commit()
         after_drop = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
@@ -590,7 +807,7 @@ def test_fresh_and_existing_v2_databases_have_stats_index_without_bumping_versio
         indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
         assert "jobs_state_idx" in indexes
         assert "jobs_state_finished_idx" in indexes
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
     assert [p.name for p in tmp_path.iterdir() if ".bak" in p.name] == []
 
 
@@ -601,4 +818,4 @@ def test_v1_migration_creates_stats_index_without_bumping_version(tmp_path):
     with closing(sqlite3.connect(path)) as conn:
         indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
         assert "jobs_state_finished_idx" in indexes
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION

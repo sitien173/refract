@@ -1,4 +1,45 @@
-import { formatRelativeTime, getProjectName, shortCardId } from "./board";
+function getProjectName(projectRoot: string): string {
+  const segments = projectRoot.split(/[/\\]/).filter(Boolean);
+  return segments.pop() ?? projectRoot;
+}
+
+function formatRelativeTime(dateString: string, now: number = Date.now()): string {
+  const timestamp = new Date(dateString).getTime();
+  const diffInSeconds = Math.round((timestamp - now) / 1000);
+  const rtf = new Intl.RelativeTimeFormat("en");
+
+  const absSeconds = Math.abs(diffInSeconds);
+  if (absSeconds < 60) {
+    return rtf.format(diffInSeconds, "second");
+  }
+
+  const diffInMinutes = Math.round(diffInSeconds / 60);
+  const absMinutes = Math.abs(diffInMinutes);
+  if (absMinutes < 60) {
+    return rtf.format(diffInMinutes, "minute");
+  }
+
+  const diffInHours = Math.round(diffInMinutes / 60);
+  const absHours = Math.abs(diffInHours);
+  if (absHours < 24) {
+    return rtf.format(diffInHours, "hour");
+  }
+
+  const diffInDays = Math.round(diffInHours / 24);
+  const absDays = Math.abs(diffInDays);
+  if (absDays < 30) {
+    return rtf.format(diffInDays, "day");
+  }
+
+  const diffInMonths = Math.round(diffInDays / 30);
+  const absMonths = Math.abs(diffInMonths);
+  if (absMonths < 12) {
+    return rtf.format(diffInMonths, "month");
+  }
+
+  const diffInYears = Math.round(diffInDays / 365);
+  return rtf.format(diffInYears, "year");
+}
 
 export type JobLike = {
   id: string;
@@ -27,7 +68,7 @@ export function jobLabel(job: JobLike, now?: number): JobLabelResult {
   const parts: string[] = [];
   if (job.target) parts.push(job.target);
   if (job.updated_at && !Number.isNaN(Date.parse(job.updated_at))) parts.push(formatRelativeTime(job.updated_at, now));
-  if (job.id) parts.push(shortCardId(job.id));
+  if (job.id) parts.push(job.id.slice(0, 8));
 
   return {
     title,

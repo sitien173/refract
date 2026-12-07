@@ -18,6 +18,7 @@ from refract.models import (
     OrchestrationError,
 )
 from refract.scheduling.hub import Hub
+from refract.store.attempts import AttemptNotRunning
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on
 from refract.store.questions import JobNotRunning
@@ -47,6 +48,7 @@ class PendingQuestion:
 class _Token:
     value: str
     deadline: float | None
+    attempt_id: int | None = None
 
 
 class AskRegistry:
@@ -65,15 +67,20 @@ class AskRegistry:
         self._accept_lock = threading.Lock()
 
     def issue_token(
-        self, job_id: str, *, agent_timeout_s: float = 0, started_at: float | None = None
+        self,
+        job_id: str,
+        *,
+        agent_timeout_s: float = 0,
+        started_at: float | None = None,
+        attempt_id: int | None = None,
     ) -> str:
-        """Issue a fresh token bound to job_id and its optional agent deadline."""
+        """Issue a fresh token bound to job_id, its attempt_id, and its optional agent deadline."""
         token = secrets.token_urlsafe(32)
         deadline = None
         if agent_timeout_s > 0:
             deadline = (started_at if started_at is not None else self._clock()) + agent_timeout_s
         with self._token_lock:
-            self._tokens[job_id] = _Token(token, deadline)
+            self._tokens[job_id] = _Token(token, deadline, attempt_id)
         return token
 
     def revoke_token(self, job_id: str) -> None:
@@ -174,6 +181,30 @@ class AskRegistry:
     def _token_is(self, job_id: str, bound: _Token) -> bool:
         with self._token_lock:
             return self._tokens.get(job_id) is bound
+
+    async def update_steps(self, token: str, steps: list[dict[str, str]]) -> bool:
+        """Persist `steps` on the token's running attempt and publish `steps` when changed."""
+        with self._token_lock:
+            job_id = self._validate_token_locked(token)
+            bound = self._tokens[job_id]
+        if bound.attempt_id is None:
+            raise AskAuthError("Token is not bound to a running attempt")
+        changed = await run_on(
+            self._database.executor, self._write_steps, job_id, bound, bound.attempt_id, steps
+        )
+        if changed:
+            self._hub.publish(job_id, "steps")
+        return changed
+
+    def _write_steps(
+        self, job_id: str, bound: _Token, attempt_id: int, steps: list[dict[str, str]]
+    ) -> bool:
+        if not self._token_is(job_id, bound):
+            raise AskAuthError("Token was revoked")
+        try:
+            return self._database.update_attempt_steps(attempt_id, steps)
+        except AttemptNotRunning:
+            raise AskAuthError(f"Attempt {attempt_id} is not running") from None
 
     def _register(self, job_id: str, bound: _Token, text: str, deadline: float) -> int | None:
         """Insert the open question while `bound` is still the job's token and the job is still running.

@@ -60,8 +60,8 @@ current phase.
    A single-phase wave runs the `executing-plans` phase steps unchanged; a
    multi-phase wave runs through `waves.md`. When a wave phase fails,
    set it `requeued` and log the decision to `.handover.md` instead of blocking.
-   Make card calls at the moments listed in
-   [board.md](../coordinating-work/references/board.md).
+   Track plan progress per
+   [progress.md](../coordinating-work/references/progress.md).
 4. **Final audit.** After the final phase closes, check every plan acceptance
    criterion and run every verification command at HEAD. Fix regressions; log
    unresolvable environment items as debt.

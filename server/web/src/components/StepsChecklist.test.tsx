@@ -1,0 +1,186 @@
+import { act, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getJob } from "../api";
+import { useJobDetail } from "../hooks/queries";
+import { type EventSourceLike, useServerEvents } from "../hooks/useServerEvents";
+import { settle } from "../test/async";
+import { createQueryWrapper, createTestQueryClient } from "../test/query";
+import { StepsChecklist } from "./StepsChecklist";
+
+const ALL_STATUS_STEPS = [
+  { title: "Read existing code", status: "done" },
+  { title: "Implement checklist", status: "in_progress" },
+  { title: "Skip optional check", status: "skipped" },
+  { title: "Investigate failure", status: "failed" },
+  { title: "Rebuild bundle", status: "pending" },
+] as const;
+
+const SAMPLE_JOB_DETAIL = {
+  id: "job-1",
+  state: "running",
+  project_id: null,
+  project_root: null,
+  agent: "worker-implement",
+  profile: "default",
+  target: "claude",
+  session: "s1",
+  from_job: "",
+  failure_kind: null,
+  created_at: "2026-12-07T00:00:00Z",
+  updated_at: "2026-12-07T00:00:00Z",
+  started_at: "2026-12-07T00:00:01Z",
+  finished_at: null,
+  prompt: "Run phase",
+  result: {
+    text: null,
+    error: null,
+    failure_kind: null,
+    model: null,
+    duration_ms: null,
+    tokens: {},
+  },
+  pending_question: null,
+};
+
+class FakeSource implements EventSourceLike {
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  readyState = 1;
+  close() {
+    this.readyState = 2;
+  }
+  emit(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) });
+  }
+}
+
+function jsonResponse(body: unknown): Response {
+  return { ok: true, status: 200, json: () => Promise.resolve(body) } as unknown as Response;
+}
+
+function LiveStepsHarness({ createSource, fetcher }: { createSource: (url: string) => EventSourceLike; fetcher: typeof fetch }) {
+  useServerEvents(createSource);
+  const query = useJobDetail("job-1", { load: (id, signal) => getJob(id, fetcher, signal) });
+  return <StepsChecklist steps={query.data?.steps} />;
+}
+
+describe("StepsChecklist", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { label: "null", steps: null },
+    { label: "undefined", steps: undefined },
+    { label: "empty", steps: [] },
+  ])("renders no checklist when steps is $label", ({ steps }) => {
+    const { container } = render(<StepsChecklist steps={steps} />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("renders all 5 statuses with 5 different icons and accessible labels", () => {
+    render(<StepsChecklist steps={ALL_STATUS_STEPS} />);
+
+    const region = screen.getByRole("region", { name: "Steps" });
+    expect(within(region).getByRole("heading", { name: "Steps" })).toBeInTheDocument();
+
+    const list = within(region).getByRole("list", { name: "Steps" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(5);
+
+    const expectedLabels = [
+      ["Read existing code", "Done"],
+      ["Implement checklist", "In progress"],
+      ["Skip optional check", "Skipped"],
+      ["Investigate failure", "Failed"],
+      ["Rebuild bundle", "Pending"],
+    ] as const;
+
+    const iconNames = new Set<string>();
+    const iconShapes = new Set<string>();
+
+    items.forEach((item, index) => {
+      const [title, statusLabel] = expectedLabels[index];
+      expect(within(item).getByText(title)).toBeInTheDocument();
+
+      const srLabel = item.querySelector(".sr-only");
+      expect(srLabel).not.toBeNull();
+      expect(srLabel).toHaveTextContent(statusLabel);
+
+      const svg = item.querySelector("svg");
+      expect(svg).not.toBeNull();
+      expect(svg).toHaveAttribute("aria-hidden", "true");
+
+      const lucideClass = Array.from(svg?.classList ?? []).find((name) => name.startsWith("lucide-") && name !== "lucide");
+      expect(lucideClass).toBeDefined();
+      if (lucideClass) iconNames.add(lucideClass);
+      iconShapes.add(svg?.innerHTML ?? "");
+    });
+
+    expect(iconNames.size).toBe(5);
+    expect(iconShapes.size).toBe(5);
+  });
+
+  it("renders duplicate step titles cleanly", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      render(
+        <StepsChecklist
+          steps={[
+            { title: "Run tests", status: "done" },
+            { title: "Run tests", status: "in_progress" },
+          ]}
+        />,
+      );
+      const items = screen.getAllByRole("listitem");
+      expect(items).toHaveLength(2);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("updates live after a server steps event", async () => {
+    vi.useFakeTimers();
+    let currentSteps: { title: string; status: string }[] | null = null;
+    const fetcher: typeof fetch = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ ...SAMPLE_JOB_DETAIL, steps: currentSteps })));
+    let source: FakeSource | null = null;
+    const createSource = () => {
+      source = new FakeSource();
+      return source;
+    };
+
+    const queryClient = createTestQueryClient();
+    render(<LiveStepsHarness createSource={createSource} fetcher={fetcher} />, { wrapper: createQueryWrapper(queryClient) });
+    await settle();
+
+    expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
+
+    currentSteps = [
+      { title: "Write tests", status: "done" },
+      { title: "Build checklist", status: "in_progress" },
+    ];
+    act(() => source?.emit({ job_id: "job-1", kind: "steps" }));
+    await settle();
+
+    const list = screen.getByRole("list", { name: "Steps" });
+    let items = within(list).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Done: Write tests");
+    expect(items[1]).toHaveTextContent("In progress: Build checklist");
+
+    currentSteps = [
+      { title: "Write tests", status: "done" },
+      { title: "Build checklist", status: "done" },
+    ];
+    act(() => source?.emit({ job_id: "job-1", kind: "steps" }));
+    await settle();
+
+    items = within(screen.getByRole("list", { name: "Steps" })).getAllByRole("listitem");
+    expect(items[1]).toHaveTextContent("Done: Build checklist");
+    expect(items[1]).not.toHaveTextContent("In progress");
+  });
+});

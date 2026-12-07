@@ -20,6 +20,14 @@ PORT = int(os.environ.get("E2E_PORT", "18765"))
 
 _PLAN = '{"targets": [{"id": "e2e", "backend": "claude"}]}'
 _TOKENS = {"input": 100, "output": 50, "cache_read": 20, "cache_write": 10}
+SEEDED_STEPS_JOB_ID = "e2e-seed-098"
+SEEDED_STEPS: list[dict[str, str]] = [
+    {"title": "Inspect current schema", "status": "done"},
+    {"title": "Implement live checklist", "status": "in_progress"},
+    {"title": "Skip optional benchmark", "status": "skipped"},
+    {"title": "Check fallback route", "status": "failed"},
+    {"title": "Build dashboard bundle", "status": "pending"},
+]
 
 
 def seed(home: Path) -> None:
@@ -41,6 +49,10 @@ def seed(home: Path) -> None:
                 session=f"e2e-seed-{number}",
             )
             database.start_job(job_id)
+            if job_id == SEEDED_STEPS_JOB_ID:
+                attempt_id = database.begin_attempt(job_id, "e2e", "initial")
+                assert attempt_id is not None
+                database.update_attempt_steps(attempt_id, SEEDED_STEPS)
             database.append_stream(
                 job_id,
                 [

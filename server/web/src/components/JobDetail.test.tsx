@@ -165,3 +165,97 @@ it("shows the progress strip above the tabs", () => {
   expect(strip).toHaveTextContent("Tools5");
   expect(strip.compareDocumentPosition(screen.getByRole("tablist")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
+
+it("shows the steps checklist above the transcript when the detail has steps", () => {
+  const detail = {
+    id: "j1",
+    state: "running",
+    prompt: "P",
+    result: { text: null },
+    steps: [
+      { title: "Write failing test", status: "done" },
+      { title: "Implement component", status: "in_progress" },
+    ],
+  } as never;
+  render(<Harness detail={detail} events={[{ id: "assistant-0", attempt: 1, kind: "assistant", text: "working" }]} actions={null} />);
+  const checklist = screen.getByRole("region", { name: "Steps" });
+  const transcript = screen.getByRole("region", { name: "Output transcript" });
+  expect(checklist).toHaveTextContent("Write failing test");
+  expect(checklist).toHaveTextContent("Implement component");
+  expect(checklist.compareDocumentPosition(transcript) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("renders no steps checklist when the detail has no steps", () => {
+  const { rerender } = render(<Harness detail={{ id: "j1", state: "running", prompt: "P", result: { text: null }, steps: null } as never} events={[]} actions={null} />);
+  expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
+  rerender(<Harness detail={{ id: "j1", state: "running", prompt: "P", result: { text: null } } as never} events={[]} actions={null} />);
+  expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
+  rerender(<Harness detail={{ id: "j1", state: "running", prompt: "P", result: { text: null }, steps: [] } as never} events={[]} actions={null} />);
+  expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
+});
+
+it("keeps transcript state intact when steps arrive and update", () => {
+  const events = [{ id: "thinking-0", attempt: 1, kind: "thinking" as const, text: "deep thought" }];
+  const base = { id: "j1", state: "running", prompt: "P", result: { text: null } };
+  const { rerender } = render(<Harness detail={{ ...base, steps: null } as never} events={events} actions={null} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Thinking/ }));
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
+
+  rerender(<Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={events} actions={null} />);
+  expect(screen.getByRole("region", { name: "Steps" })).toHaveTextContent("Step one");
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
+
+  rerender(
+    <Harness
+      detail={
+        {
+          ...base,
+          steps: [
+            { title: "Step one", status: "done" },
+            { title: "Step two", status: "in_progress" },
+          ],
+        } as never
+      }
+      events={events}
+      actions={null}
+    />,
+  );
+  expect(screen.getByRole("region", { name: "Steps" })).toHaveTextContent("Step two");
+  expect(screen.getByText("deep thought")).toBeInTheDocument();
+});
+
+it("compensates scrollTop when steps arrive above a scrolled view without shifting on job switch", () => {
+  const base = { id: "j1", state: "running", prompt: "P", result: { text: null } };
+  const { container, rerender } = render(
+    <div style={{ overflowY: "auto" }}>
+      <Harness detail={{ ...base, steps: null } as never} events={[]} actions={null} />
+    </div>,
+  );
+  const scroller = container.firstElementChild as HTMLDivElement;
+  Object.defineProperty(scroller, "scrollHeight", { value: 1200, configurable: true });
+  Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+  scroller.scrollTop = 500;
+  scroller.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 600, width: 600, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+
+  const tabsRoot = container.querySelector('[data-slot="tabs"]');
+  const slot = tabsRoot?.previousElementSibling as HTMLDivElement;
+  expect(slot).not.toBeNull();
+  let slotHeight = 0;
+  slot.getBoundingClientRect = () => ({ top: -200, bottom: -200 + slotHeight, left: 0, right: 600, width: 600, height: slotHeight, x: 0, y: -200, toJSON: () => ({}) });
+
+  slotHeight = 180;
+  rerender(
+    <div style={{ overflowY: "auto" }}>
+      <Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={[]} actions={null} />
+    </div>,
+  );
+  expect(scroller.scrollTop).toBe(680);
+
+  slotHeight = 0;
+  rerender(
+    <div style={{ overflowY: "auto" }}>
+      <Harness detail={{ ...base, id: "j2", steps: null } as never} events={[]} actions={null} />
+    </div>,
+  );
+  expect(scroller.scrollTop).toBe(680);
+});

@@ -15,15 +15,14 @@ from refract.models import JobState
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 
 
-def test_schema_v2_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
-    """Fresh DB has user_version=2 without job_metrics; an old DB is renamed to .<ver>.bak."""
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 2
+def test_schema_v3_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
+    """Fresh DB has user_version=3 without removed tables; an old DB is renamed to .<ver>.bak."""
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 3
     tables = {
         r["name"]
         for r in daemon.query_db("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    assert "job_metrics" not in tables
-    assert "telemetry_outbox" not in tables
+    assert not tables & {"job_metrics", "telemetry_outbox", "cards", "card_jobs", "card_moves"}
     assert "attempts" in tables
     assert "questions" in tables
 
@@ -43,7 +42,7 @@ def test_schema_v2_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon
     daemon.start()
     bak_path = daemon.home / "refract.db.21.bak"
     assert bak_path.exists()
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 2
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 3
 
 
 _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -52,7 +51,6 @@ _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("attempts", "reason", ("initial", "retry", "fresh_session", "fallback")),
     ("questions", "state", ("open", "answered", "expired")),
 )
-_CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
 
 
 def _check_bodies_for_column(sql: str, column: str) -> list[str]:
@@ -128,11 +126,6 @@ def test_check_admits_rejects_inverted_constraint() -> None:
     assert not _check_admits(["state IN ('a', 'b')"], "state", "c")
     assert not _check_admits(["state NOT IN ('a', 'b')"], "state", "a")
     assert _check_admits(["\"state\" = 'a' OR state = 'b'"], "state", "b")
-
-
-def test_cards_state_check_is_preserved(daemon: ContractDaemon) -> None:
-    """The existing cards.state CHECK keeps listing exactly the card states."""
-    _assert_state_check(daemon, "cards", "state", _CARD_STATES)
 
 
 @pytest.mark.parametrize(("table", "column", "allowed"), _REQUIRED_CHECKS)

@@ -251,3 +251,24 @@ async def parse_json_body(request: Request, unchanged: str = "No job was changed
         return None, api_error("JSON body must be an object", 400, code="invalid_request", unchanged=unchanged)
 
     return body, None
+
+
+async def read_worker_body(request: Request) -> dict[str, Any] | Response:
+    """Read a required UTF-8 JSON object from a worker POST request."""
+    try:
+        raw_body = await request.body()
+    except Exception:  # noqa: BLE001  HTTP boundary turns unreadable bodies into 400
+        return error(MALFORMED_BODY, 400, code="invalid_request")
+
+    if not raw_body:
+        return error(MALFORMED_BODY, 400, code="invalid_request")
+
+    try:
+        body = json.loads(raw_body.decode("utf-8"))
+    except Exception:  # noqa: BLE001  HTTP boundary turns malformed UTF-8/JSON into 400
+        return error(MALFORMED_BODY, 400, code="invalid_request")
+
+    if not isinstance(body, dict):
+        return error(MALFORMED_BODY, 400, code="invalid_request")
+
+    return body

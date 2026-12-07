@@ -33,7 +33,7 @@ log = get_logger("server")
 
 INSTRUCTIONS = """
 
-Standard cycle: list(path) -> active and recent jobs, agents, profiles; submit(path, agent, prompt) -> job.id; wait(job_ids) -> result and attempts. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready; timeout_s=0 reads a job at once. Read result; when truncated is true, read the full text at result_path.
+Standard cycle: list(path) -> active and recent jobs (active rows carry a steps summary), agents, profiles; submit(path, agent, prompt) -> job.id; wait(job_ids) -> result, steps, and attempts. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready; timeout_s=0 reads a job at once. Read result; when truncated is true, read the full text at result_path.
 
 Rules:
 - A nonterminal wait and dropped connections are normal; wait again on the same job_ids.
@@ -44,7 +44,6 @@ Rules:
 - To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies agent, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, agent, profile, session, and review_of.
 - Pass review_of with 1 to 16 distinct terminal job IDs on reviews to exclude attempted backend and model. None left returns agent_unrouted.
 - Manage configuration with target, profile, and agent. Each takes path, action (list, get, add, edit, delete), and scope (global or project). target masks env values as '***'; pass '***' on edit to keep. An agent without a profile entry routes through its fallback agent. Each write is checked first, and a new agent works at once with no restart.
-- Record orchestrated work as cards: card_create(path, title) -> card; card_move(card_id, state, job_ids) moves it through todo, in_progress, in_review, done, cancelled and links jobs; card_list(path) -> cards.
 - On targets_unavailable, wait retry_after_s seconds before submitting again. Follow each error next_action."""
 
 

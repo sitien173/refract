@@ -28,6 +28,7 @@ uv run refract --help
 | `refract stop [--force]` | Stop the daemon when idle. `--force` interrupts running jobs and keeps queued jobs for the next start. |
 | `refract restart [--force]` | Stop and start the daemon. `--force` interrupts running jobs; queued jobs remain queued for the restarted daemon. |
 | `refract ask "<question>"` | Ask the Coordinator a question from inside a worker job. |
+| `refract update-steps` | Read `{"steps":[{"title":str,"status":str}]}` as UTF-8 JSON from standard input and post the worker job's live checklist to `/steps` using `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. Prints nothing and exits 0 on success; writes the error to standard error and exits 1 on failure. |
 | `refract tui` | Open the terminal UI. Edit the global config and project `.refract/config.toml` files with validation, a diff, and a safe save. Monitor, cancel, retry, and answer jobs, view target health, and start, stop, or restart the daemon. Needs the `tui` extra: `uv tool install "refract[tui] @ git+https://github.com/sitien173/refract#subdirectory=server"`. |
 | `refract update [--check]` | Check for the latest Refract release and print the server and per-host update commands (`--check` updates the 24-hour cache quietly). |
 | `refract install -p <host> [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through each host's own CLI, except `agy-ide`, which Refract installs by copying files itself. `-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`, as a comma list or repeated. `--scope` is `user`, `project`, or `local`: `claude` accepts all three, `pi` and `agy-ide` accept `user` and `project`, `codex` and `agy` accept `user` only. `agy-ide` copies to `~/.gemini/config/plugins/refract/` for `user` and to `<cwd>/.agents/plugins/refract/` for `project`, and, for a remote `--source` or none, it shallow-clones the repository to a temporary directory, which needs `git` on PATH. `--dry-run` prints the host commands, or for `agy-ide` the file operations, without running them. `--source` is a plugin path or URL; the default is the GitHub repository. Exits 0 when every host succeeded or was already installed, 1 when a host failed, a named host is not on PATH or, for `agy-ide`, not found, `-p all` found no host, another install holds the lock, or the lock file cannot be opened, and 2 for a usage error or unsupported scope. |
@@ -197,7 +198,7 @@ On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 i
 
 ## MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP tools cover the job lifecycle and the config:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle and the config:
 
 | Tool | Purpose |
 | --- | --- |
@@ -206,14 +207,13 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eleven self-describing MCP
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
 | `list` | Active and recent jobs, agents, and profiles for a project |
-| `card_create`, `card_move`, `card_list` | Track work on a per-repository board |
 | `target`, `profile`, `agent` | List, get, add, edit, and delete targets, profiles, and agent files. See [Config tools](#config-tools) |
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
-`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`. `list` returns `{active, recent, agents, profiles}`; each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null. `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
 
 ### MCP authentication
 
@@ -266,31 +266,29 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 On daemon start, `running` jobs become `interrupted`, `open` questions become `expired`, and `queued` jobs resume. Refract never re-runs an interrupted job by itself. The Coordinator calls `submit(from_job=...)` to run it again. A blocked `wait` sees the new state on its next DB read.
 
-On start, a database with `user_version` 1 is copied to `refract.db.1.bak`, with its `-wal` and `-shm` files, and migrated in place to schema 2. A database with any other `user_version` besides 2 is retired: Refract copies it and its `-wal` and `-shm` files to `refract.db.<user_version>.bak`, removes the old files, and creates a new schema 2 database. Existing `.bak` files are never overwritten or deleted, and old job history from a retired database does not appear in the dashboard.
+On start, a database with `user_version` 1 or 2 is migrated in place to schema 3. Before each migration step, Refract copies the database, with its `-wal` and `-shm` files, to `refract.db.1.bak` or `refract.db.2.bak`. A database with any other `user_version` besides 3 is retired: Refract copies it and its `-wal` and `-shm` files to `refract.db.<user_version>.bak`, removes the old files, and creates a new schema 3 database. Existing `.bak` files are never overwritten or deleted, and old job history from a retired database does not appear in the dashboard.
 
 The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/skills/coordinating-work/references/tool-contract.md).
 
 ## Worker questions
 
-Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. The worker's tool shell must have `refract` on `PATH`.
+Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. Running `refract update-steps` reads `{"steps":[{"title":str,"status":str}]}` as UTF-8 bytes from standard input and posts `{token, steps}` to `/steps` derived from `REFRACT_ASK_URL` (1 to 12 steps; status in `pending`, `in_progress`, `done`, `skipped`, `failed`; non-blank title up to 80 characters with no control characters). Unchanged step lists skip the database write and the `steps` hub event. A new attempt starts with no steps, `submit(from_job=...)` does not copy steps, and 7-day content pruning clears `steps`. The worker's tool shell must have `refract` on `PATH`.
 
 `refract serve` removes `REFRACT_TOKEN` from its environment at startup, and target `env` rejects `REFRACT_TOKEN` alongside `REFRACT_ASK_*` keys, so workers do not inherit `REFRACT_TOKEN` through the process environment. Workers still run as the same local user and can read `~/.refract/daemon.json`.
 
 ## Dashboard
 
-Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts, target health, and the card board. You can cancel, retry, and answer jobs from it. Retry calls `POST /dashboard/api/jobs` with `from_job`. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
-
-The Insights view at `/dashboard/insights` shows the numbers that `refract stats` prints. See [Stats](#stats).
+Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts. You can cancel, retry, and answer jobs from it. Retry calls `POST /dashboard/api/jobs` with `from_job`. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
 
 ## Stats
 
-`refract stats` and the Insights view read the `jobs` and `attempts` tables. Job rows are kept for 365 days. The prompt, result, and transcript are pruned after 7 days, so stats outlast the 7-day job content.
+`refract stats` reads the `jobs` and `attempts` tables. Job rows are kept for 365 days. The prompt, result, steps, and transcript are pruned after 7 days, so stats outlast the 7-day job content.
 
-`GET /dashboard/api/stats?days=<1|7|30|365>&tz_offset_minutes=<int>` serves both. `tz_offset_minutes` ranges from -1440 to 1440 and defaults to `0`. A bad value returns HTTP 400.
+`GET /dashboard/api/stats?days=<1|7|30|365>&tz_offset_minutes=<int>` serves it. `tz_offset_minutes` ranges from -1440 to 1440 and defaults to `0`. A bad value returns HTTP 400.
 
 ### Windows and time zone
 
-A window of N days covers the last N times 24 hours from the request time. It is not calendar days. The daily series groups jobs by the caller's local date. `refract stats` and the dashboard send the local UTC offset. The API uses UTC when you omit it.
+A window of N days covers the last N times 24 hours from the request time. It is not calendar days. The daily series groups jobs by the caller's local date. `refract stats` sends the local UTC offset. The API uses UTC when you omit it.
 
 ### Definitions
 
@@ -304,9 +302,9 @@ Uncached input is `max(0, input - cache components)`, where the components are t
 
 `refract stats` prints the job count, worker hours, success rate, failover saves, and model count. Use `--json` for every field.
 
-### Database schema 2
+### Database schema 3
 
-The database uses `PRAGMA user_version=2`. On start, a schema 1 database is backed up to `refract.db.1.bak`, with its `-wal` and `-shm` files, and migrated in place to schema 2 in one transaction. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 2 database; see [Restart policy](#restart-policy).
+The database uses `PRAGMA user_version=3`. On start, a schema 1 database is backed up to `refract.db.1.bak` and migrated to schema 2, then a schema 2 database is backed up to `refract.db.2.bak` and migrated to schema 3. Each step runs in one transaction and copies the `-wal` and `-shm` files with the backup. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 3 database; see [Restart policy](#restart-policy).
 
 ## Environment variables
 

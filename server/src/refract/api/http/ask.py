@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from starlette.requests import Request
@@ -10,35 +9,15 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from refract.api.http.common import (
-    MALFORMED_BODY,
     DashboardState,
     error,
     json_response,
     loopback_route,
+    read_worker_body,
     runtime_error,
     runtime_of,
 )
 from refract.scheduling.asks import AskAuthError, AskConflictError
-
-
-async def _read_body(request: Request) -> dict[str, Any] | Response:
-    try:
-        raw_body = await request.body()
-    except Exception:  # noqa: BLE001 - HTTP body read boundary maps any failure to 400
-        return error(MALFORMED_BODY, 400, code="invalid_request")
-
-    if not raw_body:
-        return error(MALFORMED_BODY, 400, code="invalid_request")
-
-    try:
-        body = json.loads(raw_body.decode("utf-8"))
-    except Exception:  # noqa: BLE001 - HTTP JSON parse boundary maps any failure to 400
-        return error(MALFORMED_BODY, 400, code="invalid_request")
-
-    if not isinstance(body, dict):
-        return error(MALFORMED_BODY, 400, code="invalid_request")
-
-    return body
 
 
 def _fields(request: Request, body: dict[str, Any]) -> tuple[str, str, str | None] | Response:
@@ -75,7 +54,7 @@ def ask_routes(state: DashboardState) -> list[Route]:
         except RuntimeError:
             return runtime_error()
 
-        body = await _read_body(request)
+        body = await read_worker_body(request)
         if isinstance(body, Response):
             return body
 

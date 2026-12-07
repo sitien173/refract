@@ -75,26 +75,23 @@ for kind, paths in pi_manifest["pi"].items():
 
 contract = (root / "skills/coordinating-work/references/tool-contract.md").read_text()
 contract_flat = " ".join(contract.split())
-tool_table = contract.split("## Eight job tools", 1)[1].split("## ", 1)[0]
+tool_table = contract.split("## Five job tools", 1)[1].split("## ", 1)[0]
 tool_rows = re.findall(r"^\| `([a-z_]+)` \| (.*?) \| (.*?) \|$", tool_table, re.M)
 assert [row[0] for row in tool_rows] == [
     "submit", "wait", "cancel", "answer", "list",
-    "card_create", "card_move", "card_list",
 ], tool_rows
 assert [row[1:] for row in tool_rows] == [
     ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`, `review_of=()`", "`{job}`"),
-    ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts}`"),
+    ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`"),
     ("`job_id`", "`{job, cancel_status}`"),
     ("`job_id`, `answer`", "`{job}`"),
-    ("`path`", "`{active, recent, agents, profiles}`"),
-    ("`path`, `title`, `body=\"\"`, `job_ids=()`", "`{card}`"),
-    ("`card_id`, `state`, `job_ids=()`, `note=\"\"`", "`{card, moved}`"),
-    ("`path`", "`{cards, truncated, omitted}`"),
+    ("`path`", "`{active, recent, agents, profiles}` (`active` rows carry `steps`)"),
 ], tool_rows
 for detail in (
     "Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters.",
     "`job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`.",
-    "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, and `attempts` sit beside `job` and `result`.",
+    "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`.",
+    "`steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.",
     "`cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.",
     "`tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.",
     "Unknown tool arguments return `invalid_request`.",
@@ -126,7 +123,7 @@ for removed in (
 approved_errors = {
     "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
     "daemon_stopping", "invalid_request", "targets_unavailable", "response_too_large", "internal_error",
-    "unknown_card", "unknown_agent", "agent_unrouted",
+    "unknown_agent", "agent_unrouted",
 }
 error_section = contract.split("## Errors", 1)[1].split("## ", 1)[0]
 error_codes = set(re.findall(r"^\| `([a-z_]+)` \|", error_section, re.M))
@@ -250,11 +247,13 @@ assert "submit(from_job=<job id>, target=X)" in review
 assert "tool-contract.md#recovery" in review
 
 readme = (repository / "server/README.md").read_text()
-assert "Eleven self-describing MCP tools" in readme
+assert "Eight self-describing MCP tools" in readme
+assert "refract update-steps" in readme
 assert "### Recovery and Routing" in readme
 assert "### Diagnostic Reporting" not in readme
 assert "`result_path`" in readme
 assert "invalid_request" in readme
+assert "refract update-steps" in (repository / "server/CLI_ARGUMENTS.md").read_text()
 
 for path in (root / "shared").glob("*.md"):
     match = re.search(r"refract-shared-version:\s*([^\s>]+)", path.read_text())
@@ -422,14 +421,29 @@ executing = (root / "skills/executing-plans/SKILL.md").read_text()
 autonomous = (root / "skills/executing-plans-autonomously/SKILL.md").read_text()
 coordinator = (root / "skills/coordinating-work/SKILL.md").read_text()
 writing = (root / "skills/writing-plans/SKILL.md").read_text()
+executors = (root / "skills/coordinating-work/references/executors.md").read_text()
+rigor = (root / "skills/coordinating-work/references/rigor.md").read_text()
+config_tools = (root / "skills/coordinating-work/references/config-tools.md").read_text()
 
-assert "board.md" in executing, "skills/executing-plans/SKILL.md missing board.md"
-assert "board.md" in autonomous, "skills/executing-plans-autonomously/SKILL.md missing board.md"
-assert "board.md" in coordinator, "skills/coordinating-work/SKILL.md missing board.md"
-assert "card_refs: [{ phase, card_id }, ...]" in handover, "handover missing card_refs schema"
-assert "card_refs: []" in handover, "handover missing card_refs initial value"
-assert "A missing `card_refs` key reads as `[]`." in handover, "handover missing card_refs rule"
-assert "card_refs: []" in writing, "skills/writing-plans/SKILL.md missing card_refs: []"
+assert "progress.md" in executing, "skills/executing-plans/SKILL.md missing progress.md"
+assert "progress.md" in autonomous, "skills/executing-plans-autonomously/SKILL.md missing progress.md"
+assert "progress.md" in coordinator, "skills/coordinating-work/SKILL.md missing progress.md"
+assert not (root / "skills/coordinating-work/references/board.md").exists(), "board.md still exists"
+for name, text in (
+    ("executing-plans", executing),
+    ("executing-plans-autonomously", autonomous),
+    ("coordinating-work", coordinator),
+    ("writing-plans", writing),
+    ("handover", handover),
+    ("executors", executors),
+    ("rigor", rigor),
+    ("config-tools", config_tools),
+):
+    assert "board.md" not in text, f"{name} still links board.md"
+    assert "card_refs" not in text, f"{name} still mentions card_refs"
+assert "## Cards" not in executors, "executors.md still has Cards section"
+assert "| Cards |" not in rigor, "rigor.md still has Cards column"
+assert "a card" not in config_tools, "config-tools.md still mentions a card"
 PY
 grep -q 'Do not call `list` for routes during an active phase' skills/executing-plans/SKILL.md
 for skill in skills/executing-plans/SKILL.md skills/executing-plans-autonomously/SKILL.md; do
@@ -521,69 +535,56 @@ grep -q 'git ls-files docs/plans' skills/coordinating-work/SKILL.md
 grep -q 'git check-ignore -q docs/plans' skills/coordinating-work/SKILL.md
 test "$(wc -l < "$anchors")" -le 120
 
-board=skills/coordinating-work/references/board.md
-python3 - "$board" <<'PY'
+progress=skills/coordinating-work/references/progress.md
+python3 - "$progress" <<'PY'
 import pathlib
+import re
 import sys
 
-board_path = pathlib.Path(sys.argv[1])
-assert board_path.is_file(), f"{board_path} missing"
-board = " ".join(board_path.read_text().split())
+root = pathlib.Path.cwd()
+progress_path = pathlib.Path(sys.argv[1])
+assert progress_path.is_file(), f"{progress_path} missing"
+progress = " ".join(progress_path.read_text().split())
 for rule in (
-    "This file is the only owner of card rules. The three coordinator skills link here.",
-    "Cards carry engineering task text only.",
-    "Titles, bodies, and notes never carry personal, beneficiary, or credential data.",
-    "Cards are a view. They never replace Git anchors or handover state.",
-    "`todo`: TODO.",
-    "`in_progress`: IN PROGRESS.",
-    "`in_review`: IN REVIEW.",
-    "`done`: DONE.",
-    "`cancelled`: CANCELLED.",
-    "`todo`: `in_progress`, `cancelled`",
-    "`in_progress`: `in_review`, `cancelled`",
-    "`in_review`: `done`, `in_progress`, `cancelled`",
-    "`done`: none",
-    "`cancelled`: none",
-    "DONE and CANCELLED are final.",
-    "A move to the current state is a same-state call.",
-    "It links new jobs only. It ignores the note. It writes no move row and leaves `updated_at` unchanged when no link is new.",
-    "Title: 1 to 200 characters, not blank after trimming.",
-    "Body: at most 4,000 characters.",
-    "Note: at most 1,000 characters, so trim findings before the call.",
-    "Job IDs: at most 16 job IDs per call, each 1 to 64 characters.",
-    "Links: at most 64 links per card.",
-    "First Prepare of a plan",
-    "`card_list`, then `card_create` for each missing phase in TODO",
-    "<slug> · Phase <N>: <phase name>",
-    "Write each returned ID to `card_refs` as soon as it returns.",
-    "The middle dot is U+00B7.",
-    "card_move(in_progress, job_ids=[<implement job>])",
-    "card_move(in_review)",
-    "link it with a same-state call",
-    "card_move(in_progress, note=<findings, up to 1,000 characters>)",
-    "card_move(done, note=<Spec and Quality status, debt owner>)",
-    "card_move(cancelled, note=<reason>)",
-    "A card call is best-effort.",
-    "A failed call writes one journal line and one handover `debt` entry owned by `Coordinator`.",
-    "A failed card call never sets `BLOCKED` and never changes a gate outcome.",
-    "Retry a failed call at most once.",
-    "Create and list cards against the `main repo root`, never a worktree.",
-    "Pass the main repo root as `path`.",
-    "Each phase card moves to IN PROGRESS when its worktree job is submitted.",
-    "Review and integration run on the main checkout and follow the card-call table.",
-    "A requeued phase keeps its card where it is.",
-    "After a lost `card_create` reply, search `card_list` by exact title before creating again.",
-    "On resume, reconcile `card_refs` with `card_list`.",
-    "Recreate a missing card.",
-    "Move a lagging card only along allowed edges.",
-    "Journal anything else.",
-    "On `response_too_large`, the change was applied.",
-    "Record the applied card ID from the error.",
-    "Do not create or move again until `card_list` shows the state.",
-    "A final-audit regression after DONE goes to handover and the journal.",
-    "DONE stays final.",
+    "This file is the only owner of Coordinator progress rules. The three coordinator skills link here.",
+    "Use the native task tool of the host, such as the Claude Code task tools.",
+    "When the host has no native task tool, skip the list.",
+    "`executing-plans`: make one task for each phase of the current wave.",
+    "`executing-plans-autonomously`: make one task for each remaining phase, then `Final audit` and `Consolidate`.",
+    "Mark the phase task `in_progress`.",
+    "Phase finalized with `PASS` or `PASS_WITH_DEBT`",
+    "Mark the phase task done.",
+    "Keep the phase task `in_progress`; the phase report gives the reason.",
+    "The task list is best effort.",
+    "A failed task call never sets `BLOCKED`, is never a gate condition, and never changes a gate outcome.",
 ):
-    assert rule in board, rule
+    assert rule in progress, rule
+
+worker_contract = (root / "shared/worker-contract.md").read_text()
+assert "## Progress steps" in worker_contract, "shared/worker-contract.md missing Progress steps section"
+progress_steps = " ".join(worker_contract.split("## Progress steps", 1)[1].split())
+for rule in (
+    "refract update-steps",
+    '{"steps":[{"title":"...","status":"..."}]}',
+    "`pending`, `in_progress`, `done`, `skipped`, and `failed`",
+    "Post the full list at the start of every run, because each new attempt starts with no list.",
+    "A failed `update-steps` call never changes the work and never causes `BLOCKED`.",
+    "Call once committed to an ordered list of 3 to 12 distinct steps, aiming for 3 to 8 steps by grouping small tasks. Skip it for 1 to 2 step tasks, pure questions, and open-ended exploration before steps are clear.",
+    "Send the complete ordered list on every call. When re-planning, splitting, or adding steps, place each step at its execution position rather than appending it at the end.",
+    "Mark the active step `in_progress`. Mark multiple steps `in_progress` when running work concurrently, such as parallel subagents.",
+    "Call it in parallel with the first tool call of a step so it adds no extra turn. Call it at the start with the first step `in_progress`, then on each transition with the finished step `done` and the next step `in_progress`.",
+    "Whenever a step changes to `done`, state in 1 to 2 sentences what completed and what comes next in the same message.",
+    "After the final step finishes, call it one last time with all steps set to `done` before the final reply.",
+    "Title: short imperative title of 2 to 6 words in plain user terms, such as Merge branch into main. No plan numbers, IDs, labels like 0.1, Step 2:, P0, or code identifiers unless the user named them.",
+):
+    assert rule in progress_steps, rule
+
+for directory in (root / "skills", root / "shared"):
+    for path in sorted(directory.rglob("*.md")):
+        text = path.read_text()
+        assert not re.search(r"card_|card call|\bboard\b|board\.md", text, re.I), path
+        if path.resolve() != progress_path.resolve():
+            assert "native task tool" not in text, path
 PY
 
 if grep -R -F 'phase_base..HEAD' "${workflow_files[@]}"; then

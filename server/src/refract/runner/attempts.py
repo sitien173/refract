@@ -329,7 +329,7 @@ class TargetExecutor(Invocation, TargetPool):
         tool_started = False
         driver_exc: BaseException | None = None
         try:
-            ask_env = self._issue_ask_env(job.id, job.plan, started_at)
+            ask_env = self._issue_ask_env(job.id, job.plan, started_at, attempt_id=attempt_id)
             instructions = await run_sync(agent_instructions, self.config.home, Path(job.project.root), job.agent)
             if job.cancel_event.is_set():
                 result = _CANCELLED
@@ -380,10 +380,14 @@ class TargetExecutor(Invocation, TargetPool):
             held_probe,
         )
 
-    def _issue_ask_env(self, job_id: str, plan: ExecutionPlan, started_at: float) -> dict[str, str] | None:
+    def _issue_ask_env(
+        self, job_id: str, plan: ExecutionPlan, started_at: float, *, attempt_id: int | None = None
+    ) -> dict[str, str] | None:
         if self.ask_registry is None:
             return None
-        token = self.ask_registry.issue_token(job_id, agent_timeout_s=plan.selection.timeout_s, started_at=started_at)
+        token = self.ask_registry.issue_token(
+            job_id, agent_timeout_s=plan.selection.timeout_s, started_at=started_at, attempt_id=attempt_id
+        )
         return {
             "REFRACT_ASK_URL": f"http://{self.config.host}:{self.config.port}/ask",
             "REFRACT_ASK_TOKEN": token,
