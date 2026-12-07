@@ -155,12 +155,15 @@ async def test_mcp_auth_reuses_preexisting_token_file(
     cfg = load_config(_write_config(home, daemon_extra="mcp_auth = true"))
     token_path = home / "mcp_token"
     token_path.write_text("custom-preexisting-token\n", encoding="utf-8")
+    if os.name != "nt":
+        token_path.chmod(0o644)
 
     application = server_app.create_application(cfg, host="127.0.0.1", port=9333)
     async with application.router.lifespan_context(application):
         data = json.loads((home / "daemon.json").read_text(encoding="utf-8"))
         assert data["mcp_token"] == "custom-preexisting-token"
     assert token_path.read_text(encoding="utf-8") == "custom-preexisting-token\n"
+    assert os.name == "nt" or stat.S_IMODE(token_path.stat().st_mode) == 0o600
 
 
 @pytest.mark.asyncio

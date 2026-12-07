@@ -54,7 +54,9 @@ class Invocation:
         thinking: list[str] = []
         block = {"entity": None, "held": 0, "stored": 0, "overflow": False, "done": False, "flushed_at": 0.0}
         text_parts: list[str] = []
-        text_block: dict[str, Any] = {"entity": None, "active": False, "flushed_at": 0.0}
+        text_block: dict[str, Any] = {"entity": None, "active": False, "flushed_at": 0.0, "timer": None}
+        # Serializes stream writes, so a deadline flush cannot interleave with `consume`.
+        order = asyncio.Lock()
 
         async def flush_thinking(*, end: bool = True) -> None:
             """Write pending thinking, redacted then capped across the block's flushes; `end` closes the block."""
@@ -79,8 +81,20 @@ class Invocation:
             if end:
                 block.update(entity=None, stored=0, overflow=False, done=False)
 
+        def stop_text_timer() -> None:
+            timer, text_block["timer"] = text_block["timer"], None
+            if timer is not None and timer is not asyncio.current_task():
+                timer.cancel()
+
+        async def text_deadline() -> None:
+            """Write pending text when the batch window ends before another event arrives."""
+            await asyncio.sleep(_TEXT_FLUSH_S)
+            async with order:
+                await flush_text(end=False)
+
         async def flush_text(*, end: bool = True) -> None:
             """Write pending assistant text deltas as one row; `end` closes the entity batch."""
+            stop_text_timer()
             if not text_parts and not text_block["active"]:
                 return
             if text_parts:
@@ -123,6 +137,8 @@ class Invocation:
                 text_parts.append(str(event.get("data", {}).get("text", "")))
                 if _monotonic() - text_block["flushed_at"] >= _TEXT_FLUSH_S:
                     await flush_text(end=False)
+                elif text_block["timer"] is None:
+                    text_block["timer"] = asyncio.create_task(text_deadline())
                 return
             if not self._is_event_kind(event, "telemetry.updated"):
                 await flush_thinking()
@@ -133,13 +149,17 @@ class Invocation:
             if supports_streaming:
                 await self._record_stream_event(job_id, attempt, target, event)
 
+        async def consume_in_order(event: dict[str, Any]) -> None:
+            async with order:
+                await consume(event)
+
         attempt_result: DriverResult | None = None
         driver_exc: BaseException | None = None
         try:
             with log_context(target_id=target.id):
                 attempt_result = await self.drivers.execute(
                     target=target, prompt=prompt, cwd=cwd, session_id=session_id, timeout_s=timeout_s,
-                    cancel_event=cancel_event, on_event=consume if supports_streaming else None, env=env,
+                    cancel_event=cancel_event, on_event=consume_in_order if supports_streaming else None, env=env,
                     on_spawn=lambda pid: self._record_process_group(job_id, pid),
                     instructions=instructions, run_dir=run_dir,
                 )
@@ -147,8 +167,9 @@ class Invocation:
             driver_exc = exc
             raise
         finally:
-            await flush_thinking()
-            await flush_text()
+            async with order:
+                await flush_thinking()
+                await flush_text()
             if cancel_event.is_set() or isinstance(driver_exc, asyncio.CancelledError):
                 attempt_result = _CANCELLED
             # Returned counts apply only when stream events did not already report consumption.

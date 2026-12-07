@@ -124,6 +124,8 @@ def _load_or_create_mcp_token(path: Path) -> str:
     except FileExistsError:
         existing = path.read_text(encoding="utf-8").strip()
         if existing:
+            if os.name != "nt":
+                os.chmod(path, 0o600)
             return existing
         _write_private_text(path, f"{token}\n")
         return token

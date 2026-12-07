@@ -5485,6 +5485,31 @@ async def test_text_deltas_within_window_batch_and_split_on_window_or_entity(tmp
 
 
 @pytest.mark.asyncio
+async def test_pending_text_is_written_when_the_batch_window_ends_without_another_event(tmp_path) -> None:
+    seen: list[list[str]] = []
+
+    class Pausing(FakeDrivers):
+        async def execute(self, *, on_event, **kwargs):
+            await on_event(_text("before pause", "m1"))
+            await asyncio.sleep(1.0)
+            seen.append([
+                r["data"]["text"] for r in _stream_events(runtime.database, "inv-job")
+                if r["kind"] == "assistant.text.delta"
+            ])
+            await on_event(_text("after", "m1"))
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    runtime, root = _reasoning_runtime(tmp_path)
+    try:
+        await _invoke(runtime, root, Pausing(), [])
+        assert seen == [["before pause"]]
+        rows = [r for r in _stream_events(runtime.database, "inv-job") if r["kind"] == "assistant.text.delta"]
+        assert [(r["entity_id"], r["data"]["text"]) for r in rows] == [("m1", "before pause"), ("m1", "after")]
+    finally:
+        runtime.database.close()
+
+
+@pytest.mark.asyncio
 async def test_alternating_text_and_reasoning_keep_order_without_flushing_on_telemetry(tmp_path, monkeypatch) -> None:
     from refract.runner import invocation
 
