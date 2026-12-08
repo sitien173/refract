@@ -152,7 +152,9 @@ the target `args`:
 | `agy` | `--add-dir <run folder>/agy`, a folder that holds `AGENTS.md` |
 
 The run folder is `<state>/runs/<job>/<seq>`. Refract removes it when the
-attempt ends. A target whose `args` already set `--append-system-prompt-file`
+attempt ends. For Agy, the run folder is `<state>/agy-sessions/<key>`, one
+folder for each worker session, and Refract keeps it. A resumed Agy
+conversation keeps its first `--add-dir` as the default command folder. A target whose `args` already set `--append-system-prompt-file`
 for Claude Code, `--append-system-prompt` for Pi, or `developer_instructions`
 for Codex fails as target fatal. A target may pass its own `--add-dir` to Agy.
 When the Codex override is longer than 28,000 characters after TOML escaping,

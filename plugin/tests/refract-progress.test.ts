@@ -28,6 +28,7 @@ type ProcessRunRecord = {
 
 type HarnessOptions = {
   gitRoot?: string | null;
+  gitRootForCwd?: (cwd: unknown) => string;
   gitReject?: boolean;
   onMcpCall?: (call: McpCallRecord) => unknown;
   startNow?: number;
@@ -66,7 +67,7 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
     if (options.gitRoot === null) {
       return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } };
     }
-    const root = options.gitRoot ?? '/repo';
+    const root = options.gitRootForCwd?.(e.init?.cwd) ?? options.gitRoot ?? '/repo';
     return { value: { exitCode: 0, stdout: `${root}\n`, stderr: '' } };
   });
   on('mcp.call', (_$, e) => {
@@ -770,6 +771,36 @@ describe('worker polling lifecycle', () => {
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(8);
     expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+  });
+  test('polls the project of the Refract tool call path after the session enters a worktree', async ($, on) => {
+    const worktree = '/repo/.claude/worktrees/wt';
+    const { mcpCalls, clock } = setupHarness(on, {
+      gitRootForCwd: (cwd) => (typeof cwd === 'string' && cwd.startsWith(worktree) ? worktree : '/repo'),
+      onMcpCall: (call) =>
+        jsonMcpResult({
+          active:
+            call.args.path === '/repo'
+              ? [{ agent: 'main-worker', target_id: 'cc/sonnet', steps: { done: 3, total: 5, current: 'Bundle' } }]
+              : [{ agent: 'worktree-worker', target_id: 'cc/sonnet', steps: null }],
+          recent: [],
+          agents: [],
+          profiles: {},
+        }),
+    });
+
+    await startSession($, '/repo');
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    expect(mcpCalls.at(-1)?.args).toEqual({ path: '/repo' });
+    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('main-worker');
+
+    // EnterWorktree changes the directory without a new session.start.
+    await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: `${worktree}/server` } as never);
+    await clock.advance(3_000);
+    expect(mcpCalls.at(-1)?.args).toEqual({ path: worktree });
+    const lines = extractRenderedLines(await renderAbovePrompt($)).join('\n');
+    expect(lines).toContain('worktree-worker');
+    expect(lines).not.toContain('main-worker');
   });
 });
 

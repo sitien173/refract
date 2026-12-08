@@ -20,7 +20,7 @@ from coding_agent_cli import Capabilities
 
 from refract.config import NotificationsConfig, RetryPolicy, TargetConfig, TargetSelection
 from refract.runner.attempts import TargetExecutor
-from refract.runner.drivers import DriverRegistry, DriverResult
+from refract.runner.drivers import DriverRegistry, DriverResult, instruction_args
 from refract.runner.instructions import STEPS_INSTRUCTION
 from refract.runner.planning import (
     execution_plan_data,
@@ -4882,6 +4882,38 @@ async def test_attempt_passes_steps_instruction_only_with_ask_registry(tmp_path:
     assert STEPS_INSTRUCTION in with_ask_seen[0]
     assert STEPS_INSTRUCTION not in without_ask_seen[0]
     assert with_ask_seen[0] == f"{without_ask_seen[0]}\n\n{STEPS_INSTRUCTION}"
+
+
+@pytest.mark.asyncio
+async def test_agy_jobs_of_one_session_keep_the_same_instruction_folder(tmp_path: Path) -> None:
+    run_dirs: list[Path] = []
+
+    class AgyDrivers(FakeDrivers):
+        async def execute(self, *, target: TargetConfig, instructions: str = "", run_dir: Path, **kwargs):
+            instruction_args(target.backend, instructions, run_dir)
+            run_dirs.append(run_dir)
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    root = repository(tmp_path)
+    runtime = Runtime(config(tmp_path / "home", targets=(TargetConfig(id="primary", backend="agy"),)))
+    runtime.drivers = runtime.target_executor.drivers = AgyDrivers()
+    try:
+        project = register_project(runtime, str(root))
+        plan = resolve_execution_plan("implement", runtime.config, "balanced")
+        for job_id in ("agy-job-1", "agy-job-2"):
+            runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+            result = await runtime.target_executor.execute(
+                job_id=job_id, project=project, agent="worker-implement", session="s", plan=plan,
+                prompt="p", cwd=root, cancel_event=CancelEvent(),
+            )
+            assert result.result.outcome == "SUCCESS"
+    finally:
+        runtime.database.close()
+    first, second = run_dirs
+    # A resumed agy conversation keeps the first --add-dir as its command folder, so the folder must outlive the job.
+    assert first == second
+    assert (first / "agy" / "AGENTS.md").is_file()
+    assert not (runtime.config.home / "runs" / "agy-job-1").exists()
 
 
 @pytest.mark.asyncio

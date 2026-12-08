@@ -19,7 +19,12 @@ from refract.runner.drivers import (
     _toml_string,
     instruction_args,
 )
-from refract.runner.instructions import STEPS_INSTRUCTION, agent_instructions, remove_run_dir
+from refract.runner.instructions import (
+    STEPS_INSTRUCTION,
+    agent_instructions,
+    agy_session_dir,
+    remove_run_dir,
+)
 from refract.scheduling.cancel import CancelEvent
 
 TEXT = "Agent body.\n\n## Rule: testing\n\nRun the tests. Use \"quotes\" and ünïcode."
@@ -124,6 +129,13 @@ def test_remove_run_dir_removes_the_attempt_and_empty_job_folder(tmp_path: Path)
     remove_run_dir(run_dir)
     assert not (tmp_path / "runs" / "job").exists()
     assert (tmp_path / "runs").is_dir()
+
+
+def test_remove_run_dir_keeps_an_agy_session_folder(tmp_path: Path) -> None:
+    run_dir = agy_session_dir(tmp_path, "project", "session", "agent", "target")
+    instruction_args("agy", TEXT, run_dir)
+    remove_run_dir(run_dir)
+    assert (run_dir / "agy" / "AGENTS.md").is_file()
 
 
 def test_codex_instruction_text_too_long_for_the_command_line_is_request_fatal(
