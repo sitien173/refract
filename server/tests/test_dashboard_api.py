@@ -1643,3 +1643,299 @@ def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypat
 
     assert captured["cmd"][:2] == ["refract", "serve"]
     assert captured["quota_probe"] == "0"
+
+
+def _live_app(db: Any, pending: dict[str, Any] | None = None) -> Starlette:
+    pending_map = pending or {}
+
+    class FakeAskRegistry:
+        def get_pending(self, job_id: str) -> Any:
+            return pending_map.get(job_id)
+
+    runtime = SimpleNamespace(database=db, ask_registry=FakeAskRegistry())
+    return Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+
+@pytest.mark.asyncio
+async def test_get_live_empty_non_running_and_runtime_inactive(tmp_path: Any) -> None:
+    from datetime import datetime
+
+    from refract.store.database import Database
+
+    inactive_app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(inactive_app, "/dashboard/api/live", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        app = _live_app(db)
+        status, body, headers = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert headers.get("cache-control") == "no-store"
+        assert set(body.keys()) == {"generated_at", "counts", "jobs"}
+        parsed_ts = datetime.fromisoformat(body["generated_at"])
+        assert parsed_ts.utcoffset() is not None
+        assert parsed_ts.utcoffset().total_seconds() == 0
+        assert body["counts"] == {"queued": 0, "running": 0}
+        assert body["jobs"] == []
+
+        project = db.upsert_project(project_id="proj-1", root="/proj")
+        db.create_job(
+            job_id="job-queued", project_id=project.id, agent="consult", profile="balanced",
+            prompt="q", plan_json="{}", session="s",
+        )
+        db.create_job(
+            job_id="job-done", project_id=project.id, agent="consult", profile="balanced",
+            prompt="d", plan_json="{}", session="s",
+        )
+        db.start_job("job-done")
+        db.finish_job("job-done", "succeeded", text="ok", target="t1")
+
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert body["counts"] == {"queued": 1, "running": 0}
+        assert body["jobs"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_running_jobs_steps_output_and_ordering(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/repo/one")
+        p2 = db.upsert_project(project_id="p2", root="/repo/two")
+
+        for job_id, pid, agent, started in (
+            ("job-late", p2.id, "reviewer", "2026-12-08T10:02:00+00:00"),
+            ("job-tie-b", p1.id, "implementer", "2026-12-08T10:01:00+00:00"),
+            ("job-tie-a", p1.id, "consult", "2026-12-08T10:01:00+00:00"),
+        ):
+            db.create_job(
+                job_id=job_id, project_id=pid, agent=agent, profile="balanced",
+                prompt="work", plan_json='{"secret":"hidden"}', session="s",
+            )
+            db.start_job(job_id)
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET started_at=?, updated_at=?, pgid=4321 WHERE id=?",
+                    (started, started, job_id),
+                )
+
+        # Two attempts on job-tie-a: /live must expose the latest attempt's target, model, and steps.
+        first_attempt = db.begin_attempt("job-tie-a", "old-target", "initial")
+        assert first_attempt is not None
+        db.update_attempt_steps(first_attempt, [{"title": "Old step", "status": "failed"}])
+        db.finish_attempt(
+            first_attempt, "failed", failure_kind="transient", replay_safe=True, model="old-model"
+        )
+        second_attempt = db.begin_attempt("job-tie-a", "target-main", "fallback")
+        assert second_attempt is not None
+        steps = [
+            {"title": "Read files", "status": "done"},
+            {"title": "Run tests", "status": "in_progress"},
+        ]
+        db.update_attempt_steps(second_attempt, steps)
+        with db._connection:
+            db._connection.execute("UPDATE attempts SET model=? WHERE id=?", ("gpt-5", second_attempt))
+
+        db.append_stream("job-tie-a", [
+            {"kind": "text", "ts": 1001, "data": "e1"},
+            {"kind": "text", "ts": 1002, "data": "e2"},
+            {"kind": "text", "ts": 1003, "data": "plain string"},
+            {"kind": "tool", "data": {"name": "bash", "ok": True}},
+            {"kind": "status", "ts": 1005, "data": [1, 2]},
+        ])
+        with db.stream_path("job-tie-a").open("ab") as handle:
+            handle.write(b'{"kind": "text", "data": "uncommitted')
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert body["counts"] == {"queued": 0, "running": 3}
+        assert [row["id"] for row in body["jobs"]] == ["job-tie-a", "job-tie-b", "job-late"]
+        assert_no_forbidden_keys(body)
+
+        first = body["jobs"][0]
+        assert set(first.keys()) == {
+            "id", "state", "agent", "profile", "target", "model", "project_root",
+            "started_at", "updated_at", "steps", "pending_question", "events_committed", "latest",
+        }
+        assert first["state"] == "running"
+        assert first["agent"] == "consult"
+        assert first["profile"] == "balanced"
+        assert first["target"] == "target-main"
+        assert first["model"] == "gpt-5"
+        assert first["project_root"] == "/repo/one"
+        assert first["started_at"] == "2026-12-08T10:01:00+00:00"
+        assert first["updated_at"] == "2026-12-08T10:01:00+00:00"
+        assert first["steps"] == steps
+        assert first["pending_question"] is False
+        assert first["events_committed"] == 5
+        assert first["latest"] == [
+            {"seq": 3, "ts": 1003, "kind": "text", "text": "plain string"},
+            {"seq": 4, "ts": None, "kind": "tool", "text": '{"name":"bash","ok":true}'},
+            {"seq": 5, "ts": 1005, "kind": "status", "text": "[1,2]"},
+        ]
+
+        second = body["jobs"][1]
+        assert second["target"] == ""
+        assert second["model"] is None
+        assert second["steps"] is None
+        assert second["events_committed"] == 0
+        assert second["latest"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_marks_pending_question(tmp_path: Any) -> None:
+    from refract.scheduling.asks import PendingQuestion
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for job_id in ("job-asking", "job-quiet"):
+            db.create_job(
+                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+            db.start_job(job_id)
+
+        app = _live_app(db, pending={"job-asking": PendingQuestion(question_id="q-1", text="Continue?")})
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        by_id = {row["id"]: row for row in body["jobs"]}
+        assert by_id["job-asking"]["state"] == "running"
+        assert by_id["job-asking"]["pending_question"] is True
+        assert by_id["job-quiet"]["state"] == "running"
+        assert by_id["job-quiet"]["pending_question"] is False
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_caps_at_50_jobs_while_counts_report_all(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for index in range(51):
+            job_id = f"job-{index:02d}"
+            db.create_job(
+                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+            db.start_job(job_id)
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET started_at=? WHERE id=?",
+                    (f"2026-12-08T10:00:{index:02d}+00:00", job_id),
+                )
+        for index in range(2):
+            db.create_job(
+                job_id=f"queued-{index}", project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert body["counts"] == {"queued": 2, "running": 51}
+        assert len(body["jobs"]) == 50
+        assert [row["id"] for row in body["jobs"]] == [f"job-{index:02d}" for index in range(50)]
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_missing_or_unreadable_transcript_returns_empty_latest(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for job_id, count in (("job-missing", 4), ("job-unreadable", 2)):
+            db.create_job(
+                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+            db.start_job(job_id)
+            _commit_lines(db, job_id, count)
+        db.stream_path("job-unreadable").mkdir(parents=True)
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        by_id = {row["id"]: row for row in body["jobs"]}
+        assert by_id["job-missing"]["events_committed"] == 4
+        assert by_id["job-missing"]["latest"] == []
+        assert by_id["job-unreadable"]["events_committed"] == 2
+        assert by_id["job-unreadable"]["latest"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_truncates_event_text_to_200_chars(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        db.create_job(
+            job_id="job-long", project_id=project.id, agent="consult", profile="balanced",
+            prompt="p", plan_json="{}", session="s",
+        )
+        db.start_job("job-long")
+        long_str = "a" * 250
+        long_dict = {"message": "b" * 250}
+        db.append_stream("job-long", [
+            {"kind": "text", "ts": 1, "data": long_str},
+            {"kind": "json", "ts": 2, "data": long_dict},
+        ])
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        latest = body["jobs"][0]["latest"]
+        assert len(latest) == 2
+        assert latest[0]["text"] == long_str[:200]
+        assert len(latest[0]["text"]) == 200
+        expected_json = json.dumps(long_dict, ensure_ascii=False, separators=(",", ":"))
+        assert latest[1]["text"] == expected_json[:200]
+        assert len(latest[1]["text"]) == 200
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_rejects_non_loopback_and_non_get(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        app = _live_app(db)
+        status, body, _ = await api_request(
+            app, "/dashboard/api/live", method="GET", client_host="192.0.2.10"
+        )
+        assert status == 403
+        assert body["code"] == "forbidden"
+
+        status, body, _ = await api_request(
+            app, "/dashboard/api/live", method="GET", headers=(("Host", "example.com"),)
+        )
+        assert status == 403
+        assert body["code"] == "forbidden"
+
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="POST")
+        assert status == 404
+        assert body["code"] == "not_found"
+    finally:
+        db.close()

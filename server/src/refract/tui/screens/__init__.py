@@ -6,7 +6,7 @@ from typing import ClassVar
 
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Static
 
@@ -62,38 +62,4 @@ class PromptScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class DiffScreen(ModalScreen[bool]):
-    """Show the full byte diff and notes before a save."""
-
-    BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("y", "answer(True)", "Save"),
-        Binding("n,escape", "answer(False)", "Cancel"),
-    ]
-    DEFAULT_CSS = """
-    DiffScreen > Vertical { width: 95%; height: 90%; border: thick $accent; padding: 1; }
-    DiffScreen VerticalScroll { height: 1fr; }
-    DiffScreen Horizontal { height: auto; }
-    """
-
-    def __init__(self, diff: str, notes: list[str]) -> None:
-        super().__init__()
-        self.diff = diff
-        self.notes = notes
-
-    def compose(self) -> ComposeResult:
-        with Vertical():
-            with VerticalScroll():
-                yield Static(self.diff, id="diff-text", markup=False)
-            yield Static("\n".join(self.notes), id="diff-notes", markup=False)
-            with Horizontal():
-                yield Button("Save", id="save", variant="primary")
-                yield Button("Cancel", id="cancel")
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "save")
-
-    def action_answer(self, value: bool) -> None:
-        self.dismiss(value)
-
-
-__all__ = ["ConfirmScreen", "DiffScreen", "PromptScreen"]
+__all__ = ["ConfirmScreen", "PromptScreen"]

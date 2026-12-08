@@ -9,7 +9,6 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 import uvicorn
@@ -67,30 +66,39 @@ def daemon(tmp_path: Path) -> Iterator[Runtime]:
         db.close()
 
 
-def test_reads_jobs_and_project_roots_from_the_daemon(daemon: Runtime) -> None:
+def test_reads_jobs_from_the_daemon(daemon: Runtime) -> None:
     client = DaemonClient()
     assert [job["id"] for job in client.jobs()["jobs"]] == ["job-1"]
     assert client.jobs(state="succeeded")["jobs"] == []
     assert client.job("job-1")["prompt"] == "hello"
-    assert client.project_roots() == [Path("/p1")]
 
 
-def test_project_roots_reads_jobs_limit_one_and_returns_none_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[str, str]] = []
+def test_reads_live_jobs_from_the_daemon(daemon: Runtime) -> None:
+    db = daemon.database
+    db.start_job("job-1")
+    attempt_id = db.begin_attempt("job-1", "a", "initial")
+    assert attempt_id is not None
+    db.update_attempt_steps(attempt_id, [{"title": "Inspect", "status": "in_progress"}])
+    db.append_stream("job-1", [{"kind": "text", "ts": 1000, "data": "working"}])
+    db.create_job(
+        job_id="job-2",
+        project_id="p1",
+        agent="consult",
+        profile="base",
+        prompt="queued",
+        plan_json="{}",
+        session="s",
+    )
 
-    def fake_json(_self: DaemonClient, method: str, path: str, _body: Any = None) -> dict[str, Any]:
-        seen.append((method, path))
-        return {"jobs": [], "next_cursor": None, "options": {"projects": [{"id": "p1", "root": "/p1"}]}}
-
-    monkeypatch.setattr(DaemonClient, "_json", fake_json)
-    assert DaemonClient().project_roots() == [Path("/p1")]
-    assert seen == [("GET", "/dashboard/api/jobs?limit=1")]
-
-    def fail(_self: DaemonClient, *_args: Any, **_kwargs: Any) -> Any:
-        raise ApiError(500, "internal_error", "boom")
-
-    monkeypatch.setattr(DaemonClient, "_json", fail)
-    assert DaemonClient().project_roots() is None
+    body = DaemonClient().live()
+    assert body.get("counts") == {"queued": 1, "running": 1}
+    jobs = body.get("jobs") or []
+    assert len(jobs) == 1
+    assert jobs[0]["id"] == "job-1"
+    assert jobs[0]["steps"] == [{"title": "Inspect", "status": "in_progress"}]
+    assert jobs[0]["latest"][0]["kind"] == "text"
+    assert jobs[0]["latest"][0]["text"] == "working"
+    assert jobs[0]["pending_question"] is False
 
 
 def test_post_with_dashboard_headers_passes_the_csrf_check(daemon: Runtime) -> None:
@@ -120,7 +128,6 @@ def test_unknown_job_raises_api_error_with_code(daemon: Runtime) -> None:
 def test_missing_daemon_file_means_unavailable() -> None:
     client = DaemonClient()
     assert client.endpoint() is None
-    assert client.project_roots() is None
     with pytest.raises(DaemonUnavailable):
         client.jobs()
 
