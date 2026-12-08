@@ -52,7 +52,7 @@ class DriverResult:
     num_turns: int | None = None
 
 
-def _owned_args(target: TargetConfig) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _owned_args(target: TargetConfig, *, reasoning: str | None = None) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return the Refract-owned flags placed before and after ``target.args``."""
     if target.backend == "claude":
         return ("--permission-mode", "bypassPermissions"), ()
@@ -71,8 +71,9 @@ def _owned_args(target: TargetConfig) -> tuple[tuple[str, ...], tuple[str, ...]]
             after += ["--model", target.model]
             if target.backend_profile:
                 after += ["-c", f"model={_toml_string(target.model)}"]
-        if target.reasoning:
-            after += ["-c", f"model_reasoning_effort={_toml_string(target.reasoning)}"]
+        effective_reasoning = target.reasoning if reasoning is None else reasoning
+        if effective_reasoning:
+            after += ["-c", f"model_reasoning_effort={_toml_string(effective_reasoning)}"]
         return ("--yolo",), tuple(after)
     return (), ()
 
@@ -123,10 +124,10 @@ def _instruction_conflict(target: TargetConfig) -> bool:
     return flag is not None and flag != "--add-dir" and any(value == flag or value.startswith(f"{flag}=") for value in target.args)
 
 
-def _target_args(target: TargetConfig) -> tuple[str, ...]:
+def _target_args(target: TargetConfig, *, reasoning: str | None = None) -> tuple[str, ...]:
     """Compile target policy into the argv Refract owns; model, reasoning, and system prompt are Request fields."""
     validate_target_args(target.id, target.backend, target.args)
-    before, after = _owned_args(target)
+    before, after = _owned_args(target, reasoning=reasoning)
     return (*before, *target.args, *after)
 
 
@@ -294,9 +295,11 @@ class DriverRegistry:
         on_spawn: Callable[[int], Awaitable[None]] | None = None,
         instructions: str = "",
         run_dir: Path | None = None,
+        reasoning: str | None = None,
     ) -> DriverResult:
+        effective_reasoning = target.reasoning if reasoning is None else reasoning
         try:
-            args = _target_args(target)
+            args = _target_args(target, reasoning=effective_reasoning)
             if instructions:
                 if _instruction_conflict(target):
                     raise ValueError(f"Target {target.id!r} args set the agent instruction channel that Refract owns")
@@ -323,13 +326,18 @@ class DriverRegistry:
                 error=f"Unsupported backend: {target.backend}",
                 error_code="invalid_args",
             )
+        request_reasoning = (
+            None
+            if target.backend == "codex" or "reasoning" in _IGNORED_FIELDS.get(target.backend, ())
+            else effective_reasoning or None
+        )
         request = Request(
             driver=target.backend,
             prompt=prompt,
             cwd=cwd,
             session_id=session_id or None,
             model=None if target.backend == "codex" else target.model or None,
-            reasoning=None if target.backend == "codex" else _policy(target, "reasoning"),
+            reasoning=request_reasoning,
             system_prompt=_policy(target, "system_prompt"),
             args=args,
             env=env or {},

@@ -72,6 +72,7 @@ class JobView(BaseModel):
     updated_at: str
     result: JobResult = Field(default_factory=JobResult)
     route_agent: str = ""
+    reasoning: str = ""
 
 
 class JobSummary(BaseModel):
@@ -83,6 +84,7 @@ class JobSummary(BaseModel):
     session: str
     state: JobState
     from_job: str = ""
+    reasoning: str = ""
     created_at: str
     updated_at: str
 

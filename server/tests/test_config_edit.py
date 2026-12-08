@@ -198,6 +198,88 @@ def test_profile_workflow_none_removes_it() -> None:
     assert "general" not in document.get_profile("base")
 
 
+@pytest.mark.parametrize(
+    ("agent", "targets", "timeout_s", "reasoning", "expected"),
+    [
+        ("adviser", ["a"], None, "high", 'adviser = {targets = ["a"], reasoning = "high"}'),
+        ("adviser", ["b"], None, "", 'adviser = "b"'),
+        ("general", ["a"], None, "medium", 'general = {targets = ["a"], reasoning = "medium"}'),
+        (
+            "general",
+            ["a"],
+            30,
+            "low",
+            'general = {targets = ["a"], timeout_s = 30, reasoning = "low"}',
+        ),
+        (
+            "worker-implement",
+            ["b"],
+            None,
+            "",
+            'worker-implement = ["b"] # list comment',
+        ),
+        (
+            "code-review",
+            ["b"],
+            60,
+            "high",
+            'code-review = { targets = ["b"], timeout_s = 60, reasoning = "high"}',
+        ),
+    ],
+    ids=[
+        "string-becomes-table-with-reasoning",
+        "string-empty-reasoning-stays-string",
+        "list-becomes-table-with-reasoning",
+        "list-becomes-table-with-timeout-and-reasoning",
+        "list-empty-reasoning-stays-list",
+        "table-adds-reasoning-in-place",
+    ],
+)
+def test_profile_agent_reasoning_sets_and_keeps_toml_shape(
+    agent: str,
+    targets: list[str],
+    timeout_s: int | None,
+    reasoning: str | None,
+    expected: str,
+) -> None:
+    document = doc()
+
+    document.set_profile_agent("base", agent, targets, timeout_s, reasoning)
+
+    text = document.dumps().decode()
+    assert expected in text
+    assert "# keep me" in text
+
+
+def test_profile_agent_table_keeps_updates_and_removes_reasoning_in_place() -> None:
+    source = SMALL.replace(
+        'code-review = { targets = ["a"], timeout_s = 60 }',
+        'code-review = { targets = ["a"], timeout_s = 60, reasoning = "high" }',
+    )
+    document = doc(source)
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, "high")
+    assert document.get_profile("base")["code-review"] == {
+        "targets": ["b"],
+        "timeout_s": 60,
+        "reasoning": "high",
+    }
+    assert 'code-review = { targets = ["b"], timeout_s = 60, reasoning = "high" }' in document.dumps().decode()
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, "low")
+    assert document.get_profile("base")["code-review"]["reasoning"] == "low"
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, None)
+    assert document.get_profile("base")["code-review"] == {"targets": ["b"], "timeout_s": 60}
+    assert "reasoning" not in document.dumps().decode()
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, "high")
+    document.set_profile_agent("base", "code-review", ["b"], 60, "")
+    assert document.get_profile("base")["code-review"] == {"targets": ["b"], "timeout_s": 60}
+    assert "reasoning" not in document.dumps().decode()
+    assert "# list comment" in document.dumps().decode()
+
+
 def test_quoted_and_dotted_profile_keys_are_listed_and_kept() -> None:
     document = doc()
 

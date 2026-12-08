@@ -10,7 +10,7 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP 
 
 | Tool | Purpose |
 | --- | --- |
-| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, only `target` and `fresh` may be set. |
+| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. Pass `reasoning` to override the profile or target reasoning level for every attempt. With `from_job`, only `target`, `fresh`, and `reasoning` may be set. |
 | `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question |
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
@@ -19,7 +19,7 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP 
 
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
-`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null, and `timeout_s=0` reads a job at once. `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null, `timeout_s=0` reads a job at once, `job.reasoning` is the requested override, and each `attempts` entry carries `reasoning` (the attempt's effective level). `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`: `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
 
 ## Authentication
 
@@ -51,7 +51,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 - Writes use the same path as the TUI: the revision check, a lock, a `.bak` backup, and an atomic replace. Comments in the TOML file stay. A write that makes the config invalid returns `config_invalid` and changes nothing. A file that changed during the call returns `revision_conflict`.
 - With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
-- A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
+- A null value removes an optional key. `profile` `agents` accepts a target id, a list of target ids, or `{targets, timeout_s, reasoning}`, and `profile` responses include `reasoning` on each entry and route. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
 - `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
 - `target` masks `env` values as `"***"` while keeping keys. On `edit`, passing `"***"` keeps the value stored in that file; `"***"` on `add` or for a key missing from the written file returns `invalid_request`. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
 - `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
@@ -61,12 +61,12 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 ## Recovery and Routing
 
-- `submit(from_job=X)` runs a finished job again on `next_target`, the next healthy target in profile order after the source job's last attempt. `submit(from_job=X, target=Y)` pins a target. The source job must be terminal and not pruned. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`.
+- `submit(from_job=X)` runs a finished job again on `next_target`, the next healthy target in profile order after the source job's last attempt. `submit(from_job=X, target=Y)` pins a target. With `from_job`, only `target`, `fresh`, and `reasoning` may be set. The source job must be terminal and not pruned. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`. With `from_job`, an empty `reasoning` copies the source job's override; a non-empty `reasoning` replaces it and is validated again.
 - When an attempt is `replay_safe`, the server retries on the same target when `retry.codes` or `retry.patterns` match, opens a fresh session on `context_overflow`, and falls back to the next target, all inside the same job. Each step is one `attempts` row with `reason` `retry`, `fresh_session`, or `fallback`.
 - An attempt is `replay_safe` only when the target streams events, no `tool.started` event occurred, and the worker asked no question. A failed attempt that is not `replay_safe` is not recovered automatically, so the job ends failed; inspect the checkout before calling `submit(from_job=...)`. An attempt that is not `replay_safe` can still succeed.
 - After a daemon restart, `running` jobs are `interrupted`, `open` questions are `expired`, and `queued` jobs resume. Nothing re-runs by itself.
 - An open circuit skips a target until its cooldown ends. When no target is available, the error is `targets_unavailable` with `retry_after_s`.
-- Errors return `code`, `message`, and `next_action`. `invalid_request` means the arguments did not match the schema or named an unknown target.
+- Errors return `code`, `message`, and `next_action`. `invalid_request` means the arguments did not match the schema, named an unknown target, or passed an unsupported `reasoning` level.
 
 The full contract for Coordinator agents is in [`tool-contract.md`](https://github.com/sitien173/refract/blob/main/plugin/skills/coordinating-work/references/tool-contract.md).
 

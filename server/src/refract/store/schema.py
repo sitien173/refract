@@ -1,4 +1,4 @@
-"""Schema v3: one DDL, `open` for a fresh file, v1/v2 migrations, and `.bak` retire for others."""
+"""Schema v4: one DDL, `open` for a fresh file, v1/v2/v3 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typing import get_args
 from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback")
 QUESTION_STATES = ("open", "answered", "expired")
 SIDECARS = ("", "-wal", "-shm")
@@ -87,6 +87,7 @@ CREATE TABLE attempts (
     tok_cache_read INTEGER,
     tok_cache_write INTEGER,
     steps TEXT,
+    reasoning TEXT NOT NULL DEFAULT '',
     UNIQUE (job_id, seq)
 );
 CREATE TABLE questions (
@@ -135,14 +136,18 @@ COMMIT;
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v3 database; migrate v1/v2 in place or retire any other user_version."""
+    """Make `path` a schema v4 database; migrate v1/v2/v3 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     if version == 1:
         _migrate_v1_to_v2(path)
         _migrate_v2_to_v3(path)
+        _migrate_v3_to_v4(path)
     elif version == 2:
         _migrate_v2_to_v3(path)
+        _migrate_v3_to_v4(path)
+    elif version == 3:
+        _migrate_v3_to_v4(path)
     elif version != SCHEMA_VERSION:
         if version is not None:
             _retire(path, version)
@@ -298,6 +303,27 @@ def _migrate_v2_to_v3(path: Path) -> None:
             ) from exc
     log.info(
         "Migrated database from schema 2 to 3 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v3_to_v4(path: Path) -> None:
+    """Back up a v3 database to `<name>.3.bak*` and migrate it to v4 in one transaction."""
+    backup, _ = _backup_files(path, 3)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("ALTER TABLE attempts ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''")
+            connection.execute("PRAGMA user_version = 4")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v3 to v4 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 3 to 4 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

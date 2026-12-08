@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { expect, it } from "vitest";
+import { JobDetailSchema } from "../api";
 import type { DashboardTab } from "../router";
 import { JobDetail } from "./JobDetail";
 
@@ -258,4 +259,55 @@ it("compensates scrollTop when steps arrive above a scrolled view without shifti
     </div>,
   );
   expect(scroller.scrollTop).toBe(680);
+});
+
+it("parses reasoning in JobDetailSchema when set, empty, null, or omitted", () => {
+  const base = {
+    id: "j1",
+    state: "succeeded",
+    project_id: "p1",
+    project_root: "/p",
+    agent: "code-review",
+    profile: "default",
+    target: "t1",
+    session: "s1",
+    from_job: "",
+    failure_kind: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    started_at: "2026-01-01T00:00:00Z",
+    finished_at: "2026-01-01T00:01:00Z",
+    prompt: "Check this",
+    result: { text: "OK", error: null, failure_kind: null, model: "m1", duration_ms: 10, tokens: {} },
+    pending_question: null,
+  };
+  expect(JobDetailSchema.parse({ ...base, reasoning: "high" }).reasoning).toBe("high");
+  expect(JobDetailSchema.parse({ ...base, reasoning: "" }).reasoning).toBe("");
+  expect(JobDetailSchema.parse({ ...base, reasoning: null }).reasoning).toBeNull();
+  expect(JobDetailSchema.parse(base).reasoning).toBeUndefined();
+});
+
+it("shows a Reasoning row after Model in the Metadata tab with value or Not specified", () => {
+  const base = {
+    id: "j1",
+    state: "succeeded",
+    agent: "code-review",
+    target: "t1",
+    prompt: "The prompt",
+    result: { text: "The answer", model: "m1", error: null },
+  };
+  const { rerender } = render(<Harness initial="metadata" detail={{ ...base, reasoning: "high" } as never} events={[]} actions={null} />);
+  const panel = screen.getByRole("tabpanel", { name: "Metadata" });
+  const terms = Array.from(panel.querySelectorAll("dt")).map((el) => el.textContent);
+  const modelIndex = terms.indexOf("Model");
+  expect(modelIndex).toBeGreaterThanOrEqual(0);
+  expect(terms[modelIndex + 1]).toBe("Reasoning");
+  const reasoningTerm = Array.from(panel.querySelectorAll("dt")).find((el) => el.textContent === "Reasoning");
+  expect(reasoningTerm?.nextElementSibling).toHaveTextContent("high");
+
+  for (const empty of ["", null, undefined]) {
+    rerender(<Harness initial="metadata" detail={{ ...base, reasoning: empty } as never} events={[]} actions={null} />);
+    const term = Array.from(screen.getByRole("tabpanel", { name: "Metadata" }).querySelectorAll("dt")).find((el) => el.textContent === "Reasoning");
+    expect(term?.nextElementSibling).toHaveTextContent("Not specified");
+  }
 });

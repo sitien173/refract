@@ -68,6 +68,7 @@ export const JobDetailSchema = JobSummarySchema.extend({
   steps: StepsSchema.nullish(),
   timeout_s: z.number().nullish(),
   target_count: z.number().nullish(),
+  reasoning: z.string().nullish(),
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 

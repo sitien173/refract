@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from refract.agents import AgentDefinition
@@ -49,6 +50,7 @@ def _selection_data(selection: TargetSelection) -> dict[str, Any]:
     return {
         "targets": list(selection.targets),
         "timeout_s": selection.timeout_s,
+        "reasoning": selection.reasoning,
     }
 
 
@@ -62,15 +64,17 @@ def _parse_selection(value: Any) -> TargetSelection:
         raise ValueError("Execution plan target identifiers must be strings")
     target_ids = tuple(raw_targets)
     timeout_s = value.get("timeout_s", 0)
+    reasoning = value.get("reasoning", "")
     if (
         not target_ids
         or len(set(target_ids)) != len(target_ids)
         or isinstance(timeout_s, bool)
         or not isinstance(timeout_s, int)
         or timeout_s < 0
+        or not isinstance(reasoning, str)
     ):
         raise ValueError("Execution plan has an invalid target selection")
-    return TargetSelection(target_ids, timeout_s)
+    return TargetSelection(target_ids, timeout_s, reasoning)
 
 
 def _parse_retry(raw: Any) -> RetryPolicy:
@@ -149,6 +153,9 @@ def _parse_targets(raw: Any) -> tuple[TargetConfig, ...]:
     return tuple(targets)
 
 
+_EMPTY_OVERRIDES: Mapping[str, str] = MappingProxyType({})
+
+
 @dataclass(slots=True, frozen=True)
 class ExecutionPlan:
     profile: str
@@ -159,6 +166,7 @@ class ExecutionPlan:
     route_agent: str = ""
     review_of: tuple[str, ...] = ()
     excluded_targets: tuple[str, ...] = ()
+    model_overrides: Mapping[str, str] = _EMPTY_OVERRIDES
 
     def target(self, target_id: str) -> TargetConfig:
         return next(target for target in self.targets if target.id == target_id)
@@ -174,6 +182,21 @@ def _parse_unique_strings(value: Any, label: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _parse_model_overrides(value: Any, target_ids: set[str]) -> Mapping[str, str]:
+    if value is None:
+        return _EMPTY_OVERRIDES
+    if (
+        not isinstance(value, dict)
+        or not all(
+            isinstance(key, str) and key and isinstance(item, str) and item
+            for key, item in value.items()
+        )
+        or set(value) - target_ids
+    ):
+        raise ValueError("Execution plan has invalid model_overrides metadata")
+    return MappingProxyType(dict(value)) if value else _EMPTY_OVERRIDES
+
+
 def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
     data: dict[str, Any] = {
         "profile": plan.profile,
@@ -187,6 +210,8 @@ def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
     if plan.review_of:
         data["review_of"] = list(plan.review_of)
         data["excluded_targets"] = list(plan.excluded_targets)
+    if plan.model_overrides:
+        data["model_overrides"] = dict(plan.model_overrides)
     return data
 
 
@@ -203,20 +228,22 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
         raise ValueError(f"Unknown agent {route_agent!r}")
     selection = _parse_selection(data["selection"])
     targets = _parse_targets(data.get("targets"))
-    if set(selection.targets) - {target.id for target in targets}:
+    target_ids = {target.id for target in targets}
+    if set(selection.targets) - target_ids:
         raise ValueError("Execution plan references unknown targets")
     raw_environment_targets = data.get("environment_targets", [])
     if (
         not isinstance(raw_environment_targets, list)
         or not all(isinstance(value, str) and value for value in raw_environment_targets)
         or len(set(raw_environment_targets)) != len(raw_environment_targets)
-        or set(raw_environment_targets) - {target.id for target in targets}
+        or set(raw_environment_targets) - target_ids
     ):
         raise ValueError("Execution plan has invalid environment metadata")
     review_of = _parse_unique_strings(data.get("review_of", []), "review_of metadata")
     excluded_targets = _parse_unique_strings(
         data.get("excluded_targets", []), "excluded_targets metadata"
     )
+    model_overrides = _parse_model_overrides(data.get("model_overrides"), target_ids)
     return ExecutionPlan(
         str(data.get("profile", "")),
         agent,
@@ -226,6 +253,7 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
         route_agent,
         review_of,
         excluded_targets,
+        model_overrides,
     )
 
 

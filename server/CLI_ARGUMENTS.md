@@ -2,9 +2,10 @@
 
 Refract 4.1.4 · [Repository](https://github.com/sitien173/refract)
 
-Flags were last checked on 2026-10-26 against:
+Flags were last checked on 2026-10-26 against the versions below. For `agy`
+1.5.26, only `--model` and `--effort` were re-checked on 2026-12-08:
 
-- Antigravity CLI (`agy`) 1.4.7
+- Antigravity CLI (`agy`) 1.5.26
 - Codex CLI (`codex-cli`) 0.160.1
 - Pi coding agent (`pi`) 1.4.0
 - Claude Code (`claude`) 2.1.296
@@ -120,12 +121,16 @@ snapshotted into job records. Use each CLI's credential store or the target
 
 The library owns the non-interactive transport, the workspace, the prompt,
 output parsing, and the session argument. Refract adds only the permission
-flags and the target `args`. For Claude Code, Pi, and Agy, Refract passes
-`model`, `reasoning`, and `system_prompt` as request fields, and the library
-turns them into CLI arguments. Agy supports only `model`. For Codex, Refract
-translates `model`, `reasoning`, and `backend_profile` itself, so the library
-receives no Codex target fields. Target arguments should be options only,
-because the library supplies the prompt.
+flags and the target `args`. For Claude Code and Pi, Refract passes `model`,
+the effective `reasoning` (from `submit`, the profile agent entry, or
+`target.reasoning`), and `system_prompt` as request fields, and the library
+turns them into CLI arguments. For Agy, Refract passes only `model` to the
+library; when an effective reasoning level is set, Refract rewrites `model` to
+the matching `agy models` catalog variant before calling the library and never
+passes `--effort`. For Codex, Refract translates `model`, the effective
+`reasoning`, and `backend_profile` itself, so the library receives no Codex
+target fields. Target arguments should be options only, because the library
+supplies the prompt.
 
 Refract adds these flags to every job:
 
@@ -189,10 +194,12 @@ starts the CLI:
   | `agy` | `model` | `--model` |
 
   The check also matches the `flag=value` form. It does not match short forms
-  such as `-m`. Agy ignores `reasoning` and `system_prompt`, so they never
-  conflict. Codex has no library check: Refract translates `model` and
-  `reasoning` itself and places them after `args`, so a Codex target may use
-  `-c`, `--model`, and `-m` in `args`, and the Refract flags win.
+  such as `-m`. Agy ignores `system_prompt` and never receives `--effort` from
+  Refract; because an effective reasoning level rewrites `model`, `args` must
+  still not pass `--model` when `model` is set. Codex has no library check:
+  Refract translates `model` and `reasoning` itself and places them after
+  `args`, so a Codex target may use `-c`, `--model`, and `-m` in `args`, and
+  the Refract flags win.
 
 A job that fails these checks ends as target fatal with the code
 `invalid_args`. Refract maps the library codes `invalid_args`,
@@ -213,6 +220,7 @@ Available flags:
 | `-c`, `--continue` | Continue the most recent conversation |
 | `--conversation` | Resume a conversation ID |
 | `--dangerously-skip-permissions` | Auto-approve tool permission requests; Refract-owned |
+| `--effort` | Effort level for compatible base model IDs; not used by Refract (see below) |
 | `-i`, `--prompt-interactive` | Initial prompt followed by an interactive session |
 | `--log-file` | Override internal log path |
 | `--mode` | `accept-edits` or `plan` |
@@ -233,8 +241,40 @@ the working directory as a project and loads its project context files from
 the first job. Everything else uses the Agy CLI default unless selected by
 target fields or `args`. The target `model` field is translated to `--model`;
 configure `--add-dir` or sandbox behavior explicitly when required. Agy
-`reasoning` and `system_prompt` are ignored. The compiled argv has these parts
-in order:
+`system_prompt` is ignored.
+
+Refract never sends `--effort` to `agy`. Live `agy` 1.5.26 runs on 2026-12-08
+showed that `--effort` works only with a base model ID and fails with level IDs
+and display names:
+
+| Arguments | Exit code | Outcome |
+|---|---|---|
+| `--model gemini-4-carbon-high --effort low` | 1 | `--model gemini-4-carbon-high conflicts with --effort=low` |
+| `--model gemini-4-carbon-high` | 0 | `OK`, 1325 thinking tokens |
+| `--model gemini-4-carbon --effort low` | 0 | `OK`, 0 thinking tokens, `init` model `gemini-4-carbon` |
+| `--model "Gemini 4 Carbon" --effort low` | 1 | `--effort is not supported for model "Gemini 4 Carbon"` |
+
+Instead of `--effort`, Refract rewrites `--model` through the `agy models`
+catalog whenever an effective reasoning level is set (from `submit(reasoning=...)`,
+the profile agent entry, or `target.reasoning`). Refract validates the level
+against `low`, `medium`, `high`, and `xhigh`, runs `agy models` (30 s timeout,
+cached in memory for 1 hour, read outside the admission lock), and resolves the
+catalog variant while keeping the target's name form: base display name
+(`Gemini 4 Carbon` -> `Gemini 4 Carbon (Medium)`), level display name
+(`Gemini 4 Argon (High)` -> `Gemini 4 Argon (Medium)`), base ID
+(`gemini-4-carbon` -> `gemini-4-carbon-low`), or level ID
+(`gemini-4-carbon-high` -> `gemini-4-carbon-low`). Only a trailing
+` (Low|Medium|High|XHigh)` display suffix or `-low|-medium|-high|-xhigh` ID
+suffix is treated as a level; names such as `Orchestrator (Neon)` and
+`Claude Opus 4.6 (Thinking)` do not match. Refract stores the resolved variant
+in the execution plan under `model_overrides` and passes it to `--model`.
+Catalog read failures return `targets_unavailable` (`retry_after_s = 60`),
+models without a variant for the level return `invalid_request` naming the
+catalog levels, and a runtime error containing `invalid model selection` clears
+the catalog cache. When no effective reasoning level is set, Refract sends
+`model` unchanged and does not invoke `agy models`.
+
+The compiled argv has these parts in order:
 
 ```text
 agy --output-format stream-json --log-file <path> \

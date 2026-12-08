@@ -248,7 +248,7 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     import tomllib
     from pathlib import Path
 
-    from refract.config.models import TargetFile
+    from refract.config.models import SelectionFile, TargetFile
 
     monkeypatch.setenv("REFRACT_HOME", str(tmp_path))
     path = Path(__file__).resolve().parents[1] / "config.v4.toml"
@@ -276,6 +276,16 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert any(isinstance(value, str) for value in workflow_values)
     assert any(isinstance(value, list) for value in workflow_values)
     assert any(isinstance(value, dict) and "timeout_s" in value for value in workflow_values)
+    assert any(isinstance(value, dict) and "reasoning" in value for value in workflow_values)
+    assert set().union(
+        *(set(value) for value in workflow_values if isinstance(value, dict))
+    ) == set(SelectionFile.model_fields)
+    assert config.profile_issues == {}
+    assert any(
+        selection.reasoning
+        for mapping in config.profiles.values()
+        for selection in mapping.values()
+    )
     # REFRACT_DISABLE is a non-secret switch; every other env value stays a placeholder.
     env_values = [value for target in config.targets for key, value in target.env.items() if key != "REFRACT_DISABLE"]
     assert env_values
@@ -693,3 +703,142 @@ def test_target_env_rejects_refract_token_in_global_and_project_config(tmp_path)
         _global(target_extra='env = { REFRACT_TOKEN_OTHER = "ok", MY_REFRACT_TOKEN = "ok" }'),
     )
     assert loaded.targets[0].env == {"REFRACT_TOKEN_OTHER": "ok", "MY_REFRACT_TOKEN": "ok"}
+
+
+def test_profile_entry_reasoning_loads_and_defaults_to_empty(tmp_path) -> None:
+    catalog = _load_global(
+        tmp_path,
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = "primary"
+code-review = ["primary"]
+adviser = { targets = ["primary"], reasoning = "high" }
+general = { targets = ["primary"], timeout_s = 60, reasoning = "" }
+""",
+    )
+    assert catalog.profile_issues == {}
+    adviser = catalog.profiles["balanced"]["adviser"]
+    assert adviser.targets == ("primary",)
+    assert adviser.timeout_s == 0
+    assert adviser.reasoning == "high"
+    assert catalog.profiles["balanced"]["worker-implement"].reasoning == ""
+    assert catalog.profiles["balanced"]["code-review"].reasoning == ""
+    assert catalog.profiles["balanced"]["general"].reasoning == ""
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+    ids=["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+)
+def test_profile_entry_accepts_every_backend_reasoning_value(tmp_path, value: str) -> None:
+    catalog = _load_global(
+        tmp_path,
+        _global(profile_extra=f'general = {{ targets = ["primary"], reasoning = "{value}" }}'),
+    )
+    assert catalog.profile_issues == {}
+    assert catalog.profiles["balanced"]["general"].reasoning == value
+
+
+def test_extends_inherits_entry_reasoning_unless_child_maps_agent_again(tmp_path) -> None:
+    catalog = _load_global(
+        tmp_path,
+        """schema_version = 4
+
+[daemon]
+default_profile = "child"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[[targets]]
+id = "secondary"
+backend = "codex"
+
+[profiles.base]
+worker-implement = { targets = ["primary"], timeout_s = 30, reasoning = "high" }
+code-review = { targets = ["primary"], reasoning = "medium" }
+adviser = { targets = ["primary"], reasoning = "xhigh" }
+
+[profiles.child]
+extends = "base"
+code-review = "secondary"
+adviser = { targets = ["secondary"], reasoning = "low" }
+""",
+    )
+    assert catalog.profile_issues == {}
+    inherited = catalog.profiles["child"]["worker-implement"]
+    assert inherited.targets == ("primary",)
+    assert inherited.timeout_s == 30
+    assert inherited.reasoning == "high"
+    remapped = catalog.profiles["child"]["code-review"]
+    assert remapped.targets == ("secondary",)
+    assert remapped.reasoning == ""
+    overridden = catalog.profiles["child"]["adviser"]
+    assert overridden.targets == ("secondary",)
+    assert overridden.reasoning == "low"
+
+    project = _load_project(
+        tmp_path,
+        catalog,
+        '[profiles.local]\nextends = "base"\ncode-review = ["secondary"]\n',
+    )
+    assert project.profile_issues == {}
+    assert project.profiles["local"]["worker-implement"].reasoning == "high"
+    assert project.profiles["local"]["code-review"].reasoning == ""
+
+
+def test_backend_reasoning_values_match_design_table() -> None:
+    from refract.config.reasoning import ALL_REASONING_VALUES, BACKEND_REASONING_VALUES
+
+    assert dict(BACKEND_REASONING_VALUES) == {
+        "claude": ("low", "medium", "high", "xhigh", "max"),
+        "codex": (
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ),
+        "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+        "agy": ("low", "medium", "high", "xhigh"),
+    }
+    assert ALL_REASONING_VALUES == frozenset(
+        {"off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
+    )
+
+
+def test_example_v4_config_has_base_name_agy_target_with_reasoning(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from refract.config.reasoning import BACKEND_REASONING_VALUES
+    from refract.runner.agy_catalog import split_model_level
+
+    monkeypatch.setenv("REFRACT_HOME", str(tmp_path))
+    path = Path(__file__).resolve().parents[1] / "config.v4.toml"
+    config = load_config(path)
+
+    matches = [
+        target
+        for target in config.targets
+        if target.backend == "agy"
+        and target.model
+        and split_model_level(target.model)[1] == ""
+        and target.reasoning in BACKEND_REASONING_VALUES["agy"]
+    ]
+    assert len(matches) == 1
+    assert matches[0].args == ("--print-timeout", "60m")
+    assert matches[0].env == {"REFRACT_DISABLE": "1"}

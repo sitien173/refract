@@ -189,11 +189,13 @@ class ConfigDocument:
         agent: str,
         targets: list[str] | None,
         timeout_s: int | None = None,
+        reasoning: str | None = None,
     ) -> None:
         """Set an agent selection and keep its TOML shape where the new value allows it.
 
         A string stays a string for one target. A list stays a list. A table keeps its
-        table and changes `targets` and `timeout_s` in place. None removes the agent key.
+        table and changes `targets`, `timeout_s`, and `reasoning` in place. None removes
+        the agent key.
         """
         if agent == "extends" or (targets is not None and not is_valid_agent_name(agent)):
             raise EditError(f"Invalid agent name {agent!r}.")
@@ -201,12 +203,19 @@ class ConfigDocument:
         if targets is None:
             _set(profile, agent, None)
             return
+        reasoning = reasoning or None
         current = profile.get(agent)
         if isinstance(current, (Table, InlineTable)):
             _set_array(current, "targets", targets)
             _set(current, "timeout_s", timeout_s)
-        elif timeout_s is not None:
-            profile[agent] = _item({"targets": targets, "timeout_s": timeout_s})
+            _set(current, "reasoning", reasoning)
+        elif timeout_s is not None or reasoning is not None:
+            entry: dict[str, Any] = {"targets": targets}
+            if timeout_s is not None:
+                entry["timeout_s"] = timeout_s
+            if reasoning is not None:
+                entry["reasoning"] = reasoning
+            profile[agent] = _item(entry)
         elif isinstance(current, str) and len(targets) == 1:
             profile[agent] = targets[0]
         else:

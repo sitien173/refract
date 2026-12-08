@@ -16,8 +16,8 @@ from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 
 
 def test_schema_v3_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
-    """Fresh DB has user_version=3 without removed tables; an old DB is renamed to .<ver>.bak."""
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 3
+    """Fresh DB has user_version=4 without removed tables; an old DB is renamed to .<ver>.bak."""
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 4
     tables = {
         r["name"]
         for r in daemon.query_db("SELECT name FROM sqlite_master WHERE type='table'")
@@ -42,7 +42,7 @@ def test_schema_v3_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon
     daemon.start()
     bak_path = daemon.home / "refract.db.21.bak"
     assert bak_path.exists()
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 3
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == 4
 
 
 _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (

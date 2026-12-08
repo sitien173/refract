@@ -169,3 +169,42 @@ async def test_no_automatic_rerun_on_non_streaming_target(daemon: ContractDaemon
     assert [(r["seq"], r["reason"], r["target"], r["replay_safe"]) for r in rows] == [
         (1, "initial", "agy-nonstream", 0)
     ]
+
+
+@pytest.mark.asyncio
+async def test_retry_fresh_session_and_fallback_keep_effective_reasoning_on_every_attempt(
+    daemon: ContractDaemon,
+) -> None:
+    """Every attempt of one job through retry, fresh_session, and fallback records the same effective reasoning."""
+    cases = (
+        ("contract", "E2E_MODE=fail_once_transient E2E_KEY=reasoning-retry", "max", ["initial", "retry"]),
+        ("contract", "E2E_MODE=fail_once_overflow E2E_KEY=reasoning-overflow", "high", ["initial", "fresh_session"]),
+        ("fallback", "E2E_MODE=fail_once_transient E2E_KEY=reasoning-fallback", "medium", ["initial", "fallback"]),
+    )
+    async with daemon.mcp_session() as session:
+        for profile, prompt, level, expected_reasons in cases:
+            submitted = await call_tool_json(
+                session,
+                "submit",
+                {
+                    "path": str(daemon.repo),
+                    "agent": "adviser",
+                    "profile": profile,
+                    "session": f"reasoning-{level}",
+                    "prompt": prompt,
+                    "reasoning": level,
+                },
+            )
+            assert "job" in submitted, submitted
+            job_id = submitted["job"]["id"]
+            waited = await wait_for_job(session, job_id, timeout_s=15)
+            assert waited["job"]["state"] == "succeeded"
+            assert waited["job"]["reasoning"] == level
+            assert [a["reason"] for a in waited["attempts"]] == expected_reasons
+            assert [a["reasoning"] for a in waited["attempts"]] == [level, level]
+
+            rows = daemon.query_db(
+                "SELECT reason, reasoning FROM attempts WHERE job_id = ? ORDER BY seq",
+                (job_id,),
+            )
+            assert [(r["reason"], r["reasoning"]) for r in rows] == [(r, level) for r in expected_reasons]

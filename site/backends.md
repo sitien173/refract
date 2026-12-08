@@ -24,7 +24,7 @@ See [Configuration]({% link configuration.md %}) for the full key tables.
 
 | `backend` | Detect | List models | `reasoning` becomes |
 | --- | --- | --- | --- |
-| `agy` | `command -v agy` | `agy models` | ignored; pick a model variant whose name carries the level, e.g. `"Gemini 3.1 Pro (High)"` |
+| `agy` | `command -v agy` | `agy models` | rewrites `--model` to the matching `agy models` catalog variant (never `--effort`) |
 | `codex` | `command -v codex` | no listing command; ask the user, or omit `model` to use the Codex default | `-c model_reasoning_effort=<value>` |
 | `pi` | `command -v pi` | `pi --list-models` | `--thinking <value>` |
 | `claude` | `command -v claude` | aliases such as `opus`, `sonnet`; see `claude --help` | `--effort <value>` |
@@ -72,11 +72,11 @@ args = ["--provider", "openai", "--offline"]
 
 Keep one option or value per TOML array item. Repeat both items for repeatable options, for example `args = ["--add-dir", "D:/one", "--add-dir", "D:/two"]`. Do not put API keys or other credentials in `args`: target configuration is snapshotted into job records. Use each CLI's credential store or the target `env` table instead; `env` values are never stored in job records.
 
-The library owns the non-interactive transport, the workspace, the prompt, output parsing, and the session argument. Refract adds only the permission flags and the target `args`. For Claude Code, Pi, and Agy, Refract passes `model`, `reasoning`, and `system_prompt` as request fields, and the library turns them into CLI arguments. Agy supports only `model`. For Codex, Refract translates `model`, `reasoning`, and `backend_profile` itself, so the library receives no Codex target fields. The library returns an error when `args` sets a flag it owns, for example `--output-format`, or sets a flag for a field the target already gives, for example `--model` with `model`. Refract maps each library outcome to retry and the circuit breaker. Avoid duplicating target fields or transport options in `args`; target arguments should be options only because the library supplies the prompt. Refract rejects the reserved end-of-options token `--`, NUL bytes, and, for Codex, `--cd`, `-C`, and their attached-value forms, so a target cannot leave its isolated worktree. Options such as Codex `--ephemeral` and Pi `--no-session` disable persistence and therefore prevent resuming that backend context on a later job. Refract applies these checks when loading TOML and when a target is constructed programmatically.
+The library owns the non-interactive transport, the workspace, the prompt, output parsing, and the session argument. Refract adds only the permission flags and the target `args`. For Claude Code and Pi, Refract passes `model`, the effective `reasoning` (from `submit`, the profile agent entry, or `target.reasoning`), and `system_prompt` as request fields, and the library turns them into CLI arguments. For Agy, Refract passes only `model` to the library; when an effective reasoning level is set, Refract validates it and rewrites `model` to the matching `agy models` catalog variant before calling the library and never sends `--effort`. For Codex, Refract translates `model`, the effective `reasoning`, and `backend_profile` itself, so the library receives no Codex target fields. The library returns an error when `args` sets a flag it owns, for example `--output-format`, or sets a flag for a field the target already gives, for example `--model` with `model`. Refract maps each library outcome to retry and the circuit breaker. Avoid duplicating target fields or transport options in `args`; target arguments should be options only because the library supplies the prompt. Refract rejects the reserved end-of-options token `--`, NUL bytes, and, for Codex, `--cd`, `-C`, and their attached-value forms, so a target cannot leave its isolated worktree. Options such as Codex `--ephemeral` and Pi `--no-session` disable persistence and therefore prevent resuming that backend context on a later job. Refract applies these checks when loading TOML and when a target is constructed programmatically.
 
-Flags were last checked on 2026-10-26 against:
+Flags were last checked on 2026-10-26 against the versions below. For `agy` 1.5.26, only `--model` and `--effort` were re-checked on 2026-12-08:
 
-- Antigravity CLI (`agy`) 1.4.7
+- Antigravity CLI (`agy`) 1.5.26
 - Codex CLI (`codex-cli`) 0.160.1
 - Pi coding agent (`pi`) 1.4.0
 - Claude Code (`claude`) 2.1.296
@@ -94,6 +94,7 @@ Available flags:
 | `-c`, `--continue` | Continue the most recent conversation |
 | `--conversation` | Resume a conversation ID |
 | `--dangerously-skip-permissions` | Auto-approve tool permission requests; Refract-owned |
+| `--effort` | Effort level for compatible base model IDs; not used by Refract (see below) |
 | `-i`, `--prompt-interactive` | Initial prompt followed by an interactive session |
 | `--log-file` | Override internal log path |
 | `--mode` | `accept-edits` or `plan` |
@@ -106,7 +107,7 @@ Available flags:
 
 `agent`, `models`, plugin management, install, update, and changelog are subcommands, not execution options.
 
-The library owns `--print`, the prompt, `--conversation`, `--log-file`, and `--output-format`. Refract adds `--dangerously-skip-permissions` for non-interactive execution. New sessions (no stored conversation ID) are created with `--new-project`, so agy registers the working directory as a project and loads its project context files from the first job. Everything else uses the Agy CLI default unless selected by target fields or `args`. The target `model` field is translated to `--model`; configure `--add-dir` or sandbox behavior explicitly when required. Agy `reasoning` and `system_prompt` are ignored.
+The library owns `--print`, the prompt, `--conversation`, `--log-file`, `--output-format`, and `--input-format`. Refract adds `--dangerously-skip-permissions` for non-interactive execution. New sessions (no stored conversation ID) are created with `--new-project`, so agy registers the working directory as a project and loads its project context files from the first job. Everything else uses the Agy CLI default unless selected by target fields or `args`. The target `model` field is translated to `--model`; configure `--add-dir` or sandbox behavior explicitly when required. Agy `system_prompt` is ignored. Refract never sends `--effort` to `agy`; live `agy` 1.5.26 checks showed `--effort` works only with base model IDs and fails with level IDs and display names. Instead, when an effective `reasoning` level is set (from `submit`, the profile agent entry, or `target.reasoning`), Refract validates it against `low`, `medium`, `high`, and `xhigh` and rewrites `--model` to the matching variant from the `agy models` catalog (30 s timeout, 1-hour cache) while keeping the target's name form; see the Antigravity section of [`server/CLI_ARGUMENTS.md`](https://github.com/sitien173/refract/blob/main/server/CLI_ARGUMENTS.md) for the live checks, cache rules, and errors.
 
 ## Codex (`codex exec`)
 

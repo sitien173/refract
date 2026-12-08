@@ -135,23 +135,34 @@ def _display(key: str, value: Any) -> str:
     return literal(value)
 
 
-def _selection(text: str) -> tuple[list[str] | None, int | None]:
+def _selection(text: str) -> tuple[list[str] | None, int | None, str | None]:
     """Read an agent field: a TOML string, list, or table, or bare comma-separated ids."""
     if not text:
-        return None, None
+        return None, None, None
     try:
         value = parse_literal(text)
     except EditError:
         value = [part.strip() for part in text.split(",") if part.strip()]
     if isinstance(value, str):
-        return [value], None
+        return [value], None, None
     if isinstance(value, list):
-        return [str(item) for item in value], None
+        return [str(item) for item in value], None, None
     if isinstance(value, dict):
+        raw_targets = value.get("targets")
+        targets = (
+            [raw_targets]
+            if isinstance(raw_targets, str)
+            else [str(item) for item in raw_targets]
+            if isinstance(raw_targets, list)
+            else []
+        )
         timeout = value.get("timeout_s")
-        return [str(item) for item in value.get("targets") or []], timeout if isinstance(
-            timeout, int
-        ) else None
+        reasoning = value.get("reasoning")
+        return (
+            targets,
+            timeout if isinstance(timeout, int) and not isinstance(timeout, bool) else None,
+            reasoning if isinstance(reasoning, str) and reasoning else None,
+        )
     raise EditError(f"Not a target selection: {text}")
 
 
@@ -382,10 +393,10 @@ class ConfigPane(Vertical):
                 elif key == "extends":
                     document.set_profile_extends(ident, text or None)
                 else:
-                    targets, timeout = _selection(text)
+                    targets, timeout, reasoning = _selection(text)
                     current = document.get_profile(ident).get(key)
-                    if _selection(_display(key, current)) != (targets, timeout):
-                        document.set_profile_agent(ident, key, targets, timeout)
+                    if _selection(_display(key, current)) != (targets, timeout, reasoning):
+                        document.set_profile_agent(ident, key, targets, timeout, reasoning)
         except EditError as exc:
             self.message(str(exc))
             return False

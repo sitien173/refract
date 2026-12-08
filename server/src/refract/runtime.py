@@ -167,12 +167,13 @@ class Runtime:
         profile: str = "",
         fresh: bool = False,
         review_of: Sequence[str] = (),
+        reasoning: str = "",
     ) -> SubmissionResult:
         job_id = str(uuid.uuid4())
         try:
             project, agent, selected_profile = await run_on(
                 self.database.executor, self.admission.prepare, job_id, project_id, agent_name, prompt,
-                session=session, profile=profile, fresh=fresh, review_of=review_of,
+                session=session, profile=profile, fresh=fresh, review_of=review_of, reasoning=reasoning,
             )
         finally:
             # A cancelled request must not leave a committed job undispatched.
@@ -182,12 +183,16 @@ class Runtime:
         return SubmissionResult(job_id=job_id, state="queued")
 
     async def submit_from_job(
-        self, from_job: str, *, project_id: str = "", target: str = "", fresh: bool | None = None
+        self, from_job: str, *, project_id: str = "", target: str = "", fresh: bool | None = None,
+        reasoning: str | None = None,
     ) -> SubmissionResult:
-        """Queue a new job that copies a terminal job; only `target` and `fresh` may differ from the source."""
+        """Queue a new job that copies a terminal job; only `target`, `fresh`, and `reasoning` may differ from the source."""
         new_id = str(uuid.uuid4())
         try:
-            await run_on(self.database.executor, self.admission.prepare_from_job, new_id, from_job, project_id, target, fresh)
+            await run_on(
+                self.database.executor, self.admission.prepare_from_job,
+                new_id, from_job, project_id, target, fresh, reasoning,
+            )
         finally:
             await self._enqueue_record(new_id)
         await self._notify_job(new_id)

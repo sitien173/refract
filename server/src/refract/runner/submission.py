@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from refract.agents import AgentDefinition, AgentRenderError, load_catalog
 from refract.config.catalog import Catalog
 from refract.config.inspection import sanitize_config_error
 from refract.config.models import NAME_PATTERN
+from refract.config.reasoning import BACKEND_REASONING_VALUES
 from refract.models import (
     LEGACY_AGENT_NAMES,
     LIST_JOB_ID_ACTION,
@@ -22,6 +23,12 @@ from refract.models import (
     UNKNOWN_JOB_MESSAGE,
     OrchestrationError,
     ProjectView,
+)
+from refract.runner.agy_catalog import (
+    AgyCatalog,
+    resolve_target_variants,
+    review_identity,
+    run_with_catalog,
 )
 from refract.runner.attempts import TargetExecutor
 from refract.runner.instructions import render_agent_instructions
@@ -116,33 +123,29 @@ def _plan_target_identities(plan_json: str, job_id: str) -> dict[str, tuple[str,
             next_action="Inspect the listed job before retrying.",
         ) from exc
     raw_targets = data.get("targets") if isinstance(data, dict) else None
-    if not isinstance(raw_targets, list):
+    raw_overrides = data.get("model_overrides") if isinstance(data, dict) else None
+    if not isinstance(raw_targets, list) or (raw_overrides is not None and not isinstance(raw_overrides, dict)):
+        detail = "is missing targets" if not isinstance(raw_targets, list) else "has invalid model_overrides"
         raise OrchestrationError(
-            f"Stored execution plan for job {job_id} in review_of is missing targets.",
-            code="config_invalid",
-            next_action="Inspect the listed job before retrying.",
+            f"Stored execution plan for job {job_id} in review_of {detail}.",
+            code="config_invalid", next_action="Inspect the listed job before retrying.",
         )
+    overrides = raw_overrides or {}
     identities: dict[str, tuple[str, str]] = {}
     for item in raw_targets:
         if not isinstance(item, dict):
             continue
-        target_id = item.get("id")
-        backend = item.get("backend")
-        model = item.get("model", "")
-        if (
-            isinstance(target_id, str)
-            and target_id
-            and isinstance(backend, str)
-            and backend
-            and isinstance(model, str)
-        ):
-            identities[target_id] = (backend, model)
+        target_id, backend, model = item.get("id"), item.get("backend"), item.get("model", "")
+        if isinstance(target_id, str) and target_id and isinstance(backend, str) and backend and isinstance(model, str):
+            variant = overrides.get(target_id)
+            effective_model = variant if isinstance(variant, str) and variant else model
+            identities[target_id] = review_identity(backend, effective_model)
     return identities
 
 
-def _stored_review_of(plan_json: str, job_id: str) -> tuple[str, ...]:
+def _load_plan_dict(plan_json: str, job_id: str) -> dict[str, Any]:
     if not plan_json:
-        return ()
+        return {}
     try:
         data = json.loads(plan_json)
     except (TypeError, ValueError) as exc:
@@ -151,7 +154,12 @@ def _stored_review_of(plan_json: str, job_id: str) -> tuple[str, ...]:
             code="config_invalid",
             next_action="Submit a new job instead of copying this one.",
         ) from exc
-    if not isinstance(data, dict) or "review_of" not in data:
+    return data if isinstance(data, dict) else {}
+
+
+def _stored_review_of(plan_json: str, job_id: str) -> tuple[str, ...]:
+    data = _load_plan_dict(plan_json, job_id)
+    if "review_of" not in data:
         return ()
     raw = data["review_of"]
     if (
@@ -165,6 +173,55 @@ def _stored_review_of(plan_json: str, job_id: str) -> tuple[str, ...]:
             next_action="Submit a new job instead of copying this one.",
         )
     return tuple(raw)
+
+
+def _stored_reasoning(plan_json: str, job_id: str) -> str:
+    selection = _load_plan_dict(plan_json, job_id).get("selection")
+    if not isinstance(selection, dict) or "reasoning" not in selection:
+        return ""
+    raw = selection["reasoning"]
+    if not isinstance(raw, str):
+        raise OrchestrationError(
+            f"Stored reasoning metadata for job {job_id} is invalid.",
+            code="config_invalid",
+            next_action="Submit a new job instead of copying this one.",
+        )
+    return raw
+
+
+def _has_pi_reasoning_suffix(model: str) -> bool:
+    _prefix, sep, suffix = model.rpartition(":")
+    return bool(sep and suffix in BACKEND_REASONING_VALUES["pi"])
+
+
+def _validate_reasoning(
+    plan: ExecutionPlan, override: str, agy_catalog: AgyCatalog | None,
+) -> Mapping[str, str]:
+    agy_pending: list[tuple[str, str, str]] = []
+    for target in plan.targets:
+        effective = (override or target.reasoning) if target.backend == "agy" else override
+        if not effective:
+            continue
+        valid = BACKEND_REASONING_VALUES.get(target.backend, ())
+        if effective not in valid:
+            listed = ", ".join(valid)
+            model_note = f", model {target.model!r}" if target.backend == "agy" else ""
+            raise OrchestrationError(
+                f"Invalid reasoning {effective!r} for target {target.id!r} "
+                f"(backend {target.backend}{model_note}); valid values: {listed}.",
+                code="invalid_request",
+                next_action="Pick one of the listed reasoning values or choose another profile.",
+            )
+        if target.backend == "agy":
+            agy_pending.append((target.id, target.model, effective))
+        elif target.backend == "pi" and _has_pi_reasoning_suffix(target.model):
+            raise OrchestrationError(
+                f"Reasoning override {override!r} conflicts with pi target {target.id!r} "
+                f"whose model {target.model!r} already carries a reasoning suffix.",
+                code="invalid_request",
+                next_action="Remove reasoning, remove the model suffix, or choose another profile.",
+            )
+    return resolve_target_variants(agy_pending, agy_catalog)
 
 
 def plan_error(exc: ValueError) -> OrchestrationError:
@@ -201,13 +258,29 @@ class Admission:
     def prepare(self, job_id: str, project_id: str, agent_name: str, prompt: str, **options: Any) -> tuple[ProjectView, str, str]:
         # One critical section from the closing check to the job row, so that
         # shutdown_if_idle can never latch between admission and create_job.
-        with self.lock:
-            return self.admit(job_id, project_id, agent_name, prompt, **options)
+        def run(agy_catalog: AgyCatalog | None) -> tuple[ProjectView, str, str]:
+            with self.lock:
+                return self._admit(job_id, project_id, agent_name, prompt, agy_catalog=agy_catalog, **options)
+
+        return run_with_catalog(run)
 
     def admit(
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
-        review_of: Sequence[str] = (),
+        review_of: Sequence[str] = (), reasoning: str = "",
+    ) -> tuple[ProjectView, str, str]:
+        return run_with_catalog(
+            lambda agy_catalog: self._admit(
+                job_id, project_id, agent_name, prompt, session=session, profile=profile,
+                fresh=fresh, from_job=from_job, target=target, after=after,
+                review_of=review_of, reasoning=reasoning, agy_catalog=agy_catalog,
+            )
+        )
+
+    def _admit(
+        self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
+        session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
+        review_of: Sequence[str] = (), reasoning: str = "", agy_catalog: AgyCatalog | None = None,
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
             raise OrchestrationError(
@@ -235,6 +308,14 @@ class Admission:
                     plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:
                     plan = self._pin_target(plan, selected_profile, target, after)
+                override = reasoning if from_job else (reasoning or plan.selection.reasoning)
+                model_overrides = _validate_reasoning(plan, override, agy_catalog)
+                if override != plan.selection.reasoning or model_overrides:
+                    plan = replace(
+                        plan,
+                        selection=replace(plan.selection, reasoning=override),
+                        model_overrides=model_overrides,
+                    )
                 self.ensure_candidates_available(plan)
         except OrchestrationError:
             raise
@@ -253,8 +334,11 @@ class Admission:
         )
         return project, plan.agent, selected_profile
 
-    def prepare_from_job(self, new_id: str, job_id: str, project_id: str, target: str, fresh: bool | None) -> None:
-        """Write a queued copy of a terminal job; only `target` and `fresh` may differ from the source."""
+    def prepare_from_job(
+        self, new_id: str, job_id: str, project_id: str, target: str, fresh: bool | None,
+        reasoning: str | None = None,
+    ) -> None:
+        """Write a queued copy of a terminal job; only `target`, `fresh`, and `reasoning` may differ from the source."""
         job = self.database.job(job_id)
         if job is None or (project_id and job.project_id != project_id):
             raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
@@ -271,13 +355,15 @@ class Admission:
                 code="invalid_state",
                 next_action="Call submit with a new prompt.",
             )
-        review_of = _stored_review_of(record.get("plan_json") or "", job_id)
+        plan_json = record.get("plan_json") or ""
+        review_of = _stored_review_of(plan_json, job_id)
+        resolved_reasoning = _stored_reasoning(plan_json, job_id) if reasoning is None else reasoning
         self.prepare(
             new_id, job.project_id, job.agent, str(record.get("prompt") or ""),
             session=job.session, profile=job.profile,
             fresh=bool(record.get("fresh", 0)) if fresh is None else fresh,
             from_job=job_id, target=target.strip(), after=job.target_id,
-            review_of=review_of,
+            review_of=review_of, reasoning=resolved_reasoning,
         )
 
     def _attempted_identities(self, review_of: tuple[str, ...]) -> set[tuple[str, str]]:
@@ -315,12 +401,12 @@ class Admission:
         excluded_ids = tuple(
             candidate.id
             for candidate in plan.targets
-            if (candidate.backend, candidate.model) in excluded_identities
+            if review_identity(candidate.backend, candidate.model) in excluded_identities
         )
         remaining = tuple(
             candidate
             for candidate in plan.targets
-            if (candidate.backend, candidate.model) not in excluded_identities
+            if review_identity(candidate.backend, candidate.model) not in excluded_identities
         )
         if not remaining:
             excluded_names = ", ".join(excluded_ids)

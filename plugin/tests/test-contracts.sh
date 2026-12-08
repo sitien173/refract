@@ -81,7 +81,7 @@ assert [row[0] for row in tool_rows] == [
     "submit", "wait", "cancel", "answer", "list",
 ], tool_rows
 assert [row[1:] for row in tool_rows] == [
-    ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`, `review_of=()`", "`{job}`"),
+    ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`, `review_of=()`, `reasoning=\"\"`", "`{job}`"),
     ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`"),
     ("`job_id`", "`{job, cancel_status}`"),
     ("`job_id`, `answer`", "`{job}`"),
@@ -89,7 +89,7 @@ assert [row[1:] for row in tool_rows] == [
 ], tool_rows
 for detail in (
     "Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters.",
-    "`job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`.",
+    "`job`: `id, project, agent, profile, target_id, session, state, from_job, reasoning, created_at, updated_at`.",
     "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`.",
     "`steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.",
     "`cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.",
@@ -157,7 +157,12 @@ assert '"Quality review skipped by rigor"' in rigor
 assert "A missing `executor` key reads as `external`, and a missing `rigor` key reads as `full`." in flat("skills/coordinating-work/references/handover.md")
 assert coordinator.index("After submission, do not edit the root") >= 0
 assert "temporary checkpoint commit only after it passes" in coordinator
+assert "- Implement Reasoning: <value | default>" in coordinator
+assert "- Review Reasoning: <value | default>" in coordinator
 assert "An agent that the profile does not map returns `agent_unrouted`" in contract
+assert "`attempts`: one entry per attempt with `seq, reason, target, backend, model, reasoning, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`." in contract
+assert "`submit` with `from_job` takes only `path`, `target`, `fresh`, and `reasoning`." in contract
+assert "| `invalid_request` | Match the schema; pick a listed target or supported reasoning level. |" in contract
 
 agy_description = documents[root / ".antigravity-plugin/plugin.json"]["description"]
 plugin_description = documents[root / ".claude-plugin/plugin.json"]["description"]

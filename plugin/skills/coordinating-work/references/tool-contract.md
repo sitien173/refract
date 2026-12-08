@@ -6,7 +6,7 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""`, `review_of=()` | `{job}` |
+| `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""`, `review_of=()`, `reasoning=""` | `{job}` |
 | `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}` |
 | `cancel` | `job_id` | `{job, cancel_status}` |
 | `answer` | `job_id`, `answer` | `{job}` |
@@ -14,10 +14,10 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 
 Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
-- `job`: `id, project, agent, profile, target_id, session, state, from_job, created_at, updated_at`. `project` is the Git root path.
+- `job`: `id, project, agent, profile, target_id, session, state, from_job, reasoning, created_at, updated_at`. `project` is the Git root path. `reasoning` is the requested override or empty.
 - `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`. `steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.
-- `attempts`: one entry per attempt with `seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`.
-- `submit` with `from_job` takes only `path`, `target`, and `fresh`. `submit(review_of=[...])` removes each target whose backend and model match an attempt of a listed job, and returns `agent_unrouted` when no independent target remains. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
+- `attempts`: one entry per attempt with `seq, reason, target, backend, model, reasoning, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, or `fallback`; `reasoning` is the attempt's effective level.
+- `submit` with `from_job` takes only `path`, `target`, `fresh`, and `reasoning`. `submit(reasoning=...)` overrides the profile and target reasoning level for every attempt and returns `invalid_request` if any route target does not support it. `submit(review_of=[...])` removes each target whose backend and model match an attempt of a listed job, and returns `agent_unrouted` when no independent target remains. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
 - `tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.
 
 ## Standard cycle
@@ -58,7 +58,7 @@ Responses stay below 30,000 characters and 9,000 UTF-8 bytes. If a mutation resp
 
 ## Recovery
 
-- `submit(from_job=X)` copies a `succeeded`, `failed`, `cancelled`, or `interrupted` job and never changes it. Without `target`, it uses `next_target`, the next healthy target in profile order after the source job's last attempt. It keeps the source job's `session`; `fresh` copies the source job unless set. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`.
+- `submit(from_job=X)` copies a `succeeded`, `failed`, `cancelled`, or `interrupted` job and never changes it. Without `target`, it uses `next_target`, the next healthy target in profile order after the source job's last attempt. It keeps the source job's `session`; `fresh` copies the source job unless set. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`. `from_job` also accepts `reasoning`: empty copies the source override, and a non-empty value replaces and revalidates it.
 - `submit(from_job=X, target=Y)` pins target Y, including the same target. A source job that is not terminal or was pruned returns `invalid_state`.
 - When an attempt is `replay_safe`, the server retries on the same target, opens a fresh session on `context_overflow`, and falls back to the next target on its own, recording each step in `attempts`. Do not repeat that recovery.
 - A failure outside that recovery, such as a worker that already ran a tool or asked a question, leaves the job failed. Inspect the worktree before any `submit(from_job=...)`. After `context_overflow`, summarize state and `submit` again with `fresh=true`. Otherwise, report the failure.
@@ -81,7 +81,7 @@ Expected failures return compact JSON with `isError: true` and `code`, `message`
 | `invalid_state` | Inspect with `wait` and `timeout_s=0`; submit a new job if needed. |
 | `config_invalid` | Report for correction. For an agent or rule file, fix the file named in the message. |
 | `daemon_stopping` | Wait, then call `list` again. |
-| `invalid_request` | Match the schema; pick a listed target. |
+| `invalid_request` | Match the schema; pick a listed target or supported reasoning level. |
 | `targets_unavailable` | Wait at least `retry_after_s` seconds before retrying. |
 | `response_too_large` | Honor the applied outcome and job ID; do not blindly retry. |
 | `internal_error` | Retry once, then report the request ID only. |
