@@ -3,14 +3,65 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 
-from refract.agents import AgentRenderError, load_catalog, render_agent
+from refract.agents import (
+    MAX_RENDERED_BYTES,
+    AgentDefinition,
+    AgentRenderError,
+    RuleDefinition,
+    load_catalog,
+    render_agent,
+)
 from refract.models import LEGACY_AGENT_NAMES
 from refract.runner.drivers import DriverResult
 
+_STEPS_MARKER = "refract update-steps"
 
-def agent_instructions(home: Path, project_root: Path, agent_name: str) -> str | DriverResult:
+STEPS_INSTRUCTION = (
+    "## Progress steps\n"
+    "\n"
+    'Report live step progress by piping `{"steps":[{"title":"...","status":"..."}]}` as UTF-8 JSON '
+    "to `refract update-steps`.\n"
+    "Send the full ordered list of 1 to 12 short step titles at the start, on each step change, "
+    "and with all steps `done` before the final reply.\n"
+    "Valid statuses are `pending`, `in_progress`, `done`, `skipped`, and `failed`.\n"
+    "A failed call never stops the work.\n"
+    "Keep the ask URL and token values out of all output."
+)
+
+
+def render_agent_instructions(
+    agent: AgentDefinition,
+    rules: Mapping[str, RuleDefinition],
+    *,
+    progress_steps: bool = False,
+) -> str:
+    """Render an agent and its rules, optionally appending the progress-steps instruction."""
+    rendered = render_agent(agent, rules)
+    if not progress_steps or _STEPS_MARKER in rendered:
+        return rendered
+    combined = f"{rendered}\n\n{STEPS_INSTRUCTION}" if rendered else STEPS_INSTRUCTION
+    encoded_size = len(combined.encode("utf-8"))
+    if encoded_size > MAX_RENDERED_BYTES:
+        raise AgentRenderError(
+            "config_invalid",
+            (
+                f"Agent '{agent.name}' rendered instructions are {encoded_size} UTF-8 bytes, "
+                f"exceeding the {MAX_RENDERED_BYTES}-byte limit."
+            ),
+        )
+    return combined
+
+
+def agent_instructions(
+    home: Path,
+    project_root: Path,
+    agent_name: str,
+    *,
+    progress_steps: bool = False,
+) -> str | DriverResult:
     """Render the agent and its rules at attempt start, or return a request-fatal result that names the file."""
     catalog = load_catalog(home, project_root)
     name = LEGACY_AGENT_NAMES.get(agent_name, agent_name)
@@ -25,7 +76,7 @@ def agent_instructions(home: Path, project_root: Path, agent_name: str) -> str |
         )
         return DriverResult("REQUEST_FATAL", "", "", message, "agent_invalid")
     try:
-        return render_agent(agent, catalog.rules)
+        return render_agent_instructions(agent, catalog.rules, progress_steps=progress_steps)
     except AgentRenderError as exc:
         return DriverResult("REQUEST_FATAL", "", "", f"{exc} file={agent.path.as_posix()}", "agent_invalid")
 

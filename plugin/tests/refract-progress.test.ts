@@ -1,0 +1,964 @@
+import { describe, expect, mock, test } from 'claude-code/testing';
+import { getCoordinatorState, register } from '../hooks/refract-progress.mjs';
+
+const TOOL_NAME = 'mcp__refract__refract_progress';
+const REFRACT_SUBMIT_TOOL = 'mcp__plugin_refract_refract__submit';
+const REFRACT_LIST_TOOL = 'mcp__plugin_refract_refract__list';
+
+type TestBodyArgs = Parameters<Parameters<typeof test>[1]>;
+type TestEngine = TestBodyArgs[0];
+type TestOn = TestBodyArgs[1];
+
+type RegisteredTool = {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+};
+
+type McpCallRecord = {
+  server: string;
+  tool: string;
+  args: Record<string, unknown>;
+};
+
+type ProcessRunRecord = {
+  argv: readonly string[];
+  init?: Record<string, unknown>;
+};
+
+type HarnessOptions = {
+  gitRoot?: string | null;
+  gitReject?: boolean;
+  onMcpCall?: (call: McpCallRecord) => unknown;
+  startNow?: number;
+};
+
+const EMPTY_CORE_NODE = { type: 'Box' as const, props: {}, children: [] };
+
+function jsonMcpResult(payload: unknown) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload) }],
+    isError: false,
+  };
+}
+
+function setupHarness(on: TestOn, options: HarnessOptions = {}) {
+  const registered: RegisteredTool[] = [];
+  const mcpCalls: McpCallRecord[] = [];
+  const processCalls: ProcessRunRecord[] = [];
+  const invalidations: string[] = [];
+  const clock = mock.clock(on, { now: options.startNow ?? 1_000 });
+
+  on('session.start', (_$, e) => ({ cwd: e.cwd }));
+  on('tool.register', (_$, e) => {
+    registered.push({
+      name: e.name,
+      description: e.description,
+      inputSchema: e.inputSchema,
+    });
+    return { value: { tool: `mcp__refract__${e.name}` } };
+  });
+  on('process.run', (_$, e) => {
+    processCalls.push({ argv: e.argv, init: e.init as Record<string, unknown> | undefined });
+    if (options.gitReject) {
+      return { deny: 'git unavailable' };
+    }
+    if (options.gitRoot === null) {
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } };
+    }
+    const root = options.gitRoot ?? '/repo';
+    return { value: { exitCode: 0, stdout: `${root}\n`, stderr: '' } };
+  });
+  on('mcp.call', (_$, e) => {
+    const record: McpCallRecord = { server: e.server, tool: e.tool, args: e.args };
+    mcpCalls.push(record);
+    if (options.onMcpCall) {
+      const outcome = options.onMcpCall(record);
+      if (outcome && typeof outcome === 'object' && ('deny' in outcome || 'value' in outcome)) {
+        return outcome as never;
+      }
+      return { value: outcome as never };
+    }
+    return { value: jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }) };
+  });
+  on('ui.invalidate', (_$, e) => {
+    invalidations.push(e.event);
+    return { value: undefined };
+  });
+  on('ui.render', () => EMPTY_CORE_NODE);
+  on('tool.call', (_$, e) => ({ result: `passthrough:${e.tool}` }));
+
+  return { registered, mcpCalls, processCalls, invalidations, clock };
+}
+
+async function startSession($: TestEngine, cwd = '/repo') {
+  await $.session.start({
+    cwd,
+    surface: 'terminal',
+    isInteractive: true,
+  });
+}
+
+function renderAbovePrompt(
+  $: TestEngine,
+  overrides: {
+    surface?: 'terminal' | 'desktop' | 'mobile' | 'vscode';
+    bodyColumns?: number;
+    hasSurvey?: boolean;
+  } = {},
+) {
+  const columns = overrides.bodyColumns ?? 80;
+  return $.ui.render({
+    surface: overrides.surface ?? 'terminal',
+    component: 'AbovePrompt',
+    requestId: 'above-prompt',
+    viewport: { columns, rows: 24 },
+    props: {
+      hasSurvey: overrides.hasSurvey ?? false,
+      isWorking: true,
+      maxRows: 6,
+      bodyColumns: columns,
+      scroll: { offset: 0, bodyRows: 5 },
+      view: {},
+    },
+  } as never);
+}
+
+function extractRenderedLines(node: unknown): string[] {
+  if (typeof node === 'string') return [node];
+  if (!node || typeof node !== 'object') return [];
+  const el = node as { type?: string; children?: unknown[] };
+  if (el.type === 'Text') {
+    const text = (el.children ?? [])
+      .map((child) => (typeof child === 'string' ? child : extractRenderedLines(child).join('')))
+      .join('');
+    return text.length > 0 ? [text] : [];
+  }
+  const lines: string[] = [];
+  for (const child of el.children ?? []) {
+    lines.push(...extractRenderedLines(child));
+  }
+  return lines;
+}
+
+function callProgress($: TestEngine, args: Record<string, unknown>) {
+  return $.tool.call({ tool: TOOL_NAME, ...args } as never);
+}
+
+function errorMessage(res: Record<string, unknown>): string | undefined {
+  if (typeof res.deny === 'string') return res.deny;
+  if (res.isError === true) {
+    if (typeof res.text === 'string') return res.text;
+    if (typeof res.result === 'string') return res.result;
+  }
+  return undefined;
+}
+
+type HookFn = ($: unknown, e: Record<string, unknown>, next?: unknown) => unknown;
+
+function mountModuleDirectly() {
+  let toolHandler: HookFn | undefined;
+  const fakeOn = (event: string, matcherOrHook: unknown, maybeHook?: unknown) => {
+    const matcher = typeof matcherOrHook === 'function' ? undefined : (matcherOrHook as Record<string, unknown>);
+    const hook = (typeof matcherOrHook === 'function' ? matcherOrHook : maybeHook) as HookFn;
+    if (event === 'tool.call' && matcher?.tool === TOOL_NAME) {
+      toolHandler = hook;
+    }
+    return { catch: () => undefined };
+  };
+
+  register(fakeOn as never);
+
+  return async (args: Record<string, unknown>) => {
+    if (!toolHandler) {
+      throw new Error('tool.call handler was not registered');
+    }
+    return (await toolHandler({}, { tool: TOOL_NAME, tool_use_id: 'tu-1', ...args })) as Record<
+      string,
+      unknown
+    >;
+  };
+}
+
+describe('refract_progress registration', () => {
+  test('registers refract_progress tool on session.start', async ($, on) => {
+    const { registered } = setupHarness(on);
+    await startSession($);
+
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.name).toBe('refract_progress');
+    expect(registered[0]?.description).toBeTruthy();
+    expect(registered[0]?.inputSchema).toMatchObject({
+      type: 'object',
+      required: ['title', 'steps'],
+    });
+  });
+});
+
+describe('refract_progress valid input and reply lines', () => {
+  test('accepts valid input and returns summary line with active step', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const res = await callProgress($, {
+      title: 'Phase 1',
+      steps: [
+        { title: 'Read design', status: 'done' },
+        { title: 'Write tests', status: 'done' },
+        { title: 'Run phase review', status: 'in_progress' },
+        { title: 'Fix findings', status: 'pending' },
+        { title: 'Report', status: 'pending' },
+      ],
+    });
+
+    expect(errorMessage(res as Record<string, unknown>)).toBeUndefined();
+    expect(res.result).toBe('2/5, in_progress: Run phase review');
+  });
+
+  test('accepts boundary lengths (1 step, 12 steps, 80-char titles) and all 5 statuses', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const title80 = 'T'.repeat(80);
+    const stepTitle80 = 'S'.repeat(80);
+
+    const single = await callProgress($, {
+      title: title80,
+      steps: [{ title: stepTitle80, status: 'pending' }],
+    });
+    expect(errorMessage(single as Record<string, unknown>)).toBeUndefined();
+    expect(single.result).toBe(`0/1, pending: ${stepTitle80}`);
+
+    const twelve = await callProgress($, {
+      title: 'All statuses',
+      steps: [
+        { title: 'One', status: 'done' },
+        { title: 'Two', status: 'done' },
+        { title: 'Three', status: 'skipped' },
+        { title: 'Four', status: 'failed' },
+        { title: 'Five', status: 'in_progress' },
+        { title: 'Six', status: 'pending' },
+        { title: 'Seven', status: 'pending' },
+        { title: 'Eight', status: 'pending' },
+        { title: 'Nine', status: 'pending' },
+        { title: 'Ten', status: 'pending' },
+        { title: 'Eleven', status: 'pending' },
+        { title: 'Twelve', status: 'pending' },
+      ],
+    });
+    expect(errorMessage(twelve as Record<string, unknown>)).toBeUndefined();
+    expect(twelve.result).toBe('2/12, in_progress: Five');
+  });
+
+  test('formats reply line when no step is in_progress', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const failedRes = await callProgress($, {
+      title: 'Check',
+      steps: [
+        { title: 'Setup', status: 'done' },
+        { title: 'Build', status: 'failed' },
+        { title: 'Verify', status: 'pending' },
+      ],
+    });
+    expect(failedRes.result).toBe('1/3, failed: Build');
+
+    const doneRes = await callProgress($, {
+      title: 'Check',
+      steps: [
+        { title: 'Setup', status: 'done' },
+        { title: 'Optional', status: 'skipped' },
+      ],
+    });
+    expect(doneRes.result).toBe('1/2, done');
+
+    const allDoneRes = await callProgress($, {
+      title: 'Check',
+      steps: [
+        { title: 'Setup', status: 'done' },
+        { title: 'Ship', status: 'done' },
+      ],
+    });
+    expect(allDoneRes.result).toBe('2/2, done');
+
+    const skippedRes = await callProgress($, {
+      title: 'Check',
+      steps: [{ title: 'Optional', status: 'skipped' }],
+    });
+    expect(skippedRes.result).toBe('0/1, skipped');
+  });
+
+  test('replaces the entire stored list on subsequent valid calls', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const first = await callProgress($, {
+      title: 'First plan',
+      steps: [
+        { title: 'Step A', status: 'done' },
+        { title: 'Step B', status: 'done' },
+        { title: 'Step C', status: 'in_progress' },
+      ],
+    });
+    expect(first.result).toBe('2/3, in_progress: Step C');
+
+    const second = await callProgress($, {
+      title: 'Second plan',
+      steps: [{ title: 'Fresh start', status: 'in_progress' }],
+    });
+    expect(second.result).toBe('0/1, in_progress: Fresh start');
+  });
+});
+
+describe('refract_progress validation errors', () => {
+  test('rejects invalid top-level title', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const validSteps = [{ title: 'Work', status: 'in_progress' }];
+
+    for (const [label, badTitle, expected] of [
+      ['missing title', undefined, /title/i],
+      ['non-string title', 123, /title/i],
+      ['empty title', '', /title.*blank/i],
+      ['whitespace title', '   ', /title.*blank/i],
+      ['newline in title', 'Bad\nTitle', /title.*control/i],
+      ['tab in title', 'Bad\tTitle', /title.*control/i],
+      ['line separator in title', 'Bad\u2028Title', /title.*control/i],
+      ['paragraph separator in title', 'Bad\u2029Title', /title.*control/i],
+      ['over 80 chars title', 'x'.repeat(81), /title.*80/i],
+    ] as const) {
+      const payload: Record<string, unknown> = { steps: validSteps };
+      if (badTitle !== undefined) payload.title = badTitle;
+      const res = await callProgress($, payload);
+      const err = errorMessage(res as Record<string, unknown>);
+      expect(err, label).toBeDefined();
+      expect(err, label).toMatch(expected);
+    }
+  });
+
+  test('rejects invalid steps array shape and length', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const thirteen = Array.from({ length: 13 }, (_, i) => ({
+      title: `Step ${i + 1}`,
+      status: 'pending',
+    }));
+
+    for (const [label, badSteps] of [
+      ['missing steps', undefined],
+      ['null steps', null],
+      ['object steps', {}],
+      ['empty steps', []],
+      ['13 steps', thirteen],
+    ] as const) {
+      const payload: Record<string, unknown> = { title: 'Plan' };
+      if (badSteps !== undefined) payload.steps = badSteps;
+      const res = await callProgress($, payload);
+      const err = errorMessage(res as Record<string, unknown>);
+      expect(err, label).toBeDefined();
+      expect(err, label).toMatch(/steps.*1.*12/i);
+    }
+  });
+
+  test('rejects invalid step items and names the 1-based step index', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const ok = { title: 'Valid step', status: 'done' };
+
+    const cases: Array<[string, unknown[], RegExp]> = [
+      ['null item', [null], /step 1.*title and status/i],
+      ['array item', [['a', 'done']], /step 1.*title and status/i],
+      ['missing status key', [{ title: 'Only title' }], /step 1.*title and status/i],
+      ['missing title key', [{ status: 'pending' }], /step 1.*title and status/i],
+      ['extra key', [ok, { title: 'Extra', status: 'pending', extra: true }], /step 2.*title and status/i],
+      ['non-string step title', [{ title: 42, status: 'pending' }], /step 1.*title.*string/i],
+      ['blank step title', [ok, { title: '   ', status: 'pending' }], /step 2.*title.*blank/i],
+      ['newline control char', [{ title: 'Line\nBreak', status: 'pending' }], /step 1.*control/i],
+      ['tab control char', [{ title: 'Tab\tChar', status: 'pending' }], /step 1.*control/i],
+      ['null control char', [{ title: 'Null\x00Char', status: 'pending' }], /step 1.*control/i],
+      ['esc control char', [{ title: 'Ansi\x1b[31m', status: 'pending' }], /step 1.*control/i],
+      ['unicode Zl char', [{ title: 'Line\u2028Sep', status: 'pending' }], /step 1.*control/i],
+      ['unicode Zp char', [{ title: 'Para\u2029Sep', status: 'pending' }], /step 1.*control/i],
+      ['step title over 80 chars', [ok, { title: 'z'.repeat(81), status: 'pending' }], /step 2.*80/i],
+      ['invalid status at step 3', [ok, ok, { title: 'Review', status: 'completed' }], /step 3.*status.*invalid/i],
+      ['non-string status', [{ title: 'Review', status: 1 }], /step 1.*status.*invalid/i],
+    ];
+
+    for (const [label, steps, expected] of cases) {
+      const res = await callProgress($, { title: 'Plan', steps });
+      const err = errorMessage(res as Record<string, unknown>);
+      expect(err, label).toBeDefined();
+      expect(err, label).toMatch(expected);
+    }
+  });
+});
+
+describe('refract_progress module memory semantics', () => {
+  test('replaces the stored list on valid calls and preserves it unchanged on invalid calls', async () => {
+    const invoke = mountModuleDirectly();
+
+    expect(getCoordinatorState()).toBeNull();
+
+    const invalidFirst = await invoke({
+      title: 'Plan',
+      steps: [],
+    });
+    expect(errorMessage(invalidFirst)).toMatch(/steps.*1.*12/i);
+    expect(getCoordinatorState()).toBeNull();
+
+    const firstSteps = [
+      { title: 'Read design', status: 'done' },
+      { title: 'Implement tool', status: 'in_progress' },
+      { title: 'Verify', status: 'pending' },
+    ];
+    const validFirst = await invoke({
+      title: 'Phase 1',
+      steps: firstSteps,
+    });
+    expect(validFirst.result).toBe('1/3, in_progress: Implement tool');
+
+    const expectedFirst = {
+      title: 'Phase 1',
+      steps: [
+        { title: 'Read design', status: 'done' },
+        { title: 'Implement tool', status: 'in_progress' },
+        { title: 'Verify', status: 'pending' },
+      ],
+    };
+    expect(getCoordinatorState()).toEqual(expectedFirst);
+
+    // Mutating caller input does not alter stored state.
+    firstSteps[0]!.title = 'Mutated';
+    firstSteps.push({ title: 'Injected', status: 'pending' });
+    expect(getCoordinatorState()).toEqual(expectedFirst);
+
+    // Invalid calls leave the stored list completely unchanged.
+    for (const badInput of [
+      { title: '   ', steps: [{ title: 'A', status: 'done' }] },
+      { title: 'Phase 1', steps: [] },
+      {
+        title: 'Phase 1',
+        steps: [
+          { title: 'A', status: 'done' },
+          { title: 'B', status: 'done' },
+          { title: 'C', status: 'bogus' },
+        ],
+      },
+      {
+        title: 'Phase 1',
+        steps: [{ title: 'A', status: 'done', extra: 1 }],
+      },
+    ]) {
+      const badRes = await invoke(badInput);
+      expect(errorMessage(badRes)).toBeDefined();
+      expect(getCoordinatorState()).toEqual(expectedFirst);
+    }
+
+    // A subsequent valid call replaces the whole stored list.
+    const validSecond = await invoke({
+      title: 'Phase 2',
+      steps: [{ title: 'Ship', status: 'done' }],
+    });
+    expect(validSecond.result).toBe('1/1, done');
+    expect(getCoordinatorState()).toEqual({
+      title: 'Phase 2',
+      steps: [{ title: 'Ship', status: 'done' }],
+    });
+  });
+
+  test('registers a tool.call .catch fallback that denies with refract_progress failed', () => {
+    let progressCatch: ((...args: unknown[]) => unknown) | undefined;
+    let mcpCatch: ((...args: unknown[]) => unknown) | undefined;
+
+    const fakeOn = (event: string, matcherOrHook: unknown) => {
+      const matcher =
+        typeof matcherOrHook === 'function' ? undefined : (matcherOrHook as Record<string, unknown>);
+      return {
+        catch: (handler: (...args: unknown[]) => unknown) => {
+          if (event === 'tool.call' && matcher?.tool === TOOL_NAME) {
+            progressCatch = handler;
+          }
+          if (event === 'tool.call' && matcher?.tool instanceof RegExp) {
+            mcpCatch = handler;
+          }
+        },
+      };
+    };
+
+    register(fakeOn as never);
+
+    expect(progressCatch).toBeDefined();
+    expect(progressCatch!()).toEqual({ deny: 'refract_progress failed' });
+
+    expect(mcpCatch).toBeDefined();
+    const fakeEvent = { tool: REFRACT_SUBMIT_TOOL, tool_use_id: 'tu-catch' };
+    const nextCalls: unknown[] = [];
+    const nextResult = mcpCatch!({}, fakeEvent, (ev: unknown) => {
+      nextCalls.push(ev);
+      return { result: 'passed-through' };
+    });
+    expect(nextCalls).toEqual([fakeEvent]);
+    expect(nextResult).toEqual({ result: 'passed-through' });
+  });
+
+  test('treats U+FEFF-only titles as valid like Python str.strip(), while rejecting Unicode whitespace', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    const bomRes = await callProgress($, {
+      title: '\uFEFF',
+      steps: [{ title: '\uFEFF', status: 'in_progress' }],
+    });
+    expect(errorMessage(bomRes as Record<string, unknown>)).toBeUndefined();
+    expect(bomRes.result).toBe('0/1, in_progress: \uFEFF');
+
+    // Rendered terminal row still sanitizes U+FEFF to width-1 BMP '?'.
+    const lines = extractRenderedLines(await renderAbovePrompt($));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain('\uFEFF');
+    expect(lines[0]).toContain('?');
+
+    // Unicode space separators (Python str.strip() whitespace) stay rejected as blank.
+    const zsRes = await callProgress($, {
+      title: '\u00A0\u3000',
+      steps: [{ title: 'Work', status: 'pending' }],
+    });
+    expect(errorMessage(zsRes as Record<string, unknown>)).toMatch(/title.*blank/i);
+  });
+});
+
+describe('worker polling lifecycle', () => {
+  test('resolves git root on session.start and never polls outside Git', async ($, on) => {
+    const { mcpCalls, processCalls, clock } = setupHarness(on, { gitRoot: null });
+    await startSession($, '/tmp/not-a-repo');
+
+    expect(processCalls).toEqual([
+      { argv: ['git', 'rev-parse', '--show-toplevel'], init: { cwd: '/tmp/not-a-repo' } },
+    ]);
+
+    await callProgress($, {
+      title: 'Outside Git',
+      steps: [{ title: 'Wait', status: 'in_progress' }],
+    });
+    await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: '/tmp/not-a-repo' } as never);
+
+    await clock.advance(9_000);
+    expect(mcpCalls).toHaveLength(0);
+  });
+
+  test('never polls when git rev-parse rejects', async ($, on) => {
+    const { mcpCalls, processCalls, clock } = setupHarness(on, { gitReject: true });
+    await startSession($, '/tmp/no-git');
+
+    expect(processCalls).toHaveLength(1);
+    await callProgress($, {
+      title: 'No Git binary',
+      steps: [{ title: 'Wait', status: 'in_progress' }],
+    });
+    await clock.advance(9_000);
+    expect(mcpCalls).toHaveLength(0);
+  });
+
+  test('starts a single 3000 ms poll timer on refract_progress or Refract MCP tool calls and polls only list', async ($, on) => {
+    const activeJobs = [
+      {
+        id: 'j1',
+        agent: 'worker-implement',
+        target_id: 'cc/sonnet',
+        steps: { done: 2, total: 5, current: 'Write tests' },
+      },
+      {
+        id: 'j2',
+        agent: 'code-review',
+        target_id: 'codex-high',
+        steps: null,
+      },
+      {
+        id: 'j3',
+        agent: 'adviser',
+        target_id: 'cc/opus',
+        steps: { done: 1, total: 2, current: 'Check edge cases' },
+      },
+      {
+        id: 'j4',
+        agent: 'extra-worker',
+        target_id: 'unused',
+        steps: null,
+      },
+    ];
+    const { mcpCalls, clock } = setupHarness(on, {
+      gitRoot: '/work/refract',
+      onMcpCall: () => jsonMcpResult({ active: activeJobs, recent: [], agents: [], profiles: {} }),
+    });
+
+    await startSession($, '/work/refract/subdir');
+
+    // Non-Refract tools and idle renders do not start polling.
+    await $.tool.call({ tool: 'Read', file_path: 'README.md' } as never);
+    await renderAbovePrompt($);
+    await clock.advance(6_000);
+    expect(mcpCalls).toHaveLength(0);
+
+    // Calling a Refract MCP tool passes through and starts one 3000 ms timer.
+    const submitRes = await $.tool.call({
+      tool: REFRACT_SUBMIT_TOOL,
+      path: '/work/refract',
+    } as never);
+    expect(submitRes.result).toBe(`passthrough:${REFRACT_SUBMIT_TOOL}`);
+
+    // Calling refract_progress while a timer already runs does not create a second timer.
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [{ title: 'Implement polling', status: 'in_progress' }],
+    });
+
+    await clock.advance(2_999);
+    expect(mcpCalls).toHaveLength(0);
+
+    await clock.advance(1);
+    expect(mcpCalls).toHaveLength(1);
+    expect(mcpCalls[0]).toEqual({
+      server: 'plugin_refract_refract',
+      tool: 'list',
+      args: { path: '/work/refract' },
+    });
+
+    const rendered = await renderAbovePrompt($, { bodyColumns: 90 });
+    const lines = extractRenderedLines(rendered);
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain('Phase 2');
+    expect(lines[1]).toContain('worker-implement');
+    expect(lines[1]).toContain('2/5');
+    expect(lines[2]).toContain('code-review');
+    expect(lines[2]).toContain('running');
+    expect(lines[3]).toContain('adviser');
+    expect(lines.join('\n')).not.toContain('extra-worker');
+  });
+
+  test('cancels the timer when list has no active jobs and coordinator has no in_progress step, then restarts on next Refract call', async ($, on) => {
+    let active: unknown[] = [];
+    const { mcpCalls, clock } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active, recent: [], agents: [], profiles: {} }),
+    });
+
+    await startSession($);
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [{ title: 'Work', status: 'in_progress' }],
+    });
+
+    // Empty active list but Coordinator still in_progress -> timer stays alive.
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(1);
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(2);
+
+    // Coordinator marks all done; next tick sees no active jobs and no in_progress -> cancels timer.
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [{ title: 'Work', status: 'done' }],
+    });
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(3);
+
+    await clock.advance(9_000);
+    expect(mcpCalls).toHaveLength(3);
+
+    // Next Refract MCP tool call restarts polling.
+    active = [{ agent: 'code-review', target_id: 'cc/sonnet', steps: null }];
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(4);
+  });
+
+  test('keeps last rows on up to 2 failures, clears rows and stops timer on 3rd failure, and never draws error text', async ($, on) => {
+    let mode: 'ok' | 'reject' | 'isError' | 'badJson' = 'ok';
+    const { mcpCalls, clock } = setupHarness(on, {
+      onMcpCall: () => {
+        if (mode === 'ok') {
+          return jsonMcpResult({
+            active: [
+              {
+                agent: 'worker-implement',
+                target_id: 'cc/sonnet',
+                steps: { done: 1, total: 3, current: 'Edit hooks' },
+              },
+            ],
+            recent: [],
+            agents: [],
+            profiles: {},
+          });
+        }
+        if (mode === 'reject') {
+          return { deny: 'SECRET_ERR_REJECT' };
+        }
+        if (mode === 'isError') {
+          return {
+            content: [{ type: 'text', text: 'SECRET_ERR_IS_ERROR' }],
+            isError: true,
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'not json SECRET_ERR_TEXT' }],
+          isError: false,
+        };
+      },
+    });
+
+    await startSession($);
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [{ title: 'Monitor workers', status: 'in_progress' }],
+    });
+
+    // Initial success populates worker row alongside Coordinator row.
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(1);
+    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+
+    // Failure 1 (reject): keep last rows, no error text.
+    mode = 'reject';
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(2);
+    let text = extractRenderedLines(await renderAbovePrompt($)).join('\n');
+    expect(text).toContain('worker-implement');
+    expect(text).not.toContain('SECRET_ERR');
+
+    // Failure 2 (isError): still keep last rows, no error text.
+    mode = 'isError';
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(3);
+    text = extractRenderedLines(await renderAbovePrompt($)).join('\n');
+    expect(text).toContain('worker-implement');
+    expect(text).not.toContain('SECRET_ERR');
+
+    // A success resets the failure counter.
+    mode = 'ok';
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(4);
+
+    // Now 3 failures in a row: reject -> isError -> badJson.
+    mode = 'reject';
+    await clock.advance(3_000);
+    mode = 'isError';
+    await clock.advance(3_000);
+    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+
+    mode = 'badJson';
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(7);
+
+    // 3rd consecutive failure clears worker rows (keeping Coordinator row) and cancels timer.
+    const afterThree = extractRenderedLines(await renderAbovePrompt($));
+    expect(afterThree).toHaveLength(1);
+    expect(afterThree[0]).toContain('Phase 2');
+    expect(afterThree.join('\n')).not.toContain('worker-implement');
+    expect(afterThree.join('\n')).not.toContain('SECRET_ERR');
+
+    // Timer stays stopped across renders and clock advances even while Coordinator is in_progress,
+    // until the next Refract tool call.
+    await clock.advance(9_000);
+    expect(mcpCalls).toHaveLength(7);
+
+    // Next Refract tool call resets failure count and restarts polling.
+    mode = 'ok';
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(8);
+    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+  });
+});
+
+describe('hot-reload restart', () => {
+  test('restarts polling on the next terminal render after a reload stops the timer', async ($, on) => {
+    const { mcpCalls, clock } = setupHarness(on, {
+      onMcpCall: () =>
+        jsonMcpResult({
+          active: [{ agent: 'worker-implement', target_id: 'cc/sonnet', steps: null }],
+          recent: [],
+          agents: [],
+          profiles: {},
+        }),
+    });
+
+    await startSession($);
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [{ title: 'Polling', status: 'in_progress' }],
+    });
+
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(1);
+
+    // Simulate reload: session.start fires again and cancels the running timer.
+    await startSession($);
+    await clock.advance(6_000);
+    expect(mcpCalls).toHaveLength(1);
+
+    // Next terminal AbovePrompt render sees active rows and restarts the timer.
+    await renderAbovePrompt($);
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(2);
+  });
+
+  test('restarts polling and restores rows on the next Refract tool call after module memory resets', async () => {
+    let sessionStartHook: HookFn | undefined;
+    let progressHook: HookFn | undefined;
+    let mcpToolHook: HookFn | undefined;
+
+    const mount = () => {
+      sessionStartHook = undefined;
+      progressHook = undefined;
+      mcpToolHook = undefined;
+      const fakeOn = (event: string, matcherOrHook: unknown, maybeHook?: unknown) => {
+        const matcher =
+          typeof matcherOrHook === 'function' ? undefined : (matcherOrHook as Record<string, unknown>);
+        const hook = (typeof matcherOrHook === 'function' ? matcherOrHook : maybeHook) as HookFn;
+        if (event === 'session.start') sessionStartHook = hook;
+        if (event === 'tool.call' && matcher?.tool === TOOL_NAME) progressHook = hook;
+        if (event === 'tool.call' && matcher?.tool instanceof RegExp) mcpToolHook = hook;
+        return { catch: () => undefined };
+      };
+      register(fakeOn as never);
+    };
+
+    const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
+    const listCalls: Array<{ server: string; tool: string; args: unknown }> = [];
+    const fakeDollar = {
+      tool: { register: async () => ({ tool: TOOL_NAME }) },
+      process: { run: async () => ({ exitCode: 0, stdout: '/repo\n', stderr: '' }) },
+      clock: {
+        now: async () => 1_000,
+        after: (_ms: number, _fn: () => void) => ({ cancel: () => undefined }),
+        every: (ms: number, fn: () => void) => {
+          const entry = { ms, fn, cancelled: false };
+          timers.push(entry);
+          return {
+            cancel: () => {
+              entry.cancelled = true;
+            },
+          };
+        },
+      },
+      mcp: {
+        call: async (server: string, tool: string, args: unknown) => {
+          listCalls.push({ server, tool, args });
+          return jsonMcpResult({
+            active: [{ agent: 'worker-implement', target_id: 'cc/sonnet', steps: null }],
+          });
+        },
+      },
+      ui: {
+        invalidate: () => undefined,
+      },
+    };
+
+    // Initial load.
+    mount();
+    await sessionStartHook!(fakeDollar, { cwd: '/repo', surface: 'terminal', isInteractive: true }, () => ({ cwd: '/repo' }));
+    await progressHook!(fakeDollar, {
+      tool: TOOL_NAME,
+      tool_use_id: 'tu-1',
+      title: 'Before reload',
+      steps: [{ title: 'Build', status: 'in_progress' }],
+    });
+    expect(getCoordinatorState()?.title).toBe('Before reload');
+    expect(timers).toHaveLength(1);
+
+    // Hot reload resets module memory and drops the old timer.
+    mount();
+    expect(getCoordinatorState()).toBeNull();
+    await sessionStartHook!(fakeDollar, { cwd: '/repo', surface: 'terminal', isInteractive: true }, () => ({ cwd: '/repo' }));
+
+    // Next Refract tool call restarts the timer and restores rows on tick.
+    await mcpToolHook!(fakeDollar, { tool: REFRACT_SUBMIT_TOOL, tool_use_id: 'tu-2' }, () => ({ result: 'ok' }));
+    expect(timers).toHaveLength(2);
+    expect(timers[1]?.ms).toBe(3_000);
+    timers[1]!.fn();
+    await Promise.resolve();
+    expect(listCalls).toHaveLength(1);
+  });
+});
+
+describe('60 s coordinator hide and render surface checks', () => {
+  test('hides the Coordinator row 60 s after every step is done or skipped', async ($, on) => {
+    const { clock, invalidations } = setupHarness(on, { startNow: 10_000 });
+    await startSession($);
+
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [
+        { title: 'Build', status: 'done' },
+        { title: 'Optional', status: 'skipped' },
+      ],
+    });
+
+    // Visible immediately and at 59 s.
+    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
+    await clock.advance(59_000);
+    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
+
+    // Hidden at 60 s, and ui.render was invalidated.
+    const invalidationsBefore = invalidations.length;
+    await clock.advance(1_000);
+    expect(invalidations.length).toBeGreaterThan(invalidationsBefore);
+    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(0);
+
+    // A new non-terminal update restores the Coordinator row and cancels hide countdown.
+    await callProgress($, {
+      title: 'Phase 3',
+      steps: [{ title: 'Next work', status: 'in_progress' }],
+    });
+    await clock.advance(120_000);
+    const lines = extractRenderedLines(await renderAbovePrompt($));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('Phase 3');
+  });
+
+  test('draws on terminal AbovePrompt only, respects narrow width and hasSurvey, and draws nothing on other surfaces', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [
+        { title: 'One', status: 'done' },
+        { title: 'Two', status: 'in_progress' },
+      ],
+    });
+
+    // Terminal AbovePrompt draws bar at 80 columns and drops bar below 40 columns.
+    const wideLines = extractRenderedLines(await renderAbovePrompt($, { surface: 'terminal', bodyColumns: 80 }));
+    expect(wideLines).toHaveLength(1);
+    expect(wideLines[0]).toMatch(/[█░]/);
+
+    const narrowLines = extractRenderedLines(await renderAbovePrompt($, { surface: 'terminal', bodyColumns: 35 }));
+    expect(narrowLines).toHaveLength(1);
+    expect(narrowLines[0]).not.toMatch(/[█░]/);
+    expect(narrowLines[0]!.length).toBeLessThanOrEqual(35);
+
+    // Yields to surveys in AbovePrompt.
+    const surveyTree = await renderAbovePrompt($, { surface: 'terminal', hasSurvey: true });
+    expect(extractRenderedLines(surveyTree)).toHaveLength(0);
+
+    // Draws nothing on non-terminal surfaces.
+    for (const surface of ['desktop', 'mobile', 'vscode'] as const) {
+      const otherTree = await renderAbovePrompt($, { surface });
+      expect(extractRenderedLines(otherTree), surface).toHaveLength(0);
+    }
+
+    // Does not alter other components on terminal.
+    const spinnerTree = await $.ui.render({
+      surface: 'terminal',
+      component: 'Spinner',
+      requestId: 'spin-1',
+      viewport: { columns: 80, rows: 24 },
+      props: { word: 'Thinking', message: null, mode: 'thinking' },
+    } as never);
+    expect(extractRenderedLines(spinnerTree)).toHaveLength(0);
+  });
+});
