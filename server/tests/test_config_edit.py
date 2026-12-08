@@ -12,8 +12,6 @@ from refract.config.edit import (
     ConfigDocument,
     DocumentError,
     EditError,
-    literal,
-    parse_literal,
 )
 from refract.config.load import load_config_bytes
 
@@ -118,10 +116,10 @@ def test_inline_env_table_edits_in_place() -> None:
     assert document.get_target("a")["env"] == {"K": "w", "L": "x"}
 
 
-def test_clone_and_delete_target_keep_comments() -> None:
+def test_add_and_delete_target_keep_comments() -> None:
     document = doc()
 
-    document.clone_target("a", "a2")
+    document.add_target({"id": "a2", "backend": "codex", "model": "m", "env": {"K": "v"}})
     document.delete_target("b")
 
     text = document.dumps().decode()
@@ -136,7 +134,7 @@ def test_duplicate_target_id_is_refused() -> None:
     document = doc()
 
     with pytest.raises(EditError):
-        document.clone_target("a", "b")
+        document.add_target({"id": "b", "backend": "codex", "model": "m"})
     with pytest.raises(EditError):
         document.set_target_value("a", "id", "b")
 
@@ -202,7 +200,7 @@ def test_quoted_and_dotted_profile_keys_are_listed_and_kept() -> None:
     document = doc()
 
     assert document.profile_ids() == ["base", "quoted"]
-    document.clone_profile("base", "copy")
+    document.add_profile("copy", document.get_profile("base"))
     document.delete_profile("copy")
 
     assert document.dumps().decode() == SMALL
@@ -217,18 +215,6 @@ def test_add_profile_with_extends_is_valid_config() -> None:
 
     config = load_config_bytes(document.dumps(), EXAMPLE)
     assert "mine" in config.profiles
-
-
-def test_section_values_set_and_remove() -> None:
-    document = doc()
-
-    document.set_section_value("daemon", "port", 9000)
-    document.set_section_value("logging", "level", "DEBUG")
-    document.set_section_value("daemon", "port", None)
-
-    assert document.get_section("daemon") == {"default_profile": "base"}
-    assert document.get_section("logging") == {"level": "DEBUG"}
-    assert "# keep me" in document.dumps().decode()
 
 
 def test_references_find_profiles_and_default_profile() -> None:
@@ -246,13 +232,6 @@ def test_references_find_profiles_and_default_profile() -> None:
         "profiles.child.extends",
         "daemon.default_profile",
     ]
-
-
-def test_literals_round_trip() -> None:
-    assert parse_literal(literal(["a", "b"])) == ["a", "b"]
-    assert parse_literal(literal({"K": "v"})) == {"K": "v"}
-    with pytest.raises(EditError):
-        parse_literal("[unclosed")
 
 
 def test_dynamic_agent_keys_round_trip_and_validate() -> None:
@@ -313,3 +292,20 @@ def test_target_env_and_optional_keys_set_and_remove_without_touching_other_line
     assert config.targets[1].model == ""
     assert "# keep me" in document.dumps().decode()
     assert "# list comment" in document.dumps().decode()
+
+
+def test_config_edit_and_write_export_only_active_api() -> None:
+    from refract.config import edit, write
+
+    assert set(edit.__all__) == {"ConfigDocument", "DocumentError", "EditError"}
+    assert set(write.__all__) == {
+        "CommitError",
+        "commit",
+        "commit_global",
+        "commit_project",
+        "create_file",
+        "locked",
+        "project_config_path",
+        "replace_file",
+        "revision",
+    }

@@ -274,6 +274,4 @@ __all__ = [
     "project_config_path",
     "replace_file",
     "revision",
-    "validate_global",
-    "validate_project",
 ]

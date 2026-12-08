@@ -90,6 +90,11 @@ class Database:
     def active_job_counts(self) -> dict[str, int]:
         return jobs.active_counts(self._connection)
 
+    def live_jobs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Running jobs with parsed latest-attempt steps, ordered by start time then id."""
+        rows = jobs.live(self._connection, limit=limit)
+        return [{**row, "steps": attempts.parse_steps(row["steps"])} for row in rows]
+
     def job_record(self, job_id: str) -> dict[str, Any] | None:
         return jobs.record(self._connection, job_id)
 
@@ -319,6 +324,12 @@ class Database:
         """Committed events after line `after`, the last seq, whether more are committed, and whether the file exists."""
         events, last, more = self._transcripts.read(self._connection, job_id, after, limit)
         return events, last, more, self.stream_path(job_id).exists()
+
+    def tail_stream(
+        self, job_id: str, limit: int = 3, *, committed: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return up to the last `limit` committed events for `job_id`, oldest first."""
+        return self._transcripts.tail(self._connection, job_id, limit, committed=committed)
 
     # Sessions
 

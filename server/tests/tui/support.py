@@ -4,37 +4,12 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 from textual.pilot import Pilot
 from textual.widgets import Static
 
 from refract.tui.client import ApiError, DaemonUnavailable
-
-GLOBAL = """\
-# Global config
-schema_version = 4
-
-[daemon]
-default_profile = "base"
-
-[[targets]]
-id = "a"
-backend = "codex"
-model = "m"
-
-[[targets]]
-id = "b"
-backend = "codex"
-model = "m"
-
-[profiles.base]
-worker-implement = ["a"]
-adviser = ["a"]
-code-review = ["a"]
-general = ["a"]
-"""
 
 JOB = {
     "id": "job-1",
@@ -50,6 +25,48 @@ JOB = {
     "pending_question": None,
 }
 
+LIVE_JOB: dict[str, Any] = {
+    "id": "job-1",
+    "state": "running",
+    "agent": "worker-implement",
+    "profile": "base",
+    "target": "a",
+    "model": "gpt-5",
+    "project_root": "/p",
+    "started_at": "t0",
+    "updated_at": "t1",
+    "steps": [{"title": "Inspect", "status": "done"}, {"title": "Edit", "status": "in_progress"}],
+    "pending_question": False,
+    "events_committed": 2,
+    "latest": [{"seq": 1, "ts": 1000, "kind": "text", "text": "working"}],
+}
+
+
+def default_stats(days: int = 7) -> dict[str, Any]:
+    return {
+        "days": days,
+        "work_delegated": {
+            "by_agent": {},
+            "by_state": {},
+            "breakdown": [],
+            "worker_hours": 0.0,
+            "success_rate": 0.0,
+            "daily": {},
+        },
+        "failover_saves": {
+            "skipped_targets": 0,
+            "retries": 0,
+            "attempts_by_reason": {},
+            "unknown_skipped_targets": 0,
+            "unknown_attempts": 0,
+        },
+        "tokens": {
+            "by_backend": {},
+            "by_model": {},
+            "by_target": {},
+        },
+    }
+
 
 class FakeClient:
     """A daemon client that answers from memory and records each action."""
@@ -61,7 +78,14 @@ class FakeClient:
         self.output_events: list[dict[str, Any]] = [{"seq": 1, "kind": "text", "data": "hello"}]
         self.terminal = True
         self.targets_reply: dict[str, Any] = {"targets": [], "config": {"valid": True}}
-        self.roots: list[Path] | None = []
+        self.live_reply: dict[str, Any] = {
+            "generated_at": "t1",
+            "counts": {"queued": 0, "running": 0},
+            "jobs": [],
+        }
+        self.stats_reply: dict[str, Any] = default_stats()
+        self.stats_by_days: dict[int, dict[str, Any]] = {}
+        self.event_frames: list[dict[str, Any]] = []
         self.calls: list[tuple[Any, ...]] = []
         self.errors: dict[str, ApiError] = {}
 
@@ -74,9 +98,6 @@ class FakeClient:
     def endpoint(self) -> tuple[str, int] | None:
         return None if self.down else ("127.0.0.1", 8765)
 
-    def project_roots(self) -> list[Path] | None:
-        return None if self.down else self.roots
-
     def jobs(self, **filters: Any) -> dict[str, Any]:
         self._check("jobs")
         self.calls.append(("jobs", filters))
@@ -84,6 +105,7 @@ class FakeClient:
 
     def job(self, job_id: str) -> dict[str, Any]:
         self._check("job")
+        self.calls.append(("job", job_id))
         return dict(self.detail, id=job_id)
 
     def output_since(self, job_id: str, after: int) -> tuple[list[dict[str, Any]], int, bool]:
@@ -94,6 +116,21 @@ class FakeClient:
     def targets(self) -> dict[str, Any]:
         self._check("targets")
         return self.targets_reply
+
+    def live(self) -> dict[str, Any]:
+        self._check("live")
+        self.calls.append(("live",))
+        return {
+            "generated_at": self.live_reply.get("generated_at", "t1"),
+            "counts": dict(self.live_reply.get("counts") or {"queued": 0, "running": 0}),
+            "jobs": [dict(job) for job in (self.live_reply.get("jobs") or [])],
+        }
+
+    def stats(self, days: int = 7) -> dict[str, Any]:
+        self._check("stats")
+        self.calls.append(("stats", days))
+        reply = self.stats_by_days.get(days, self.stats_reply)
+        return {**reply, "days": days}
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         self._check("cancel")
@@ -115,8 +152,11 @@ class FakeClient:
     def events(self, stop: threading.Event) -> Iterator[dict[str, Any]]:
         if self.down:
             raise DaemonUnavailable("The Refract daemon is not running.")
+        for frame in list(self.event_frames):
+            if stop.is_set():
+                return
+            yield frame
         stop.wait()
-        return iter(())
 
 
 class FakeOps:

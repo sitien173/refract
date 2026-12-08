@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,13 @@ from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
 from refract.api.http.steps import steps_routes
 from refract.models import TERMINAL_STATES
+from refract.store.schema import utc_now
 
 _APP_STATIC_DIR = Path(__file__).resolve().parents[2] / "dashboard_static" / "app"
 _OUTPUT_PAGE = 500
+_LIVE_JOBS_LIMIT = 50
+_LIVE_LATEST_LIMIT = 3
+_LIVE_TEXT_LIMIT = 200
 
 
 def _jobs(state: DashboardState, request: Request) -> Response:
@@ -129,6 +134,46 @@ def _targets(state: DashboardState, request: Request) -> Response:
     })
 
 
+def _live_event(event: dict[str, Any]) -> dict[str, Any]:
+    data = event.get("data")
+    text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    kind = event.get("kind")
+    return {
+        "seq": event["seq"],
+        "ts": event.get("ts"),
+        "kind": kind if isinstance(kind, str) else ("" if kind is None else str(kind)),
+        "text": text[:_LIVE_TEXT_LIMIT],
+    }
+
+
+def _live(state: DashboardState, request: Request) -> Response:
+    runtime = api_runtime(state)
+    if isinstance(runtime, Response):
+        return runtime
+
+    counts = runtime.database.active_job_counts()
+    rows = runtime.database.live_jobs(limit=_LIVE_JOBS_LIMIT)
+    ask_registry = getattr(runtime, "ask_registry", None)
+    live_jobs = [
+        {
+            **row,
+            "pending_question": ask_registry is not None and ask_registry.get_pending(row["id"]) is not None,
+            "latest": [
+                _live_event(event)
+                for event in runtime.database.tail_stream(
+                    row["id"], _LIVE_LATEST_LIMIT, committed=row["events_committed"]
+                )
+            ],
+        }
+        for row in rows
+    ]
+    return api_json_response({
+        "generated_at": utc_now(),
+        "counts": counts,
+        "jobs": live_jobs,
+    })
+
+
 def _stats(state: DashboardState, request: Request) -> Response:
     runtime = api_runtime(state)
     if isinstance(runtime, Response):
@@ -205,6 +250,7 @@ def _api_routes(state: DashboardState) -> list[Route]:
     # Fallback for unknown /dashboard/api/* routes and unsupported HTTP methods on
     # registered API routes (which Starlette falls through to match here as JSON 404).
     return [
+        loopback_route("/dashboard/api/live", bound(_live), methods=["GET"]),
         loopback_route("/dashboard/api/stats", bound(_stats), methods=["GET"]),
         loopback_route("/dashboard/api/jobs", bound(_jobs), methods=["GET"]),
         loopback_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),

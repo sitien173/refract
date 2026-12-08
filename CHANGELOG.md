@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Breaking: `refract tui` no longer edits config; the Config tab is removed. Edit configuration through the MCP `target`, `profile`, and `agent` tools or a text editor. Target health and the daemon config state moved from the removed Targets tab to the Daemon tab.
+- Added loopback `GET /dashboard/api/live` (returning queued and running counts plus up to 50 running jobs with steps, pending-question status, and the last 3 committed output lines) and added Overview, Events, and Insights tabs to `refract tui`. Overview is now the default tab (`1` to `5` switch Overview, Jobs, Events, Insights, and Daemon), showing running workers with steps, latest output, and cancel, retry, answer, and open actions; Events shows the last 1,000 live daemon job events; and Insights shows `/dashboard/api/stats` metrics over 1, 7, 30, or 365 days.
+
 ## 4.1.4 - 2026-12-08
 
 - Changed `submit(review_of=[...])` to accept terminal job IDs from any project, so a Gate 3 review on the main checkout can exclude the models of implement jobs that ran in a wave worktree. This fixes issue #21.

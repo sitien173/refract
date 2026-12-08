@@ -168,6 +168,22 @@ def active_counts(conn: sqlite3.Connection) -> dict[str, int]:
     return {"queued": counts.get("queued", 0), "running": counts.get("running", 0)}
 
 
+def live(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
+    """Running jobs ordered by start time then id, capped at `limit`."""
+    if limit <= 0:
+        return []
+    model = "(" + _LATEST.format(column="model", extra="") + ") AS model"
+    steps = "(" + _LATEST.format(column="steps", extra="") + ") AS steps"
+    sql = (
+        f"SELECT j.id, j.state, j.agent, j.profile, {_TARGET} AS target, {model}, "
+        f"COALESCE(p.root, '') AS project_root, j.started_at, j.updated_at, {steps}, j.events_committed "
+        "FROM jobs j LEFT JOIN projects p ON j.project_id = p.id "
+        "WHERE j.state = 'running' "
+        "ORDER BY j.started_at ASC, j.id ASC LIMIT ?"
+    )
+    return [dict(row) for row in conn.execute(sql, (limit,)).fetchall()]
+
+
 def for_project(conn: sqlite3.Connection, project_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(f"{RECORD} WHERE j.project_id=? ORDER BY j.created_at DESC", (project_id,))
     return [dict(row) for row in rows]

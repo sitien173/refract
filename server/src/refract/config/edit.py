@@ -1,6 +1,6 @@
 """Edit Refract config TOML in place with tomlkit.
 
-The TUI and the config tools import this module. Startup code never imports it, so tomlkit
+The config tools import this module. Startup code never imports it, so tomlkit
 loads only when a config edit runs. Edits change values in place where they can, so comments
 and layout outside an edited value stay as they are.
 """
@@ -18,7 +18,6 @@ from tomlkit.toml_document import TOMLDocument
 from refract.config.models import is_valid_agent_name
 
 BOM = b"\xef\xbb\xbf"
-SECTIONS = ("daemon", "logging", "notifications")
 
 
 class DocumentError(Exception):
@@ -32,23 +31,6 @@ class DocumentError(Exception):
 
 class EditError(Exception):
     """An edit that the document cannot take, such as a duplicate id."""
-
-
-def parse_literal(text: str) -> Any:
-    """Parse one TOML value written inline, such as `["a", "b"]` or `{ KEY = "v" }`."""
-    try:
-        return tomlkit.parse(f"v = {text}")["v"].unwrap()  # type: ignore[union-attr]
-    except ParseError as exc:
-        raise EditError(f"Not a TOML value: {text}") from exc
-
-
-def literal(value: Any) -> str:
-    """Write one value as an inline TOML literal."""
-    if isinstance(value, dict):
-        table = tomlkit.inline_table()
-        table.update(value)
-        return table.as_string().strip()
-    return tomlkit.item(value).as_string()
 
 
 class ConfigDocument:
@@ -123,11 +105,6 @@ class ConfigDocument:
             targets = self.document["targets"]  # type: ignore[assignment]
         targets.append(table)  # type: ignore[union-attr]
 
-    def clone_target(self, source_id: str, new_id: str) -> None:
-        values = self.get_target(source_id)
-        values["id"] = new_id
-        self.add_target(values)
-
     def delete_target(self, target_id: str) -> None:
         targets = self._targets()
         for index, entry in enumerate(targets or ()):
@@ -169,9 +146,6 @@ class ConfigDocument:
         for key, value in (values or {}).items():
             table[key] = _item(value)
         profiles[profile_id] = table  # type: ignore[index]
-
-    def clone_profile(self, source_id: str, new_id: str) -> None:
-        self.add_profile(new_id, self.get_profile(source_id))
 
     def delete_profile(self, profile_id: str) -> None:
         self._profile(profile_id)
@@ -217,18 +191,6 @@ class ConfigDocument:
     def get_section(self, name: str) -> dict[str, Any]:
         section = self.document.get(name)
         return section.unwrap() if isinstance(section, (Table, InlineTable)) else {}
-
-    def set_section_value(self, name: str, key: str, value: Any) -> None:
-        """Set one key of [daemon], [logging], or [notifications]. None removes the key."""
-        if name not in SECTIONS:
-            raise EditError(f"Unknown section {name!r}.")
-        section = self.document.get(name)
-        if section is None:
-            if value is None:
-                return
-            self.document[name] = tomlkit.table()
-            section = self.document[name]
-        _set(section, key, value)
 
     # References
 
@@ -308,10 +270,7 @@ def _set_array(container: Table | InlineTable | Container, key: str, values: lis
 
 
 __all__ = [
-    "SECTIONS",
     "ConfigDocument",
     "DocumentError",
     "EditError",
-    "literal",
-    "parse_literal",
 ]

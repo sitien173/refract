@@ -6,7 +6,6 @@ import json
 import threading
 from collections.abc import Iterator
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
@@ -90,14 +89,6 @@ class DaemonClient:
                 200, "invalid_response", "The daemon sent a reply that is not JSON."
             ) from exc
 
-    def project_roots(self) -> list[Path] | None:
-        """Known project roots from the jobs filter options, or None when the daemon cannot say."""
-        try:
-            page = self._json("GET", f"{API}/jobs?limit=1")
-            return [Path(project["root"]) for project in page["options"]["projects"]]
-        except (DaemonUnavailable, ApiError, KeyError, TypeError):
-            return None
-
     def jobs(self, **filters: str | int | None) -> dict[str, Any]:
         query = urlencode(
             {key: value for key, value in filters.items() if value not in (None, "")}
@@ -125,6 +116,9 @@ class DaemonClient:
 
     def targets(self) -> dict[str, Any]:
         return self._json("GET", f"{API}/targets")
+
+    def live(self) -> dict[str, Any]:
+        return self._json("GET", f"{API}/live")
 
     def stats(self, days: int = 7) -> dict[str, Any]:
         offset = datetime.now().astimezone().utcoffset()

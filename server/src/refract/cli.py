@@ -41,7 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser("doctor", help="Inspect daemon prerequisites")
     commands.add_parser("status", help="Report whether the daemon is running")
-    commands.add_parser("tui", help="Open the terminal UI for config and jobs")
+    commands.add_parser("tui", help="Open the terminal UI to watch jobs and the daemon")
     for name in ("stop", "restart"):
         command = commands.add_parser(name, help=f"{name.capitalize()} the local daemon")
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
