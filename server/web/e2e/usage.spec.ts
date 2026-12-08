@@ -65,7 +65,7 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
             status: "unavailable",
             stale: false,
             fetched_at: null,
-            hint: "Start Antigravity",
+            hint: "agy usage timed out",
             windows: [],
           },
         ],
@@ -79,14 +79,16 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   const banner = page.getByRole("banner");
   const strip = banner.getByRole("region", { name: "Quota summary" });
   const claudeTrigger = strip.getByRole("button", { name: /^Claude\b/ });
-  await expect(claudeTrigger).toContainText("68%");
-  await expect(strip.getByRole("progressbar", { name: "Claude quota" })).toHaveAttribute("aria-valuenow", "68");
+  await expect(claudeTrigger).toContainText("32% left");
+  const claudeBar = strip.getByRole("progressbar", { name: "Claude quota" });
+  await expect(claudeBar).toHaveAttribute("aria-valuenow", "32");
+  await expect(claudeBar).toHaveAttribute("aria-valuetext", "32% left");
   await claudeTrigger.focus();
   const tooltip = page.getByRole("tooltip");
   await expect(tooltip).toContainText("5h");
-  await expect(tooltip).toContainText("22%");
+  await expect(tooltip).toContainText("78% left");
   await expect(tooltip).toContainText("weekly");
-  await expect(tooltip).toContainText("68%");
+  await expect(tooltip).toContainText("32% left");
 
   const nav = page.getByRole("navigation", { name: "Views" });
   await nav.getByRole("link", { name: "Usage" }).click();
@@ -94,10 +96,18 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
   await expect(strip).toBeVisible();
 
+  const claudeCard = page.getByRole("article", { name: "Claude quota" });
+  await expect(claudeCard).toContainText("78% left");
+  await expect(claudeCard).toContainText("32% left");
+
   const codexCard = page.getByRole("article", { name: "Codex quota" });
   await expect(codexCard).toHaveAttribute("data-stale", "true");
+  await expect(codexCard).toContainText("55% left");
   await expect(codexCard).toContainText("2026-12-08T09:45:00+00:00");
   await expect(codexCard).toContainText("HTTP 429");
+
+  const agyCard = page.getByRole("article", { name: "Antigravity quota" });
+  await expect(agyCard).toContainText("agy usage timed out");
   expect(quotaCalls).toBe(1);
 
   await nav.getByRole("link", { name: "Jobs" }).click();
@@ -105,4 +115,73 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
   await expect(strip).toBeVisible();
   expect(quotaCalls).toBe(1);
+});
+
+test("usage view Refresh button requests refresh=1 and updates cards and header strip", async ({ page }) => {
+  const seenUrls: string[] = [];
+  let releaseRefresh!: () => void;
+  const refreshPending = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+
+  await page.route(/\/dashboard\/api\/quotas(\?.*)?$/, async (route) => {
+    const url = new URL(route.request().url());
+    seenUrls.push(`${url.pathname}${url.search}`);
+    if (url.searchParams.get("refresh") === "1") {
+      await refreshPending;
+      await route.fulfill({
+        json: {
+          probing: true,
+          providers: [
+            {
+              id: "claude",
+              label: "Claude",
+              status: "ok",
+              stale: false,
+              fetched_at: "2026-12-08T10:05:00+00:00",
+              hint: null,
+              windows: [{ id: "five_hour", label: "5h", used_percent: 55, window_minutes: 300, resets_at: "2099-01-01T12:00:00+00:00" }],
+            },
+          ],
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        probing: true,
+        providers: [
+          {
+            id: "claude",
+            label: "Claude",
+            status: "ok",
+            stale: false,
+            fetched_at: "2026-12-08T10:00:00+00:00",
+            hint: null,
+            windows: [{ id: "five_hour", label: "5h", used_percent: 22, window_minutes: 300, resets_at: "2099-01-01T12:00:00+00:00" }],
+          },
+        ],
+      },
+    });
+  });
+
+  await page.goto("/dashboard/usage");
+
+  const strip = page.getByRole("banner").getByRole("region", { name: "Quota summary" });
+  const claudeCard = page.getByRole("article", { name: "Claude quota" });
+  await expect(claudeCard).toContainText("78% left");
+  await expect(strip.getByRole("button", { name: /^Claude\b/ })).toContainText("78% left");
+
+  const refreshButton = page.getByRole("button", { name: "Refresh quotas" });
+  await expect(refreshButton).toBeEnabled();
+  await refreshButton.click();
+
+  await expect(refreshButton).toBeDisabled();
+  releaseRefresh();
+
+  await expect(refreshButton).toBeEnabled();
+  await expect(claudeCard).toContainText("45% left");
+  await expect(claudeCard.getByRole("progressbar", { name: "Claude 5h quota" })).toHaveAttribute("aria-valuenow", "45");
+  await expect(strip.getByRole("button", { name: /^Claude\b/ })).toContainText("45% left");
+  expect(seenUrls).toEqual(["/dashboard/api/quotas", "/dashboard/api/quotas?refresh=1"]);
 });

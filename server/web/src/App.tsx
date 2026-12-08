@@ -4,7 +4,7 @@ import type { DashboardApiError, StatsDays } from "./api";
 import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { ViewNav } from "./components/ViewNav";
-import { useJobDetail, useOverview, useQuotas, useStats, useTargets } from "./hooks/queries";
+import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./hooks/queries";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
@@ -58,7 +58,15 @@ export function App() {
   const isConsole = route.view === "console";
 
   const quotasQuery = useQuotas();
-  const quotasError = quotasQuery.error ? (messageOf(quotasQuery.error) ?? "Unable to load quotas.") : null;
+  const refreshQuotasMutation = useRefreshQuotas();
+  const refreshFailedAt = refreshQuotasMutation.error ? refreshQuotasMutation.submittedAt : 0;
+  const activeRefreshError = refreshQuotasMutation.error && refreshFailedAt >= quotasQuery.dataUpdatedAt ? refreshQuotasMutation.error : null;
+  const quotasErrorSource = activeRefreshError ?? quotasQuery.error;
+  const quotasError = quotasErrorSource ? (messageOf(quotasErrorSource) ?? "Unable to load quotas.") : null;
+  const refreshQuotas = useCallback(() => {
+    if (refreshQuotasMutation.isPending) return;
+    refreshQuotasMutation.mutate();
+  }, [refreshQuotasMutation]);
 
   const pages = useJobPages(route.filters, undefined, isConsole);
 
@@ -177,7 +185,14 @@ export function App() {
       ) : route.view === "insights" ? (
         <InsightsView stats={statsQuery.data ?? null} days={route.days} loading={statsQuery.isLoading} error={statsError} onDaysChange={changeDays} onNavigate={navigateView} />
       ) : route.view === "usage" ? (
-        <UsageView quotas={quotasQuery.data ?? null} quotasLoading={quotasQuery.isPending} quotasError={quotasError} onNavigate={navigateView} />
+        <UsageView
+          quotas={quotasQuery.data ?? null}
+          quotasLoading={quotasQuery.isPending}
+          quotasError={quotasError}
+          quotasRefreshing={refreshQuotasMutation.isPending}
+          onRefreshQuotas={refreshQuotas}
+          onNavigate={navigateView}
+        />
       ) : (
         <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-3 px-6 py-4">
           <header className="flex shrink-0 items-center justify-between">

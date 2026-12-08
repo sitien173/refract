@@ -28,6 +28,7 @@ log = get_logger("quotas")
 
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity")
 CACHE_TTL_S: float = 60.0
+REFRESH_MIN_INTERVAL_S: float = 10.0
 REMOTE_TIMEOUT_S: float = 5.0
 AGY_USAGE_TIMEOUT_S: float = 20.0
 MAX_RESPONSE_BYTES: int = 256 * 1024
@@ -129,7 +130,7 @@ class _ProbeFailure(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse every redirect so bearer tokens are never forwarded elsewhere."""
+    """Refuse every redirect so bearer and CSRF tokens are never forwarded elsewhere."""
 
     def redirect_request(
         self,
@@ -521,6 +522,10 @@ def _probe_codex() -> tuple[_QuotaWindow, ...]:
     return _parse_codex_usage(payload)
 
 
+def _has_not_logged_in(stdout: str, stderr: str) -> bool:
+    return _NOT_LOGGED_IN_MARKER in stdout.lower() or _NOT_LOGGED_IN_MARKER in stderr.lower()
+
+
 def _probe_antigravity() -> tuple[_QuotaWindow, ...]:
     try:
         result = _run_agy_usage(AGY_USAGE_TIMEOUT_S)
@@ -531,14 +536,20 @@ def _probe_antigravity() -> tuple[_QuotaWindow, ...]:
     if result is None:
         raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
     returncode, stdout, stderr = result
-    if _NOT_LOGGED_IN_MARKER in stdout.lower() or _NOT_LOGGED_IN_MARKER in stderr.lower():
-        raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
     if returncode != 0:
+        if _has_not_logged_in(stdout, stderr):
+            raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
         raise _ProbeFailure("error", "agy usage failed")
     try:
         payload = json.loads(stdout)
     except ValueError:
+        if _has_not_logged_in(stdout, stderr):
+            raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
         raise _ProbeFailure("error", "invalid response") from None
+    if not isinstance(payload, dict) or payload.get("status") != "SUCCESS":
+        if _has_not_logged_in(stdout, stderr):
+            raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
+        raise _ProbeFailure("error", "invalid response")
     return _parse_antigravity_usage(payload)
 
 
@@ -587,9 +598,11 @@ class QuotaMonitor:
         clock: Callable[[], float] = time.monotonic,
         *,
         ttl_s: float = CACHE_TTL_S,
+        refresh_min_interval_s: float = REFRESH_MIN_INTERVAL_S,
     ) -> None:
         self._clock = clock
         self._ttl_s = ttl_s
+        self._refresh_min_interval_s = refresh_min_interval_s
         self._locks: dict[str, threading.Lock] = {
             provider: threading.Lock() for provider in PROVIDERS
         }
@@ -601,8 +614,8 @@ class QuotaMonitor:
         """Return False when ``REFRACT_QUOTA_PROBE=0``, otherwise True."""
         return probing_enabled()
 
-    def read(self, provider: str) -> dict[str, object]:
-        """Return the normalized quota entry for ``provider``, probing at most once per TTL."""
+    def read(self, provider: str, *, force: bool = False) -> dict[str, object]:
+        """Return the normalized quota entry for ``provider``, probing at most once per window."""
         if provider not in _PROVIDER_SPECS:
             raise ValueError(f"Unknown quota provider: {provider!r}")
         if not self.probing_enabled():
@@ -611,7 +624,10 @@ class QuotaMonitor:
         with self._locks[provider]:
             slot = self._slots[provider]
             now = self._clock()
-            if slot.entry is not None and (now - slot.cached_at) < self._ttl_s:
+            cache_window = (
+                min(self._ttl_s, self._refresh_min_interval_s) if force else self._ttl_s
+            )
+            if slot.entry is not None and (now - slot.cached_at) < cache_window:
                 return slot.entry.to_dict()
 
             entry = _probe_entry(provider)
@@ -653,6 +669,7 @@ __all__ = [
     "CACHE_TTL_S",
     "MAX_RESPONSE_BYTES",
     "PROVIDERS",
+    "REFRESH_MIN_INTERVAL_S",
     "REMOTE_TIMEOUT_S",
     "QuotaMonitor",
     "probing_enabled",

@@ -18,8 +18,16 @@ export function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
 
+export function leftPercent(usedPercent: number): number {
+  return 100 - clampPercent(usedPercent);
+}
+
 export function formatPercent(value: number): string {
   return `${Math.round(clampPercent(value))}%`;
+}
+
+export function formatPercentLeft(usedPercent: number): string {
+  return `${formatPercent(leftPercent(usedPercent))} left`;
 }
 
 export function peakWindow(windows: readonly QuotaWindow[]): QuotaWindow | null {
@@ -124,13 +132,13 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
                 {peak ? (
                   <>
                     <Progress
-                      value={clampPercent(peak.used_percent)}
+                      value={leftPercent(peak.used_percent)}
                       aria-label={`${provider.label} quota`}
-                      aria-valuetext={`${formatPercent(peak.used_percent)} used${provider.stale ? " (stale)" : ""}`}
+                      aria-valuetext={`${formatPercentLeft(peak.used_percent)}${provider.stale ? " (stale)" : ""}`}
                       className="w-16"
                       indicatorClassName={quotaIndicatorClass(peak.used_percent, provider.stale)}
                     />
-                    <span className="tabular-nums text-muted-foreground">{formatPercent(peak.used_percent)}</span>
+                    <span className="tabular-nums text-muted-foreground">{formatPercentLeft(peak.used_percent)}</span>
                     {provider.stale && <span className="rounded-sm bg-warning-surface px-1 py-0.5 text-[0.6875rem] font-medium text-warning-foreground">Stale</span>}
                   </>
                 ) : (
@@ -154,7 +162,7 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
                           <li key={win.id} className="flex items-baseline justify-between gap-3">
                             <span className="font-medium text-foreground">{win.label}</span>
                             <span className="flex items-baseline gap-2 tabular-nums">
-                              <span>{formatPercent(win.used_percent)}</span>
+                              <span>{formatPercentLeft(win.used_percent)}</span>
                               {win.resets_at && resetText && (
                                 <time dateTime={win.resets_at} title={win.resets_at} className="text-muted-foreground">
                                   Resets {resetText}

@@ -310,8 +310,11 @@ async def _quotas(state: DashboardState, request: Request) -> Response:
         return runtime
     monitor = runtime.quotas
     probing = bool(monitor.probing_enabled())
+    force = request.query_params.get("refresh") == "1"
     providers = list(
-        await asyncio.gather(*(run_sync(monitor.read, provider) for provider in PROVIDERS))
+        await asyncio.gather(
+            *(run_sync(monitor.read, provider, force=force) for provider in PROVIDERS)
+        )
     )
     return api_json_response({
         "probing": probing,

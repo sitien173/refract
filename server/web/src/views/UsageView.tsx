@@ -1,6 +1,8 @@
+import { RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import type { ProviderQuota, QuotaStatus, Quotas } from "../api";
-import { clampPercent, formatPercent, formatResetTime, providerHint, QUOTA_STATUS_LABELS, quotaIndicatorClass } from "../components/QuotaStrip";
+import { formatPercentLeft, formatResetTime, leftPercent, providerHint, QUOTA_STATUS_LABELS, quotaIndicatorClass } from "../components/QuotaStrip";
 
 function statusBadgeClass(status: QuotaStatus): string {
   if (status === "error" || status === "login_expired") return "bg-error-surface text-error-foreground";
@@ -43,7 +45,8 @@ function ProviderCard({ provider, now }: { provider: ProviderQuota; now?: number
       {provider.windows.length > 0 && (
         <ul className="flex flex-col gap-3">
           {provider.windows.map((win) => {
-            const percentText = formatPercent(win.used_percent);
+            const left = leftPercent(win.used_percent);
+            const percentText = formatPercentLeft(win.used_percent);
             const resetText = formatResetTime(win.resets_at, now);
             return (
               <li key={win.id} className="flex flex-col gap-1">
@@ -52,9 +55,9 @@ function ProviderCard({ provider, now }: { provider: ProviderQuota; now?: number
                   <span className="font-medium tabular-nums">{percentText}</span>
                 </div>
                 <Progress
-                  value={clampPercent(win.used_percent)}
+                  value={left}
                   aria-label={`${provider.label} ${win.label} quota`}
-                  aria-valuetext={`${percentText} used${provider.stale ? " (stale)" : ""}`}
+                  aria-valuetext={`${percentText}${provider.stale ? " (stale)" : ""}`}
                   indicatorClassName={quotaIndicatorClass(win.used_percent, provider.stale)}
                 />
                 {win.resets_at && resetText && (
@@ -78,18 +81,26 @@ export type UsageViewProps = {
   quotas: Quotas | null;
   quotasLoading?: boolean;
   quotasError?: string | null;
+  quotasRefreshing?: boolean;
+  onRefreshQuotas?: () => void;
   onNavigate: (path: string) => void;
   now?: number;
 };
 
-export function UsageView({ quotas, quotasLoading, quotasError, onNavigate, now }: UsageViewProps) {
+export function UsageView({ quotas, quotasLoading, quotasError, quotasRefreshing, onRefreshQuotas, onNavigate, now }: UsageViewProps) {
   return (
     <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-6">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold tracking-tight">Usage</h1>
       </header>
       <section aria-label="Provider quotas" className="flex flex-col gap-3">
-        <h2 className="text-xl font-semibold tracking-tight">Provider quotas</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xl font-semibold tracking-tight">Provider quotas</h2>
+          <Button variant="outline" size="sm" aria-label="Refresh quotas" disabled={Boolean(quotasRefreshing)} onClick={() => onRefreshQuotas?.()}>
+            <RefreshCw className={`size-3.5${quotasRefreshing ? " animate-spin motion-reduce:animate-none" : ""}`} aria-hidden="true" />
+            Refresh
+          </Button>
+        </div>
         {quotasError && !quotas && (
           <div role="alert" className="callout callout-error">
             {quotasError}

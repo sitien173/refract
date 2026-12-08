@@ -1428,12 +1428,14 @@ class _FakeQuotaMonitor:
         self._probing = probing
         self._entries = entries or {}
         self.read_calls: list[str] = []
+        self.force_calls: list[tuple[str, bool]] = []
 
     def probing_enabled(self) -> bool:
         return self._probing
 
-    def read(self, provider: str) -> dict[str, Any]:
+    def read(self, provider: str, *, force: bool = False) -> dict[str, Any]:
         self.read_calls.append(provider)
+        self.force_calls.append((provider, force))
         if provider in self._entries:
             return self._entries[provider]
         return _quota_entry(provider)
@@ -1589,7 +1591,7 @@ async def test_get_quotas_runs_provider_reads_in_parallel_without_blocking_event
         def probing_enabled(self) -> bool:
             return True
 
-        def read(self, provider: str) -> dict[str, Any]:
+        def read(self, provider: str, *, force: bool = False) -> dict[str, Any]:
             worker_threads[provider] = threading.get_ident()
             all_started.wait()
             assert release.wait(timeout=5.0)
@@ -1633,8 +1635,36 @@ async def test_runtime_owns_quota_monitor_and_serves_disabled_quotas(
         assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
         assert all(entry["status"] == "disabled" for entry in body["providers"])
         assert all(entry["hint"] == "Quota probes are off" for entry in body["providers"])
+
+        status, body, _ = await api_request(app, "/dashboard/api/quotas?refresh=1", method="GET")
+        assert status == 200
+        assert body["probing"] is False
+        assert all(entry["status"] == "disabled" for entry in body["providers"])
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_refresh_query_param_sets_force_only_when_1() -> None:
+    monitor = _FakeQuotaMonitor(probing=True)
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, _, _ = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert monitor.force_calls == [("claude", False), ("codex", False), ("antigravity", False)]
+
+    monitor.force_calls.clear()
+    status, _, _ = await api_request(app, "/dashboard/api/quotas?refresh=1", method="GET")
+    assert status == 200
+    assert monitor.force_calls == [("claude", True), ("codex", True), ("antigravity", True)]
+
+    for query in ("refresh=0", "refresh=true", "refresh=2", "refresh="):
+        monitor.force_calls.clear()
+        status, _, _ = await api_request(app, f"/dashboard/api/quotas?{query}", method="GET")
+        assert status == 200
+        assert monitor.force_calls == [("claude", False), ("codex", False), ("antigravity", False)]
 
 
 def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypatch: Any) -> None:

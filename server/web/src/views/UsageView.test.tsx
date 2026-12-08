@@ -35,7 +35,7 @@ const fullQuotas: Quotas = {
       status: "unavailable",
       stale: false,
       fetched_at: null,
-      hint: "Start Antigravity",
+      hint: "agy usage timed out",
       windows: [],
     },
   ],
@@ -66,11 +66,15 @@ it("renders quota cards without token tables or a day selector and links to Insi
 
   const quotasRegion = screen.getByRole("region", { name: "Provider quotas" });
   const claudeCard = within(quotasRegion).getByRole("article", { name: "Claude quota" });
-  expect(within(claudeCard).getByRole("progressbar", { name: "Claude 5h quota" })).toHaveAttribute("aria-valuenow", "22");
-  expect(within(claudeCard).getByText("22%")).toBeInTheDocument();
+  const fiveHourBar = within(claudeCard).getByRole("progressbar", { name: "Claude 5h quota" });
+  expect(fiveHourBar).toHaveAttribute("aria-valuenow", "78");
+  expect(fiveHourBar).toHaveAttribute("aria-valuetext", "78% left");
+  expect(within(claudeCard).getByText("78% left")).toBeInTheDocument();
   expect(within(claudeCard).getByText("in 2h 10m")).toBeInTheDocument();
-  expect(within(claudeCard).getByRole("progressbar", { name: "Claude weekly quota" })).toHaveAttribute("aria-valuenow", "68");
-  expect(within(claudeCard).getByText("68%")).toBeInTheDocument();
+  const weeklyBar = within(claudeCard).getByRole("progressbar", { name: "Claude weekly quota" });
+  expect(weeklyBar).toHaveAttribute("aria-valuenow", "32");
+  expect(weeklyBar).toHaveAttribute("aria-valuetext", "32% left");
+  expect(within(claudeCard).getByText("32% left")).toBeInTheDocument();
 
   const codexCard = within(quotasRegion).getByRole("article", { name: "Codex quota" });
   expect(codexCard).toHaveTextContent("No login");
@@ -78,7 +82,7 @@ it("renders quota cards without token tables or a day selector and links to Insi
 
   const agyCard = within(quotasRegion).getByRole("article", { name: "Antigravity quota" });
   expect(agyCard).toHaveTextContent("Unavailable");
-  expect(agyCard).toHaveTextContent("Start Antigravity");
+  expect(agyCard).toHaveTextContent("agy usage timed out");
 
   expect(screen.queryByRole("region", { name: "Token usage" })).not.toBeInTheDocument();
   expect(screen.queryByRole("table")).not.toBeInTheDocument();
@@ -131,7 +135,10 @@ it("shows stale cards with fetched_at and handles ok providers with zero windows
   expect(claudeCard).toHaveTextContent("Stale");
   expect(claudeCard).toHaveTextContent("2026-12-08T09:30:00+00:00");
   expect(claudeCard).toHaveTextContent("HTTP 429");
-  expect(within(claudeCard).getByRole("progressbar", { name: "Claude 5h quota" })).toHaveAttribute("aria-valuetext", "82% used (stale)");
+  const staleBar = within(claudeCard).getByRole("progressbar", { name: "Claude 5h quota" });
+  expect(staleBar).toHaveAttribute("aria-valuenow", "18");
+  expect(staleBar).toHaveAttribute("aria-valuetext", "18% left (stale)");
+  expect(within(claudeCard).getByText("18% left")).toBeInTheDocument();
 
   const codexCard = screen.getByRole("article", { name: "Codex quota" });
   expect(codexCard).toHaveTextContent("No quota windows reported");
@@ -154,4 +161,17 @@ it("shows loading, initial error alerts, and refresh warnings for quotas", () =>
   rerender(<UsageView quotas={fullQuotas} quotasError="Temporary outage" onNavigate={vi.fn()} now={NOW} />);
   expect(screen.getByRole("status")).toHaveTextContent("Showing last loaded quotas. Refreshing failed: Temporary outage");
   expect(screen.getByRole("article", { name: "Claude quota" })).toBeInTheDocument();
+});
+
+it("renders a Refresh quotas button that triggers onRefreshQuotas and disables while refreshing", () => {
+  const onRefreshQuotas = vi.fn();
+  const { rerender } = render(<UsageView quotas={fullQuotas} onRefreshQuotas={onRefreshQuotas} quotasRefreshing={false} onNavigate={vi.fn()} now={NOW} />);
+
+  const button = screen.getByRole("button", { name: "Refresh quotas" });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
+
+  rerender(<UsageView quotas={fullQuotas} onRefreshQuotas={onRefreshQuotas} quotasRefreshing onNavigate={vi.fn()} now={NOW} />);
+  expect(screen.getByRole("button", { name: "Refresh quotas" })).toBeDisabled();
 });

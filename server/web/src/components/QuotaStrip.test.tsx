@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { Quotas } from "../api";
-import { QuotaStrip } from "./QuotaStrip";
+import { QuotaStrip, quotaIndicatorClass } from "./QuotaStrip";
 
 const NOW = Date.parse("2026-12-08T10:00:00Z");
 
@@ -9,7 +9,7 @@ afterEach(() => {
   cleanup();
 });
 
-it("renders the peak bar with text percent and lists every window and reset time in the tooltip", async () => {
+it("renders the peak bar as percent left and lists every window and reset time in the tooltip", async () => {
   const quotas: Quotas = {
     probing: true,
     providers: [
@@ -32,20 +32,27 @@ it("renders the peak bar with text percent and lists every window and reset time
 
   const strip = screen.getByRole("region", { name: "Quota summary" });
   const bar = within(strip).getByRole("progressbar", { name: "Claude quota" });
-  expect(bar).toHaveAttribute("aria-valuenow", "68");
-  expect(bar).toHaveAttribute("aria-valuetext", "68% used");
-  expect(within(strip).getByText("68%")).toBeInTheDocument();
+  expect(bar).toHaveAttribute("aria-valuenow", "32");
+  expect(bar).toHaveAttribute("aria-valuetext", "32% left");
+  expect(within(strip).getByText("32% left")).toBeInTheDocument();
 
   const trigger = within(strip).getByRole("button", { name: /Claude/ });
   fireEvent.focus(trigger);
 
   const tooltip = await screen.findByRole("tooltip");
   expect(tooltip).toHaveTextContent("5h");
-  expect(tooltip).toHaveTextContent("22%");
+  expect(tooltip).toHaveTextContent("78% left");
   expect(tooltip).toHaveTextContent("in 2h 10m");
   expect(tooltip).toHaveTextContent("weekly");
-  expect(tooltip).toHaveTextContent("68%");
+  expect(tooltip).toHaveTextContent("32% left");
   expect(tooltip).toHaveTextContent("in 3d 4h");
+});
+
+it("keeps warning colors tied to used_percent thresholds", () => {
+  expect(quotaIndicatorClass(20, false)).toBe("bg-primary");
+  expect(quotaIndicatorClass(75, false)).toBe("bg-warning-foreground");
+  expect(quotaIndicatorClass(90, false)).toBe("bg-destructive");
+  expect(quotaIndicatorClass(95, true)).toBe("bg-muted-foreground");
 });
 
 it("marks stale readings visually and shows fetched_at and the failure hint in the tooltip", async () => {
@@ -70,10 +77,11 @@ it("marks stale readings visually and shows fetched_at and the failure hint in t
   const trigger = within(strip).getByRole("button", { name: /Codex/ });
   expect(trigger).toHaveAttribute("data-stale", "true");
   expect(within(trigger).getByText("Stale")).toBeInTheDocument();
-  expect(within(trigger).getByText("45%")).toBeInTheDocument();
+  expect(within(trigger).getByText("55% left")).toBeInTheDocument();
 
   const bar = within(trigger).getByRole("progressbar", { name: "Codex quota" });
-  expect(bar).toHaveAttribute("aria-valuetext", "45% used (stale)");
+  expect(bar).toHaveAttribute("aria-valuenow", "55");
+  expect(bar).toHaveAttribute("aria-valuetext", "55% left (stale)");
 
   fireEvent.focus(trigger);
 
@@ -82,7 +90,7 @@ it("marks stale readings visually and shows fetched_at and the failure hint in t
   expect(tooltip).toHaveTextContent("HTTP 429");
   expect(tooltip).toHaveTextContent("2026-12-08T09:45:00+00:00");
   expect(tooltip).toHaveTextContent("5h");
-  expect(tooltip).toHaveTextContent("45%");
+  expect(tooltip).toHaveTextContent("55% left");
 });
 
 it("renders error, disabled, and ok-without-windows providers with their hints", async () => {

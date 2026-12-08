@@ -115,7 +115,7 @@ const sampleQuotas: Quotas = {
       windows: [{ id: "five_hour", label: "5h", used_percent: 25, window_minutes: 300, resets_at: "2026-12-08T12:00:00+00:00" }],
     },
     { id: "codex", label: "Codex", status: "disabled", stale: false, fetched_at: null, hint: "Quota probes are off", windows: [] },
-    { id: "antigravity", label: "Antigravity", status: "unavailable", stale: false, fetched_at: null, hint: "Start Antigravity", windows: [] },
+    { id: "antigravity", label: "Antigravity", status: "unavailable", stale: false, fetched_at: null, hint: "agy usage timed out", windows: [] },
   ],
 };
 const announcements = () => screen.getByRole("status", { name: "Announcements" });
@@ -358,6 +358,68 @@ it("shares one quota query across views with one poll per 60 s", async () => {
   await settle(20_000);
   expect(location.pathname).toBe("/dashboard/jobs");
   expect(api.getQuotas).toHaveBeenCalledTimes(2);
+});
+
+it("refreshes quotas on Usage view with refresh=1, disables while pending, updates header strip cache, and shows failures", async () => {
+  mockMotion({ transitions: false });
+  history.replaceState({}, "", "/dashboard/usage");
+  renderApp();
+  await settle();
+
+  const strip = screen.getByRole("region", { name: "Quota summary" });
+  expect(within(strip).getByText("75% left")).toBeInTheDocument();
+
+  const updatedQuotas: Quotas = {
+    probing: true,
+    providers: [
+      {
+        id: "claude",
+        label: "Claude",
+        status: "ok",
+        stale: false,
+        fetched_at: "2026-12-08T10:05:00+00:00",
+        hint: null,
+        windows: [{ id: "five_hour", label: "5h", used_percent: 60, window_minutes: 300, resets_at: "2026-12-08T12:00:00+00:00" }],
+      },
+      sampleQuotas.providers[1],
+      sampleQuotas.providers[2],
+    ],
+  };
+
+  let resolveRefresh!: (value: Quotas) => void;
+  api.getQuotas.mockImplementationOnce(
+    () =>
+      new Promise<Quotas>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+  );
+
+  const refreshButton = screen.getByRole("button", { name: "Refresh quotas" });
+  expect(refreshButton).toBeEnabled();
+  fireEvent.click(refreshButton);
+  await settle();
+
+  expect(api.getQuotas).toHaveBeenLastCalledWith({ refresh: true });
+  expect(refreshButton).toBeDisabled();
+
+  await act(async () => {
+    resolveRefresh(updatedQuotas);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(refreshButton).toBeEnabled();
+  expect(within(strip).getByText("40% left")).toBeInTheDocument();
+  const claudeCard = screen.getByRole("article", { name: "Claude quota" });
+  expect(within(claudeCard).getByText("40% left")).toBeInTheDocument();
+
+  api.getQuotas.mockRejectedValueOnce(new DashboardApiError("Quota probe offline", 503, "http_error"));
+  fireEvent.click(refreshButton);
+  await settle();
+
+  expect(refreshButton).toBeEnabled();
+  const quotasRegion = screen.getByRole("region", { name: "Provider quotas" });
+  expect(within(quotasRegion).getByRole("status")).toHaveTextContent("Showing last loaded quotas. Refreshing failed: Quota probe offline");
+  expect(within(strip).getByText("40% left")).toBeInTheDocument();
 });
 
 it("replaces unknown /dashboard/... paths with /dashboard/ via replaceState and renders Overview", async () => {

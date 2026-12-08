@@ -508,6 +508,18 @@ describe("dashboard API", () => {
     expect(fetcher).toHaveBeenCalledWith("/dashboard/api/quotas", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
   });
 
+  it("appends refresh=1 to /dashboard/api/quotas only when refresh is true", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(response(200, sampleQuotas)));
+
+    await getQuotas({ fetcher: fetcher as typeof fetch, refresh: false, signal: controller.signal });
+    expect(fetcher).toHaveBeenLastCalledWith("/dashboard/api/quotas", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+
+    const refreshed = await getQuotas({ fetcher: fetcher as typeof fetch, refresh: true, signal: controller.signal });
+    expect(refreshed).toEqual(sampleQuotas);
+    expect(fetcher).toHaveBeenLastCalledWith("/dashboard/api/quotas?refresh=1", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+  });
+
   it("falls back unknown provider status values to error", async () => {
     const providerParsed = ProviderQuotaSchema.safeParse({
       id: "claude",

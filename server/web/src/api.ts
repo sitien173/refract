@@ -445,7 +445,11 @@ export function submitFromJob(
   );
 }
 
-export function getQuotas(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Quotas> {
+export function getQuotas(
+  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch; refresh?: boolean },
+  maybeSignal?: AbortSignal,
+): Promise<Quotas> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(QuotasSchema, `${base}/quotas`, { signal }, fetcher);
+  const refresh = Boolean(fetcherOrSignal && typeof fetcherOrSignal === "object" && "refresh" in fetcherOrSignal && fetcherOrSignal.refresh);
+  return request(QuotasSchema, `${base}/quotas${refresh ? "?refresh=1" : ""}`, { signal }, fetcher);
 }

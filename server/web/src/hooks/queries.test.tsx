@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardApiError, type JobDetail, type Overview, type Quotas, type StatsDays, type StatsResponse, type TargetsResponse } from "../api";
 import { deferred } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useJobDetail, useOverview, useQuotas, useStats, useTargets } from "./queries";
+import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -195,6 +195,61 @@ describe("queries hook", () => {
     });
     expect(load).toHaveBeenCalledTimes(3);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("refreshes quotas with refresh=1 and writes the result into the ['quotas'] cache", async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(["quotas"], sampleQuotas);
+
+    const refreshedQuotas: Quotas = {
+      probing: true,
+      providers: [
+        {
+          ...sampleQuotas.providers[0],
+          fetched_at: "2026-12-08T10:05:00+00:00",
+          windows: [{ ...sampleQuotas.providers[0].windows[0], used_percent: 40 }],
+        },
+      ],
+    };
+
+    const pending = deferred<Quotas>();
+    const load = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new DashboardApiError("Probe failed", 503, "http_error"));
+
+    const { result } = renderHook(() => useRefreshQuotas({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    act(() => {
+      result.current.mutate();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith({ refresh: true });
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      pending.resolve(refreshedQuotas);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(queryClient.getQueryData(["quotas"])).toEqual(refreshedQuotas);
+
+    act(() => {
+      result.current.mutate();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBeInstanceOf(DashboardApiError);
+    expect(queryClient.getQueryData(["quotas"])).toEqual(refreshedQuotas);
   });
 
   it("fetches targets, polls every 15 s only while enabled, and keeps last good data on refresh error", async () => {

@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
   DashboardApiError,
@@ -65,6 +65,18 @@ export function useQuotas(options?: { load?: (signal?: AbortSignal) => Promise<Q
     queryKey: ["quotas"],
     queryFn: ({ signal }) => load(signal),
     refetchInterval: QUOTAS_POLL_MS,
+  });
+}
+
+export function useRefreshQuotas(options?: { load?: (options: { refresh: true }) => Promise<Quotas> }) {
+  const load = options?.load ?? getQuotas;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => load({ refresh: true }),
+    onSuccess: (data) => {
+      queryClient.setQueryData(["quotas"], data);
+    },
   });
 }
 

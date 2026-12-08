@@ -116,11 +116,13 @@ def test_quota_fixture_files_are_valid_json_objects(filename: str) -> None:
 def test_constants_and_timeouts() -> None:
     assert quotas.PROVIDERS == ("claude", "codex", "antigravity")
     assert quotas.CACHE_TTL_S == 60.0
+    assert quotas.REFRESH_MIN_INTERVAL_S == 10.0
     assert quotas.REMOTE_TIMEOUT_S == 5.0
     assert quotas.AGY_USAGE_TIMEOUT_S == 20.0
     assert not hasattr(quotas, "LOOPBACK_TIMEOUT_S")
     assert "LOOPBACK_TIMEOUT_S" not in quotas.__all__
     assert "AGY_USAGE_TIMEOUT_S" in quotas.__all__
+    assert "REFRESH_MIN_INTERVAL_S" in quotas.__all__
 
 
 def test_user_agent_uses_package_version(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -631,9 +633,9 @@ def test_no_login_status_and_macos_claude_keychain_hint(
         (1, "", "You are not logged into Antigravity.\n"),
         (0, "You are not logged into Antigravity.\n", ""),
         (2, "ERROR: User NOT LOGGED IN", ""),
-        (1, '{"status": "ERROR", "response": "Not logged in to Antigravity"}', ""),
+        (0, '{"status": "ERROR", "response": "Not logged in to Antigravity"}', ""),
     ],
-    ids=["stderr-exit-1", "stdout-exit-0", "mixed-case-exit-2", "json-response"],
+    ids=["stderr-exit-1", "stdout-exit-0", "mixed-case-exit-2", "json-status-error"],
 )
 def test_antigravity_not_logged_in_output_maps_to_no_login(
     monkeypatch: pytest.MonkeyPatch,
@@ -650,6 +652,48 @@ def test_antigravity_not_logged_in_output_maps_to_no_login(
     assert entry["status"] == "no_login"
     assert entry["hint"] == "Run `agy` once"
     assert entry["windows"] == []
+
+
+def test_probe_antigravity_success_ignores_not_logged_in_in_group_or_bucket_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "name": "Not logged in models",
+                        "buckets": [
+                            {
+                                "id": "not-logged-in-5h",
+                                "name": "not logged in bucket",
+                                "window": "5h",
+                                "remaining_fraction": 0.6,
+                                "reset_time": "2026-12-09T12:00:00Z",
+                            }
+                        ],
+                    }
+                ]
+            },
+        },
+    }
+    monkeypatch.setattr(
+        quotas, "_run_agy_usage", lambda _timeout=20.0: (0, json.dumps(payload), "")
+    )
+    entry = quotas._probe_provider("antigravity")
+    assert entry["status"] == "ok"
+    assert entry["hint"] is None
+    assert entry["windows"] == [
+        {
+            "id": "not-logged-in-5h",
+            "label": "Not logged in models 5h",
+            "used_percent": 40.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-09T12:00:00Z",
+        }
+    ]
 
 
 def test_http_401_maps_to_login_expired(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -844,6 +888,131 @@ def test_monitor_caches_ok_for_ttl_and_reprobes_after_expiry(
     now[0] = 160.0
     third = monitor.read("claude")
     assert third["status"] == "ok"
+    assert calls == 2
+
+
+def test_monitor_force_bypasses_ttl_but_honors_min_refresh_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_claude_login()
+    now = [100.0]
+    calls = 0
+
+    def fake_open(_req: urllib.request.Request, _timeout: float) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        payload = {
+            "five_hour": {
+                "utilization": float(calls * 10),
+                "resets_at": "2026-12-08T15:00:00+00:00",
+            }
+        }
+        return _FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    monkeypatch.setattr(quotas, "_open", fake_open)
+    monitor = quotas.QuotaMonitor(clock=lambda: now[0])
+
+    first = monitor.read("claude")
+    assert first["status"] == "ok"
+    assert first["windows"] == [
+        {
+            "id": "five_hour",
+            "label": "5h",
+            "used_percent": 10.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-08T15:00:00+00:00",
+        }
+    ]
+    assert calls == 1
+
+    # Forced reads younger than REFRESH_MIN_INTERVAL_S return cached entry.
+    now[0] = 109.9
+    within_floor = monitor.read("claude", force=True)
+    assert within_floor == first
+    assert calls == 1
+
+    # Forced read at REFRESH_MIN_INTERVAL_S bypasses the 60 s cache TTL.
+    now[0] = 110.0
+    refreshed = monitor.read("claude", force=True)
+    assert calls == 2
+    assert refreshed["windows"] == [
+        {
+            "id": "five_hour",
+            "label": "5h",
+            "used_percent": 20.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-08T15:00:00+00:00",
+        }
+    ]
+
+    # Another forced read within 10 s of the forced probe reuses the new cache.
+    now[0] = 115.0
+    assert monitor.read("claude", force=True) == refreshed
+    assert calls == 2
+
+    # Normal read within 60 s of the forced probe still uses the cache.
+    now[0] = 125.0
+    assert monitor.read("claude") == refreshed
+    assert calls == 2
+
+    # Forced read at >= 10 s after the previous forced probe probes again.
+    refreshed_again = monitor.read("claude", force=True)
+    assert calls == 3
+    assert refreshed_again["windows"] == [
+        {
+            "id": "five_hour",
+            "label": "5h",
+            "used_percent": 30.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-08T15:00:00+00:00",
+        }
+    ]
+
+
+def test_monitor_force_preserves_stale_windows_and_respects_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_claude_login()
+    now = [0.0]
+    calls = 0
+    fail = [False]
+
+    def fake_open(req: urllib.request.Request, _timeout: float) -> Any:
+        nonlocal calls
+        calls += 1
+        if fail[0]:
+            raise _make_http_error(req.full_url, 503, "Unavailable", b"down")
+        return _FakeResponse(_load_fixture_bytes("claude_usage.json"))
+
+    monkeypatch.setattr(quotas, "_open", fake_open)
+    monitor = quotas.QuotaMonitor(clock=lambda: now[0])
+
+    good = monitor.read("claude")
+    assert good["status"] == "ok"
+    assert calls == 1
+
+    fail[0] = True
+    now[0] = 15.0
+    stale = monitor.read("claude", force=True)
+    assert calls == 2
+    assert stale["status"] == "error"
+    assert stale["stale"] is True
+    assert stale["hint"] == "HTTP 503"
+    assert stale["windows"] == good["windows"]
+    assert stale["fetched_at"] == good["fetched_at"]
+
+    # Another forced read within 10 s of the failed forced probe does not re-probe.
+    now[0] = 20.0
+    assert monitor.read("claude", force=True) == stale
+    assert calls == 2
+
+    # Disabled env var still returns disabled on forced reads without probing.
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "0")
+    now[0] = 100.0
+    disabled = monitor.read("claude", force=True)
+    assert disabled["status"] == "disabled"
+    assert disabled["hint"] == "Quota probes are off"
+    assert disabled["windows"] == []
     assert calls == 2
 
 
