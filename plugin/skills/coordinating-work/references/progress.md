@@ -12,6 +12,8 @@ The task list carries engineering task titles only and never carries credentials
 
 Use the native task tool of the host, such as the Claude Code task tools. When the host has no native task tool, skip the list.
 
+In Claude Code, when `mcp__refract__refract_progress` (`refract_progress`) is available, use it instead of the native task tool. Send the full list on every call in the `{title, steps: [{title, status}]}` shape, and map `completed` to `done`. This tool exists only in Claude Code.
+
 ## Task Scope
 
 - `executing-plans`: make one task for each phase of the current wave.

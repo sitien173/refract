@@ -11,9 +11,10 @@ from pathlib import Path
 import pytest
 
 from refract import cli
-from refract.agents import load_catalog
+from refract.agents import MAX_RENDERED_BYTES, load_catalog
 from refract.config.edit import ConfigDocument, EditError
 from refract.models import OrchestrationError
+from refract.runner.instructions import STEPS_INSTRUCTION
 from refract.runtime import Runtime
 from tests.orchestration_helpers import config as make_config
 from tests.orchestration_helpers import register_project
@@ -94,6 +95,35 @@ def test_oversized_instruction_text_is_config_invalid(runtime: Runtime, project)
     error = _error(runtime, project, "adviser")
     assert error.code == "config_invalid"
     assert error.next_action == "Shorten the agent or its rules."
+
+
+def test_instruction_text_that_fits_only_without_steps_instruction_is_config_invalid(
+    runtime: Runtime, project
+) -> None:
+    steps_overhead = len(f"\n\n{STEPS_INSTRUCTION}".encode())
+    adviser_path = runtime.config.home / "agents" / "adviser.md"
+
+    def write_adviser(body: str) -> None:
+        adviser_path.write_text(
+            f"---\nname: adviser\ndescription: Adviser.\nrules: []\n---\n{body}\n",
+            encoding="utf-8",
+        )
+
+    over_with_steps = "x" * (MAX_RENDERED_BYTES - steps_overhead + 1)
+    assert len(over_with_steps.encode("utf-8")) < MAX_RENDERED_BYTES
+    write_adviser(over_with_steps)
+    error = _error(runtime, project, "adviser")
+    assert error.code == "config_invalid"
+    assert error.next_action == "Shorten the agent or its rules."
+
+    exact_with_steps = "x" * (MAX_RENDERED_BYTES - steps_overhead)
+    write_adviser(exact_with_steps)
+    _admit(runtime, project, "adviser")
+
+    prefix = "refract update-steps\n"
+    already_mentions_command = prefix + ("x" * (MAX_RENDERED_BYTES - len(prefix.encode("utf-8"))))
+    write_adviser(already_mentions_command)
+    _admit(runtime, project, "adviser")
 
 
 def test_legacy_agent_file_name_is_an_issue(tmp_path: Path) -> None:

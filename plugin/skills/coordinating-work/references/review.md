@@ -21,14 +21,14 @@ the review-fix loop as blocking findings.
 
 ## Independent quality review
 
-Review only what this phase changed. Submit the first `code-review` job for a plan
-with `fresh=true` and a full reviewer contract. Submit later review jobs
-prompt-only, scoped to the phase delta with:
+Review only what this phase changed. Submit the first `code-review` job for a plan with `fresh=true` and a full
+reviewer contract. Submit later review jobs prompt-only, scoped to the phase delta with:
 
 - the exact range `refs/plans/<slug>/phase-<NN>/base..HEAD`,
 - paths in FILES MODIFIED,
 - acceptance criteria and reviewer checklist,
-- the selected profile and plan `session`.
+- the selected profile and plan `session`,
+- an instruction to post steps with `refract update-steps`; a failed call never stops the review.
 
 Pass `review_of` with the phase implement job ID and the ID of every `FIX:` job of the phase. Omit job IDs
 that do not exist, such as an implement step run as a sub-agent or inline, and omit `review_of` when no job

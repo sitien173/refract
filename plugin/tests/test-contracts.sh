@@ -227,8 +227,26 @@ assert documents[root / "hooks/hooks.json"] == {
                 ],
             }
         ]
-    }
+    },
+    "modules": ["./refract-progress.mjs"],
 }
+for rel in documents[root / "hooks/hooks.json"]["modules"]:
+    assert (root / "hooks" / rel).is_file(), rel
+mjs_files = sorted((root / "hooks").glob("*.mjs"))
+assert mjs_files, "expected at least one hooks/*.mjs module"
+for mjs_path in mjs_files:
+    mjs_text = mjs_path.read_text()
+    for forbidden in (
+        "REFRACT_ASK_TOKEN",
+        "SESSION_ID",
+        "$.env",
+        "$.fs.write",
+        "process.env",
+        "node:fs",
+        "fetch(",
+        "child_process",
+    ):
+        assert forbidden not in mjs_text, f"{forbidden} found in {mjs_path.name}"
 assert default_endpoint in contract
 pi_extension = (root / "pi/extensions/refract.ts").read_text()
 assert f'"{default_endpoint}"' in pi_extension
@@ -245,6 +263,9 @@ review = (root / "skills/coordinating-work/references/review.md").read_text()
 assert "partial local effects" in review
 assert "submit(from_job=<job id>, target=X)" in review
 assert "tool-contract.md#recovery" in review
+review_quality = review.split("## Independent quality review", 1)[1].split("## ", 1)[0]
+review_later_list = review_quality.split("scoped to the phase delta with:", 1)[1].lstrip().split("\n\n", 1)[0]
+assert "refract update-steps" in review_later_list, "review.md later-review prompt list missing refract update-steps"
 
 readme = (repository / "server/README.md").read_text()
 assert "Eight self-describing MCP tools" in readme
@@ -544,7 +565,8 @@ import sys
 root = pathlib.Path.cwd()
 progress_path = pathlib.Path(sys.argv[1])
 assert progress_path.is_file(), f"{progress_path} missing"
-progress = " ".join(progress_path.read_text().split())
+progress_raw = progress_path.read_text()
+progress = " ".join(progress_raw.split())
 for rule in (
     "This file is the only owner of Coordinator progress rules. The three coordinator skills link here.",
     "Use the native task tool of the host, such as the Claude Code task tools.",
@@ -559,6 +581,26 @@ for rule in (
     "A failed task call never sets `BLOCKED`, is never a gate condition, and never changes a gate outcome.",
 ):
     assert rule in progress, rule
+
+host_tool = " ".join(progress_raw.split("## Host Tool", 1)[1].split("## ", 1)[0].split())
+for rule in (
+    "mcp__refract__refract_progress",
+    "`refract_progress`",
+    "Send the full list on every call",
+    "{title, steps: [{title, status}]}",
+    "map `completed` to `done`",
+    "This tool exists only in Claude Code.",
+):
+    assert rule in host_tool, f"progress.md Host Tool missing: {rule}"
+
+implementer_raw = (root / "skills/executing-plans/implementer-prompt.md").read_text()
+gate2_envelope = " ".join(implementer_raw.split("## Gate 2 Dispatch Envelope", 1)[1].split())
+for rule in (
+    "Post progress steps with",
+    "refract update-steps",
+    "## Progress steps",
+):
+    assert rule in gate2_envelope, f"implementer-prompt.md Gate 2 envelope missing: {rule}"
 
 worker_contract = (root / "shared/worker-contract.md").read_text()
 assert "## Progress steps" in worker_contract, "shared/worker-contract.md missing Progress steps section"

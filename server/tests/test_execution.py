@@ -21,6 +21,7 @@ from coding_agent_cli import Capabilities
 from refract.config import NotificationsConfig, RetryPolicy, TargetConfig, TargetSelection
 from refract.runner.attempts import TargetExecutor
 from refract.runner.drivers import DriverRegistry, DriverResult
+from refract.runner.instructions import STEPS_INSTRUCTION
 from refract.runner.planning import (
     execution_plan_data,
     resolve_execution_plan,
@@ -4841,6 +4842,46 @@ async def test_attempt_with_ask_registry_passes_ask_env_and_revokes_token(tmp_pa
         assert revoked == ["attempt-job"]
     finally:
         runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_attempt_passes_steps_instruction_only_with_ask_registry(tmp_path: Path) -> None:
+    with_ask_seen: list[str] = []
+    without_ask_seen: list[str] = []
+
+    class InstructionDrivers(FakeDrivers):
+        def __init__(self, target_seen: list[str]) -> None:
+            super().__init__()
+            self._seen = target_seen
+
+        async def execute(self, *, instructions: str = "", **kwargs):
+            self._seen.append(instructions)
+            return DriverResult("SUCCESS", "sid", "ok", "", "")
+
+    with_ask_dir = tmp_path / "with-ask"
+    with_ask_dir.mkdir()
+    runtime_with_ask, root_with_ask = _attempt_runtime(with_ask_dir, InstructionDrivers(with_ask_seen))
+    try:
+        result = await _execute_primary(runtime_with_ask, root_with_ask)
+        assert result.result.outcome == "SUCCESS"
+    finally:
+        runtime_with_ask.database.close()
+
+    without_ask_dir = tmp_path / "without-ask"
+    without_ask_dir.mkdir()
+    runtime_without_ask, root_without_ask = _attempt_runtime(without_ask_dir, InstructionDrivers(without_ask_seen))
+    try:
+        runtime_without_ask.target_executor.ask_registry = None
+        result = await _execute_primary(runtime_without_ask, root_without_ask)
+        assert result.result.outcome == "SUCCESS"
+    finally:
+        runtime_without_ask.database.close()
+
+    assert len(with_ask_seen) == 1
+    assert len(without_ask_seen) == 1
+    assert STEPS_INSTRUCTION in with_ask_seen[0]
+    assert STEPS_INSTRUCTION not in without_ask_seen[0]
+    assert with_ask_seen[0] == f"{without_ask_seen[0]}\n\n{STEPS_INSTRUCTION}"
 
 
 @pytest.mark.asyncio

@@ -330,7 +330,13 @@ class TargetExecutor(Invocation, TargetPool):
         driver_exc: BaseException | None = None
         try:
             ask_env = self._issue_ask_env(job.id, job.plan, started_at, attempt_id=attempt_id)
-            instructions = await run_sync(agent_instructions, self.config.home, Path(job.project.root), job.agent)
+            instructions = await run_sync(
+                agent_instructions,
+                self.config.home,
+                Path(job.project.root),
+                job.agent,
+                progress_steps=ask_env is not None,
+            )
             if job.cancel_event.is_set():
                 result = _CANCELLED
             elif isinstance(instructions, DriverResult):

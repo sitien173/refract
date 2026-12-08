@@ -154,6 +154,10 @@ When the daemon is not running, the plugin's SessionStart hook starts `refract s
 
 In Pi, drop the `refract:` prefix, for example `/brainstorm`.
 
+## Progress in Claude Code
+
+The Refract plugin ships a Claude Code terminal mod. The Coordinator calls `refract_progress` and the band above the prompt shows its row. Up to 3 active Refract jobs in the repository also show their worker steps in that band. Desktop is not drawn. Tested with Claude Code 2.1.331. Only one mod can draw in the band above the prompt.
+
 ## Agents
 
 Each job runs one agent. A profile maps agents to targets. The daemon creates these starter agents in `~/.refract/agents` on first start:

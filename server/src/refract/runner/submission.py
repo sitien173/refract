@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from refract.agents import AgentDefinition, AgentRenderError, load_catalog, render_agent
+from refract.agents import AgentDefinition, AgentRenderError, load_catalog
 from refract.config.catalog import Catalog
 from refract.config.inspection import sanitize_config_error
 from refract.config.models import NAME_PATTERN
@@ -24,6 +24,7 @@ from refract.models import (
     ProjectView,
 )
 from refract.runner.attempts import TargetExecutor
+from refract.runner.instructions import render_agent_instructions
 from refract.runner.planning import (
     AgentUnroutedError,
     ExecutionPlan,
@@ -79,7 +80,7 @@ def check_agent(home: Path, project_root: Path, name: str) -> dict[str, AgentDef
             f"Unknown agent {name!r}.", code="unknown_agent", next_action="Call list and choose a listed agent."
         )
     try:
-        render_agent(agent, catalog.rules)
+        render_agent_instructions(agent, catalog.rules, progress_steps=True)
     except AgentRenderError as exc:
         raise OrchestrationError(
             f"{exc} file={agent.path.as_posix()}", code="config_invalid", next_action="Shorten the agent or its rules."

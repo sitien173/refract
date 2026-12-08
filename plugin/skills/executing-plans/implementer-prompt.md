@@ -66,4 +66,5 @@ You are the Phase <N> Implementer for plan `<slug>` in `<code-root>`.
 1. Read `<plugin-root>/shared/worker-contract.md` and `<plugin-root>/shared/erp.md`.
 2. Read and execute `<records-root>/docs/plans/<slug>/phase-<NN>/prompt.md` completely.
 3. Stay strictly within the declared file set, record RED->GREEN evidence per task in `notes.md`, append `# EXTERNAL RESPONSE` to `journal.md`, and return the ERP block plus status line.
+4. Post progress steps with `refract update-steps` per the `## Progress steps` section of `worker-contract.md`. A failed call never stops the work.
 ```
