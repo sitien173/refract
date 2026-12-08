@@ -72,6 +72,22 @@ _ENTRY_CASES = {
         'x = { targets = ["t1"], timeout_s = -1 }', "x", "greater_than_equal",
         ("profiles", "a", "x", "timeout_s"),
     ),
+    "bad-reasoning-case": (
+        'x = { targets = ["t1"], reasoning = "HIGH" }', "x", "invalid_reasoning",
+        ("profiles", "a", "x", "reasoning"),
+    ),
+    "bad-reasoning-unknown": (
+        'x = { targets = ["t1"], reasoning = "turbo" }', "x", "invalid_reasoning",
+        ("profiles", "a", "x", "reasoning"),
+    ),
+    "bad-reasoning-whitespace": (
+        'x = { targets = ["t1"], reasoning = " high " }', "x", "invalid_reasoning",
+        ("profiles", "a", "x", "reasoning"),
+    ),
+    "bad-reasoning-type": (
+        'x = { targets = ["t1"], reasoning = 5 }', "x", "string_type",
+        ("profiles", "a", "x", "reasoning"),
+    ),
     "bad-shape": ("x = 5", "x", "model_type", ("profiles", "a", "x")),
 }
 
@@ -94,6 +110,46 @@ def test_v3_key_issue_keeps_the_rename_hint(tmp_path, legacy) -> None:
     config = _load(tmp_path, f'[profiles.a]\nadviser = "t1"\n{legacy} = "t1"\n')
 
     assert V3_HINT in config.profile_issues[("a", legacy)].hint
+
+
+@pytest.mark.parametrize(
+    "raw_reasoning",
+    ['"HIGH"', '"turbo"', '" high "'],
+    ids=["uppercase", "unknown", "whitespace"],
+)
+def test_invalid_reasoning_entry_produces_fixed_message_and_keeps_other_entries(
+    tmp_path, raw_reasoning: str
+) -> None:
+    config = _load(
+        tmp_path,
+        f'[profiles.a]\nadviser = "t1"\n'
+        f'code-review = {{ targets = ["t1"], reasoning = {raw_reasoning} }}\n',
+    )
+
+    assert list(config.profile_issues) == [("a", "code-review")]
+    issue = config.profile_issues[("a", "code-review")]
+    assert issue.code == "invalid_reasoning"
+    assert issue.loc == ("profiles", "a", "code-review", "reasoning")
+    assert issue.msg == "Profile agent has invalid reasoning"
+    assert raw_reasoning.strip('"') not in issue.msg
+    assert config.profiles["a"] == {"adviser": TargetSelection(("t1",), 0)}
+
+
+@pytest.mark.parametrize("raw_reasoning", ["5", "true"], ids=["int", "bool"])
+def test_non_string_reasoning_entry_reports_reasoning_message(
+    tmp_path, raw_reasoning: str
+) -> None:
+    config = _load(
+        tmp_path,
+        f'[profiles.a]\nadviser = "t1"\n'
+        f'code-review = {{ targets = ["t1"], reasoning = {raw_reasoning} }}\n',
+    )
+
+    issue = config.profile_issues[("a", "code-review")]
+    assert issue.code == "string_type"
+    assert issue.loc == ("profiles", "a", "code-review", "reasoning")
+    assert issue.msg == "Profile agent reasoning must be a string"
+    assert config.profiles["a"] == {"adviser": TargetSelection(("t1",), 0)}
 
 
 def test_cycle_removes_only_the_profiles_in_it(tmp_path) -> None:
@@ -246,6 +302,7 @@ _WRITE_CASES = {
     "entry-unknown-target": '[profiles.a]\nadviser = "zzz"\n',
     "entry-duplicate-target": '[profiles.a]\nadviser = ["t1", "t1"]\n',
     "entry-bad-timeout": '[profiles.a]\nadviser = { targets = ["t1"], timeout_s = -1 }\n',
+    "entry-bad-reasoning": '[profiles.a]\nadviser = { targets = ["t1"], reasoning = "turbo" }\n',
     "entry-bad-shape": "[profiles.a]\nadviser = 5\n",
     "profile-cycle": '[profiles.a]\nextends = "c"\n\n[profiles.c]\nextends = "a"\n',
     "profile-unknown-parent": '[profiles.a]\nextends = "nope"\n',

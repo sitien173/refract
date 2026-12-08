@@ -41,6 +41,7 @@ function metadataRows(detail: Detail): [string, string | number | null | undefin
     ["Started", detail.started_at],
     ["Finished", detail.finished_at],
     ["Model", detail.result?.model],
+    ["Reasoning", detail.reasoning || null],
     ["Duration (ms)", detail.result?.duration_ms],
     ["Failure kind", detail.failure_kind],
     ["Error", detail.result?.error],

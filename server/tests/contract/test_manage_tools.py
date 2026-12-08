@@ -203,7 +203,11 @@ async def test_profile_list_and_get_show_entries_routes_and_issues(daemon: Contr
 
     assert listed["default"] == "contract"
     assert {item["id"] for item in listed["profiles"]} >= {"contract", "nonstream", "codex", "fallback"}
-    assert got["profile"]["entries"]["adviser"] == {"targets": ["claude-primary", "claude-secondary"], "timeout_s": 30}
+    assert got["profile"]["entries"]["adviser"] == {
+        "targets": ["claude-primary", "claude-secondary"],
+        "timeout_s": 30,
+        "reasoning": "",
+    }
     assert got["profile"]["routes"] == got["profile"]["entries"]
     assert (got["profile"]["extends"], got["profile"]["issues"]) == (None, [])
     assert missing["code"] == "not_found"
@@ -228,8 +232,8 @@ async def test_profile_add_edit_and_delete(daemon: ContractDaemon) -> None:
 
     profile = added["profile"]
     assert profile["extends"] == "contract"
-    assert profile["entries"]["frontend"] == {"targets": ["codex-primary"], "timeout_s": 0}
-    assert profile["entries"]["general"] == {"targets": ["claude-secondary"], "timeout_s": 5}
+    assert profile["entries"]["frontend"] == {"targets": ["codex-primary"], "timeout_s": 0, "reasoning": ""}
+    assert profile["entries"]["general"] == {"targets": ["claude-secondary"], "timeout_s": 5, "reasoning": ""}
     assert set(profile["routes"]) == {"adviser", "worker-implement", "code-review", "general", "frontend"}
     assert duplicate["code"] == "already_exists"
     assert edited["profile"]["entries"]["frontend"]["targets"] == ["codex-primary", "claude-primary"]
@@ -307,6 +311,79 @@ async def test_project_scope_profile_is_written_to_the_checkout_only(daemon: Con
     assert "local" in {item["id"] for item in project_list["profiles"]}
     assert deleted["deleted"] == "local"
     assert _global_bytes(daemon) == before
+
+
+@pytest.mark.asyncio
+async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon: ContractDaemon) -> None:
+    async with daemon.mcp_session() as session:
+        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+        profile_tool = tools["profile"]
+        assert "{targets, timeout_s, reasoning}" in (profile_tool.description or "")
+        assert "{targets, timeout_s, reasoning}" in profile_tool.input_schema["properties"]["agents"]["description"]
+
+        edited = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "reasoning": "high"}},
+        )
+        got = await _call(daemon, session, "profile", action="get", id="contract")
+        after_high = _global_bytes(daemon)
+        on_disk = tomllib.loads(after_high.decode("utf-8"))
+
+        child = await _call(daemon, session, "profile", action="add", id="child-reasoning", extends="contract")
+        await _call(daemon, session, "profile", action="delete", id="child-reasoning")
+
+        after_child = _global_bytes(daemon)
+        bad_value = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "reasoning": "turbo"}},
+        )
+        after_bad_value = _global_bytes(daemon)
+        bad_type = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "reasoning": 123}},
+        )
+        after_bad_type = _global_bytes(daemon)
+        cleared = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "reasoning": None}},
+        )
+        after_clear = tomllib.loads(_global_bytes(daemon).decode("utf-8"))
+
+    expected_high = {"targets": ["claude-primary"], "timeout_s": 0, "reasoning": "high"}
+    assert edited["profile"]["entries"]["code-review"] == expected_high
+    assert got["profile"]["entries"]["code-review"] == expected_high
+    assert got["profile"]["routes"]["code-review"] == expected_high
+    assert 'reasoning = "high"' in after_high.decode("utf-8")
+    assert on_disk["profiles"]["contract"]["code-review"] == {"targets": ["claude-primary"], "reasoning": "high"}
+    assert child["profile"]["routes"]["code-review"] == expected_high
+    assert bad_value["code"] == "config_invalid"
+    assert "loc=profiles.contract.code-review.reasoning" in bad_value["message"]
+    assert after_bad_value == after_child
+    assert bad_type["code"] == "invalid_request"
+    assert "{targets, timeout_s, reasoning}" in bad_type["message"]
+    assert after_bad_type == after_child
+    assert cleared["profile"]["entries"]["code-review"] == {
+        "targets": ["claude-primary"],
+        "timeout_s": 0,
+        "reasoning": "",
+    }
+    assert "reasoning" not in after_clear["profiles"]["contract"]["code-review"]
 
 
 # agent

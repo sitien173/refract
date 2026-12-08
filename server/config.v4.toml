@@ -290,6 +290,15 @@ max_concurrency = 10
 args = ["--print-timeout", "60m"]
 env = { REFRACT_DISABLE = "1" }
 
+[[targets]]
+id = "agy-gemini-carbon"
+backend = "agy"
+model = "Gemini 4 Carbon"
+reasoning = "medium"
+max_concurrency = 3
+args = ["--print-timeout", "60m"]
+env = { REFRACT_DISABLE = "1" }
+
 # ------------------------------- END_ANTIGRAVITY ----------------------------------------
 
 [profiles."base"]
@@ -313,7 +322,7 @@ code-review = "agy-gemini-hydrogen-high"
 [profiles."openai"]
 extends = "base"
 adviser = ["codex/sol-high", "codex/astra-medium"]
-worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800 }
+worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high" }
 code-review = ["codex/terra-high"]
 
 [profiles."anthropic"]

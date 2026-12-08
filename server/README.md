@@ -71,7 +71,7 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 | Key | Meaning |
 | --- | --- |
 | `model` | Model passed to the CLI |
-| `reasoning` | Reasoning level, translated per backend |
+| `reasoning` | Default reasoning level, translated per backend (rewrites the model variant for `agy`) |
 | `backend_profile` | Codex configuration profile |
 | `system_prompt` | System prompt for `pi` and `claude` |
 | `args` | Extra CLI options, one token per array item |
@@ -120,13 +120,13 @@ An unknown `retry.codes` value fails config loading with `config_invalid` at the
 
 ### `[profiles.*]`
 
-A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets` and `timeout_s`. `timeout_s` limits each attempt in seconds; `0` means no limit.
+A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets`, `timeout_s`, and `reasoning`. `timeout_s` limits each attempt in seconds; `0` means no limit. `reasoning` sets a default reasoning override for that agent in this profile.
 
 ```toml
 [profiles.base]
 worker-implement = "codex-high-code"
 code-review = ["pi-high-review", "claude-opus-code"]
-adviser = { targets = ["agy-gemini-consult"], timeout_s = 1800 }
+adviser = { targets = ["agy-gemini-consult"], timeout_s = 1800, reasoning = "high" }
 
 [profiles.claude_impl]
 extends = "base"
@@ -137,10 +137,26 @@ worker-implement = "claude-opus-code"
 
 A profile with an error does not stop the daemon. The loader reports each error as a profile issue and removes only the broken part:
 
-- An invalid agent entry removes that one agent from the profile. A child profile inherits the issue unless the child maps the agent again.
+- An invalid agent entry removes that one agent from the profile. A child profile inherits the issue unless the child maps the agent again. An invalid `reasoning` value outside the union of supported lowercase backend values produces issue code `invalid_reasoning` (`Profile agent has invalid reasoning`) without running any CLI.
 - A profile that has a cycle, an unknown parent, an invalid `extends` value, or no content is removed. Each profile that extends it is removed too.
 - `default_profile` loads if the profile is declared, even when the profile has an issue. An undeclared `default_profile` fails the load.
 - `submit` for a removed profile or a removed entry returns `config_invalid`. `list` shows each issue under `profiles.issues`. `refract doctor` lists each issue under `profile_issues` and exits 1. A config tool refuses a global write that leaves any profile issue, and a project write that adds one. The tool returns `config_invalid`.
+
+### Reasoning overrides
+
+Reasoning levels follow three-level precedence for each route target: `submit(reasoning=...)`, else the profile agent entry `reasoning`, else `target.reasoning`. An empty string means no override. Refract stores the override (`submit` or profile entry) in the execution plan under `selection.reasoning` and records each attempt's effective level in `attempts.reasoning`.
+
+Values must be exact lowercase strings; Refract does not trim whitespace or fold case:
+
+| Backend | Valid `reasoning` values | CLI translation |
+| --- | --- | --- |
+| `claude` | `low`, `medium`, `high`, `xhigh`, `max` | `--effort <value>` |
+| `codex` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` | `-c model_reasoning_effort="<value>"` (placed after target `args`) |
+| `pi` | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | `--thinking <value>` |
+| `agy` | `low`, `medium`, `high`, `xhigh` (must exist for the model in `agy models`) | `--model <variant>` (never `--effort`) |
+
+- **Admission validation:** Before creating the job row, Refract validates a non-empty override against the backend of each route target (and for `agy`, validates the effective level `override or target.reasoning`). An unsupported value returns `invalid_request` naming the target, backend, and valid values. A `pi` target whose `model` ends in a `:<level>` suffix combined with a `submit` or profile override returns `invalid_request` because the two sources conflict.
+- **Agy model rewrite and cache:** For an `agy` target with an effective reasoning level, Refract reads the model catalog via `agy models` (30 s timeout, cached in memory for 1 hour, read outside the admission lock) and rewrites `model` to the catalog variant for that level while keeping the target's name form (a base or level display name such as `Gemini 4 Carbon` or `Gemini 4 Argon (High)`, or a base or level id such as `gemini-4-carbon`). Refract stores the rewritten variants in the plan under `model_overrides`, passes them via `--model`, and never sends `--effort` to `agy`. An `agy` target with no effective level runs its configured model unchanged and does not read the catalog. A catalog read failure (missing `agy` on `PATH`, timeout after 30 s, nonzero exit, or no parsed entries) returns `targets_unavailable` with `retry_after_s = 60`. A model with no variant for the level returns `invalid_request` naming the target, model, and catalog levels. If an `agy` attempt fails with an error containing `invalid model selection`, Refract clears the catalog cache so the next admission refreshes it.
 
 ### Project overrides
 
@@ -194,7 +210,7 @@ The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed whe
 3. Delete `~/.refract/task_guide.json` and any `<repo>/.refract/task_guide.json`. Refract 4 ignores these files.
 4. Update the plugin and the server together. A 3.x plugin calls `submit` with `workflow`, and Refract 4 rejects that call with `invalid_request`.
 
-On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 in place. It first copies the database to `refract.db.1.bak`. Old jobs keep their history with the new agent names.
+On the first start, the daemon migrates `refract.db` from schema 1 through to schema 4 in place, backing up each step to `refract.db.1.bak`, `refract.db.2.bak`, and `refract.db.3.bak`. Old jobs keep their history with the new agent names.
 
 ## MCP tools
 
@@ -202,7 +218,7 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP 
 
 | Tool | Purpose |
 | --- | --- |
-| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, set only `target` and `fresh`, and never combine `from_job` with `review_of`. Pass `review_of` with 1 to 16 distinct terminal job IDs to exclude their attempted backend and model from a review job. |
+| `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, set only `target`, `fresh`, and `reasoning`, and never combine `from_job` with `review_of`. Pass `reasoning` to override the profile or target reasoning level for every attempt. Pass `review_of` with 1 to 16 distinct terminal job IDs to exclude their attempted backend and model from a review job. |
 | `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question; `timeout_s=0` reads a job at once |
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
@@ -213,7 +229,7 @@ The same URL serves two protocol generations. Requests for protocol 2026-07-28 a
 
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
-`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null. `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
+`wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null, `job.reasoning` is the requested override, and each `attempts` entry carries `reasoning` (the effective level of that attempt). `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and each agent has `name`, `description`, `source`, and `rules`. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
 
 ### MCP authentication
 
@@ -245,7 +261,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 - Writes use the same path as the TUI: the revision check, a lock, a `.bak` backup, and an atomic replace. Comments in the TOML file stay. A write that makes the config invalid returns `config_invalid` and changes nothing. A file that changed during the call returns `revision_conflict`.
 - With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
-- A null value removes an optional key. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
+- A null value removes an optional key. `profile` `agents` accepts a target id, a list of target ids, or `{targets, timeout_s, reasoning}`, and `profile` responses include `reasoning` on each entry and route. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
 - `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
 - `target` masks `env` values as `"***"` while keeping keys. On `edit`, passing `"***"` keeps the value stored in that file; `"***"` on `add` or for a key missing from the written file returns `invalid_request`. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
 - `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
@@ -255,8 +271,8 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 ### Recovery and Routing
 
-- `submit(from_job=X)` runs a finished job again. The source job must be terminal and not pruned. Without `target`, the new job uses the target after the source job's last attempt; with none left, the error is `targets_unavailable`. `target` and `fresh` are the only other parameters. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`.
-- `submit(review_of=[...])` excludes each review target whose `backend` and `model` match any attempt, including failed attempts, of a listed job. An empty `model` matches only another empty `model` on the same backend, and reasoning level does not matter. An empty list equals an omitted `review_of`. A non-empty list holds 1 to 16 distinct non-empty job IDs, or admission returns `invalid_request`. Passing `review_of` with `from_job` also returns `invalid_request`. A listed job may belong to any project, such as a wave worktree of the same repository. An unknown job returns `unknown_job`. A non-terminal listed job returns `invalid_state`. A listed job with no attempts excludes nothing. When every review target is excluded, admission returns `agent_unrouted` naming `review_of` and the excluded targets. `submit(from_job=X)` on a review job applies the stored `review_of` exclusion again against the current profile, and pinning an excluded `target` returns `invalid_request`.
+- `submit(from_job=X)` runs a finished job again. The source job must be terminal and not pruned. Without `target`, the new job uses the target after the source job's last attempt; with none left, the error is `targets_unavailable`. `target`, `fresh`, and `reasoning` are the only other parameters. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`. With `from_job`, an empty `reasoning` copies the source job's override; a non-empty value replaces it and is validated again against the resolved or pinned target.
+- `submit(review_of=[...])` excludes each review target whose `backend` and `model` match any attempt, including failed attempts, of a listed job. For `agy`, Refract compares base model names with the trailing reasoning level suffix removed, so a review excludes every level variant of an attempted `agy` model. Other backends compare `(backend, model)` exactly; an empty `model` matches only another empty `model` on the same backend, and reasoning level does not matter. An empty list equals an omitted `review_of`. A non-empty list holds 1 to 16 distinct non-empty job IDs, or admission returns `invalid_request`. Passing `review_of` with `from_job` also returns `invalid_request`. A listed job may belong to any project, such as a wave worktree of the same repository. An unknown job returns `unknown_job`. A non-terminal listed job returns `invalid_state`. A listed job with no attempts excludes nothing. When every review target is excluded, admission returns `agent_unrouted` naming `review_of` and the excluded targets. `submit(from_job=X)` on a review job applies the stored `review_of` exclusion again against the current profile, and pinning an excluded `target` returns `invalid_request`.
 - When an attempt is `replay_safe`, the server recovers inside the same job and records one `attempts` row per step. A failure that matches `retry.codes` or `retry.patterns` retries on the same target. `context_overflow` opens one fresh session. A `transient` or `target_fatal` failure falls back to the next eligible target. The `attempts.reason` values are `initial`, `retry`, `fresh_session`, and `fallback`.
 - An attempt is `replay_safe` only when the target streams events, no `tool.started` event occurred, and the worker asked no question. A failed attempt that is not `replay_safe` is not recovered, so the job ends with `failure_kind`, plus `next_target` when one remains. Inspect the checkout before calling `submit(from_job=...)`.
 - An open circuit skips a target until its cooldown ends. When no target is available, the error is `targets_unavailable` with `retry_after_s`.
@@ -266,7 +282,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 On daemon start, `running` jobs become `interrupted`, `open` questions become `expired`, and `queued` jobs resume. Refract never re-runs an interrupted job by itself. The Coordinator calls `submit(from_job=...)` to run it again. A blocked `wait` sees the new state on its next DB read.
 
-On start, a database with `user_version` 1 or 2 is migrated in place to schema 3. Before each migration step, Refract copies the database, with its `-wal` and `-shm` files, to `refract.db.1.bak` or `refract.db.2.bak`. A database with any other `user_version` besides 3 is retired: Refract copies it and its `-wal` and `-shm` files to `refract.db.<user_version>.bak`, removes the old files, and creates a new schema 3 database. Existing `.bak` files are never overwritten or deleted, and old job history from a retired database does not appear in the dashboard.
+On start, a database with `user_version` 1, 2, or 3 is migrated in place to schema 4. Before each migration step, Refract copies the database, with its `-wal` and `-shm` files, to `refract.db.1.bak`, `refract.db.2.bak`, or `refract.db.3.bak`. A database with any other `user_version` besides 4 is retired: Refract copies it and its `-wal` and `-shm` files to `refract.db.<user_version>.bak`, removes the old files, and creates a new schema 4 database. Existing `.bak` files are never overwritten or deleted, and old job history from a retired database does not appear in the dashboard.
 
 The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/skills/coordinating-work/references/tool-contract.md).
 
@@ -278,7 +294,7 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. R
 
 ## Dashboard
 
-Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts. You can cancel, retry, and answer jobs from it. Retry calls `POST /dashboard/api/jobs` with `from_job`. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
+Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. It shows jobs with live transcripts and metadata, including the job `Reasoning` row in the `Metadata` tab. You can cancel, retry, and answer jobs from it. Retry calls `POST /dashboard/api/jobs` with `from_job`. The page subscribes to `GET /dashboard/api/events` and falls back to 30-second polling. Dashboard routes accept loopback clients only.
 
 ## Stats
 
@@ -302,9 +318,9 @@ Uncached input is `max(0, input - cache components)`, where the components are t
 
 `refract stats` prints the job count, worker hours, success rate, failover saves, and model count. Use `--json` for every field.
 
-### Database schema 3
+### Database schema 4
 
-The database uses `PRAGMA user_version=3`. On start, a schema 1 database is backed up to `refract.db.1.bak` and migrated to schema 2, then a schema 2 database is backed up to `refract.db.2.bak` and migrated to schema 3. Each step runs in one transaction and copies the `-wal` and `-shm` files with the backup. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 3 database; see [Restart policy](#restart-policy).
+The database uses `PRAGMA user_version=4`, which adds `attempts.reasoning`. On start, a schema 1 database is backed up to `refract.db.1.bak` and migrated to schema 2, a schema 2 database is backed up to `refract.db.2.bak` and migrated to schema 3, and a schema 3 database is backed up to `refract.db.3.bak` and migrated to schema 4. Each step runs in one transaction and copies the `-wal` and `-shm` files with the backup. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 4 database; see [Restart policy](#restart-policy).
 
 ## Environment variables
 

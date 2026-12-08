@@ -21,6 +21,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from refract.config.inspection import ConfigIssue
+from refract.config.reasoning import ALL_REASONING_VALUES
 from refract.logging_setup import is_log_file_disabled
 
 DEFAULT_PORT = 8765
@@ -64,10 +65,11 @@ class TargetConfig:
 
 @dataclass(slots=True, frozen=True)
 class TargetSelection:
-    """Targets and timeout for one agent inside a profile."""
+    """Targets, timeout, and reasoning override for one agent inside a profile."""
 
     targets: tuple[str, ...]
     timeout_s: int = 0
+    reasoning: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -172,6 +174,7 @@ class RetryFile(_Model):
 class SelectionFile(_Model):
     targets: Annotated[list[str], Field(min_length=1)]
     timeout_s: Annotated[int, Field(ge=0)] = 0
+    reasoning: str = ""
 
     @model_validator(mode="before")
     @classmethod
@@ -189,6 +192,13 @@ class SelectionFile(_Model):
     @classmethod
     def _strip_targets(cls, value: list[str]) -> list[str]:
         return [item.strip() for item in value]
+
+    @field_validator("reasoning")
+    @classmethod
+    def _reasoning(cls, value: str) -> str:
+        if value and value not in ALL_REASONING_VALUES:
+            raise PydanticCustomError("invalid_reasoning", "invalid reasoning level")
+        return value
 
 
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")

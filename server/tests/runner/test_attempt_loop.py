@@ -234,3 +234,490 @@ async def test_each_attempt_releases_target_capacity_before_the_next(tmp_path) -
         assert runtime.target_executor._target_active == {}
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_reasoning_override_reaches_every_attempt_through_retry_fresh_session_and_fallback(
+    tmp_path,
+) -> None:
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.planning import target_execution_key
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    class ReasoningProbe(ScriptedDrivers):
+        def __init__(self, *steps) -> None:
+            super().__init__(*steps)
+            self.seen: list[tuple[str, str | None]] = []
+
+        async def execute(self, *, target, **kwargs):
+            self.seen.append((target.id, kwargs.get("reasoning")))
+            return await super().execute(target=target, **kwargs)
+
+    a = TargetConfig(id="a", backend="claude", reasoning="low", retry=RetryPolicy(1, ("rate_limit",), ()))
+    b = TargetConfig(id="b", backend="codex", reasoning="medium")
+    selection = TargetSelection(("a", "b"), reasoning="max")
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=(a, b),
+        profiles={"balanced": {name: selection for name in ("worker-implement", "code-review", "adviser", "general")}},
+    )
+    drivers = ReasoningProbe(TRANSIENT, OVERFLOW, TRANSIENT, OK)
+    runtime = Runtime(catalog)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+        sub = await runtime.submit(project.id, "implement", "prompt")
+        job = await runtime.wait(sub.job_id, 10)
+        assert job.state == "succeeded"
+        assert drivers.seen == [("a", "max"), ("a", "max"), ("a", "max"), ("b", "max")]
+        assert getattr(job, "reasoning", None) == "max"
+        attempts = runtime.database.job_attempts(job.id)
+        assert [(row["reason"], row["target"], row.get("reasoning")) for row in attempts] == [
+            ("initial", "a", "max"),
+            ("retry", "a", "max"),
+            ("fresh_session", "a", "max"),
+            ("fallback", "b", "max"),
+        ]
+        # Circuit / session key depends only on TargetConfig, never on the selection override.
+        plan_targets = runtime.database.job_record(job.id)["plan_json"]
+        assert '"reasoning": "low"' in plan_targets
+        assert target_execution_key(a) == target_execution_key(TargetConfig(id="a", backend="claude", reasoning="low", retry=RETRY))
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_attempt_records_target_reasoning_without_override_and_empty_for_unleveled_agy(
+    tmp_path,
+) -> None:
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.agy_catalog import reset_cache
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    class ReasoningProbe(ScriptedDrivers):
+        def __init__(self, *steps) -> None:
+            super().__init__(*steps)
+            self.seen: list[tuple[str, str, str | None]] = []
+
+        async def execute(self, *, target, **kwargs):
+            self.seen.append((target.id, target.model, kwargs.get("reasoning")))
+            return await super().execute(target=target, **kwargs)
+
+    catalog_calls = 0
+
+    def fail_if_called(_timeout_s: float) -> str:
+        nonlocal catalog_calls
+        catalog_calls += 1
+        raise AssertionError("agy catalog must not be read when agy has no effective level")
+
+    reset_cache(runner=fail_if_called)
+    claude_target = TargetConfig(id="c1", backend="claude", reasoning="medium")
+    agy_target = TargetConfig(id="a1", backend="agy", model="Gemini 4 Argon (High)", reasoning="")
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=(claude_target, agy_target),
+        profiles={
+            "balanced": {"worker-implement": TargetSelection(("c1",)), "adviser": TargetSelection(("a1",))},
+        },
+    )
+    drivers = ReasoningProbe(OK, OK)
+    runtime = Runtime(catalog)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+        claude_sub = await runtime.submit(project.id, "worker-implement", "prompt")
+        claude_job = await runtime.wait(claude_sub.job_id, 10)
+        claude_attempts = runtime.database.job_attempts(claude_job.id)
+        assert [row.get("reasoning") for row in claude_attempts] == ["medium"]
+        assert claude_job.reasoning == ""
+
+        agy_sub = await runtime.submit(project.id, "adviser", "prompt")
+        agy_job = await runtime.wait(agy_sub.job_id, 10)
+        agy_attempts = runtime.database.job_attempts(agy_job.id)
+        assert [row.get("reasoning") for row in agy_attempts] == [""]
+        assert agy_job.reasoning == ""
+        assert catalog_calls == 0
+        assert drivers.seen[0] == ("c1", "", "medium")
+        assert drivers.seen[1] == ("a1", "Gemini 4 Argon (High)", None)
+    finally:
+        reset_cache()
+        await runtime.close()
+
+
+_AGY_TEST_CATALOG = (
+    "Fetching available models...\r\n"
+    "gemini-4-argon-high\tGemini 4 Argon (High)\r\n"
+    "gemini-4-argon-medium\tGemini 4 Argon (Medium)\r\n"
+    "gemini-4-carbon-low\tGemini 4 Carbon (Low)\r\n"
+    "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\r\n"
+    "gemini-4-carbon-high\tGemini 4 Carbon (High)\r\n"
+    "gemini-4-neon-low\tGemini 4 Neon (Low)\r\n"
+    "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\r\n"
+    "gemini-pro-orchestrator\tOrchestrator (Carbon)\r\n"
+)
+
+
+@pytest.mark.asyncio
+async def test_agy_rewrite_keeps_keys_records_level_and_variant_fallback(tmp_path) -> None:
+    import json
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.agy_catalog import reset_cache
+    from refract.runner.drivers import DriverResult
+    from refract.runner.planning import target_execution_key
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    class AgyModelProbe(ScriptedDrivers):
+        def __init__(self, *steps) -> None:
+            super().__init__(*steps)
+            self.seen: list[tuple[str, str, str | None]] = []
+
+        async def execute(self, *, target, **kwargs):
+            self.seen.append((target.id, target.model, kwargs.get("reasoning")))
+            return await super().execute(target=target, **kwargs)
+
+    reset_cache(runner=lambda _t: _AGY_TEST_CATALOG)
+    argon = TargetConfig(id="agy-argon", backend="agy", model="Gemini 4 Argon (High)")
+    carbon = TargetConfig(id="agy-carbon", backend="agy", model="Gemini 4 Carbon", reasoning="high")
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=(argon, carbon),
+        profiles={
+            "balanced": {
+                "worker-implement": TargetSelection(("agy-argon",)),
+                "adviser": TargetSelection(("agy-carbon",)),
+            },
+        },
+    )
+    ok_no_model = Step(DriverResult("SUCCESS", "sess-1", "done", "", "", model=None))
+    drivers = AgyModelProbe(ok_no_model, ok_no_model)
+    runtime = Runtime(catalog)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+
+        # Submit override rewrites level display name while preserving execution/session keys.
+        sub1 = await runtime.submit(project.id, "worker-implement", "prompt", reasoning="medium")
+        job1 = await runtime.wait(sub1.job_id, 10)
+        assert job1.state == "succeeded"
+        assert job1.reasoning == "medium"
+        assert drivers.seen[0] == ("agy-argon", "Gemini 4 Argon (Medium)", None)
+        attempts1 = runtime.database.job_attempts(job1.id)
+        assert [(a["reasoning"], a["model"]) for a in attempts1] == [("medium", "Gemini 4 Argon (Medium)")]
+        raw_plan1 = json.loads(runtime.database.job_record(job1.id)["plan_json"])
+        assert raw_plan1["targets"][0]["model"] == "Gemini 4 Argon (High)"
+        assert raw_plan1["model_overrides"] == {"agy-argon": "Gemini 4 Argon (Medium)"}
+        assert runtime.database.session(
+            project.id, "worker-implement", "worker-implement", target_execution_key(argon)
+        ) == "sess-1"
+        assert runtime.database.session(
+            project.id,
+            "worker-implement",
+            "worker-implement",
+            target_execution_key(replace(argon, model="Gemini 4 Argon (Medium)")),
+        ) == ""
+
+        # target.reasoning on agy rewrites base display name without submit/profile override.
+        sub2 = await runtime.submit(project.id, "adviser", "prompt")
+        job2 = await runtime.wait(sub2.job_id, 10)
+        assert job2.state == "succeeded"
+        assert job2.reasoning == ""
+        assert drivers.seen[1] == ("agy-carbon", "Gemini 4 Carbon (High)", None)
+        attempts2 = runtime.database.job_attempts(job2.id)
+        assert [(a["reasoning"], a["model"]) for a in attempts2] == [("high", "Gemini 4 Carbon (High)")]
+        raw_plan2 = json.loads(runtime.database.job_record(job2.id)["plan_json"])
+        assert raw_plan2["targets"][0]["model"] == "Gemini 4 Carbon"
+        assert raw_plan2["model_overrides"] == {"agy-carbon": "Gemini 4 Carbon (High)"}
+    finally:
+        reset_cache()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_agy_invalid_model_selection_clears_cache_without_changing_classification(
+    tmp_path,
+) -> None:
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.agy_catalog import get_cached_catalog, reset_cache
+    from refract.runner.drivers import DriverResult
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    calls = 0
+
+    def runner(_timeout_s: float) -> str:
+        nonlocal calls
+        calls += 1
+        return _AGY_TEST_CATALOG
+
+    reset_cache(runner=runner)
+    agy_target = TargetConfig(id="agy-carbon", backend="agy", model="Gemini 4 Carbon")
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=(agy_target,),
+        profiles={"balanced": {"worker-implement": TargetSelection(("agy-carbon",))}},
+    )
+    stale_err = Step(
+        DriverResult(
+            "TARGET_FATAL",
+            "",
+            "",
+            "invalid model selection (Gemini 4 Carbon (Low)): model removed",
+            "invalid_model",
+        )
+    )
+    drivers = ScriptedDrivers(TRANSIENT, stale_err)
+    runtime = Runtime(catalog)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+
+        # Unrelated transient failure leaves the catalog cache intact.
+        sub_ok_cache = await runtime.submit(project.id, "worker-implement", "first", reasoning="low")
+        job_transient = await runtime.wait(sub_ok_cache.job_id, 10)
+        assert job_transient.state == "failed"
+        assert calls == 1
+        assert get_cached_catalog() is not None
+
+        # invalid model selection clears cache while preserving TARGET_FATAL -> target_fatal.
+        sub_stale = await runtime.submit(project.id, "worker-implement", "second", reasoning="low")
+        job_stale = await runtime.wait(sub_stale.job_id, 10)
+        assert job_stale.state == "failed"
+        assert job_stale.result.failure_kind == "target_fatal"
+        assert calls == 1
+        assert get_cached_catalog() is None
+    finally:
+        reset_cache()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_agy_catalog_read_does_not_hold_admission_lock(tmp_path) -> None:
+    import threading
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.agy_catalog import reset_cache
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    lock_free_during_fetch = False
+    agy_target = TargetConfig(id="agy-carbon", backend="agy", model="Gemini 4 Carbon")
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=(agy_target,),
+        profiles={"balanced": {"worker-implement": TargetSelection(("agy-carbon",))}},
+    )
+    runtime = Runtime(catalog)
+    drivers = ScriptedDrivers(OK)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+
+    def probe_lock_runner(_timeout_s: float) -> str:
+        nonlocal lock_free_during_fetch
+        acquired: list[bool] = []
+
+        def check_from_other_thread() -> None:
+            got = runtime.admission.lock.acquire(blocking=False)
+            acquired.append(got)
+            if got:
+                runtime.admission.lock.release()
+
+        thread = threading.Thread(target=check_from_other_thread)
+        thread.start()
+        thread.join(timeout=5)
+        lock_free_during_fetch = acquired == [True]
+        return _AGY_TEST_CATALOG
+
+    reset_cache(runner=probe_lock_runner)
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+        sub = await runtime.submit(project.id, "worker-implement", "prompt", reasoning="medium")
+        job = await runtime.wait(sub.job_id, 10)
+        assert job.state == "succeeded"
+        assert lock_free_during_fetch is True
+    finally:
+        reset_cache()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_review_of_matches_agy_base_model_names_and_stored_variants(tmp_path) -> None:
+    import json
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runner.agy_catalog import reset_cache
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    reset_cache(runner=lambda _t: _AGY_TEST_CATALOG)
+    targets = (
+        TargetConfig(id="agy-argon-base", backend="agy", model="Gemini 4 Argon"),
+        TargetConfig(id="agy-argon-med", backend="agy", model="Gemini 4 Argon (Medium)"),
+        TargetConfig(id="agy-carbon-id", backend="agy", model="gemini-4-carbon"),
+        TargetConfig(id="agy-carbon-id-low", backend="agy", model="gemini-4-carbon-low"),
+        TargetConfig(id="agy-orch-neon", backend="agy", model="Orchestrator (Neon)"),
+        TargetConfig(id="agy-orch-carbon", backend="agy", model="Orchestrator (Carbon)"),
+        TargetConfig(id="codex-high", backend="codex", model="gpt-5-high"),
+        TargetConfig(id="codex-low", backend="codex", model="gpt-5-low"),
+    )
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=targets,
+        profiles={
+            "argon": {
+                "worker-implement": TargetSelection(("agy-argon-base",)),
+                "code-review": TargetSelection(("agy-argon-med", "agy-carbon-id-low")),
+            },
+            "carbon-id": {
+                "worker-implement": TargetSelection(("agy-carbon-id",)),
+                "code-review": TargetSelection(("agy-carbon-id-low", "agy-orch-carbon")),
+            },
+            "orch": {
+                "worker-implement": TargetSelection(("agy-orch-neon",)),
+                "code-review": TargetSelection(("agy-orch-neon", "agy-orch-carbon")),
+            },
+            "codex": {
+                "worker-implement": TargetSelection(("codex-high",)),
+                "code-review": TargetSelection(("codex-high", "codex-low")),
+            },
+        },
+    )
+    drivers = ScriptedDrivers(OK, OK, OK, OK, OK, OK, OK, OK)
+    runtime = Runtime(catalog)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+
+        # Display name variant in model_overrides excludes same-base agy (Medium).
+        impl_argon = await runtime.submit(
+            project.id, "worker-implement", "impl", profile="argon", reasoning="high"
+        )
+        await runtime.wait(impl_argon.job_id, 10)
+        rev_argon = await runtime.submit(
+            project.id, "code-review", "rev", profile="argon", review_of=[impl_argon.job_id]
+        )
+        rev_argon_job = await runtime.wait(rev_argon.job_id, 10)
+        assert rev_argon_job.target_id == "agy-carbon-id-low"
+        rev_plan = json.loads(runtime.database.job_record(rev_argon.job_id)["plan_json"])
+        assert rev_plan["excluded_targets"] == ["agy-argon-med"]
+
+        # ID form variant in model_overrides excludes same-base agy id-low.
+        impl_carbon = await runtime.submit(
+            project.id, "worker-implement", "impl", profile="carbon-id", reasoning="high"
+        )
+        await runtime.wait(impl_carbon.job_id, 10)
+        rev_carbon = await runtime.submit(
+            project.id, "code-review", "rev", profile="carbon-id", review_of=[impl_carbon.job_id]
+        )
+        rev_carbon_job = await runtime.wait(rev_carbon.job_id, 10)
+        assert rev_carbon_job.target_id == "agy-orch-carbon"
+
+        # Non-level parentheses like Orchestrator (Neon) vs Orchestrator (Carbon) stay distinct.
+        impl_orch = await runtime.submit(project.id, "worker-implement", "impl", profile="orch")
+        await runtime.wait(impl_orch.job_id, 10)
+        rev_orch = await runtime.submit(
+            project.id, "code-review", "rev", profile="orch", review_of=[impl_orch.job_id]
+        )
+        rev_orch_job = await runtime.wait(rev_orch.job_id, 10)
+        assert rev_orch_job.target_id == "agy-orch-carbon"
+
+        # Non-agy keeps exact matching (gpt-5-high does not exclude gpt-5-low).
+        impl_codex = await runtime.submit(project.id, "worker-implement", "impl", profile="codex")
+        await runtime.wait(impl_codex.job_id, 10)
+        rev_codex = await runtime.submit(
+            project.id, "code-review", "rev", profile="codex", review_of=[impl_codex.job_id]
+        )
+        rev_codex_job = await runtime.wait(rev_codex.job_id, 10)
+        assert rev_codex_job.target_id == "codex-low"
+    finally:
+        reset_cache()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_from_job_copies_legacy_plan_without_selection_reasoning_and_allows_empty_string_override(
+    tmp_path,
+) -> None:
+    import json
+    from dataclasses import replace
+
+    from refract.config import TargetConfig, TargetSelection
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config, register_project, repository
+
+    target_a = TargetConfig(id="a", backend="claude", reasoning="low")
+    catalog = replace(
+        config(tmp_path / "home"),
+        targets=(target_a,),
+        profiles={
+            "balanced": {
+                "worker-implement": TargetSelection(("a",), reasoning="high"),
+            },
+        },
+    )
+    drivers = ScriptedDrivers(OK, OK, OK)
+    runtime = Runtime(catalog)
+    runtime.drivers = drivers
+    drivers.database = runtime.database
+    drivers.runtime = runtime
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+        first = await runtime.submit(project.id, "worker-implement", "prompt")
+        first_job = await runtime.wait(first.job_id, 10)
+        assert first_job.state == "succeeded"
+
+        # Simulate a legacy pre-Phase-1 plan without `selection.reasoning`.
+        raw_plan = json.loads(runtime.database.job_record(first_job.id)["plan_json"])
+        raw_plan["selection"].pop("reasoning", None)
+        with runtime.database._connection:
+            runtime.database._connection.execute(
+                "UPDATE jobs SET plan_json=? WHERE id=?",
+                (json.dumps(raw_plan), first_job.id),
+            )
+
+        copied = await runtime.submit_from_job(first_job.id, project_id=project.id, target="a")
+        copied_job = await runtime.wait(copied.job_id, 10)
+        assert copied_job.state == "succeeded"
+        assert [row.get("reasoning") for row in runtime.database.job_attempts(copied_job.id)] == ["low"]
+        assert copied_job.reasoning == ""
+
+        # Explicit reasoning="" replaces a non-empty source override with no override.
+        second = await runtime.submit(project.id, "worker-implement", "prompt")
+        second_job = await runtime.wait(second.job_id, 10)
+        assert second_job.reasoning == "high"
+        cleared = await runtime.submit_from_job(second_job.id, project_id=project.id, target="a", reasoning="")
+        cleared_job = await runtime.wait(cleared.job_id, 10)
+        assert cleared_job.reasoning == ""
+        assert [row.get("reasoning") for row in runtime.database.job_attempts(cleared_job.id)] == ["low"]
+    finally:
+        await runtime.close()

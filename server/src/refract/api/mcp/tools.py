@@ -49,7 +49,18 @@ _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of")
 _TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read", "cache_write")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
-_SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, session, and review_of. With from_job, set only target and fresh. Without target, the new job uses the target after the source job's last attempt. A from_job copy of a review job keeps its review_of exclusion. Pass review_of with 1 to 16 distinct terminal job IDs to exclude each target whose backend and model match any attempt of a listed job. An empty review_of list equals omitting it. When no independent target remains, submit returns agent_unrouted. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
+_SUBMIT_DESCRIPTION = (
+    "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or "
+    "pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, "
+    "profile, session, and review_of. With from_job, set only target, fresh, and reasoning. Without target, the new "
+    "job uses the target after the source job's last attempt. A from_job copy of a review job keeps its review_of "
+    "exclusion. Pass reasoning to override the profile or target reasoning level for every attempt; empty uses the "
+    "profile or target default, or copies the source override with from_job. Pass review_of with 1 to 16 distinct "
+    "terminal job IDs to exclude each target whose backend and model match any attempt of a listed job. An empty "
+    "review_of list equals omitting it. When no independent target remains, submit returns agent_unrouted. Returns "
+    "{job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, "
+    "unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
+)
 _WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts,steps}. result is text; when truncated is true the full text is at result_path. steps is the latest attempt's step list or null. Errors: unknown_job, invalid_request, response_too_large."
 _LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each active row includes steps ({done,total,current} or null). Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
@@ -147,7 +158,8 @@ def _unknown_job() -> OrchestrationError:
 def _summary(job: JobView, project_root: str) -> dict[str, Any]:
     return JobSummary(
         id=job.id, project=project_root, agent=job.agent, profile=job.profile, target_id=job.target_id,
-        session=job.session, state=job.state, from_job=job.from_job, created_at=job.created_at, updated_at=job.updated_at,
+        session=job.session, state=job.state, from_job=job.from_job, reasoning=job.reasoning,
+        created_at=job.created_at, updated_at=job.updated_at,
     ).model_dump(mode="json")
 
 
@@ -157,7 +169,10 @@ async def _job_payload(runtime: Runtime, job: JobView) -> dict[str, Any]:
 
 
 def _attempt(row: Mapping[str, Any]) -> dict[str, Any]:
-    keys = ("seq", "reason", "target", "backend", "model", "state", "failure_kind", "started_at", "finished_at", "duration_ms")
+    keys = (
+        "seq", "reason", "target", "backend", "model", "reasoning", "state", "failure_kind",
+        "started_at", "finished_at", "duration_ms",
+    )
     return {
         **{key: row[key] for key in keys},
         "replay_safe": bool(row["replay_safe"]),
@@ -212,6 +227,10 @@ async def submit(
         tuple[str, ...],
         Field(description="Terminal job IDs whose attempted backend and model are excluded from this review job; 1 to 16 distinct IDs."),
     ] = (),
+    reasoning: Annotated[
+        str,
+        Field(description="Reasoning level override for every attempt; empty uses the profile or target default, or copies the source override with from_job."),
+    ] = "",
 ) -> str:
     runtime = _runtime(ctx)
     if from_job:
@@ -220,7 +239,7 @@ async def submit(
             raise OrchestrationError(
                 f"from_job cannot be combined with {', '.join(given)}.",
                 code="invalid_request",
-                next_action="Pass either from_job, with optional target and fresh, or agent and prompt.",
+                next_action="Pass either from_job, with optional target, fresh, and reasoning, or agent and prompt.",
             )
     elif target:
         raise OrchestrationError(
@@ -230,10 +249,14 @@ async def submit(
     review_ids = validate_review_of(review_of)
     project = await run_sync(runtime.resolve_project, path)
     if from_job:
-        submission = await runtime.submit_from_job(from_job, project_id=project.id, target=target, fresh=fresh)
+        submission = await runtime.submit_from_job(
+            from_job, project_id=project.id, target=target, fresh=fresh,
+            reasoning=reasoning or None,
+        )
     else:
         submission = await runtime.submit(
-            project.id, agent, prompt, profile=profile, session=session, fresh=bool(fresh), review_of=review_ids,
+            project.id, agent, prompt, profile=profile, session=session, fresh=bool(fresh),
+            review_of=review_ids, reasoning=reasoning,
         )
     job = await run_db(runtime.database.job, submission.job_id)
     if job is None:

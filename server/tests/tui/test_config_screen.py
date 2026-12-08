@@ -238,3 +238,69 @@ async def test_typed_path_outside_git_shows_invalid_path(
         await settle(pilot)
         assert pane.root is None
         assert "Project path is not inside a Git repository." in text(pilot, "#config-message")
+
+
+@pytest.mark.asyncio
+async def test_profile_form_shows_keeps_and_validates_reasoning(global_path: Path) -> None:
+    with_reasoning = GLOBAL.replace(
+        'code-review = ["a"]',
+        'code-review = { targets = ["a"], timeout_s = 60, reasoning = "high" }',
+    )
+    global_path.write_text(with_reasoning, encoding="utf-8")
+    app = make_app()
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(pilot)
+        await open_entry(pilot, ("profile", "base"))
+        review_field = app.query_one("#field-code-review", Input)
+        assert 'reasoning = "high"' in review_field.value
+
+        # Edit targets and timeout_s on an entry with reasoning: keep reasoning.
+        await set_field(
+            pilot,
+            "code-review",
+            '{ targets = ["b"], timeout_s = 90, reasoning = "high" }',
+        )
+        # Add reasoning to a plain list entry.
+        await set_field(pilot, "general", '{ targets = ["b"], reasoning = "low" }')
+        await pilot.press("s")
+        await settle(pilot)
+        assert isinstance(app.screen, DiffScreen)
+        await pilot.press("y")
+        await settle(pilot)
+        assert "Saved." in text(pilot, "#config-message")
+
+        loaded = load_config(global_path)
+        assert loaded.profiles["base"]["code-review"].targets == ("b",)
+        assert loaded.profiles["base"]["code-review"].timeout_s == 90
+        assert loaded.profiles["base"]["code-review"].reasoning == "high"
+        assert loaded.profiles["base"]["general"].targets == ("b",)
+        assert loaded.profiles["base"]["general"].reasoning == "low"
+
+        # Update reasoning in place.
+        await open_entry(pilot, ("profile", "base"))
+        await set_field(
+            pilot,
+            "code-review",
+            '{ targets = ["b"], timeout_s = 90, reasoning = "medium" }',
+        )
+        await pilot.press("s")
+        await settle(pilot)
+        assert isinstance(app.screen, DiffScreen)
+        await pilot.press("y")
+        await settle(pilot)
+        assert load_config(global_path).profiles["base"]["code-review"].reasoning == "medium"
+
+        # Invalid reasoning blocks save and keeps the file unchanged.
+        saved_text = global_path.read_text(encoding="utf-8")
+        await open_entry(pilot, ("profile", "base"))
+        await set_field(
+            pilot,
+            "code-review",
+            '{ targets = ["b"], timeout_s = 90, reasoning = "turbo" }',
+        )
+        await pilot.press("s")
+        await settle(pilot)
+        assert not isinstance(app.screen, DiffScreen)
+        assert "reasoning" in text(pilot, "#config-message")
+        assert app.focused is not None and app.focused.id == "field-code-review"
+    assert global_path.read_text(encoding="utf-8") == saved_text

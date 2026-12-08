@@ -107,13 +107,13 @@ class Database:
             if row is not None and row["state"] == "running":
                 attempts.begin(conn, job_id, target)
 
-    def begin_attempt(self, job_id: str, target: str, reason: str) -> int | None:
+    def begin_attempt(self, job_id: str, target: str, reason: str, reasoning: str = "") -> int | None:
         """Open an attempt on `target` with the runner's reason; None when the job is no longer running."""
         with self._pool.transaction() as conn:
             row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None or row["state"] != "running":
                 return None
-            return attempts.begin_with_reason(conn, job_id, target, reason)
+            return attempts.begin_with_reason(conn, job_id, target, reason, reasoning)
 
     def finish_attempt(
         self, attempt_id: int, state: str, *, failure_kind: str | None, replay_safe: bool, model: str = "",
@@ -239,6 +239,15 @@ class Database:
             return ""
         return value if isinstance(value, str) else ""
 
+    @staticmethod
+    def _selection_reasoning(row: sqlite3.Row | dict[str, Any]) -> str:
+        """The requested reasoning override from the stored plan, or empty when absent or unparsable."""
+        try:
+            value = Database._plan_selection(row["plan_json"]).get("reasoning")
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            return ""
+        return value if isinstance(value, str) else ""
+
     def job_view(self, row: sqlite3.Row | dict[str, Any]) -> JobView:
         result = JobResult(
             text=self._result_text(row),
@@ -253,7 +262,7 @@ class Database:
             id=row["id"], project_id=row["project_id"], agent=row["agent"], profile=row["profile"],
             state=row["state"], session=row["session"], target_id=row["target"], from_job=row["from_job"],
             created_at=row["created_at"], updated_at=row["updated_at"], result=result,
-            route_agent=self._route_agent(row),
+            route_agent=self._route_agent(row), reasoning=self._selection_reasoning(row),
         )
 
     def job_summaries(
@@ -285,11 +294,13 @@ class Database:
                 "failure_kind", "created_at", "updated_at", "started_at", "finished_at", "prompt")
         selection = self._plan_selection(row["plan_json"])
         timeout_s, targets = selection.get("timeout_s"), selection.get("targets")
+        reasoning = selection.get("reasoning")
         return {
             **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
             "steps": attempts.parse_steps(row["steps"]),
             "timeout_s": timeout_s if type(timeout_s) is int else None,
             "target_count": len(targets) if isinstance(targets, list) else None,
+            "reasoning": reasoning if isinstance(reasoning, str) else "",
         }
 
     @staticmethod

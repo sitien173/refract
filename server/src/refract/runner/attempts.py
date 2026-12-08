@@ -14,13 +14,14 @@ import hashlib
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from refract.config import DaemonConfig, TargetConfig
 from refract.logging_setup import get_logger
 from refract.models import ProjectView
+from refract.runner.agy_catalog import clear_cache_on_error
 from refract.runner.drivers import DriverRegistry, DriverResult
 from refract.runner.instructions import agent_instructions, remove_run_dir
 from refract.runner.invocation import Invocation
@@ -35,6 +36,15 @@ from refract.store.pool import run_db, run_on, run_sync
 
 log = get_logger("execution")
 _CANCELLED = DriverResult("CANCELLED", "", "", "cancelled", "cancelled")
+
+
+def _effective_reasoning(plan: ExecutionPlan, target: TargetConfig) -> str:
+    return plan.selection.reasoning or target.reasoning
+
+
+def _invocation_target(plan: ExecutionPlan, target: TargetConfig) -> TargetConfig:
+    variant = plan.model_overrides.get(target.id)
+    return replace(target, model=variant) if variant else target
 
 
 @dataclass(slots=True, frozen=True)
@@ -163,7 +173,7 @@ class TargetExecutor(Invocation, TargetPool):
         try:
             return await self._attempts_on(job, target, target_key)
         except BaseException as exc:
-            self._attach_outcome(exc, target, int((time.monotonic() - job.started_at) * 1000))
+            self._attach_outcome(exc, _invocation_target(job.plan, target), int((time.monotonic() - job.started_at) * 1000))
             raise
 
     async def _attempts_on(self, job: _Job, target: TargetConfig, target_key: str) -> TargetExecutionResult | None:
@@ -199,7 +209,7 @@ class TargetExecutor(Invocation, TargetPool):
                 async with AsyncExitStack() as attempt_scope:
                     attempt_scope.push_async_callback(release_probe)
                     if not await self._enter_capacity(attempt_scope, target, job.cancel_event):
-                        return self._cancelled(target, target_key)
+                        return self._cancelled(_invocation_target(job.plan, target), target_key)
                     if reason == "fresh_session":
                         session_id = ""
                     finished = await self._attempt(job, segment, session_id, reason, held_probe)
@@ -257,8 +267,8 @@ class TargetExecutor(Invocation, TargetPool):
     ) -> TargetExecutionResult:
         counters = [finished.counters] if finished.counters is not None else []
         outcome = self._outcome(
-            finished.result, segment.target, finished.duration_ms, replay_safe=finished.replay_safe,
-            attempt_tokens=counters,
+            finished.result, _invocation_target(job.plan, segment.target), finished.duration_ms,
+            replay_safe=finished.replay_safe, attempt_tokens=counters,
         )
         return TargetExecutionResult(
             finished.result, segment.target.id, segment.target_key, outcome, segment.session_target_key,
@@ -302,9 +312,9 @@ class TargetExecutor(Invocation, TargetPool):
 
     async def _start_attempt(
         self, job_id: str, target: TargetConfig, plan: ExecutionPlan, agent: str, session_id: str,
-        attempt_number: int, cancel_event: CancelEvent, reason: str = "initial",
+        attempt_number: int, cancel_event: CancelEvent, reason: str = "initial", reasoning: str = "",
     ) -> tuple[int | None, float, bool]:
-        attempt_id = await run_db(self.database.begin_attempt, job_id, target.id, reason)
+        attempt_id = await run_db(self.database.begin_attempt, job_id, target.id, reason, reasoning)
         started_at = time.monotonic()
         log.info("Target attempt started", extra={"event": "target.attempt_started", "job_id": job_id, "target_id": target.id, "profile": plan.profile, "agent": agent, "attempt": attempt_number, "reason": reason, "timeout_s": plan.selection.timeout_s, "resumed_session": bool(session_id)})
         probed = await self.drivers.supports_structured_streaming(target, cancel_event)
@@ -315,14 +325,16 @@ class TargetExecutor(Invocation, TargetPool):
     ) -> _Finished:
         """Run one attempt and return its facts; a failure of the attempt itself propagates with its outcome."""
         target = segment.target
+        run_target = _invocation_target(job.plan, target)
+        effective_reasoning = _effective_reasoning(job.plan, target)
         job.attempts += 1
         number = job.attempts
         try:
             attempt_id, started_at, streams = await self._start_attempt(
-                job.id, target, job.plan, job.agent, session_id, number, job.cancel_event, reason,
+                job.id, target, job.plan, job.agent, session_id, number, job.cancel_event, reason, effective_reasoning,
             )
         except BaseException as exc:
-            self._attach_outcome(exc, target, int((time.monotonic() - job.started_at) * 1000))
+            self._attach_outcome(exc, run_target, int((time.monotonic() - job.started_at) * 1000))
             raise
         counters: list[TokenCounters] = []
         result: DriverResult | None = None
@@ -331,10 +343,7 @@ class TargetExecutor(Invocation, TargetPool):
         try:
             ask_env = self._issue_ask_env(job.id, job.plan, started_at, attempt_id=attempt_id)
             instructions = await run_sync(
-                agent_instructions,
-                self.config.home,
-                Path(job.project.root),
-                job.agent,
+                agent_instructions, self.config.home, Path(job.project.root), job.agent,
                 progress_steps=ask_env is not None,
             )
             if job.cancel_event.is_set():
@@ -345,11 +354,12 @@ class TargetExecutor(Invocation, TargetPool):
                 run_dir = self.config.home / "runs" / job.id / str(number)
                 try:
                     result, tool_started = await self._run_target_invocation(
-                        job_id=job.id, attempt=number, attempt_tokens=counters, target=target, prompt=job.prompt,
+                        job_id=job.id, attempt=number, attempt_tokens=counters, target=run_target, prompt=job.prompt,
                         session_id=session_id, cwd=job.cwd, timeout_s=job.plan.selection.timeout_s,
                         cancel_event=job.cancel_event, supports_streaming=streams,
                         env={**segment.bound_env, **(ask_env or {}), "REFRACT_JOB_ID": job.id},
                         instructions=instructions, run_dir=run_dir,
+                        reasoning=None if target.backend == "agy" else (effective_reasoning or None),
                     )
                 finally:
                     remove_run_dir(run_dir)
@@ -373,12 +383,13 @@ class TargetExecutor(Invocation, TargetPool):
             primary_exc = driver_exc or rec_exc or revoke_exc
             if primary_exc is not None:
                 self._attach_outcome(
-                    primary_exc, target, int((time.monotonic() - job.started_at) * 1000),
+                    primary_exc, run_target, int((time.monotonic() - job.started_at) * 1000),
                     attempt_tokens=counters,
                 )
                 raise primary_exc
         asked = attempt_id is not None and await run_db(self.database.attempt_asked_question, attempt_id)
         result = result or DriverResult("REQUEST_FATAL", "", "", "execution_failed", "execution_error")
+        clear_cache_on_error(target.backend, result.outcome, result.error)
         return _Finished(
             result, counters[-1] if counters else None, int((time.monotonic() - started_at) * 1000), attempt_id,
             streams, tool_started,
@@ -427,12 +438,10 @@ class TargetExecutor(Invocation, TargetPool):
         if result is None:
             result = DriverResult("REQUEST_FATAL", "", "", str(driver_exc) if driver_exc else "execution_failed",
                                   "execution_error")
-        if cancel_event.is_set() or result.outcome == "CANCELLED":
-            status = "cancelled"
-        elif result.outcome == "SUCCESS":
-            status = "succeeded"
-        else:
-            status = "failed"
+        status = (
+            "cancelled" if cancel_event.is_set() or result.outcome == "CANCELLED"
+            else ("succeeded" if result.outcome == "SUCCESS" else "failed")
+        )
         data: dict[str, Any] = {"status": status, "outcome": result.outcome, "error_code": result.error_code}
         if result.cost_usd is not None:
             data["cost_usd"] = result.cost_usd
@@ -469,11 +478,7 @@ class TargetExecutor(Invocation, TargetPool):
             return "context_overflow"
         if result.error_code == "configuration_error":
             return "request_fatal"
-        if result.outcome == "TARGET_FATAL":
-            return "target_fatal"
-        if result.outcome == "RETRYABLE":
-            return "transient"
-        return "request_fatal"
+        return {"TARGET_FATAL": "target_fatal", "RETRYABLE": "transient"}.get(result.outcome, "request_fatal")
 
     @staticmethod
     def _outcome(
@@ -481,9 +486,7 @@ class TargetExecutor(Invocation, TargetPool):
         replay_safe: bool | None = None, circuit_open: bool = False, attempt_tokens: list[TokenCounters] | None = None,
     ) -> dict[str, Any]:
         """The final attempt's fields for the job's terminal commit."""
-        model_name = result.model
-        if model_name is None and target is not None:
-            model_name = target.model or None
+        model_name = result.model if result.model is not None else (target.model if target else "")
         outcome: dict[str, Any] = {
             "failure_kind": TargetExecutor._failure_kind(result, circuit_open),
             "model": model_name or "",

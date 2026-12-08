@@ -48,7 +48,11 @@ def declarations(
         profile_id: ProfileDeclaration(
             profile.extends,
             {
-                agent: TargetSelection(tuple(selection.targets), selection.timeout_s)
+                agent: TargetSelection(
+                    tuple(selection.targets),
+                    selection.timeout_s,
+                    selection.reasoning,
+                )
                 for agent, selection in profile.agents().items()
                 if (profile_id, agent) not in issues
             },

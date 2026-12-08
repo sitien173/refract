@@ -46,6 +46,7 @@ class Invocation:
         self, *, job_id: str, attempt: int, attempt_tokens: list[TokenCounters], target: TargetConfig, prompt: str,
         session_id: str, cwd: Path, timeout_s: int, cancel_event: CancelEvent, supports_streaming: bool,
         env: dict[str, str] | None = None, instructions: str = "", run_dir: Path | None = None,
+        reasoning: str | None = None,
     ) -> tuple[DriverResult, bool]:
         attempt_tokens.append(TokenCounters())
         consumed_tool_activity = False
@@ -157,12 +158,22 @@ class Invocation:
         driver_exc: BaseException | None = None
         try:
             with log_context(target_id=target.id):
-                attempt_result = await self.drivers.execute(
-                    target=target, prompt=prompt, cwd=cwd, session_id=session_id, timeout_s=timeout_s,
-                    cancel_event=cancel_event, on_event=consume_in_order if supports_streaming else None, env=env,
-                    on_spawn=lambda pid: self._record_process_group(job_id, pid),
-                    instructions=instructions, run_dir=run_dir,
-                )
+                execute_kwargs: dict[str, Any] = {
+                    "target": target,
+                    "prompt": prompt,
+                    "cwd": cwd,
+                    "session_id": session_id,
+                    "timeout_s": timeout_s,
+                    "cancel_event": cancel_event,
+                    "on_event": consume_in_order if supports_streaming else None,
+                    "env": env,
+                    "on_spawn": lambda pid: self._record_process_group(job_id, pid),
+                    "instructions": instructions,
+                    "run_dir": run_dir,
+                }
+                if reasoning is not None:
+                    execute_kwargs["reasoning"] = reasoning
+                attempt_result = await self.drivers.execute(**execute_kwargs)
         except BaseException as exc:
             driver_exc = exc
             raise

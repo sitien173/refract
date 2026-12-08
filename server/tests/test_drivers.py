@@ -553,3 +553,120 @@ async def test_mirror_cancel_wakes_without_polling(monkeypatch) -> None:
     source.set()
     await asyncio.wait_for(mirror, 1)
     assert target.is_set()
+
+
+@pytest.mark.parametrize(
+    ("backend", "target_args", "expected_subseq"),
+    [
+        ("claude", (), ("--effort", "max")),
+        ("pi", (), ("--thinking", "max")),
+        (
+            "codex",
+            ("-c", "web_search=live"),
+            ("-c", "web_search=live", "--model", "m1", "-c", 'model_reasoning_effort="max"'),
+        ),
+    ],
+    ids=["claude-effort", "pi-thinking", "codex-after-target-args"],
+)
+def test_execute_sends_effective_reasoning_override_to_fake_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    backend: str,
+    target_args: tuple[str, ...],
+    expected_subseq: tuple[str, ...],
+) -> None:
+    from tests.cli_stub import stub_cli
+
+    record = tmp_path / f"{backend}-record.json"
+    stub_cli(monkeypatch, tmp_path, backend, [], record=record)
+    target = _target(backend, model="m1", reasoning="low", args=target_args)
+
+    asyncio.run(
+        DriverRegistry().execute(
+            target=target,
+            prompt="hello",
+            cwd=tmp_path,
+            session_id="",
+            timeout_s=10,
+            cancel_event=CancelEvent(),
+            reasoning="max",
+        )
+    )
+
+    argv = json.loads(record.read_text(encoding="utf-8"))["argv"]
+    joined = tuple(argv)
+    n = len(expected_subseq)
+    assert any(joined[i : i + n] == expected_subseq for i in range(len(joined) - n + 1)), argv
+    assert "low" not in argv
+
+
+def test_execute_effective_reasoning_empty_clears_target_reasoning_and_agy_ignores_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tests.cli_stub import stub_cli
+
+    for backend, flag in (("claude", "--effort"), ("pi", "--thinking"), ("codex", "-c")):
+        record = tmp_path / f"{backend}-empty.json"
+        stub_cli(monkeypatch, tmp_path, backend, [], record=record)
+        asyncio.run(
+            DriverRegistry().execute(
+                target=_target(backend, model="m1", reasoning="high"),
+                prompt="hello",
+                cwd=tmp_path,
+                session_id="",
+                timeout_s=10,
+                cancel_event=CancelEvent(),
+                reasoning="",
+            )
+        )
+        argv = json.loads(record.read_text(encoding="utf-8"))["argv"]
+        if backend == "codex":
+            assert not any("model_reasoning_effort" in item for item in argv), argv
+        else:
+            assert flag not in argv, argv
+
+    agy_record = tmp_path / "agy-override.json"
+    stub_cli(monkeypatch, tmp_path, "agy", [], record=agy_record, log_text="Created conversation s1")
+    asyncio.run(
+        DriverRegistry().execute(
+            target=_target("agy", model="m1", reasoning="high"),
+            prompt="hello",
+            cwd=tmp_path,
+            session_id="",
+            timeout_s=10,
+            cancel_event=CancelEvent(),
+            reasoning="max",
+        )
+    )
+    agy_argv = json.loads(agy_record.read_text(encoding="utf-8"))["argv"]
+    assert "--effort" not in agy_argv
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["Gemini 4 Argon (Medium)", "gemini-4-carbon-low"],
+    ids=["display-variant", "id-variant"],
+)
+def test_execute_agy_sends_variant_model_and_never_effort(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, variant: str
+) -> None:
+    from tests.cli_stub import stub_cli
+
+    record = tmp_path / "agy-variant.json"
+    stub_cli(monkeypatch, tmp_path, "agy", [], record=record, log_text="Created conversation s1")
+    asyncio.run(
+        DriverRegistry().execute(
+            target=_target("agy", model=variant, reasoning="high"),
+            prompt="hello",
+            cwd=tmp_path,
+            session_id="",
+            timeout_s=10,
+            cancel_event=CancelEvent(),
+            reasoning="medium",
+        )
+    )
+    argv = json.loads(record.read_text(encoding="utf-8"))["argv"]
+    joined = tuple(argv)
+    assert any(joined[i : i + 2] == ("--model", variant) for i in range(len(joined) - 1)), argv
+    assert "--effort" not in argv

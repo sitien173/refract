@@ -722,6 +722,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
         "id", "state", "project_id", "project_root", "agent", "profile",
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
+        "reasoning",
     }
     assert set(body.keys()) == expected_keys
     assert body["id"] == "job-detail-test"
@@ -737,7 +738,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     assert body["started_at"] == "2026-11-05T12:01:00+00:00"
     assert body["finished_at"] == "2026-11-05T12:02:00+00:00"
     assert body["prompt"] == "the prompt string"
-    assert (body["timeout_s"], body["target_count"]) == (None, None)
+    assert (body["timeout_s"], body["target_count"], body["reasoning"]) == (None, None, "")
 
     result = body["result"]
     assert set(result.keys()) == {"text", "error", "failure_kind", "model", "duration_ms", "tokens"}
@@ -1288,6 +1289,54 @@ def test_job_detail_reads_timeout_and_target_count_from_the_stored_plan(tmp_path
         assert seen == {
             "j-plan": (900, 3), "j-zero": (0, 1), "j-bad": (None, None), "j-junk": (None, None),
         }
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_job_detail_reads_reasoning_from_the_stored_plan(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    class EmptyAskRegistry:
+        def get_pending(self, job_id: str) -> Any:
+            return None
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        db.upsert_project(project_id="p", root="/p")
+        plans = {
+            "j-high": {"selection": {"targets": ["a"], "timeout_s": 900, "reasoning": "high"}, "targets": []},
+            "j-none": {"selection": {"targets": ["a"], "timeout_s": 0}, "targets": []},
+            "j-bad": {"selection": {"targets": ["a"], "reasoning": 123}},
+        }
+        for job_id, plan in plans.items():
+            db.create_job(
+                job_id=job_id,
+                project_id="p",
+                agent="consult",
+                profile="b",
+                prompt="x",
+                plan_json=json.dumps(plan),
+                session="s",
+            )
+        db.create_job(
+            job_id="j-junk",
+            project_id="p",
+            agent="consult",
+            profile="b",
+            prompt="x",
+            plan_json="not json",
+            session="s",
+        )
+
+        seen = {job_id: db.job_detail(job_id)["reasoning"] for job_id in (*plans, "j-junk")}
+        assert seen == {"j-high": "high", "j-none": "", "j-bad": "", "j-junk": ""}
+
+        runtime = SimpleNamespace(database=db, ask_registry=EmptyAskRegistry())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+        status, body, _ = await api_request(app, "/dashboard/api/jobs/j-high", method="GET")
+        assert status == 200
+        assert body["reasoning"] == "high"
     finally:
         db.close()
 

@@ -27,6 +27,13 @@ def stub_cli(
     raw_hex: Iterable[str] = (),
     log_text: str | None = None,
     last_message: str | None = None,
+    stderr_lines: Iterable[str] = (),
+    models_lines: Iterable[str] | None = None,
+    models_stderr_lines: Iterable[str] = (),
+    models_exit_code: int | None = None,
+    models_sleep_s: float = 0.0,
+    models_crlf: bool = False,
+    models_count_file: Path | None = None,
 ) -> None:
     """Make ``executable`` resolve to a launcher that runs ``FAKE_CLI``.
 
@@ -37,20 +44,32 @@ def stub_cli(
     bin_dir = tmp_path / f"fake-{executable}-bin"
     bin_dir.mkdir(exist_ok=True)
     config = tmp_path / f"fake-{executable}.json"
-    config.write_text(
-        json.dumps({
-            "name": executable,
-            "lines": list(lines),
-            "raw_hex": list(raw_hex),
-            "exit_code": exit_code,
-            "sleep_s": sleep_s,
-            "record": None if record is None else str(record),
-            "pid_file": None if pid_file is None else str(pid_file),
-            "log_text": log_text,
-            "last_message": last_message,
-        }),
-        encoding="utf-8",
-    )
+    payload: dict[str, object] = {
+        "name": executable,
+        "lines": list(lines),
+        "raw_hex": list(raw_hex),
+        "exit_code": exit_code,
+        "sleep_s": sleep_s,
+        "record": None if record is None else str(record),
+        "pid_file": None if pid_file is None else str(pid_file),
+        "log_text": log_text,
+        "last_message": last_message,
+    }
+    if stderr_lines:
+        payload["stderr_lines"] = list(stderr_lines)
+    if models_lines is not None:
+        payload["models_lines"] = list(models_lines)
+    if models_stderr_lines:
+        payload["models_stderr_lines"] = list(models_stderr_lines)
+    if models_exit_code is not None:
+        payload["models_exit_code"] = models_exit_code
+    if models_sleep_s:
+        payload["models_sleep_s"] = models_sleep_s
+    if models_crlf:
+        payload["models_crlf"] = True
+    if models_count_file is not None:
+        payload["models_count_file"] = str(models_count_file)
+    config.write_text(json.dumps(payload), encoding="utf-8")
     launcher = install_launcher(bin_dir, executable, FAKE_CLI, [str(config)])
 
     previous = shutil.which

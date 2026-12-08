@@ -8,7 +8,9 @@ The config keys are optional: ``name`` (executable name for the record), ``recor
 ``sleep_s`` (seconds to sleep after printing), ``stderr_lines`` (stderr lines to print),
 ``ask_question`` (run ``refract ask`` with this question), ``update_steps`` (one or more
 JSON payloads piped as UTF-8 bytes to ``refract update-steps``), ``ready_file`` (path to write
-when ready), ``block_forever`` (sleep until terminated), and ``exit_code``.
+when ready), ``block_forever`` (sleep until terminated), ``models_lines`` / ``models_stderr_lines`` /
+``models_exit_code`` / ``models_sleep_s`` / ``models_crlf`` / ``models_count_file`` (for ``agy models``),
+and ``exit_code``.
 """
 
 import json
@@ -21,6 +23,31 @@ from pathlib import Path
 
 config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 argv = sys.argv[2:]
+if argv[:1] == ["models"] and any(
+    key in config
+    for key in (
+        "models_lines",
+        "models_stderr_lines",
+        "models_exit_code",
+        "models_sleep_s",
+        "models_count_file",
+    )
+):
+    if config.get("models_count_file"):
+        count_path = Path(config["models_count_file"])
+        current = int(count_path.read_text(encoding="utf-8")) if count_path.exists() else 0
+        count_path.write_text(str(current + 1), encoding="utf-8")
+    newline = b"\r\n" if config.get("models_crlf") else b"\n"
+    for line in config.get("models_lines", []):
+        sys.stdout.buffer.write(line.encode("utf-8") + newline)
+        sys.stdout.buffer.flush()
+    for err_line in config.get("models_stderr_lines", []):
+        sys.stderr.buffer.write(err_line.encode("utf-8") + b"\n")
+        sys.stderr.buffer.flush()
+    if config.get("models_sleep_s"):
+        time.sleep(config["models_sleep_s"])
+    sys.exit(config.get("models_exit_code", 0))
+
 prompt = sys.stdin.read()
 
 if config.get("record"):

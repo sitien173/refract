@@ -7,6 +7,7 @@ from refract.runner.planning import (
     execution_plan_data,
     parse_execution_plan,
     resolve_execution_plan,
+    target_execution_key,
 )
 from tests.orchestration_helpers import config
 
@@ -17,7 +18,7 @@ def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
     data = execution_plan_data(plan)
     assert data["profile"] == "balanced"
     assert data["agent"] == "worker-implement"
-    assert data["selection"] == {"targets": ["primary"], "timeout_s": 0}
+    assert data["selection"] == {"targets": ["primary"], "timeout_s": 0, "reasoning": ""}
     assert "capabilities" not in data["targets"][0]
     assert parse_execution_plan(data) == plan
 
@@ -483,4 +484,152 @@ def test_plan_rejects_invalid_review_metadata(tmp_path, field, bad_value) -> Non
     data[field] = bad_value
 
     with pytest.raises(ValueError, match=field):
+        parse_execution_plan(data)
+
+
+def test_plan_selection_reasoning_round_trips_and_omitted_key_parses_empty(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = { targets = ["primary"], timeout_s = 45, reasoning = "high" }
+code-review = "primary"
+""",
+        encoding="utf-8",
+    )
+    catalog = load_config(path)
+    assert catalog.profile_issues == {}
+
+    plan = resolve_execution_plan("worker-implement", catalog, "balanced")
+    data = execution_plan_data(plan)
+    assert data["selection"] == {"targets": ["primary"], "timeout_s": 45, "reasoning": "high"}
+    restored = parse_execution_plan(data)
+    assert restored == plan
+    assert restored.selection.reasoning == "high"
+
+    legacy = execution_plan_data(resolve_execution_plan("code-review", catalog, "balanced"))
+    legacy["selection"].pop("reasoning", None)
+    assert parse_execution_plan(legacy).selection.reasoning == ""
+
+
+def test_plan_parses_selection_reasoning_from_serialized_dict(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["selection"]["reasoning"] = "xhigh"
+
+    restored = parse_execution_plan(data)
+    assert getattr(restored.selection, "reasoning", None) == "xhigh"
+
+    data["selection"].pop("reasoning", None)
+    assert getattr(parse_execution_plan(data).selection, "reasoning", None) == ""
+
+
+@pytest.mark.parametrize(
+    "bad_reasoning",
+    [123, True, ["high"], {"level": "high"}],
+    ids=["int", "bool", "list", "dict"],
+)
+def test_plan_rejects_non_string_selection_reasoning(tmp_path, bad_reasoning) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["selection"]["reasoning"] = bad_reasoning
+
+    with pytest.raises(ValueError, match="invalid target selection"):
+        parse_execution_plan(data)
+
+
+def test_target_execution_key_is_unchanged_by_selection_reasoning(tmp_path) -> None:
+    plain_path = tmp_path / "plain.toml"
+    plain_path.write_text(
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+model = "gpt-6-astra"
+reasoning = "medium"
+
+[profiles.balanced]
+worker-implement = "primary"
+""",
+        encoding="utf-8",
+    )
+    override_path = tmp_path / "override.toml"
+    override_path.write_text(
+        plain_path.read_text(encoding="utf-8").replace(
+            'worker-implement = "primary"',
+            'worker-implement = { targets = ["primary"], reasoning = "high" }',
+        ),
+        encoding="utf-8",
+    )
+    plain_catalog = load_config(plain_path)
+    override_catalog = load_config(override_path)
+    assert override_catalog.profile_issues == {}
+
+    plan_plain = resolve_execution_plan("worker-implement", plain_catalog, "balanced")
+    plan_override = resolve_execution_plan("worker-implement", override_catalog, "balanced")
+    assert plan_plain.selection.reasoning == ""
+    assert plan_override.selection.reasoning == "high"
+    assert (
+        execution_plan_data(plan_override)["targets"]
+        == execution_plan_data(plan_plain)["targets"]
+    )
+    assert target_execution_key(plan_override.target("primary")) == target_execution_key(
+        plan_plain.target("primary")
+    )
+
+
+def test_plan_model_overrides_round_trip_and_omitted_key_parses_empty(tmp_path) -> None:
+    from dataclasses import replace
+
+    catalog = config(tmp_path / "home")
+    base = resolve_execution_plan("implement", catalog, "balanced")
+    plain_data = execution_plan_data(base)
+    assert "model_overrides" not in plain_data
+    assert base.model_overrides == {}
+    assert parse_execution_plan(plain_data) == base
+
+    overridden = replace(base, model_overrides={"primary": "Gemini 4 Argon (Medium)"})
+    data = execution_plan_data(overridden)
+    assert data["model_overrides"] == {"primary": "Gemini 4 Argon (Medium)"}
+    assert data["targets"] == plain_data["targets"]
+    restored = parse_execution_plan(data)
+    assert restored == overridden
+    assert restored.model_overrides == {"primary": "Gemini 4 Argon (Medium)"}
+    assert target_execution_key(restored.target("primary")) == target_execution_key(
+        base.target("primary")
+    )
+
+    data.pop("model_overrides")
+    assert parse_execution_plan(data).model_overrides == {}
+
+
+@pytest.mark.parametrize(
+    "bad_overrides",
+    [
+        ["primary"],
+        {"primary": 1},
+        {"primary": ""},
+        {"": "Gemini 4 Argon (Medium)"},
+        {"unknown": "Gemini 4 Argon (Medium)"},
+    ],
+    ids=["not-a-dict", "non-string-value", "empty-value", "empty-key", "unknown-target"],
+)
+def test_plan_rejects_invalid_model_overrides(tmp_path, bad_overrides) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["model_overrides"] = bad_overrides
+
+    with pytest.raises(ValueError, match="model_overrides"):
         parse_execution_plan(data)

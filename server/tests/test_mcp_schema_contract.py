@@ -43,7 +43,10 @@ async def test_pinned_sdk_tool_error_prefix():
 
 
 TOOL_SCHEMAS = {
-    "submit": ({"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of"}, {"path"}),
+    "submit": (
+        {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of", "reasoning"},
+        {"path"},
+    ),
     "wait": ({"job_ids", "timeout_s"}, {"job_ids"}),
     "answer": ({"job_id", "answer"}, {"job_id", "answer"}),
     "cancel": ({"job_id"}, {"job_id"}),
@@ -56,7 +59,14 @@ TOOL_SCHEMAS = {
     ),
 }
 CONFIG_TOOLS = {"target", "profile", "agent"}
-JOB_KEYS = {"id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at"}
+JOB_KEYS = {
+    "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning",
+    "created_at", "updated_at",
+}
+ATTEMPT_KEYS = {
+    "seq", "reason", "target", "backend", "model", "reasoning", "state", "failure_kind",
+    "started_at", "finished_at", "duration_ms", "replay_safe", "tokens",
+}
 WAIT_JOB_KEYS = JOB_KEYS | {"route_agent"}
 WAIT_KEYS = {
     "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
@@ -129,6 +139,11 @@ async def test_mcp_surface_is_exactly_eight_tools_with_exact_input_schemas():
     assert tools["submit"].input_schema["properties"]["fresh"]["default"] is None
     assert tools["submit"].input_schema["properties"]["review_of"]["type"] == "array"
     assert tools["submit"].input_schema["properties"]["review_of"]["default"] == []
+    assert tools["submit"].input_schema["properties"]["reasoning"]["type"] == "string"
+    assert tools["submit"].input_schema["properties"]["reasoning"]["default"] == ""
+    assert tools["submit"].input_schema["properties"]["reasoning"]["description"]
+    assert "reasoning" in tools["submit"].description
+    assert "target, fresh, and reasoning" in tools["submit"].description
     assert tools["wait"].input_schema["properties"]["job_ids"]["type"] == "array"
     assert tools["wait"].input_schema["properties"]["timeout_s"]["default"] == 3600
     assert tools["answer"].input_schema["properties"]["answer"]["maxLength"] == 8192
@@ -171,6 +186,10 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         assert waited["pending_question"] is None
         assert waited["steps"] is None
         assert waited["model"] == "model-1"
+        assert waited["job"]["reasoning"] == ""
+        assert len(waited["attempts"]) == 1
+        assert set(waited["attempts"][0]) == ATTEMPT_KEYS
+        assert waited["attempts"][0]["reasoning"] == ""
         relisted = await _call(client, "list", {"path": str(root)})
         assert [item["id"] for item in relisted["recent"]] == [job["id"]]
         assert set(relisted["recent"][0]) == JOB_KEYS

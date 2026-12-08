@@ -85,7 +85,7 @@ async def _connected_client(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_tool_surface_lists_exact_v3_contract() -> None:
     expected = {
-        "submit": {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of"},
+        "submit": {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of", "reasoning"},
         "wait": {"job_ids", "timeout_s"},
         "answer": {"job_id", "answer"},
         "cancel": {"job_id"},
@@ -287,7 +287,8 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         assert annotations.title == tools[name].title
         assert all(prop.get("description") for prop in tools[name].input_schema["properties"].values())
     assert set(JobSummary.model_fields) == {
-        "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "created_at", "updated_at",
+        "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning",
+        "created_at", "updated_at",
     }
     assert "resource_uri" not in SubmissionResult.model_fields
 

@@ -136,6 +136,8 @@ Emit:
 - Sequence: worker-implement -> code-review
 - Implement Profile: <name | default>
 - Review Profile: <name | default>
+- Implement Reasoning: <value | default>
+- Review Reasoning: <value | default>
 - Reason: <one line>
 - Done When: <fresh checks>
 ```
@@ -145,7 +147,8 @@ Emit:
 For folder plans, `executing-plans` owns the phase-file checkpoint.
 
 1. Submit one prompt-only `worker-implement` job with the saved route, built from
-   [implementer-prompt.md](../executing-plans/implementer-prompt.md). Its
+   [implementer-prompt.md](../executing-plans/implementer-prompt.md). Pass
+   `Implement Reasoning` as `submit(reasoning=...)`; `default` sends no override. Its
    prompt names the absolute `phase-<NN>/prompt.md` path. Under another
    Executor, run the same prompt per
    [executors.md](references/executors.md#running-jobs).
@@ -173,7 +176,9 @@ Git.
 
 After the implementation checkpoint, run
 [references/review.md](references/review.md): specification review, then
-independent quality review, then the bounded review-fix loop. Rigor `planned`
+independent quality review, then the bounded review-fix loop. Pass
+`Review Reasoning` as `submit(reasoning=...)` for quality review jobs, and
+`Implement Reasoning` for `FIX:` jobs; `default` sends no override. Rigor `planned`
 skips the quality review, and Rigor `reviewed` uses its own range; see
 [references/rigor.md](references/rigor.md).
 
