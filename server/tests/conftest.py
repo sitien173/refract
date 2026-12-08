@@ -21,3 +21,17 @@ def _isolate_refract_home(tmp_path_factory, monkeypatch):
         raise AssertionError("Unexpected network access is forbidden in tests")
 
     monkeypatch.setattr(urllib.request, "urlopen", reject_network)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_quota_probes(monkeypatch):
+    """Block quota network probes and isolate provider credential env overrides."""
+    from refract import quotas
+
+    def reject_quota_network(*_args, **_kwargs):
+        raise AssertionError("Unexpected quota network access is forbidden in tests")
+
+    monkeypatch.setattr(quotas, "_open", reject_quota_network)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("REFRACT_QUOTA_PROBE", raising=False)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
 from refract.api.http.steps import steps_routes
 from refract.models import TERMINAL_STATES
+from refract.quotas import PROVIDERS
+from refract.store.pool import run_sync
 
 _APP_STATIC_DIR = Path(__file__).resolve().parents[2] / "dashboard_static" / "app"
 _OUTPUT_PAGE = 500
@@ -147,6 +150,21 @@ def _stats(state: DashboardState, request: Request) -> Response:
         return api_error(str(exc), 400, code="invalid_request")
 
 
+async def _quotas(state: DashboardState, request: Request) -> Response:
+    runtime = api_runtime(state)
+    if isinstance(runtime, Response):
+        return runtime
+    monitor = runtime.quotas
+    probing = bool(monitor.probing_enabled())
+    providers = list(
+        await asyncio.gather(*(run_sync(monitor.read, provider) for provider in PROVIDERS))
+    )
+    return api_json_response({
+        "probing": probing,
+        "providers": providers,
+    })
+
+
 def _api_fallback(request: Request) -> Response:
     return api_error(
         "Not found",
@@ -200,12 +218,16 @@ def _api_routes(state: DashboardState) -> list[Route]:
     def bound(handler: Any) -> Any:
         return lambda request: handler(state, request)
 
+    async def quotas(request: Request) -> Response:
+        return await _quotas(state, request)
+
     all_methods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
 
     # Fallback for unknown /dashboard/api/* routes and unsupported HTTP methods on
     # registered API routes (which Starlette falls through to match here as JSON 404).
     return [
         loopback_route("/dashboard/api/stats", bound(_stats), methods=["GET"]),
+        loopback_route("/dashboard/api/quotas", quotas, methods=["GET"]),
         loopback_route("/dashboard/api/jobs", bound(_jobs), methods=["GET"]),
         loopback_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),
         loopback_route("/dashboard/api/jobs/{job_id}", bound(_job_detail), methods=["GET"]),

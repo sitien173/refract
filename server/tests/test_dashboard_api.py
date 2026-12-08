@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
@@ -1366,3 +1368,278 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
         "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
         "duration_ms", "tokens", "attempts", "steps",
     }
+
+
+def _quota_entry(
+    provider: str,
+    *,
+    status: str = "ok",
+    stale: bool = False,
+    fetched_at: str | None = "2026-12-08T10:00:00+00:00",
+    hint: str | None = None,
+    windows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    labels = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+    return {
+        "id": provider,
+        "label": labels[provider],
+        "status": status,
+        "stale": stale,
+        "fetched_at": fetched_at,
+        "hint": hint,
+        "windows": [] if windows is None else windows,
+    }
+
+
+class _FakeQuotaMonitor:
+    def __init__(
+        self,
+        *,
+        probing: bool = True,
+        entries: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self._probing = probing
+        self._entries = entries or {}
+        self.read_calls: list[str] = []
+
+    def probing_enabled(self) -> bool:
+        return self._probing
+
+    def read(self, provider: str) -> dict[str, Any]:
+        self.read_calls.append(provider)
+        if provider in self._entries:
+            return self._entries[provider]
+        return _quota_entry(provider)
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_returns_providers_in_order_and_contract_shape() -> None:
+    monitor = _FakeQuotaMonitor(
+        probing=True,
+        entries={
+            "claude": _quota_entry(
+                "claude",
+                windows=[
+                    {
+                        "id": "five_hour",
+                        "label": "5h",
+                        "used_percent": 22.0,
+                        "window_minutes": 300,
+                        "resets_at": "2026-12-08T12:10:00+00:00",
+                    }
+                ],
+            ),
+            "codex": _quota_entry(
+                "codex",
+                status="no_login",
+                fetched_at=None,
+                hint="Run `codex` once",
+            ),
+            "antigravity": _quota_entry(
+                "antigravity",
+                status="unavailable",
+                fetched_at=None,
+                hint="Start Antigravity",
+            ),
+        },
+    )
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert headers.get("cache-control") == "no-store"
+    assert set(body.keys()) == {"probing", "providers"}
+    assert body["probing"] is True
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert body["providers"][0]["label"] == "Claude"
+    assert body["providers"][0]["windows"] == [
+        {
+            "id": "five_hour",
+            "label": "5h",
+            "used_percent": 22.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-08T12:10:00+00:00",
+        }
+    ]
+    assert body["providers"][1]["status"] == "no_login"
+    assert body["providers"][2]["status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_reports_probing_false_when_disabled() -> None:
+    monitor = _FakeQuotaMonitor(
+        probing=False,
+        entries={
+            provider: _quota_entry(
+                provider,
+                status="disabled",
+                fetched_at=None,
+                hint="Quota probes are off",
+            )
+            for provider in ("claude", "codex", "antigravity")
+        },
+    )
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert headers.get("cache-control") == "no-store"
+    assert body["probing"] is False
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert all(entry["status"] == "disabled" for entry in body["providers"])
+    assert all(entry["hint"] == "Quota probes are off" for entry in body["providers"])
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_returns_200_when_every_provider_reports_error() -> None:
+    monitor = _FakeQuotaMonitor(
+        probing=True,
+        entries={
+            provider: _quota_entry(
+                provider,
+                status="error",
+                fetched_at=None,
+                hint="HTTP 503",
+            )
+            for provider in ("claude", "codex", "antigravity")
+        },
+    )
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, _ = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert body["probing"] is True
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert all(entry["status"] == "error" for entry in body["providers"])
+    assert all(entry["hint"] == "HTTP 503" for entry in body["providers"])
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_rejects_non_loopback_foreign_host_wrong_method_and_inactive_runtime() -> None:
+    monitor = _FakeQuotaMonitor(probing=True)
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/quotas", method="GET", client_host="192.0.2.10"
+    )
+    assert status == 403
+    assert body["code"] == "forbidden"
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/quotas", method="GET", headers=(("Host", "example.com"),)
+    )
+    assert status == 403
+    assert body["code"] == "forbidden"
+
+    status, body, _ = await api_request(app, "/dashboard/api/quotas", method="POST")
+    assert status == 404
+    assert body["code"] == "not_found"
+    assert monitor.read_calls == []
+
+    inactive_app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(inactive_app, "/dashboard/api/quotas", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_runs_provider_reads_in_parallel_without_blocking_event_loop() -> None:
+    loop_thread = threading.get_ident()
+    all_started = threading.Barrier(3, timeout=5.0)
+    release = threading.Event()
+    worker_threads: dict[str, int] = {}
+
+    class BlockingQuotas:
+        def probing_enabled(self) -> bool:
+            return True
+
+        def read(self, provider: str) -> dict[str, Any]:
+            worker_threads[provider] = threading.get_ident()
+            all_started.wait()
+            assert release.wait(timeout=5.0)
+            return _quota_entry(provider)
+
+    app = Starlette(
+        routes=register_dashboard_routes(
+            DashboardState(runtime=SimpleNamespace(quotas=BlockingQuotas()))
+        )
+    )
+    request_task = asyncio.create_task(api_request(app, "/dashboard/api/quotas", method="GET"))
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while len(worker_threads) < 3 and not request_task.done():
+        assert asyncio.get_running_loop().time() < deadline
+        await asyncio.sleep(0.01)
+    release.set()
+    status, body, _ = await request_task
+    assert status == 200
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert set(worker_threads) == {"claude", "codex", "antigravity"}
+    assert loop_thread not in worker_threads.values()
+
+
+@pytest.mark.asyncio
+async def test_runtime_owns_quota_monitor_and_serves_disabled_quotas(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from refract.quotas import QuotaMonitor
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config as make_config
+
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "0")
+    runtime = Runtime(make_config(tmp_path / "home"))
+    try:
+        assert isinstance(getattr(runtime, "quotas", None), QuotaMonitor)
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+        status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
+        assert status == 200
+        assert headers.get("cache-control") == "no-store"
+        assert body["probing"] is False
+        assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+        assert all(entry["status"] == "disabled" for entry in body["providers"])
+        assert all(entry["hint"] == "Quota probes are off" for entry in body["providers"])
+    finally:
+        await runtime.close()
+
+
+def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypatch: Any) -> None:
+    from tests.e2e import serve_seeded
+
+    captured: dict[str, Any] = {}
+
+    class FakeChild:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+    def fake_popen(cmd: list[str], *, cwd: Any = None, env: dict[str, str] | None = None) -> FakeChild:
+        captured["cmd"] = cmd
+        captured["quota_probe"] = None if env is None else env.get("REFRACT_QUOTA_PROBE")
+        return FakeChild()
+
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "1")
+    monkeypatch.setattr(serve_seeded, "seed", lambda _home: None)
+    monkeypatch.setattr(serve_seeded, "install_launcher", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.signal, "signal", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.subprocess, "Popen", fake_popen)
+
+    serve_seeded.main()
+
+    assert captured["cmd"][:2] == ["refract", "serve"]
+    assert captured["quota_probe"] == "0"

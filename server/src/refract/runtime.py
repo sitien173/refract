@@ -23,6 +23,7 @@ from refract.models import (
     SubmissionResult,
     TargetView,
 )
+from refract.quotas import QuotaMonitor
 from refract.runner.attempts import TargetExecutor
 from refract.runner.drivers import DriverRegistry
 from refract.runner.jobs import JobNotifier, JobRunner, _noop_notifier
@@ -74,6 +75,7 @@ class Runtime:
         self.admission = Admission(self.database, self.catalogs, self.target_executor, self._lock, lambda: self._closing)
         self.canceller = Canceller(self.database, self.scheduler, self.hub, self.ask_registry, self._notify_job)
         self.retention = retention.RetentionSweep(self.database, lambda: self.prune_retained_transcripts())
+        self.quotas = QuotaMonitor()
         log.debug("Runtime initialized", extra={"event": "runtime.initialized", "database": config.database_path.as_posix(), "max_jobs": config.max_jobs})
 
     def _refresh_executor(self, catalog: DaemonConfig) -> None:

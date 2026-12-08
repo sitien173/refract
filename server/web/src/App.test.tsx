@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { DashboardApiError, type JobPage } from "./api";
+import { DashboardApiError, type JobPage, type Quotas, type Stats } from "./api";
 import { deferred, settle } from "./test/async";
 import { mockMotion } from "./test/motion";
 import { createQueryWrapper, createTestQueryClient } from "./test/query";
@@ -12,6 +12,8 @@ const api = vi.hoisted(() => ({
   getJobOutput: vi.fn(),
   postJobAction: vi.fn(),
   submitFromJob: vi.fn(),
+  getQuotas: vi.fn(),
+  getStats: vi.fn(),
 }));
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
 
@@ -47,6 +49,32 @@ const detailOf = (id: string, state = "failed", pending_question: unknown = null
   result: { text: "r" },
   pending_question,
 });
+const sampleQuotas: Quotas = {
+  probing: true,
+  providers: [
+    {
+      id: "claude",
+      label: "Claude",
+      status: "ok",
+      stale: false,
+      fetched_at: "2026-12-08T10:00:00+00:00",
+      hint: null,
+      windows: [{ id: "five_hour", label: "5h", used_percent: 25, window_minutes: 300, resets_at: "2026-12-08T12:00:00+00:00" }],
+    },
+    { id: "codex", label: "Codex", status: "disabled", stale: false, fetched_at: null, hint: "Quota probes are off", windows: [] },
+    { id: "antigravity", label: "Antigravity", status: "unavailable", stale: false, fetched_at: null, hint: "Start Antigravity", windows: [] },
+  ],
+};
+const sampleStats = (days: number): Stats => ({
+  days,
+  work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
+  failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
+  tokens: {
+    by_backend: { claude: { input: 100 * days, uncached_input: 70 * days, output: 50 * days, cache_read: 20 * days, cache_write: 10 * days, jobs: days, cache_hit_ratio: 0.2222 } },
+    by_model: { opus: { input: 100 * days, uncached_input: 70 * days, output: 50 * days, cache_read: 20 * days, cache_write: 10 * days, jobs: days, cache_hit_ratio: 0.2222 } },
+    by_target: { e2e: { input: 100 * days, uncached_input: 70 * days, output: 50 * days, cache_read: 20 * days, cache_write: 10 * days, jobs: days, cache_hit_ratio: 0.2222 } },
+  },
+});
 const announcements = () => screen.getByRole("status", { name: "Announcements" });
 
 let queryClient = createTestQueryClient();
@@ -61,6 +89,8 @@ beforeEach(() => {
   api.getJobOutput.mockResolvedValue({ events: [], next: 0, has_more: false, available: true, state: "failed", terminal: true });
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
   api.submitFromJob.mockResolvedValue({ job_id: "new-job", state: "queued", from_job: "old" });
+  api.getQuotas.mockResolvedValue(sampleQuotas);
+  api.getStats.mockImplementation((days: number) => Promise.resolve(sampleStats(days)));
 });
 
 afterEach(() => {
@@ -107,13 +137,16 @@ it("discards a late load-more response after the filter changes", async () => {
   expect(location.search).toBe("?q=fresh");
 });
 
-it("renders the console heading and region without view navigation links", async () => {
+it("renders the console heading, dashboard navigation, and quota strip", async () => {
   history.replaceState({}, "", "/dashboard/");
   renderApp();
   await settle();
   expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
-  expect(screen.queryByRole("navigation", { name: "Views" })).not.toBeInTheDocument();
+  const nav = screen.getByRole("navigation", { name: "Dashboard" });
+  expect(within(nav).getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
+  expect(within(nav).getByRole("link", { name: "Usage" })).not.toHaveAttribute("aria-current");
+  expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
 });
 
 it("renders the console view for legacy board, targets, and insights paths", async () => {
@@ -127,8 +160,78 @@ it("renders the console view for legacy board, targets, and insights paths", asy
     expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Views" })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("navigation", { name: "Dashboard" })).getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
     expect(api.getJobs).toHaveBeenCalled();
   }
+});
+
+it("navigates between Console and Usage views and keeps the header quota strip", async () => {
+  mockMotion({ transitions: false });
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+
+  expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
+
+  const nav = screen.getByRole("navigation", { name: "Dashboard" });
+  fireEvent.click(within(nav).getByRole("link", { name: "Usage" }));
+  await settle();
+
+  expect(location.pathname).toBe("/dashboard/usage");
+  expect(screen.getByRole("region", { name: "Usage" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
+  expect(within(nav).getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
+  expect(api.getStats).toHaveBeenCalledWith(7, expect.any(Number), expect.any(AbortSignal));
+
+  fireEvent.click(within(nav).getByRole("link", { name: "Console" }));
+  await settle();
+
+  expect(location.pathname).toBe("/dashboard/");
+  expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
+  expect(within(nav).getByRole("link", { name: "Console" })).toHaveAttribute("aria-current", "page");
+
+  history.replaceState({}, "", "/dashboard/usage?days=365");
+  act(() => window.dispatchEvent(new PopStateEvent("popstate")));
+  await settle();
+  expect(screen.getByRole("region", { name: "Usage" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Time window" })).toHaveTextContent("365 days");
+  expect(api.getStats).toHaveBeenLastCalledWith(365, expect.any(Number), expect.any(AbortSignal));
+});
+
+it("opens /dashboard/usage?days=30 with the 30-day window selected", async () => {
+  history.replaceState({}, "", "/dashboard/usage?days=30");
+  renderApp();
+  await settle();
+
+  expect(screen.getByRole("region", { name: "Usage" })).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: "Time window" })).toHaveTextContent("30 days");
+  expect(api.getStats).toHaveBeenCalledWith(30, expect.any(Number), expect.any(AbortSignal));
+  expect(api.getJob).not.toHaveBeenCalled();
+  expect(api.getJobOutput).not.toHaveBeenCalled();
+});
+
+it("shares one quota query across Console and Usage with one poll per 60 s", async () => {
+  mockMotion({ transitions: false });
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+  expect(api.getQuotas).toHaveBeenCalledTimes(1);
+
+  await settle(20_000);
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Dashboard" })).getByRole("link", { name: "Usage" }));
+  await settle();
+  expect(api.getQuotas).toHaveBeenCalledTimes(1);
+
+  await settle(39_999);
+  expect(api.getQuotas).toHaveBeenCalledTimes(1);
+
+  await settle(1);
+  expect(api.getQuotas).toHaveBeenCalledTimes(2);
+
+  await settle(20_000);
+  expect(api.getQuotas).toHaveBeenCalledTimes(2);
 });
 
 it("keeps a failed answer draft and refetches a stale pending question", async () => {

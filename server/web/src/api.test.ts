@@ -1,5 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-import { DashboardApiError, getJob, getJobOutput, getJobs, postJobAction, submitFromJob } from "./api";
+import {
+  DashboardApiError,
+  getJob,
+  getJobOutput,
+  getJobs,
+  getQuotas,
+  getStats,
+  ProviderQuotaSchema,
+  postJobAction,
+  QuotasSchema,
+  QuotaWindowSchema,
+  StatsSchema,
+  submitFromJob,
+} from "./api";
 
 function response(status: number, body: unknown, json = vi.fn().mockResolvedValue(body)) {
   return { ok: status >= 200 && status < 300, status, json } as unknown as Response;
@@ -37,6 +50,132 @@ const sampleJobDetail = {
 };
 
 const sampleOutputPage = { events: [], next: 0, has_more: false, available: true, state: "running", terminal: false };
+
+const sampleQuotas = {
+  probing: true,
+  providers: [
+    {
+      id: "claude",
+      label: "Claude",
+      status: "ok",
+      stale: false,
+      fetched_at: "2026-12-08T10:00:00+00:00",
+      hint: null,
+      windows: [
+        {
+          id: "five_hour",
+          label: "5h",
+          used_percent: 22.5,
+          window_minutes: 300,
+          resets_at: "2026-12-08T12:10:00+00:00",
+        },
+        {
+          id: "custom_bucket",
+          label: "custom_bucket",
+          used_percent: 40,
+          window_minutes: null,
+          resets_at: null,
+        },
+      ],
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      status: "no_login",
+      stale: false,
+      fetched_at: null,
+      hint: "Run `codex` once",
+      windows: [],
+    },
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      status: "unavailable",
+      stale: true,
+      fetched_at: "2026-12-08T09:50:00+00:00",
+      hint: "Start Antigravity",
+      windows: [
+        {
+          id: "flash",
+          label: "Flash",
+          used_percent: 100,
+          window_minutes: 1440,
+          resets_at: null,
+        },
+      ],
+    },
+  ],
+};
+
+const sampleStats = {
+  days: 7,
+  work_delegated: {
+    by_agent: { implement: { succeeded: 2, failed: 1 }, review: { succeeded: 1 } },
+    by_state: { succeeded: 3, failed: 1 },
+    breakdown: [
+      { profile: "default", agent: "implement", target: "cc/opus", state: "succeeded", jobs: 2 },
+      { profile: "default", agent: "implement", target: "cc/opus", state: "failed", jobs: 1 },
+      { profile: "default", agent: "review", target: "codex/gpt-5", state: "succeeded", jobs: 1 },
+    ],
+    worker_hours: 1.5,
+    success_rate: 0.75,
+    daily: {
+      "2026-12-07": { succeeded: 1, failed: 1 },
+      "2026-12-08": { succeeded: 2, failed: 0 },
+    },
+  },
+  failover_saves: {
+    skipped_targets: 1,
+    retries: 2,
+    attempts_by_reason: { initial: 4, fallback: 1, retry: 1 },
+    unknown_skipped_targets: 0,
+    unknown_attempts: 0,
+  },
+  tokens: {
+    by_backend: {
+      claude: {
+        input: 2500,
+        uncached_input: 1500,
+        output: 600,
+        cache_read: 800,
+        cache_write: 200,
+        jobs: 3,
+        cache_hit_ratio: 800 / 2300,
+      },
+      codex: {
+        input: 1000,
+        uncached_input: 600,
+        output: 300,
+        cache_read: 400,
+        cache_write: 0,
+        jobs: 1,
+        cache_hit_ratio: 0.4,
+      },
+    },
+    by_model: {
+      "claude-opus": {
+        input: 2500,
+        uncached_input: 1500,
+        output: 600,
+        cache_read: 800,
+        cache_write: 200,
+        jobs: 3,
+        cache_hit_ratio: 800 / 2300,
+      },
+    },
+    by_target: {
+      "cc/opus": {
+        input: 2500,
+        uncached_input: 1500,
+        output: 600,
+        cache_read: 800,
+        cache_write: 200,
+        jobs: 3,
+        cache_hit_ratio: 800 / 2300,
+      },
+    },
+  },
+};
 
 describe("dashboard API", () => {
   it("uses encoded identifiers and no-store cache", async () => {
@@ -237,5 +376,138 @@ describe("dashboard API", () => {
 
     const output = await getJobOutput("j1", 0, fetcher as typeof fetch);
     expect(output.events[0]).toMatchObject({ kind: "custom", seq: 1 });
+  });
+
+  it("parses valid quotas payloads including nullable fields and every known status", async () => {
+    const windowParsed = QuotaWindowSchema.safeParse({
+      id: "custom",
+      label: "Custom",
+      used_percent: 0,
+      window_minutes: null,
+      resets_at: null,
+    });
+    expect(windowParsed.success).toBe(true);
+
+    for (const status of ["ok", "disabled", "no_login", "login_expired", "unavailable", "error"] as const) {
+      const providerParsed = ProviderQuotaSchema.safeParse({
+        id: "claude",
+        label: "Claude",
+        status,
+        stale: false,
+        fetched_at: null,
+        hint: null,
+        windows: [],
+      });
+      expect(providerParsed.success).toBe(true);
+      if (providerParsed.success) {
+        expect(providerParsed.data.status).toBe(status);
+      }
+    }
+
+    const quotasParsed = QuotasSchema.safeParse(sampleQuotas);
+    expect(quotasParsed.success).toBe(true);
+
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(response(200, sampleQuotas));
+    const result = await getQuotas(fetcher as typeof fetch, controller.signal);
+
+    expect(result).toEqual(sampleQuotas);
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/quotas", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+  });
+
+  it("falls back unknown provider status values to error", async () => {
+    const providerParsed = ProviderQuotaSchema.safeParse({
+      id: "claude",
+      label: "Claude",
+      status: "rate_limited",
+      stale: false,
+      fetched_at: null,
+      hint: "HTTP 429",
+      windows: [],
+    });
+    expect(providerParsed.success).toBe(true);
+    if (providerParsed.success) {
+      expect(providerParsed.data.status).toBe("error");
+    }
+
+    const payload = {
+      probing: true,
+      providers: [
+        {
+          id: "codex",
+          label: "Codex",
+          status: "future_unknown_status",
+          stale: false,
+          fetched_at: null,
+          hint: null,
+          windows: [],
+        },
+      ],
+    };
+    const fetcher = vi.fn().mockResolvedValue(response(200, payload));
+    const result = await getQuotas(fetcher as typeof fetch);
+    expect(result.providers[0].status).toBe("error");
+  });
+
+  it("rejects malformed quotas payloads with invalid_response", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { probing: "yes", providers: [] }));
+    await expect(getQuotas(fetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 200,
+      code: "invalid_response",
+    });
+  });
+
+  it("parses get_stats payloads and encodes days and tz_offset_minutes", async () => {
+    const parsed = StatsSchema.safeParse(sampleStats);
+    expect(parsed.success).toBe(true);
+
+    const emptyStats = {
+      days: 1,
+      work_delegated: {
+        by_agent: {},
+        by_state: {},
+        breakdown: [],
+        worker_hours: 0,
+        success_rate: 0,
+        daily: {},
+      },
+      failover_saves: {
+        skipped_targets: 0,
+        retries: 0,
+        attempts_by_reason: {},
+        unknown_skipped_targets: 0,
+        unknown_attempts: 0,
+      },
+      tokens: {
+        by_backend: {},
+        by_model: {},
+        by_target: {},
+      },
+    };
+    expect(StatsSchema.safeParse(emptyStats).success).toBe(true);
+
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(response(200, sampleStats));
+    const result = await getStats(30, -420, fetcher as typeof fetch, controller.signal);
+
+    expect(result).toEqual(sampleStats);
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/stats?days=30&tz_offset_minutes=-420", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+  });
+
+  it("surfaces HTTP 400 and invalid_response errors on getStats", async () => {
+    const badDaysFetcher = vi.fn().mockResolvedValue(response(400, { error: "days must be one of 1, 7, 30, or 365", code: "invalid_request" }));
+    await expect(getStats(99, 0, badDaysFetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 400,
+      code: "invalid_request",
+    });
+
+    const malformedFetcher = vi.fn().mockResolvedValue(response(200, { days: 7, tokens: {} }));
+    await expect(getStats(7, 0, malformedFetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 200,
+      code: "invalid_response",
+    });
   });
 });

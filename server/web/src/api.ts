@@ -92,6 +92,86 @@ export const JobActionResponseSchema = z.object({
 });
 export type JobActionResponse = z.infer<typeof JobActionResponseSchema>;
 
+export const QuotaWindowSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  used_percent: z.number(),
+  window_minutes: z.number().nullable(),
+  resets_at: z.string().nullable(),
+});
+export type QuotaWindow = z.infer<typeof QuotaWindowSchema>;
+
+export const QuotaStatusSchema = z.enum(["ok", "disabled", "no_login", "login_expired", "unavailable", "error"]);
+export type QuotaStatus = z.infer<typeof QuotaStatusSchema>;
+
+export const ProviderQuotaSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  status: QuotaStatusSchema.catch("error"),
+  stale: z.boolean(),
+  fetched_at: z.string().nullable(),
+  hint: z.string().nullable(),
+  windows: z.array(QuotaWindowSchema),
+});
+export type ProviderQuota = z.infer<typeof ProviderQuotaSchema>;
+
+export const QuotasSchema = z.object({
+  probing: z.boolean(),
+  providers: z.array(ProviderQuotaSchema),
+});
+export type Quotas = z.infer<typeof QuotasSchema>;
+
+export const TokenTotalsSchema = z.object({
+  input: z.number(),
+  uncached_input: z.number(),
+  output: z.number(),
+  cache_read: z.number(),
+  cache_write: z.number(),
+  jobs: z.number(),
+  cache_hit_ratio: z.number(),
+});
+export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
+
+export const StatsBreakdownRowSchema = z.object({
+  profile: z.string(),
+  agent: z.string(),
+  target: z.string(),
+  state: z.string(),
+  jobs: z.number(),
+});
+export type StatsBreakdownRow = z.infer<typeof StatsBreakdownRowSchema>;
+
+export const StatsDailyCountsSchema = z.object({
+  succeeded: z.number(),
+  failed: z.number(),
+});
+export type StatsDailyCounts = z.infer<typeof StatsDailyCountsSchema>;
+
+export const StatsSchema = z.object({
+  days: z.number(),
+  work_delegated: z.object({
+    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
+    by_state: z.record(z.string(), z.number()),
+    breakdown: z.array(StatsBreakdownRowSchema),
+    worker_hours: z.number(),
+    success_rate: z.number(),
+    daily: z.record(z.string(), StatsDailyCountsSchema),
+  }),
+  failover_saves: z.object({
+    skipped_targets: z.number(),
+    retries: z.number(),
+    attempts_by_reason: z.record(z.string(), z.number()),
+    unknown_skipped_targets: z.number(),
+    unknown_attempts: z.number(),
+  }),
+  tokens: z.object({
+    by_backend: z.record(z.string(), TokenTotalsSchema),
+    by_model: z.record(z.string(), TokenTotalsSchema),
+    by_target: z.record(z.string(), TokenTotalsSchema),
+  }),
+});
+export type Stats = z.infer<typeof StatsSchema>;
+
 /** Job states after which a job never changes again (mirrors TERMINAL_STATES on the server). */
 export const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 
@@ -219,4 +299,23 @@ export function submitFromJob(
     },
     fetcher,
   );
+}
+
+export function getQuotas(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Quotas> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(QuotasSchema, `${base}/quotas`, { signal }, fetcher);
+}
+
+export function getStats(
+  days: number,
+  tzOffsetMinutes = 0,
+  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
+  maybeSignal?: AbortSignal,
+): Promise<Stats> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  const query = new URLSearchParams({
+    days: String(days),
+    tz_offset_minutes: String(tzOffsetMinutes),
+  });
+  return request(StatsSchema, `${base}/stats?${query}`, { signal }, fetcher);
 }
