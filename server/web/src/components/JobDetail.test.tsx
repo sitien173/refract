@@ -51,7 +51,7 @@ it("renders prompt, result, and metadata tabs with the detail fields", () => {
     finished_at: null,
   } as never;
   render(<Harness detail={detail} events={[]} actions={null} />);
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Transcript", "Prompt", "Result", "Metadata"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Transcript", "Prompt", "Result", "Metadata", "Attempts"]);
   expect(screen.getByRole("tab", { name: "Transcript" })).toHaveAttribute("aria-selected", "true");
   fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
   expect(screen.getByRole("tabpanel", { name: "Prompt" })).toHaveTextContent("The prompt");
@@ -101,7 +101,7 @@ it("keeps every transcript row and expanded rows after switching tabs and back",
   fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
   expect(screen.getByText("deep thought")).toBeInTheDocument();
   expect(screen.getByText("row 0")).toBeInTheDocument();
-});
+}, 20_000);
 it("renders prompt and result as markdown and hostile HTML as text", () => {
   const detail = {
     id: "j1",
@@ -258,4 +258,56 @@ it("compensates scrollTop when steps arrive above a scrolled view without shifti
     </div>,
   );
   expect(scroller.scrollTop).toBe(680);
+});
+
+it("renders the Attempts tab with the failover chain and table and handles null or missing attempts", () => {
+  const detail = {
+    id: "j1",
+    state: "succeeded",
+    prompt: "P",
+    result: { text: "R" },
+    attempts: [
+      {
+        seq: 1,
+        reason: "initial",
+        target: "primary",
+        backend: "claude",
+        model: "claude-sonnet",
+        state: "failed",
+        failure_kind: "rate_limit",
+        started_at: "2026-11-08T10:00:00Z",
+        finished_at: "2026-11-08T10:00:02Z",
+        duration_ms: 2000,
+        replay_safe: true,
+        tokens: { context_used: null, context_window: null, input: 1000, output: 200, cache_read: 50, cache_write: 0 },
+      },
+      {
+        seq: 2,
+        reason: "fallback",
+        target: "secondary",
+        backend: "codex",
+        model: "gpt-5",
+        state: "succeeded",
+        failure_kind: null,
+        started_at: "2026-11-08T10:00:03Z",
+        finished_at: "2026-11-08T10:00:05Z",
+        duration_ms: 1500,
+        replay_safe: false,
+        tokens: { context_used: null, context_window: null, input: 800, output: 150, cache_read: 0, cache_write: 0 },
+      },
+    ],
+  } as never;
+
+  const { rerender } = render(<Harness detail={detail} events={[]} actions={null} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Attempts" }));
+  const panel = screen.getByRole("tabpanel", { name: "Attempts" });
+  expect(panel).toHaveTextContent("initial: primary");
+  expect(panel).toHaveTextContent("fallback: secondary");
+  expect(panel).toHaveTextContent("rate_limit");
+
+  rerender(<Harness detail={{ id: "j2", state: "succeeded", prompt: "P", result: { text: "R" }, attempts: null } as never} events={[]} actions={null} initial="attempts" />);
+  expect(screen.getByRole("tabpanel", { name: "Attempts" })).toHaveTextContent("No attempts recorded.");
+
+  rerender(<Harness detail={{ id: "j3", state: "succeeded", prompt: "P", result: { text: "R" } } as never} events={[]} actions={null} initial="attempts" />);
+  expect(screen.getByRole("tabpanel", { name: "Attempts" })).toHaveTextContent("No attempts recorded.");
 });

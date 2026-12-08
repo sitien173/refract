@@ -61,6 +61,28 @@ export type ProjectGroup<T> = {
   items: T[];
 };
 
+export type JobStateTone = "success" | "destructive" | "warning" | "primary" | "muted";
+
+export function jobStateTone(state: string): JobStateTone {
+  switch (state) {
+    case "succeeded":
+      return "success";
+    case "failed":
+      return "destructive";
+    case "queued":
+    case "interrupted":
+      return "warning";
+    case "running":
+      return "primary";
+    default:
+      return "muted";
+  }
+}
+
+export function jobFailureKind(job: { state: string; failure_kind?: string | null }): string | null {
+  return job.state === "failed" && job.failure_kind ? job.failure_kind : null;
+}
+
 export function jobLabel(job: JobLike, now?: number): JobLabelResult {
   const agent = job.agent || "job";
   const title = job.session ? `${agent} · ${job.session}` : agent;

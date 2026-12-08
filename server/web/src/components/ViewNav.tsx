@@ -1,0 +1,57 @@
+import { cn } from "@/lib/utils";
+import type { ServerEventConnectionState } from "../hooks/useServerEvents";
+import type { DashboardView } from "../router";
+
+export type ViewNavProps = {
+  current: DashboardView;
+  connectionState?: ServerEventConnectionState;
+  onNavigate: (path: string) => void;
+};
+
+const LINKS = [
+  { view: "overview", label: "Overview", href: "/dashboard/" },
+  { view: "console", label: "Jobs", href: "/dashboard/jobs" },
+  { view: "insights", label: "Insights", href: "/dashboard/insights" },
+  { view: "targets", label: "Targets", href: "/dashboard/targets" },
+] as const;
+
+export function ViewNav({ current, connectionState = "reconnecting", onNavigate }: ViewNavProps) {
+  const isLive = connectionState === "live";
+
+  return (
+    <header className="view-nav-bar sticky top-0 z-20 border-b border-border/80">
+      <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-6 py-3">
+        <div className="flex items-center gap-6">
+          <span className="text-sm font-semibold tracking-tight text-foreground">Refract</span>
+          <nav aria-label="Views" className="flex items-center gap-1.5">
+            {LINKS.map((link) => {
+              const isCurrent = current === link.view;
+              return (
+                <a
+                  key={link.view}
+                  href={link.href}
+                  aria-current={isCurrent ? "page" : undefined}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    onNavigate(link.href);
+                  }}
+                  className={cn(
+                    "view-nav-link inline-flex items-center justify-center rounded-md px-3 py-1.5 text-sm font-medium transition duration-(--duration-fast) ease-(--ease-out) select-none active:scale-[0.97] motion-reduce:active:scale-100",
+                    isCurrent ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                  )}
+                >
+                  {link.label}
+                </a>
+              );
+            })}
+          </nav>
+        </div>
+        <div role="status" aria-live="polite" aria-label="Live updates" className="inline-flex items-center gap-2 text-xs font-medium">
+          <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", isLive ? "bg-success" : "bg-warning")} />
+          <span className={isLive ? "text-foreground" : "text-warning-foreground"}>{isLive ? "Live" : "Reconnecting"}</span>
+        </div>
+      </div>
+    </header>
+  );
+}

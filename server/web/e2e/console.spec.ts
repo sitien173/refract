@@ -5,21 +5,21 @@ const sessionOf = (id: string) => id.replace(/^e2e-seed-0*(\d+)$/, "e2e-seed-$1"
 // Relies on the row's title and meta spans producing a whitespace-separated accessible name.
 const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^consult · ${sessionOf(id)}(\\s|$)`) });
 
-test("deep links open a job and legacy view paths show the console", async ({ page }) => {
+test("deep links open a job and unknown dashboard paths redirect to overview", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-042");
   await expect(page.getByRole("heading", { name: "Job e2e-seed-042" })).toBeVisible();
   await expect(page.getByText("Seeded output 42")).toBeVisible();
 
-  for (const path of ["/dashboard/board", "/dashboard/targets", "/dashboard/insights"]) {
+  for (const path of ["/dashboard/board"]) {
     await page.goto(path);
-    await expect(page.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
-    await expect(page.getByRole("navigation", { name: "Views" })).toHaveCount(0);
+    await expect(page).toHaveURL(/\/dashboard\/$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Views" })).toBeVisible();
   }
 });
 
 test("filters narrow the list and load more reveals the oldest seeded job", async ({ page }) => {
-  await page.goto("/dashboard/");
+  await page.goto("/dashboard/jobs");
   await expect(jobButton(page, "e2e-seed-100")).toBeVisible();
   await expect(jobButton(page, "e2e-seed-000")).toHaveCount(0);
 
@@ -80,7 +80,7 @@ test("the transcript loads to the end after a live job finishes", async ({ page,
 });
 
 test("the job list and tabs work from the keyboard", async ({ page }) => {
-  await page.goto("/dashboard/");
+  await page.goto("/dashboard/jobs");
   const first = jobButton(page, "e2e-seed-100");
   await expect(first).toBeVisible();
   await first.focus();
@@ -105,7 +105,7 @@ test("the job list and tabs work from the keyboard", async ({ page }) => {
 });
 
 test("the split pane resizes with the keyboard", async ({ page }) => {
-  await page.goto("/dashboard/");
+  await page.goto("/dashboard/jobs");
   const handle = page.getByRole("separator", { name: "Resize job list and detail" });
   await expect(handle).toBeVisible();
   const before = Number(await handle.getAttribute("aria-valuenow"));

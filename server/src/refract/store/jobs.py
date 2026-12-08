@@ -31,6 +31,39 @@ DERIVED = ", ".join([
       for column in ("tok_context_used", "tok_context_window")),
 ])
 RECORD = f"SELECT j.*, {DERIVED} FROM jobs j"
+_ACTIVE_OVERVIEW_SQL = (
+    "WITH active_jobs AS ("
+    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json"
+    " FROM jobs WHERE state = 'queued'"
+    " UNION ALL"
+    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json"
+    " FROM jobs WHERE state = 'running'"
+    ")"
+    " SELECT j.id, j.state, j.agent, j.profile, COALESCE(p.root, '') AS project_root,"
+    " j.created_at, j.started_at, j.plan_json,"
+    " COALESCE(a.target, '') AS target,"
+    " a.seq AS attempt_seq,"
+    " a.started_at AS attempt_started_at,"
+    " a.steps AS steps"
+    " FROM active_jobs j"
+    " LEFT JOIN projects p ON j.project_id = p.id"
+    " LEFT JOIN attempts a ON a.id = ("
+    "  SELECT a2.id FROM attempts a2 WHERE a2.job_id = j.id ORDER BY a2.seq DESC LIMIT 1"
+    " )"
+    " ORDER BY j.created_at, j.id"
+)
+_RECENT_FAILURES_COUNT_SQL = (
+    "SELECT COUNT(*) FROM jobs"
+    " WHERE state = 'failed' AND COALESCE(finished_at, updated_at) >= ?"
+)
+_RECENT_FAILURES_SQL = (
+    f"SELECT j.id, j.agent, {_TARGET} AS target, j.failure_kind,"
+    " COALESCE(j.finished_at, j.updated_at) AS finished_at"
+    " FROM jobs j"
+    " WHERE j.state = 'failed' AND COALESCE(j.finished_at, j.updated_at) >= ?"
+    " ORDER BY COALESCE(j.finished_at, j.updated_at) DESC, j.id DESC"
+    " LIMIT ?"
+)
 
 
 def encode_cursor(created_at: str, job_id: str) -> str:
@@ -166,6 +199,17 @@ def active_counts(conn: sqlite3.Connection) -> dict[str, int]:
     rows = conn.execute("SELECT state, COUNT(*) FROM jobs WHERE state IN ('queued', 'running') GROUP BY state")
     counts = {row[0]: row[1] for row in rows}
     return {"queued": counts.get("queued", 0), "running": counts.get("running", 0)}
+
+
+def active_overview(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(_ACTIVE_OVERVIEW_SQL).fetchall()
+    return [dict(row) for row in rows]
+
+
+def recent_failures(conn: sqlite3.Connection, since: str, *, limit: int = 10) -> tuple[int, list[dict[str, Any]]]:
+    total = int(conn.execute(_RECENT_FAILURES_COUNT_SQL, (since,)).fetchone()[0])
+    rows = conn.execute(_RECENT_FAILURES_SQL, (since, limit)).fetchall()
+    return total, [dict(row) for row in rows]
 
 
 def for_project(conn: sqlite3.Connection, project_id: str) -> list[dict[str, Any]]:

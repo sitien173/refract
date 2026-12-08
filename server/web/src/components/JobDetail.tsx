@@ -3,6 +3,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
 import { type DashboardTab, TABS } from "../router";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
+import { AttemptsPanel } from "./AttemptsPanel";
 import { JobProgress } from "./JobProgress";
 import { Markdown } from "./Markdown";
 import { StepsChecklist } from "./StepsChecklist";
@@ -24,7 +25,7 @@ type JobDetailProps = {
   outputError?: string | null;
 };
 
-const TAB_LABELS: Record<DashboardTab, string> = { transcript: "Transcript", prompt: "Prompt", result: "Result", metadata: "Metadata" };
+const TAB_LABELS: Record<DashboardTab, string> = { transcript: "Transcript", prompt: "Prompt", result: "Result", metadata: "Metadata", attempts: "Attempts" };
 
 function metadataRows(detail: Detail): [string, string | number | null | undefined][] {
   return [
@@ -168,6 +169,9 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
                 </div>
               ))}
             </dl>
+          </TabsContent>
+          <TabsContent value="attempts" aria-label="Attempts">
+            <AttemptsPanel attempts={detail.attempts} />
           </TabsContent>
         </Tabs>
       </div>

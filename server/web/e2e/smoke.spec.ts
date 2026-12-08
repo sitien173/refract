@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { jobState, submitJob } from "./helpers";
 
 test("daemon serves seeded jobs, deep links, and pending questions", async ({ page, request }) => {
-  await page.goto("/dashboard/");
+  await page.goto("/dashboard/jobs");
   await expect(page.getByText("consult · e2e-seed-100")).toBeVisible();
 
   await page.goto("/dashboard/jobs/e2e-seed-100");

@@ -1,13 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
 const EVENTS_URL = "/dashboard/api/events";
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 30_000;
+export const STATS_DEBOUNCE_MS = 10_000;
 const CLOSED = 2;
 
 const ServerEventSchema = z.object({ job_id: z.string(), kind: z.string() });
+
+export type ServerEventConnectionState = "live" | "reconnecting";
 
 export type EventSourceLike = {
   onopen: (() => void) | null;
@@ -26,22 +29,37 @@ const createEventSource = (url: string): EventSourceLike | null => (typeof Event
  * signals for this client, so every job query is refetched. The 30-second `refetchInterval` on each
  * query stays as the fallback while the stream is down.
  */
-export function useServerEvents(create: (url: string) => EventSourceLike | null = createEventSource): void {
+export function useServerEvents(create: (url: string) => EventSourceLike | null = createEventSource): ServerEventConnectionState {
   const queryClient = useQueryClient();
+  const [connectionState, setConnectionState] = useState<ServerEventConnectionState>("reconnecting");
 
   useEffect(() => {
     let source: EventSourceLike | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let statsTimer: ReturnType<typeof setTimeout> | null = null;
     let delay = RECONNECT_MIN_MS;
     let stopped = false;
 
+    setConnectionState("reconnecting");
+
     const invalidateAll = () => {
-      for (const queryKey of [["job"], ["jobs"]]) {
+      for (const queryKey of [["job"], ["jobs"], ["overview"]]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     };
 
+    const scheduleStatsInvalidation = () => {
+      if (stopped) return;
+      if (statsTimer !== null) clearTimeout(statsTimer);
+      statsTimer = setTimeout(() => {
+        statsTimer = null;
+        if (stopped) return;
+        void queryClient.invalidateQueries({ queryKey: ["stats"] });
+      }, STATS_DEBOUNCE_MS);
+    };
+
     const onEvent = (raw: string) => {
+      if (stopped) return;
       let json: unknown;
       try {
         json = JSON.parse(raw);
@@ -53,26 +71,38 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
       const { job_id, kind } = parsed.data;
       if (kind === "resync") {
         invalidateAll();
+        scheduleStatsInvalidation();
         return;
       }
       void queryClient.invalidateQueries({ queryKey: ["job", job_id] });
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      if (kind === "terminal") {
+        scheduleStatsInvalidation();
+      }
     };
 
     const connect = () => {
       timer = null;
       const next = create(EVENTS_URL);
-      if (!next) return;
+      if (!next) {
+        if (!stopped) setConnectionState("reconnecting");
+        return;
+      }
       source = next;
       next.onopen = () => {
+        if (stopped) return;
         delay = RECONNECT_MIN_MS;
+        setConnectionState("live");
         // Signals sent before the stream opened, at first load or while it was down, are lost, so refetch now.
         invalidateAll();
       };
       next.onmessage = (event) => onEvent(event.data);
       next.onerror = () => {
+        if (stopped) return;
+        setConnectionState("reconnecting");
         // A connecting source reconnects on its own. A closed one gave up, so reopen it with backoff.
-        if (next.readyState !== CLOSED || stopped) return;
+        if (next.readyState !== CLOSED) return;
         next.close();
         source = null;
         timer = setTimeout(connect, delay);
@@ -85,7 +115,10 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     return () => {
       stopped = true;
       if (timer !== null) clearTimeout(timer);
+      if (statsTimer !== null) clearTimeout(statsTimer);
       source?.close();
     };
   }, [queryClient, create]);
+
+  return connectionState;
 }

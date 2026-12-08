@@ -23,6 +23,7 @@ from refract.api.http.common import (
 )
 from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
+from refract.api.http.overview import get_overview
 from refract.api.http.steps import steps_routes
 from refract.models import TERMINAL_STATES
 
@@ -129,6 +130,13 @@ def _targets(state: DashboardState, request: Request) -> Response:
     })
 
 
+def _overview(state: DashboardState, request: Request) -> Response:
+    runtime = api_runtime(state)
+    if isinstance(runtime, Response):
+        return runtime
+    return api_json_response(get_overview(runtime.database, runtime.ask_registry))
+
+
 def _stats(state: DashboardState, request: Request) -> Response:
     runtime = api_runtime(state)
     if isinstance(runtime, Response):
@@ -205,6 +213,7 @@ def _api_routes(state: DashboardState) -> list[Route]:
     # Fallback for unknown /dashboard/api/* routes and unsupported HTTP methods on
     # registered API routes (which Starlette falls through to match here as JSON 404).
     return [
+        loopback_route("/dashboard/api/overview", bound(_overview), methods=["GET"]),
         loopback_route("/dashboard/api/stats", bound(_stats), methods=["GET"]),
         loopback_route("/dashboard/api/jobs", bound(_jobs), methods=["GET"]),
         loopback_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),

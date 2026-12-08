@@ -413,6 +413,15 @@ async def test_stats_api_returns_valid_body() -> None:
         status, body, _ = await api_request(app, "/dashboard/api/stats?days=7", method="GET")
         assert status == 200
         assert body["days"] == 7
+        assert body["tokens"]["total"] == {
+            "input": 0,
+            "uncached_input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "jobs": 0,
+            "cache_hit_ratio": 0.0,
+        }
     finally:
         connection.close()
 
@@ -722,6 +731,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
         "id", "state", "project_id", "project_root", "agent", "profile",
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
+        "attempts",
     }
     assert set(body.keys()) == expected_keys
     assert body["id"] == "job-detail-test"
@@ -1317,3 +1327,482 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
         "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
         "duration_ms", "tokens", "attempts", "steps",
     }
+
+
+@pytest.mark.asyncio
+async def test_overview_contract_active_order_counts_deadlines_steps_and_questions(tmp_path: Any) -> None:
+    from datetime import datetime, timedelta
+
+    from refract.scheduling.asks import PendingQuestion
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/repo/one")
+        p2 = db.upsert_project(project_id="p2", root="/repo/two")
+
+        t1 = "2026-12-08T08:00:00+00:00"
+        t2 = "2026-12-08T08:05:00+00:00"
+        t3 = "2026-12-08T08:10:00+00:00"
+
+        # Queued job with timeout_s > 0 but no attempt -> deadline_at must be None.
+        db.create_job(
+            job_id="job-a-queued",
+            project_id=p1.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="queued prompt",
+            plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 600}, "targets": []}),
+            session="s1",
+        )
+        # Running job with 2 attempts; deadline_at must use attempt 2 started_at, not job started_at.
+        db.create_job(
+            job_id="job-b-running",
+            project_id=p2.id,
+            agent="code-review",
+            profile="strict",
+            prompt="running prompt",
+            plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 300}, "targets": []}),
+            session="s2",
+        )
+        # Running job sharing created_at with job-b-running (tie-break by id) and timeout_s == 0.
+        db.create_job(
+            job_id="job-c-zero-timeout",
+            project_id=p1.id,
+            agent="adviser",
+            profile="base",
+            prompt="zero timeout prompt",
+            plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 0}, "targets": []}),
+            session="s3",
+        )
+        # Running job without selection in plan_json -> timeout_s defaults to 0, deadline_at None.
+        db.create_job(
+            job_id="job-d-no-plan",
+            project_id=p1.id,
+            agent="general",
+            profile="base",
+            prompt="no plan prompt",
+            plan_json="{}",
+            session="s4",
+        )
+        # Terminal jobs must not appear in active or counts.
+        db.create_job(
+            job_id="job-done",
+            project_id=p1.id,
+            agent="general",
+            profile="base",
+            prompt="done",
+            plan_json="{}",
+            session="s5",
+        )
+
+        with db._connection:
+            db._connection.execute(
+                "UPDATE jobs SET created_at=? WHERE id='job-a-queued'",
+                (t1,),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='running', created_at=?, started_at=? WHERE id='job-b-running'",
+                (t2, "2026-12-08T08:06:00+00:00"),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='running', created_at=?, started_at=? WHERE id='job-c-zero-timeout'",
+                (t2, "2026-12-08T08:07:00+00:00"),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='running', created_at=?, started_at=? WHERE id='job-d-no-plan'",
+                (t3, "2026-12-08T08:11:00+00:00"),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='succeeded', finished_at=?, updated_at=? WHERE id='job-done'",
+                (t3, t3),
+            )
+            # Insert attempts for job-b-running out of seq order to ensure latest seq wins.
+            steps_json = json.dumps([
+                {"title": "Read code", "status": "done"},
+                {"title": "Run tests", "status": "in_progress"},
+                {"title": "Write report", "status": "pending"},
+            ])
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at, steps)"
+                " VALUES ('job-b-running', 2, 'fallback', 't2', 'codex', 'running', ?, ?)",
+                ("2026-12-08T08:09:00+00:00", steps_json),
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at)"
+                " VALUES ('job-b-running', 1, 'initial', 't1', 'claude', 'failed', ?)",
+                ("2026-12-08T08:06:00+00:00",),
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at)"
+                " VALUES ('job-c-zero-timeout', 1, 'initial', 't1', 'claude', 'running', ?)",
+                ("2026-12-08T08:07:00+00:00",),
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at)"
+                " VALUES ('job-d-no-plan', 1, 'initial', 't1', 'claude', 'running', ?)",
+                ("2026-12-08T08:11:00+00:00",),
+            )
+
+        class FakeAskRegistry:
+            def get_pending(self, job_id: str) -> Any:
+                if job_id == "job-b-running":
+                    return PendingQuestion(question_id="q-9", text="Keep going?")
+                return None
+
+        runtime = SimpleNamespace(database=db, ask_registry=FakeAskRegistry())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, body, headers = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        assert headers.get("cache-control") == "no-store"
+        assert set(body.keys()) == {"now", "counts", "active", "recent_failures"}
+
+        now_dt = datetime.fromisoformat(body["now"])
+        since_dt = datetime.fromisoformat(body["recent_failures"]["since"])
+        assert now_dt.utcoffset() == timedelta(0)
+        assert since_dt.utcoffset() == timedelta(0)
+        assert now_dt - since_dt == timedelta(hours=24)
+
+        assert body["counts"] == {"running": 3, "queued": 1}
+        assert [item["id"] for item in body["active"]] == [
+            "job-a-queued",
+            "job-b-running",
+            "job-c-zero-timeout",
+            "job-d-no-plan",
+        ]
+
+        expected_active_keys = {
+            "id", "state", "agent", "profile", "target", "project_root",
+            "created_at", "started_at", "attempt_seq", "attempt_started_at",
+            "timeout_s", "deadline_at", "steps", "pending_question",
+        }
+        for item in body["active"]:
+            assert set(item.keys()) == expected_active_keys
+
+        by_id = {item["id"]: item for item in body["active"]}
+        assert by_id["job-a-queued"] == {
+            "id": "job-a-queued",
+            "state": "queued",
+            "agent": "worker-implement",
+            "profile": "base",
+            "target": "",
+            "project_root": "/repo/one",
+            "created_at": t1,
+            "started_at": None,
+            "attempt_seq": None,
+            "attempt_started_at": None,
+            "timeout_s": 600,
+            "deadline_at": None,
+            "steps": None,
+            "pending_question": None,
+        }
+        assert by_id["job-b-running"] == {
+            "id": "job-b-running",
+            "state": "running",
+            "agent": "code-review",
+            "profile": "strict",
+            "target": "t2",
+            "project_root": "/repo/two",
+            "created_at": t2,
+            "started_at": "2026-12-08T08:06:00+00:00",
+            "attempt_seq": 2,
+            "attempt_started_at": "2026-12-08T08:09:00+00:00",
+            "timeout_s": 300,
+            "deadline_at": "2026-12-08T08:14:00+00:00",
+            "steps": {"done": 1, "total": 3, "current": "Run tests"},
+            "pending_question": {"question_id": "q-9", "text": "Keep going?"},
+        }
+        assert by_id["job-c-zero-timeout"]["timeout_s"] == 0
+        assert by_id["job-c-zero-timeout"]["deadline_at"] is None
+        assert by_id["job-c-zero-timeout"]["steps"] is None
+        assert by_id["job-c-zero-timeout"]["pending_question"] is None
+        assert by_id["job-d-no-plan"]["timeout_s"] == 0
+        assert by_id["job-d-no-plan"]["deadline_at"] is None
+
+        assert body["recent_failures"]["count"] == 0
+        assert body["recent_failures"]["jobs"] == []
+        assert_no_forbidden_keys(body)
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: Any) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        now = datetime.now(UTC)
+
+        # 12 failed jobs inside the last 24 hours (newest is idx=0, oldest inside is idx=11).
+        for idx in range(12):
+            job_id = f"fail-in-{idx:02d}"
+            finished = (now - timedelta(minutes=10 + idx * 30)).isoformat()
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=f"s-{idx}",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state='failed', failure_kind='transient', finished_at=?, updated_at=? WHERE id=?",
+                    (finished, finished, job_id),
+                )
+                db._connection.execute(
+                    "INSERT INTO attempts(job_id, seq, reason, target, state, failure_kind, started_at, finished_at)"
+                    " VALUES (?, 1, 'initial', ?, 'failed', 'transient', ?, ?)",
+                    (job_id, f"tgt-{idx:02d}", finished, finished),
+                )
+
+        # 2 failed jobs outside the 24-hour window.
+        for idx, hours in enumerate((25, 48)):
+            job_id = f"fail-out-{idx}"
+            finished = (now - timedelta(hours=hours)).isoformat()
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=f"so-{idx}",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state='failed', failure_kind='target_fatal', finished_at=?, updated_at=?"
+                    " WHERE id=?",
+                    (finished, finished, job_id),
+                )
+                db._connection.execute(
+                    "INSERT INTO attempts(job_id, seq, reason, target, state, failure_kind, started_at, finished_at)"
+                    " VALUES (?, 1, 'initial', 'tgt-old', 'failed', 'target_fatal', ?, ?)",
+                    (job_id, finished, finished),
+                )
+
+        # Recent non-failed terminal jobs must not be counted.
+        for job_id, state in (("ok-recent", "succeeded"), ("cancel-recent", "cancelled")):
+            finished = (now - timedelta(minutes=5)).isoformat()
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="code-review",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state=?, finished_at=?, updated_at=? WHERE id=?",
+                    (state, finished, finished, job_id),
+                )
+
+        class EmptyAskRegistry:
+            def get_pending(self, job_id: str) -> Any:
+                return None
+
+        runtime = SimpleNamespace(database=db, ask_registry=EmptyAskRegistry())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, body, _ = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        failures = body["recent_failures"]
+        assert failures["count"] == 12
+        assert len(failures["jobs"]) == 10
+        assert [item["id"] for item in failures["jobs"]] == [f"fail-in-{idx:02d}" for idx in range(10)]
+        for item in failures["jobs"]:
+            assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at"}
+        assert failures["jobs"][0]["agent"] == "worker-implement"
+        assert failures["jobs"][0]["target"] == "tgt-00"
+        assert failures["jobs"][0]["failure_kind"] == "transient"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_rejects_non_loopback_and_returns_503_when_inactive(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    app_inactive = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(app_inactive, "/dashboard/api/overview", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        runtime = SimpleNamespace(database=db, ask_registry=SimpleNamespace(get_pending=lambda _jid: None))
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, _, _ = await api_request(
+            app, "/dashboard/api/overview", method="GET", client_host="192.0.2.10"
+        )
+        assert status == 403
+
+        status, _, _ = await api_request(
+            app, "/dashboard/api/overview", method="GET", headers=(("Host", "example.com"),)
+        )
+        assert status == 403
+
+        status, body, _ = await api_request(app, "/dashboard/api/overview", method="POST")
+        assert status == 404
+        assert body["code"] == "not_found"
+    finally:
+        db.close()
+
+
+def test_overview_queries_use_existing_indexes_and_exact_24h_boundary(tmp_path: Any) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from refract.api.http.overview import get_overview
+    from refract.store.database import Database
+    from refract.store.jobs import (
+        _ACTIVE_OVERVIEW_SQL,
+        _RECENT_FAILURES_COUNT_SQL,
+        _RECENT_FAILURES_SQL,
+    )
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        conn = db._connection
+        since = "2026-12-07T12:00:00+00:00"
+        active_plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_ACTIVE_OVERVIEW_SQL}")]
+        assert any("jobs_state_idx" in step for step in active_plan), active_plan
+        count_plan = [
+            row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_RECENT_FAILURES_COUNT_SQL}", (since,))
+        ]
+        assert any("jobs_state_finished_idx" in step for step in count_plan), count_plan
+        rows_plan = [
+            row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_RECENT_FAILURES_SQL}", (since, 10))
+        ]
+        assert any("jobs_state_finished_idx" in step for step in rows_plan), rows_plan
+
+        project = db.upsert_project(project_id="p1", root="/repo")
+        now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+        boundary = now - timedelta(hours=24)
+        for job_id, finished in (
+            ("at-boundary", boundary.isoformat()),
+            ("before-boundary", (boundary - timedelta(microseconds=1)).isoformat()),
+        ):
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            with conn:
+                conn.execute(
+                    "UPDATE jobs SET state='failed', failure_kind='transient', finished_at=?, updated_at=? WHERE id=?",
+                    (finished, finished, job_id),
+                )
+
+        result = get_overview(db, None, now=now)
+        assert result["now"] == now.isoformat()
+        assert result["recent_failures"]["since"] == boundary.isoformat()
+        assert result["recent_failures"]["count"] == 1
+        assert [item["id"] for item in result["recent_failures"]["jobs"]] == ["at-boundary"]
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_types(tmp_path: Any) -> None:
+    from refract.api.mcp import tools
+    from refract.store.database import Database
+
+    class Asks:
+        def get_pending(self, job_id: str) -> None:
+            return None
+
+        async def pending(self, job_id: str) -> None:
+            return None
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        db.create_job(
+            job_id="job-multi-attempt",
+            project_id=project.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="do work",
+            plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 600}}),
+            session="s1",
+        )
+        db.create_job(
+            job_id="job-no-attempt",
+            project_id=project.id,
+            agent="adviser",
+            profile="base",
+            prompt="queued",
+            plan_json="{}",
+            session="s2",
+        )
+        with db._connection:
+            db._connection.execute("UPDATE jobs SET state='succeeded' WHERE id='job-multi-attempt'")
+            # Insert seq 2 before seq 1 to verify ordering by seq ascending.
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, failure_kind,"
+                " replay_safe, started_at, finished_at, duration_ms, tok_context_used, tok_context_window,"
+                " tok_input, tok_output, tok_cache_read, tok_cache_write)"
+                " VALUES ('job-multi-attempt', 2, 'fallback', 't2', 'codex', 'gpt-5', 'succeeded', NULL,"
+                " 0, '2026-12-08T08:05:00+00:00', '2026-12-08T08:06:00+00:00', 60000,"
+                " 1200, 200000, 800, 400, 250, 50)"
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, failure_kind,"
+                " replay_safe, started_at, finished_at, duration_ms)"
+                " VALUES ('job-multi-attempt', 1, 'initial', 't1', 'claude', NULL, 'failed', 'transient',"
+                " 1, '2026-12-08T08:00:00+00:00', '2026-12-08T08:01:00+00:00', 1500)"
+            )
+
+        runtime = SimpleNamespace(database=db, ask_registry=Asks())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, detail, _ = await api_request(app, "/dashboard/api/jobs/job-multi-attempt", method="GET")
+        assert status == 200
+        assert "attempts" in detail
+
+        job_view = db.job("job-multi-attempt")
+        assert job_view is not None
+        mcp_payload = json.loads(await tools._job_response(runtime, job_view, attempts=True))
+        assert detail["attempts"] == mcp_payload["attempts"]
+        assert [item["seq"] for item in detail["attempts"]] == [1, 2]
+        assert type(detail["attempts"][0]["replay_safe"]) is bool
+        assert detail["attempts"][0]["replay_safe"] is True
+        assert type(detail["attempts"][1]["replay_safe"]) is bool
+        assert detail["attempts"][1]["replay_safe"] is False
+
+        expected_token_keys = ["context_used", "context_window", "input", "output", "cache_read", "cache_write"]
+        assert list(detail["attempts"][0]["tokens"].keys()) == expected_token_keys
+        assert detail["attempts"][0]["tokens"] == dict.fromkeys(expected_token_keys)
+        assert list(detail["attempts"][1]["tokens"].keys()) == expected_token_keys
+        assert detail["attempts"][1]["tokens"] == {
+            "context_used": 1200,
+            "context_window": 200000,
+            "input": 800,
+            "output": 400,
+            "cache_read": 250,
+            "cache_write": 50,
+        }
+        assert_no_forbidden_keys(detail)
+
+        status_empty, detail_empty, _ = await api_request(app, "/dashboard/api/jobs/job-no-attempt", method="GET")
+        assert status_empty == 200
+        empty_view = db.job("job-no-attempt")
+        assert empty_view is not None
+        mcp_empty = json.loads(await tools._job_response(runtime, empty_view, attempts=True))
+        assert detail_empty["attempts"] == mcp_empty["attempts"] == []
+    finally:
+        db.close()

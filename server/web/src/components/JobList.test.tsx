@@ -50,7 +50,9 @@ it("renders project groups with details open, summary name, path, and count", ()
   expect(summaries[0]).toHaveTextContent("alpha");
   expect(summaries[0]).toHaveTextContent("/path/to/alpha");
   expect(summaries[0]).toHaveTextContent(/2 jobs$/);
+  expect(within(summaries[0]).getByText("alpha")).toHaveClass("shrink-0", "whitespace-nowrap");
   expect(summaries[0].querySelector("span[title]")).toHaveAttribute("title", "/path/to/alpha");
+  expect(summaries[0].querySelector("span[title]")).toHaveClass("min-w-0", "truncate");
 
   expect(summaries[1]).toHaveTextContent("beta");
   expect(summaries[1]).toHaveTextContent("/path/to/beta");
@@ -79,32 +81,40 @@ it("renders project groups with details open, summary name, path, and count", ()
   expect(group2Buttons[0]).not.toHaveAttribute("aria-current");
 });
 
-it("renders job rows with title and meta, omitting full job ID and exposing state", () => {
-  const onSelect = vi.fn();
-  const job = makeJob({
-    id: "abcdef1234567890",
-    agent: "consult",
-    session: "ses-42",
-    target: "backend-1",
-    state: "running",
-  });
+it("renders job rows with title, state badge, relative time, and meta, omitting full job ID", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
+    const onSelect = vi.fn();
+    const job = makeJob({
+      id: "abcdef1234567890",
+      agent: "consult",
+      session: "ses-42",
+      target: "backend-1",
+      state: "running",
+      updated_at: "2026-11-08T11:55:00Z",
+    });
 
-  const { container } = render(<JobList jobs={[job]} selectedId={job.id} onSelect={onSelect} />);
+    const { container } = render(<JobList jobs={[job]} selectedId={job.id} onSelect={onSelect} />);
 
-  const button = screen.getByRole("button", { name: /^consult · ses-42.*running/i });
-  expect(button).toBeInTheDocument();
-  expect(button).toHaveAttribute("aria-current", "page");
-  expect(button).toHaveTextContent("consult · ses-42");
-  expect(button).toHaveTextContent("backend-1");
-  expect(button).toHaveTextContent("abcdef12");
-  expect(button).toHaveTextContent("abcdef12 · running");
-  expect(button).toHaveAccessibleName(/running/);
+    const button = screen.getByRole("button", { name: /^consult · ses-42\s+running/i });
+    expect(button).toBeInTheDocument();
+    expect(button).toHaveAttribute("aria-current", "page");
+    expect(button).toHaveTextContent("consult · ses-42");
+    expect(button).toHaveTextContent("backend-1");
+    expect(button).toHaveTextContent("5 minutes ago");
+    expect(button).toHaveTextContent("abcdef12");
+    expect(button).toHaveAccessibleName(/running/);
+    expect(button).toHaveAccessibleName(/5 minutes ago/);
 
-  // Must not display the full UUID / job id
-  expect(container).not.toHaveTextContent("abcdef1234567890");
+    // Must not display the full UUID / job id
+    expect(container).not.toHaveTextContent("abcdef1234567890");
 
-  fireEvent.click(button);
-  expect(onSelect).toHaveBeenCalledWith("abcdef1234567890");
+    fireEvent.click(button);
+    expect(onSelect).toHaveBeenCalledWith("abcdef1234567890");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("renders agent only when session is null", () => {
@@ -120,4 +130,60 @@ it("renders agent only when session is null", () => {
   expect(button).toHaveTextContent("consult");
   expect(button).not.toHaveTextContent("consult ·");
   expect(button).not.toHaveAttribute("aria-current");
+});
+
+it("renders themed state badges with text for every job state", () => {
+  const cases = [
+    { state: "succeeded", expectedClass: "text-success" },
+    { state: "failed", expectedClass: "text-destructive" },
+    { state: "queued", expectedClass: "text-warning" },
+    { state: "interrupted", expectedClass: "text-warning" },
+    { state: "running", expectedClass: "text-primary" },
+    { state: "cancelled", expectedClass: "text-muted-foreground" },
+  ] as const;
+
+  const jobs = cases.map((entry, index) =>
+    makeJob({
+      id: `job-state-${index}`,
+      session: `s-${entry.state}`,
+      state: entry.state,
+    }),
+  );
+
+  render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
+
+  for (const { state, expectedClass } of cases) {
+    const button = screen.getByRole("button", { name: new RegExp(`^consult · s-${state}\\s+${state}`) });
+    const badge = within(button).getByText(state).closest("span[data-state-tone]");
+    expect(badge).not.toBeNull();
+    expect(badge).toHaveClass(expectedClass);
+  }
+});
+
+it("shows failure_kind inside failed rows only and omits it on non-failed rows", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
+    const jobs: JobSummary[] = [
+      makeJob({ id: "job-failed-1", session: "fail-1", state: "failed", failure_kind: "rate_limit", updated_at: "2026-11-08T11:50:00Z" }),
+      makeJob({ id: "job-failed-2", session: "fail-2", state: "failed", failure_kind: null, updated_at: "2026-11-08T11:45:00Z" }),
+      makeJob({ id: "job-ok-1", session: "ok-1", state: "succeeded", failure_kind: "stale_error", updated_at: "2026-11-08T11:40:00Z" }),
+    ];
+
+    render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
+
+    const failedWithKind = screen.getByRole("button", { name: /^consult · fail-1\s+failed/ });
+    expect(failedWithKind).toHaveTextContent("10 minutes ago");
+    expect(failedWithKind).toHaveTextContent("rate_limit");
+    expect(failedWithKind).toHaveAccessibleName(/rate_limit/);
+
+    const failedWithoutKind = screen.getByRole("button", { name: /^consult · fail-2\s+failed/ });
+    expect(failedWithoutKind).toHaveTextContent("15 minutes ago");
+    expect(failedWithoutKind).not.toHaveTextContent("null");
+
+    const okJob = screen.getByRole("button", { name: /^consult · ok-1\s+succeeded/ });
+    expect(okJob).not.toHaveTextContent("stale_error");
+  } finally {
+    vi.useRealTimers();
+  }
 });

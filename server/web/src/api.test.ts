@@ -1,5 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { DashboardApiError, getJob, getJobOutput, getJobs, postJobAction, submitFromJob } from "./api";
+import {
+  AttemptSchema,
+  DashboardApiError,
+  getJob,
+  getJobOutput,
+  getJobs,
+  getOverview,
+  getStats,
+  getTargets,
+  OverviewSchema,
+  postJobAction,
+  STATS_DAYS,
+  StatsResponseSchema,
+  submitFromJob,
+} from "./api";
 
 function response(status: number, body: unknown, json = vi.fn().mockResolvedValue(body)) {
   return { ok: status >= 200 && status < 300, status, json } as unknown as Response;
@@ -89,6 +103,97 @@ describe("dashboard API", () => {
   it("rejects job detail payloads with invalid steps", async () => {
     for (const badSteps of [[{ title: "Run", status: "running" }], [{ title: 42, status: "done" }], "not-an-array"]) {
       const fetcher = vi.fn().mockResolvedValue(response(200, { ...sampleJobDetail, steps: badSteps }));
+      await expect(getJob("j1", fetcher as typeof fetch)).rejects.toMatchObject({
+        name: "DashboardApiError",
+        status: 200,
+        code: "invalid_response",
+      });
+    }
+  });
+
+  it("parses job detail attempts for omitted, null, empty, populated, and nullable fields", async () => {
+    const attempts = [
+      {
+        seq: 1,
+        reason: "initial",
+        target: "primary",
+        backend: "claude",
+        model: "claude-sonnet",
+        state: "failed",
+        failure_kind: "rate_limit",
+        started_at: "2026-11-08T10:00:00Z",
+        finished_at: "2026-11-08T10:00:12Z",
+        duration_ms: 12345,
+        replay_safe: true,
+        tokens: {
+          context_used: 4000,
+          context_window: 200000,
+          input: 1200,
+          output: 300,
+          cache_read: 500,
+          cache_write: 100,
+        },
+      },
+      {
+        seq: 2,
+        reason: "fallback",
+        target: "secondary",
+        backend: "codex",
+        model: null,
+        state: "running",
+        failure_kind: null,
+        started_at: "2026-11-08T10:00:13Z",
+        finished_at: null,
+        duration_ms: null,
+        replay_safe: false,
+        tokens: {
+          context_used: null,
+          context_window: null,
+          input: null,
+          output: null,
+          cache_read: null,
+          cache_write: null,
+        },
+      },
+    ];
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, sampleJobDetail))
+      .mockResolvedValueOnce(response(200, { ...sampleJobDetail, attempts: null }))
+      .mockResolvedValueOnce(response(200, { ...sampleJobDetail, attempts: [] }))
+      .mockResolvedValueOnce(response(200, { ...sampleJobDetail, attempts }));
+
+    const omitted = await getJob("j1", fetcher as typeof fetch);
+    expect(omitted.attempts).toBeUndefined();
+
+    const emptyNull = await getJob("j1", fetcher as typeof fetch);
+    expect(emptyNull.attempts).toBeNull();
+
+    const emptyArr = await getJob("j1", fetcher as typeof fetch);
+    expect(emptyArr.attempts).toEqual([]);
+
+    const populated = await getJob("j1", fetcher as typeof fetch);
+    expect(populated.attempts).toEqual(attempts);
+    expect(AttemptSchema.safeParse({ ...attempts[1], tokens: null }).success).toBe(true);
+  });
+
+  it("rejects job detail payloads with invalid attempts", async () => {
+    const validAttempt = {
+      seq: 1,
+      reason: "initial",
+      target: "t1",
+      backend: "claude",
+      model: null,
+      state: "succeeded",
+      failure_kind: null,
+      started_at: "2026-11-08T10:00:00Z",
+      finished_at: "2026-11-08T10:00:01Z",
+      duration_ms: 1000,
+      replay_safe: false,
+      tokens: { context_used: null, context_window: null, input: 10, output: 5, cache_read: 0, cache_write: 0 },
+    };
+    for (const badAttempts of ["not-an-array", [{ ...validAttempt, seq: "1" }], [{ ...validAttempt, replay_safe: "yes" }], [{ ...validAttempt, tokens: { input: "10" } }]]) {
+      const fetcher = vi.fn().mockResolvedValue(response(200, { ...sampleJobDetail, attempts: badAttempts }));
       await expect(getJob("j1", fetcher as typeof fetch)).rejects.toMatchObject({
         name: "DashboardApiError",
         status: 200,
@@ -237,5 +342,243 @@ describe("dashboard API", () => {
 
     const output = await getJobOutput("j1", 0, fetcher as typeof fetch);
     expect(output.events[0]).toMatchObject({ kind: "custom", seq: 1 });
+  });
+
+  it("loads targets with no-store cache, AbortSignal, lenient fields, and schema validation", async () => {
+    const controller = new AbortController();
+    const targetsPayload = {
+      targets: [
+        {
+          id: "t1",
+          model: "m1",
+          backend: "codex",
+          max_concurrency: 2,
+          active: 1,
+          healthy: true,
+          circuit_open_until: "",
+          breaker_state: "custom_unknown_breaker_state",
+          cooldown_s: 0,
+          probing: false,
+          extra_target_info: 42,
+        },
+      ],
+      config: {
+        attempted_at: "",
+        successful_at: "",
+        source_path: "/etc/refract.toml",
+        modification_time: "",
+        revision: "r1",
+        valid: true,
+        latest_error: "",
+        last_known_good_revision: "r1",
+      },
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, targetsPayload))
+      .mockResolvedValueOnce(response(200, { targets: "bad" }));
+
+    const result = await getTargets(fetcher as typeof fetch, controller.signal);
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/targets", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(result.targets[0]?.breaker_state).toBe("custom_unknown_breaker_state");
+    expect(result.config.source_path).toBe("/etc/refract.toml");
+
+    await expect(getTargets(fetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 200,
+      code: "invalid_response",
+    });
+  });
+});
+
+// Mirrors a real `get_stats(days=7, tz_offset_minutes=0)` response with `tokens.total`.
+const sampleStats = {
+  days: 7,
+  work_delegated: {
+    by_agent: {
+      consult: { succeeded: 1, failed: 1 },
+      implement: { failed: 1, succeeded: 1 },
+    },
+    by_state: { succeeded: 2, failed: 2 },
+    breakdown: [
+      { profile: "default", agent: "consult", target: "t1", state: "succeeded", jobs: 1 },
+      { profile: "default", agent: "consult", target: "t1", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "failed", jobs: 1 },
+      { profile: "default", agent: "implement", target: "t2", state: "succeeded", jobs: 1 },
+    ],
+    worker_hours: 0.075,
+    success_rate: 0.5,
+    daily: {
+      "2026-11-09": { succeeded: 1, failed: 1 },
+      "2026-11-10": { succeeded: 1, failed: 1 },
+    },
+  },
+  failover_saves: {
+    skipped_targets: 1,
+    retries: 1,
+    attempts_by_reason: { initial: 4, retry: 1, fresh_session: 1, fallback: 1 },
+    unknown_skipped_targets: 1,
+    unknown_attempts: 1,
+  },
+  tokens: {
+    total: {
+      input: 2300,
+      uncached_input: 1630,
+      output: 600,
+      cache_read: 550,
+      cache_write: 120,
+      jobs: 4,
+      cache_hit_ratio: 550 / (1630 + 550),
+    },
+    by_backend: {
+      codex: { input: 1000, uncached_input: 600, output: 200, cache_read: 400, cache_write: 0, jobs: 1, cache_hit_ratio: 0.4 },
+      claude: { input: 1300, uncached_input: 1030, output: 400, cache_read: 150, cache_write: 120, jobs: 2, cache_hit_ratio: 0.1271186440677966 },
+      unassigned: { input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 1, cache_hit_ratio: 0.0 },
+    },
+    by_model: {
+      "gpt-x": { input: 1000, uncached_input: 600, output: 200, cache_read: 400, cache_write: 0, jobs: 1, cache_hit_ratio: 0.4 },
+      "claude-y": { input: 1300, uncached_input: 1030, output: 400, cache_read: 150, cache_write: 120, jobs: 2, cache_hit_ratio: 0.1271186440677966 },
+      unassigned: { input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 1, cache_hit_ratio: 0.0 },
+    },
+    by_target: {
+      t1: { input: 1000, uncached_input: 600, output: 200, cache_read: 400, cache_write: 0, jobs: 1, cache_hit_ratio: 0.4 },
+      t2: { input: 1300, uncached_input: 1030, output: 400, cache_read: 150, cache_write: 120, jobs: 2, cache_hit_ratio: 0.1271186440677966 },
+      unassigned: { input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 1, cache_hit_ratio: 0.0 },
+    },
+  },
+};
+
+describe("stats API", () => {
+  it("exports the four supported stats windows", () => {
+    expect(STATS_DAYS).toEqual([1, 7, 30, 365]);
+  });
+
+  it("requests the window, UTC offset, no-store cache, and AbortSignal and parses tokens.total", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(response(200, sampleStats));
+    const stats = await getStats(7, -300, fetcher as typeof fetch, controller.signal);
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/stats?days=7&tz_offset_minutes=-300", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(stats).toEqual(sampleStats);
+    expect(stats.tokens.total.cache_read).toBe(550);
+    expect(stats.tokens.by_model.unassigned.cache_hit_ratio).toBe(0);
+  });
+
+  it("requires tokens.total and validates empty maps and mistyped fields", () => {
+    const empty = {
+      days: 1,
+      work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
+      failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
+      tokens: {
+        total: { input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 0, cache_hit_ratio: 0 },
+        by_backend: {},
+        by_model: {},
+        by_target: {},
+      },
+    };
+    expect(StatsResponseSchema.safeParse(empty).success).toBe(true);
+
+    const { total: _, ...tokensWithoutTotal } = empty.tokens;
+    expect(StatsResponseSchema.safeParse({ ...empty, tokens: tokensWithoutTotal }).success).toBe(false);
+
+    const { days: _days, ...withoutDays } = empty;
+    expect(StatsResponseSchema.safeParse(withoutDays).success).toBe(false);
+    expect(StatsResponseSchema.safeParse({ ...empty, work_delegated: { ...empty.work_delegated, worker_hours: "0" } }).success).toBe(false);
+  });
+
+  it("maps HTTP and schema errors to DashboardApiError", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(400, { error: "days must be one of 1, 7, 30, or 365", code: "invalid_request" }))
+      .mockResolvedValueOnce(response(200, { days: 7 }));
+    await expect(getStats(7, 0, fetcher as typeof fetch)).rejects.toMatchObject({ status: 400, code: "invalid_request" });
+    await expect(getStats(7, 0, fetcher as typeof fetch)).rejects.toMatchObject({ status: 200, code: "invalid_response" });
+  });
+});
+
+const sampleOverview = {
+  now: "2026-12-08T10:00:00+00:00",
+  counts: { running: 1, queued: 1 },
+  active: [
+    {
+      id: "job-running",
+      state: "running",
+      agent: "worker-implement",
+      profile: "base",
+      target: "codex-main",
+      project_root: "/repo/app",
+      created_at: "2026-12-08T09:50:00+00:00",
+      started_at: "2026-12-08T09:51:00+00:00",
+      attempt_seq: 1,
+      attempt_started_at: "2026-12-08T09:51:00+00:00",
+      timeout_s: 600,
+      deadline_at: "2026-12-08T10:01:00+00:00",
+      steps: { done: 2, total: 5, current: "Run tests" },
+      pending_question: { question_id: "q-1", text: "Proceed with rollout?" },
+    },
+    {
+      id: "job-queued",
+      state: "queued",
+      agent: "code-review",
+      profile: "base",
+      target: "",
+      project_root: "",
+      created_at: "2026-12-08T09:59:00+00:00",
+      started_at: null,
+      attempt_seq: null,
+      attempt_started_at: null,
+      timeout_s: 0,
+      deadline_at: null,
+      steps: null,
+      pending_question: null,
+    },
+  ],
+  recent_failures: {
+    since: "2026-12-07T10:00:00+00:00",
+    count: 2,
+    jobs: [
+      {
+        id: "job-failed-1",
+        agent: "worker-implement",
+        target: "claude-main",
+        failure_kind: "timeout",
+        finished_at: "2026-12-08T09:30:00+00:00",
+      },
+      {
+        id: "job-failed-2",
+        agent: "adviser",
+        target: "",
+        failure_kind: null,
+        finished_at: "2026-12-08T09:00:00+00:00",
+      },
+    ],
+  },
+};
+
+describe("overview API", () => {
+  it("loads /dashboard/api/overview with no-store cache, AbortSignal, and parses active jobs and recent failures", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(response(200, { ...sampleOverview, extra_field: true }));
+
+    const result = await getOverview(fetcher as typeof fetch, controller.signal);
+
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/overview", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(result).toEqual(sampleOverview);
+  });
+
+  it("accepts nullable steps.current and rejects malformed overview payloads", async () => {
+    const withNullCurrent = {
+      ...sampleOverview,
+      active: [{ ...sampleOverview.active[0], steps: { done: 2, total: 2, current: null } }],
+    };
+    expect(OverviewSchema.safeParse(withNullCurrent).success).toBe(true);
+    expect(OverviewSchema.safeParse({ ...sampleOverview, counts: { running: "1", queued: 0 } }).success).toBe(false);
+
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(503, { error: "Daemon starting", code: "unavailable" }))
+      .mockResolvedValueOnce(response(200, { now: "2026-12-08T10:00:00Z" }));
+
+    await expect(getOverview(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 503, code: "unavailable" });
+    await expect(getOverview(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 200, code: "invalid_response" });
   });
 });

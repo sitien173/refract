@@ -1,0 +1,100 @@
+"""Live operational overview for the dashboard home view."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from refract.api.mcp.listing import steps_summary
+
+_FAILURE_WINDOW = timedelta(hours=24)
+_FAILURE_LIMIT = 10
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _deadline_at(attempt_started_at: str | None, timeout_s: int) -> str | None:
+    if timeout_s <= 0 or attempt_started_at is None:
+        return None
+    try:
+        started = datetime.fromisoformat(attempt_started_at)
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return (started.astimezone(UTC) + timedelta(seconds=timeout_s)).isoformat()
+
+
+def _pending_question(ask_registry: Any, job_id: str) -> dict[str, str] | None:
+    if ask_registry is None:
+        return None
+    pending = ask_registry.get_pending(job_id)
+    if pending is None:
+        return None
+    return {"question_id": pending.question_id, "text": pending.text}
+
+
+def get_overview(
+    database: Any,
+    ask_registry: Any,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Build the live overview snapshot: active jobs, counts, and 24-hour failures."""
+    current = now or _utc_now()
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+    since = (current - _FAILURE_WINDOW).isoformat()
+    active_rows = database.active_overview_jobs()
+    failure_count, failure_rows = database.recent_failures(since, limit=_FAILURE_LIMIT)
+
+    running = 0
+    queued = 0
+    active: list[dict[str, Any]] = []
+    for row in active_rows:
+        state = row["state"]
+        if state == "running":
+            running += 1
+        elif state == "queued":
+            queued += 1
+        timeout_s = row["timeout_s"]
+        active.append({
+            "id": row["id"],
+            "state": state,
+            "agent": row["agent"],
+            "profile": row["profile"],
+            "target": row["target"],
+            "project_root": row["project_root"],
+            "created_at": row["created_at"],
+            "started_at": row["started_at"],
+            "attempt_seq": row["attempt_seq"],
+            "attempt_started_at": row["attempt_started_at"],
+            "timeout_s": timeout_s,
+            "deadline_at": _deadline_at(row["attempt_started_at"], timeout_s),
+            "steps": steps_summary(row["steps"]),
+            "pending_question": _pending_question(ask_registry, row["id"]),
+        })
+
+    return {
+        "now": current.isoformat(),
+        "counts": {"running": running, "queued": queued},
+        "active": active,
+        "recent_failures": {
+            "since": since,
+            "count": failure_count,
+            "jobs": [
+                {
+                    "id": row["id"],
+                    "agent": row["agent"],
+                    "target": row["target"],
+                    "failure_kind": row["failure_kind"],
+                    "finished_at": row["finished_at"],
+                }
+                for row in failure_rows
+            ],
+        },
+    }

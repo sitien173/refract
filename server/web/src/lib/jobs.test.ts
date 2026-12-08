@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { groupByProject, jobLabel } from "./jobs";
+import { groupByProject, jobFailureKind, jobLabel, jobStateTone } from "./jobs";
 
 describe("jobs logic", () => {
   describe("jobLabel", () => {
@@ -177,6 +177,28 @@ describe("jobs logic", () => {
           items: [items[0]],
         },
       ]);
+    });
+  });
+
+  describe("jobStateTone", () => {
+    it("maps each job state to its theme color tone", () => {
+      expect(jobStateTone("succeeded")).toBe("success");
+      expect(jobStateTone("failed")).toBe("destructive");
+      expect(jobStateTone("queued")).toBe("warning");
+      expect(jobStateTone("interrupted")).toBe("warning");
+      expect(jobStateTone("running")).toBe("primary");
+      expect(jobStateTone("cancelled")).toBe("muted");
+      expect(jobStateTone("unknown")).toBe("muted");
+    });
+  });
+
+  describe("jobFailureKind", () => {
+    it("returns failure_kind only for failed jobs with a non-empty failure_kind", () => {
+      expect(jobFailureKind({ state: "failed", failure_kind: "timeout" })).toBe("timeout");
+      expect(jobFailureKind({ state: "failed", failure_kind: null })).toBeNull();
+      expect(jobFailureKind({ state: "failed", failure_kind: "" })).toBeNull();
+      expect(jobFailureKind({ state: "succeeded", failure_kind: "timeout" })).toBeNull();
+      expect(jobFailureKind({ state: "cancelled", failure_kind: "cancelled" })).toBeNull();
     });
   });
 });

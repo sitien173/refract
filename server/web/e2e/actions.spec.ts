@@ -35,11 +35,27 @@ test("retry opens the new job", async ({ page, request }) => {
 test("answer delivers through the pending question", async ({ page, request }) => {
   const question = "Which actions e2e branch should run?";
   const jobId = await submitJob(request, `E2E_MODE=ask\nE2E_ASK: ${question}`);
-  await page.goto(`/dashboard/jobs/${encodeURIComponent(jobId)}`);
-  await page.getByRole("button", { name: "Answer question" }).click();
-  await expect(page.getByText(question)).toBeVisible();
-  await page.getByLabel("Your answer").fill("branch a");
-  await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Answer sent");
-  await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("succeeded");
+  try {
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(`/dashboard/api/jobs/${encodeURIComponent(jobId)}`);
+          return ((await response.json()) as { pending_question: { text: string } | null }).pending_question?.text ?? null;
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(question);
+    await page.goto(`/dashboard/jobs/${encodeURIComponent(jobId)}`);
+    await page.getByRole("button", { name: "Answer question" }).click();
+    await expect(page.getByText(question)).toBeVisible();
+    await page.getByLabel("Your answer").fill("branch a");
+    await page.getByRole("button", { name: "Send answer" }).click();
+    await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Answer sent");
+    await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("succeeded");
+  } finally {
+    const state = await jobState(request, jobId).catch(() => "succeeded");
+    if (state === "running" || state === "queued") {
+      await request.post(`/dashboard/api/jobs/${encodeURIComponent(jobId)}/cancel`, { headers: { "X-Refract-Dashboard": "1" }, data: {} }).catch(() => undefined);
+    }
+  }
 });

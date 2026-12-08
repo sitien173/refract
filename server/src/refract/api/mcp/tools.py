@@ -38,7 +38,8 @@ from refract.models import (
 from refract.runner.submission import validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
-from refract.store.attempts import parse_steps
+from refract.store.attempts import TOKEN_KEYS, parse_steps
+from refract.store.attempts import serialize as serialize_attempt
 from refract.store.pool import run_db, run_sync
 
 log = get_logger("server")
@@ -46,7 +47,6 @@ _MCP_WAIT_TIMEOUT_S = 3600
 _MCP_HEARTBEAT_INTERVAL_S: float = 30.0
 _LIST_JOB_ID_ACTION = "Call list with the project path and use a listed job ID."
 _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of")
-_TOKEN_KEYS = ("context_used", "context_window", "input", "output", "cache_read", "cache_write")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
 _SUBMIT_DESCRIPTION = "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, profile, session, and review_of. With from_job, set only target and fresh. Without target, the new job uses the target after the source job's last attempt. A from_job copy of a review job keeps its review_of exclusion. Pass review_of with 1 to 16 distinct terminal job IDs to exclude each target whose backend and model match any attempt of a listed job. An empty review_of list equals omitting it. When no independent target remains, submit returns agent_unrouted. Returns {job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
@@ -156,15 +156,6 @@ async def _job_payload(runtime: Runtime, job: JobView) -> dict[str, Any]:
     return _summary(job, project.root if project is not None else "")
 
 
-def _attempt(row: Mapping[str, Any]) -> dict[str, Any]:
-    keys = ("seq", "reason", "target", "backend", "model", "state", "failure_kind", "started_at", "finished_at", "duration_ms")
-    return {
-        **{key: row[key] for key in keys},
-        "replay_safe": bool(row["replay_safe"]),
-        "tokens": {key: row[f"tok_{key}"] for key in _TOKEN_KEYS},
-    }
-
-
 async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = False) -> str:
     """The flat `wait` payload, truncated to the byte limit with the full text in `result_path`."""
     full = job.result.text if job.state in TERMINAL_STATES else ""
@@ -183,11 +174,11 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
         "next_target": job.result.next_target,
         "model": job.result.model,
         "duration_ms": job.result.duration_ms,
-        "tokens": job.result.tokens or dict.fromkeys(_TOKEN_KEYS),
+        "tokens": job.result.tokens or dict.fromkeys(TOKEN_KEYS),
         "steps": latest_steps,
     }
     if attempts:
-        payload["attempts"] = [_attempt(row) for row in attempt_rows]
+        payload["attempts"] = [serialize_attempt(row) for row in attempt_rows]
     return render_result(payload, full, runtime.database.results_dir, job.id)
 
 

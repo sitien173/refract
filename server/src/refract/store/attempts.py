@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Mapping
 from typing import Any
 
 from refract.store.pool import writes
@@ -22,6 +23,28 @@ TOKEN_COLUMNS = (
     ("cache_read", "tok_cache_read"),
     ("cache_write", "tok_cache_write"),
 )
+TOKEN_KEYS = tuple(key for key, _column in TOKEN_COLUMNS)
+_SERIALIZED_KEYS = (
+    "seq",
+    "reason",
+    "target",
+    "backend",
+    "model",
+    "state",
+    "failure_kind",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+)
+
+
+def serialize(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Serialize one attempt row for MCP `wait` and dashboard job detail."""
+    return {
+        **{key: row[key] for key in _SERIALIZED_KEYS},
+        "replay_safe": bool(row["replay_safe"]),
+        "tokens": {key: row[column] for key, column in TOKEN_COLUMNS},
+    }
 
 
 def token_values(tokens: dict[str, int | None] | None) -> tuple[int | None, ...]:
