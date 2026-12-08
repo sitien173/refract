@@ -23,7 +23,7 @@ from refract.logging_setup import get_logger
 from refract.models import ProjectView
 from refract.runner.agy_catalog import clear_cache_on_error
 from refract.runner.drivers import DriverRegistry, DriverResult
-from refract.runner.instructions import agent_instructions, remove_run_dir
+from refract.runner.instructions import agent_instructions, agy_session_dir, remove_run_dir
 from refract.runner.invocation import Invocation
 from refract.runner.planning import ExecutionPlan, target_execution_key
 from refract.runner.replay import Attempt, next_step, replay_safe
@@ -352,6 +352,8 @@ class TargetExecutor(Invocation, TargetPool):
                 result = instructions
             else:
                 run_dir = self.config.home / "runs" / job.id / str(number)
+                if target.backend == "agy":
+                    run_dir = agy_session_dir(self.config.home, job.project.id, segment.scoped_session, job.agent, segment.session_target_key)
                 try:
                     result, tool_started = await self._run_target_invocation(
                         job_id=job.id, attempt=number, attempt_tokens=counters, target=run_target, prompt=job.prompt,

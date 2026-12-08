@@ -71,6 +71,8 @@ let workerRows = [];
 let gitRoot = null;
 let gitRootResolved = false;
 let sessionCwd = null;
+let lastToolPath = null;
+let rootSeq = 0;
 let pollTimer = null;
 let hideTimer = null;
 let consecutiveFailures = 0;
@@ -221,6 +223,8 @@ function resetModuleState() {
   gitRoot = null;
   gitRootResolved = false;
   sessionCwd = null;
+  lastToolPath = null;
+  rootSeq += 1;
   consecutiveFailures = 0;
   pollInFlight = false;
 }
@@ -248,21 +252,42 @@ async function safeClockNow($) {
   return Date.now();
 }
 
-async function resolveGitRoot($, cwd) {
-  gitRootResolved = true;
+async function readGitRoot($, cwd) {
   try {
     const init = cwd ? { cwd } : undefined;
     const res = await $.process.run(["git", "rev-parse", "--show-toplevel"], init);
     if (res && res.exitCode === 0 && typeof res.stdout === "string") {
       const trimmed = res.stdout.replace(/[\r\n]+$/u, "");
-      gitRoot = trimmed.length > 0 ? trimmed : null;
-    } else {
-      gitRoot = null;
+      return trimmed.length > 0 ? trimmed : null;
     }
   } catch {
-    gitRoot = null;
+    // Treat a failed git call as outside Git.
   }
+  return null;
+}
+
+async function resolveGitRoot($, cwd) {
+  gitRootResolved = true;
+  gitRoot = await readGitRoot($, cwd);
   return gitRoot;
+}
+
+/**
+ * Polls the project of a Refract tool call path. The session can change
+ * directory without a new session.start, for example after EnterWorktree.
+ */
+async function followProjectPath($, path) {
+  const seq = ++rootSeq;
+  const root = await readGitRoot($, path);
+  if (seq !== rootSeq || root === null || root === gitRoot) {
+    return;
+  }
+  stopPolling();
+  gitRoot = root;
+  gitRootResolved = true;
+  workerRows = [];
+  safeInvalidate($);
+  startPollTimer($);
 }
 
 function parseWorkerRow(item) {
@@ -465,6 +490,8 @@ export function register(on) {
     const prevRoot = gitRoot;
     sessionCwd =
       typeof e?.cwd === "string" && e.cwd.length > 0 ? e.cwd : null;
+    lastToolPath = sessionCwd;
+    rootSeq += 1;
     await $.tool.register(PROGRESS_TOOL_SPEC).catch(() => undefined);
     await resolveGitRoot($, sessionCwd);
     if (prevRoot !== null && gitRoot !== prevRoot) {
@@ -491,6 +518,10 @@ export function register(on) {
     try {
       consecutiveFailures = 0;
       ensurePolling($);
+      if (typeof e?.path === "string" && e.path.length > 0 && e.path !== lastToolPath) {
+        lastToolPath = e.path;
+        void followProjectPath($, e.path);
+      }
     } catch {
       // Best-effort polling trigger must never block Refract tool calls.
     }
