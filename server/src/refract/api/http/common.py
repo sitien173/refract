@@ -6,7 +6,7 @@ import inspect
 import ipaddress
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 from urllib.parse import SplitResult, urlsplit
 
@@ -14,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from refract.api.http.repos import RepoMap, RepoRefresher
 from refract.models import OrchestrationError
 from refract.store.pool import run_sync
 
@@ -29,6 +30,14 @@ class DashboardState:
     runtime: Any = None
     shutdown_token: str = ""
     request_exit: Callable[[], None] | None = None
+    repos: RepoMap = field(default_factory=RepoMap)
+    repo_refresher: RepoRefresher | None = None
+
+    def signal_repo_refresh(self) -> None:
+        """Wake the background repo refresher if active, without waiting."""
+        refresher = self.repo_refresher
+        if refresher is not None:
+            refresher.signal()
 
 
 def json_response(value: Any, status_code: int = 200) -> Response:

@@ -27,14 +27,17 @@ test("filters narrow the list and load more reveals the oldest seeded job", asyn
   await expect(jobButton(page, "e2e-seed-000")).toBeVisible();
   await expect(page.getByRole("button", { name: "Load more jobs" })).toHaveCount(0);
 
-  await page.getByLabel("Search jobs").fill("e2e-seed-05");
-  await page.getByLabel("Search jobs").press("Enter");
+  await expect(page.getByLabel("Search jobs")).toHaveCount(0);
+  const searchInput = page.getByLabel("Search");
+  await expect(searchInput).toHaveAttribute("placeholder", "Search ID, project, state, agent, target");
+  await searchInput.fill("e2e-seed-05");
+  await searchInput.press("Enter");
   await expect(page).toHaveURL(/[?&]q=e2e-seed-05/);
   await expect(jobButton(page, "e2e-seed-050")).toBeVisible();
   await expect(jobButton(page, "e2e-seed-100")).toHaveCount(0);
 
-  await page.getByLabel("Search jobs").fill("");
-  await page.getByLabel("Search jobs").press("Enter");
+  await searchInput.fill("");
+  await searchInput.press("Enter");
   await expect(page).not.toHaveURL(/[?&]q=/);
   await page.getByRole("combobox", { name: "Filter by state" }).click();
   await page.getByRole("option", { name: "succeeded" }).click();
@@ -180,8 +183,10 @@ test("transcript rows expand and collapse individually and all at once", async (
   await expect(thinking).toHaveAttribute("aria-expanded", "false");
   await expect(tool).toHaveAttribute("aria-expanded", "false");
 
-  await transcript.getByRole("button", { name: "Tools" }).click();
-  await expect(transcript.getByText("message 1")).toHaveCount(0);
+  await expect(transcript.getByRole("button", { name: "All", exact: true })).toHaveCount(0);
+  await expect(transcript.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Rendered", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Raw", exact: true })).toHaveCount(0);
   await expect(tool).toBeVisible();
 });
 
@@ -431,6 +436,12 @@ test("a seeded job with steps shows the checklist above the transcript and a job
   await expect(checklist).toBeVisible();
   await expect(transcript).toBeVisible();
 
+  const details = checklist.locator("details");
+  const summary = checklist.locator("summary");
+  await expect(details).not.toHaveAttribute("open", "");
+  await expect(summary).toHaveText("Steps 1/5");
+  await expect(checklist.getByRole("listitem")).toHaveCount(0);
+
   const checklistBox = await checklist.boundingBox();
   const transcriptBox = await transcript.boundingBox();
   expect(checklistBox).not.toBeNull();
@@ -439,7 +450,10 @@ test("a seeded job with steps shows the checklist above the transcript and a job
     expect(checklistBox.y + checklistBox.height).toBeLessThanOrEqual(transcriptBox.y);
   }
 
-  const items = checklist.getByRole("list", { name: "Steps" }).getByRole("listitem");
+  await summary.click();
+  await expect(details).toHaveAttribute("open", "");
+
+  const items = checklist.getByRole("list").getByRole("listitem");
   await expect(items).toHaveCount(5);
   await expect(items.nth(0)).toHaveText("Done: Inspect current schema");
   await expect(items.nth(1)).toHaveText("In progress: Implement live checklist");
@@ -516,8 +530,9 @@ test("arriving and updating steps via server events do not shift a scrolled tran
   // Pick a row inside the scroller's visible area; window coordinates include the area the scroller clips.
   const visibleRowText = await transcript.evaluate((el, scrollerElement) => {
     const box = (scrollerElement as HTMLElement).getBoundingClientRect();
-    const top = Math.max(box.top, 0) + 100;
-    const bottom = Math.min(box.bottom, window.innerHeight) - 100;
+    const margin = Math.min(100, Math.floor(box.height / 5));
+    const top = Math.max(box.top, 0) + margin;
+    const bottom = Math.min(box.bottom, window.innerHeight) - margin;
     for (const item of el.querySelectorAll("li")) {
       const rect = item.getBoundingClientRect();
       if (rect.top >= top && rect.bottom <= bottom) {
@@ -542,7 +557,9 @@ test("arriving and updating steps via server events do not shift a scrolled tran
   await page.evaluate(() => (window as unknown as { __emitServerEvent?: (payload: unknown) => void }).__emitServerEvent?.({ job_id: "e2e-seed-042", kind: "steps" }));
 
   const checklist = page.getByRole("region", { name: "Steps" });
-  await expect(checklist.getByRole("listitem")).toHaveCount(5);
+  const summary = checklist.locator("summary");
+  await expect(summary).toHaveText("Steps 1/5");
+  await expect(checklist.locator("details")).not.toHaveAttribute("open", "");
 
   const afterArrival = await anchorRow.boundingBox();
   expect(afterArrival).not.toBeNull();
@@ -552,11 +569,281 @@ test("arriving and updating steps via server events do not shift a scrolled tran
 
   currentSteps = currentSteps.map((step, index) => (index === 1 ? { ...step, status: "done" } : index === 4 ? { ...step, status: "in_progress" } : step));
   await page.evaluate(() => (window as unknown as { __emitServerEvent?: (payload: unknown) => void }).__emitServerEvent?.({ job_id: "e2e-seed-042", kind: "steps" }));
-  await expect(checklist.getByRole("listitem").nth(4)).toHaveText("In progress: Build dashboard bundle");
+  await expect(summary).toHaveText("Steps 2/5");
 
   const afterUpdate = await anchorRow.boundingBox();
   expect(afterUpdate).not.toBeNull();
   if (before && afterUpdate) {
     expect(Math.abs(afterUpdate.y - before.y)).toBeLessThanOrEqual(1);
   }
+
+  await summary.click();
+  await expect(checklist.getByRole("listitem").nth(4)).toHaveText("In progress: Build dashboard bundle");
+});
+
+test("groups worktrees under one repository, collapses removed worktrees, switches repo and project filters, and renders markdown without toggles", async ({ page }) => {
+  const requestedUrls: string[] = [];
+  await page.route(/\/dashboard\/api\/jobs(\?.*)?$/, async (route) => {
+    const url = route.request().url();
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    requestedUrls.push(url);
+    await route.fulfill({
+      json: {
+        jobs: [
+          {
+            id: "j-gone",
+            state: "failed",
+            project_id: "p-gone",
+            project_root: "/work/refract/.claude/worktrees/wt-gone",
+            repo_root: "/work/refract",
+            branch: "",
+            removed: true,
+            agent: "consult",
+            profile: "base",
+            target: "e2e",
+            session: "gone-s",
+            from_job: "",
+            failure_kind: "timeout",
+            created_at: "2026-12-08T10:03:00Z",
+            updated_at: "2026-12-08T10:03:00Z",
+          },
+          {
+            id: "j-feat",
+            state: "running",
+            project_id: "p-feat",
+            project_root: "/work/refract/.claude/worktrees/wt-feat",
+            repo_root: "/work/refract",
+            branch: "feat/dashboard",
+            removed: false,
+            agent: "worker-implement",
+            profile: "base",
+            target: "e2e",
+            session: "feat-s",
+            from_job: "",
+            failure_kind: null,
+            created_at: "2026-12-08T10:02:00Z",
+            updated_at: "2026-12-08T10:02:00Z",
+          },
+          {
+            id: "j-main",
+            state: "succeeded",
+            project_id: "p-main",
+            project_root: "/work/refract",
+            repo_root: "/work/refract",
+            branch: "main",
+            removed: false,
+            agent: "code-review",
+            profile: "base",
+            target: "e2e",
+            session: "main-s",
+            from_job: "",
+            failure_kind: null,
+            created_at: "2026-12-08T10:01:00Z",
+            updated_at: "2026-12-08T10:01:00Z",
+          },
+        ],
+        next_cursor: null,
+        options: {
+          states: ["failed", "running", "succeeded"],
+          projects: [
+            { id: "p-main", root: "/work/refract" },
+            { id: "p-feat", root: "/work/refract/.claude/worktrees/wt-feat" },
+            { id: "p-gone", root: "/work/refract/.claude/worktrees/wt-gone" },
+          ],
+          repos: [
+            {
+              root: "/work/refract",
+              worktrees: [
+                { project_id: "p-main", root: "/work/refract", branch: "main", removed: false },
+                { project_id: "p-feat", root: "/work/refract/.claude/worktrees/wt-feat", branch: "feat/dashboard", removed: false },
+                { project_id: "p-gone", root: "/work/refract/.claude/worktrees/wt-gone", branch: "", removed: true },
+              ],
+            },
+          ],
+          agents: ["code-review", "consult", "worker-implement"],
+          targets: ["e2e"],
+        },
+      },
+    });
+  });
+
+  await page.goto("/dashboard/jobs/e2e-seed-010");
+  const nav = page.getByRole("navigation", { name: "Jobs" });
+  const repoDetails = nav.locator(":scope > details");
+  await expect(repoDetails).toHaveCount(1);
+  await expect(repoDetails.locator(":scope > summary")).toContainText("refract");
+  await expect(repoDetails.locator(":scope > summary")).toContainText("3 loaded");
+
+  const wtDetails = repoDetails.locator(":scope > div > details");
+  await expect(wtDetails).toHaveCount(3);
+  await expect(wtDetails.nth(0)).toHaveAttribute("open", "");
+  await expect(wtDetails.nth(0).locator("summary")).toContainText("main");
+  await expect(wtDetails.nth(1)).toHaveAttribute("open", "");
+  await expect(wtDetails.nth(1).locator("summary")).toContainText("feat/dashboard");
+  await expect(wtDetails.nth(2)).not.toHaveAttribute("open", "");
+  await expect(wtDetails.nth(2).locator("summary")).toContainText("wt-gone");
+  await expect(wtDetails.nth(2).locator("summary")).toContainText("Removed");
+
+  // Selecting a repository sends repo without project; selecting a worktree sends project without repo.
+  requestedUrls.length = 0;
+  await page.getByRole("combobox", { name: "Filter by repository" }).click();
+  await page.getByRole("option", { name: "/work/refract" }).click();
+  await expect(page).toHaveURL(/[?&]repo=%2Fwork%2Frefract/);
+  await expect(page).not.toHaveURL(/[?&]project=/);
+  await expect.poll(() => requestedUrls.some((u) => u.includes("repo=%2Fwork%2Frefract") && !u.includes("project="))).toBe(true);
+
+  requestedUrls.length = 0;
+  await page.getByRole("combobox", { name: "Filter by repository" }).click();
+  await page.getByRole("option", { name: "feat/dashboard" }).click();
+  await expect(page).toHaveURL(/[?&]project=p-feat/);
+  await expect(page).not.toHaveURL(/[?&]repo=/);
+  await expect.poll(() => requestedUrls.some((u) => u.includes("project=p-feat") && !u.includes("repo="))).toBe(true);
+
+  // Prompt and Result tabs render without Rendered or Raw buttons.
+  for (const tabName of ["Prompt", "Result"]) {
+    await page.getByRole("tab", { name: tabName }).click();
+    await expect(page.getByRole("button", { name: "Rendered" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Raw" })).toHaveCount(0);
+  }
+});
+
+test("keeps the Jobs page in a fixed 1280x800 frame where only panel content scrolls", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  const events = Array.from({ length: 80 }, (_, i) => message(i)).flat();
+  const stub = await stubOutput(page, "e2e-seed-042", events, { terminal: false, released: 60 * 3 });
+  const longPrompt = Array.from({ length: 60 }, (_, i) => `Prompt paragraph ${i}: ${"detail ".repeat(18)}`).join("\n\n");
+  await page.route(detailRoute, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        state: "running",
+        prompt: longPrompt,
+        steps: [
+          { title: "Step one", status: "done" },
+          { title: "Step two", status: "in_progress" },
+        ],
+      },
+    });
+  });
+
+  await page.goto("/dashboard/jobs/e2e-seed-042");
+  await page.getByRole("button", { name: "Load more jobs" }).click();
+  await expect(jobButton(page, "e2e-seed-000")).toBeAttached();
+
+  const detail = page.getByRole("region", { name: "Job detail" });
+  const header = detail.locator('[data-slot="job-detail-header"]');
+  const tabList = detail.getByRole("tablist", { name: "Job sections" });
+  const transcriptPanel = detail.getByRole("tabpanel", { name: "Transcript" });
+  const transcript = detail.getByRole("region", { name: "Output transcript" });
+
+  await expect(transcript.getByText("message 59", { exact: true })).toBeInViewport();
+  await expect(detail.getByRole("region", { name: "Steps" }).locator("summary")).toHaveText("Steps 1/2");
+
+  // Neither the document nor the console shell scrolls at 1280x800 even with 100+ jobs and a long transcript.
+  const frameMetrics = await page.evaluate(() => {
+    const shell = document.querySelector("#root > div") as HTMLElement | null;
+    return {
+      docScrollHeight: document.scrollingElement?.scrollHeight ?? 0,
+      innerHeight: window.innerHeight,
+      shellScrollHeight: shell?.scrollHeight ?? 0,
+      shellClientHeight: shell?.clientHeight ?? 0,
+    };
+  });
+  expect(frameMetrics.docScrollHeight).toBeLessThanOrEqual(frameMetrics.innerHeight);
+  expect(frameMetrics.shellScrollHeight).toBeLessThanOrEqual(frameMetrics.shellClientHeight);
+
+  const headerBefore = await header.boundingBox();
+  const tabListBefore = await tabList.boundingBox();
+  const detailBox = await detail.boundingBox();
+  expect(headerBefore).not.toBeNull();
+  expect(tabListBefore).not.toBeNull();
+  expect(detailBox).not.toBeNull();
+
+  // Scrolling the transcript tab content leaves the header and tab list fixed in place.
+  const transcriptOverflow = await transcriptPanel.evaluate((el) => ({ scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }));
+  expect(transcriptOverflow.scrollHeight).toBeGreaterThan(transcriptOverflow.clientHeight);
+  await transcriptPanel.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(transcript.getByText("message 0", { exact: true })).toBeInViewport();
+
+  const headerAfterTranscriptScroll = await header.boundingBox();
+  const tabListAfterTranscriptScroll = await tabList.boundingBox();
+  expect(headerAfterTranscriptScroll?.y).toBe(headerBefore?.y);
+  expect(tabListAfterTranscriptScroll?.y).toBe(tabListBefore?.y);
+
+  // New events while scrolled up show "Jump to latest" positioned inside the detail panel.
+  stub.release(3 * 5);
+  const pill = page.getByRole("button", { name: "Jump to latest" });
+  await expect(pill).toBeVisible();
+  const pillBox = await pill.boundingBox();
+  expect(pillBox).not.toBeNull();
+  if (pillBox && detailBox) {
+    expect(pillBox.x).toBeGreaterThanOrEqual(detailBox.x);
+    expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(detailBox.x + detailBox.width);
+    expect(pillBox.y).toBeGreaterThanOrEqual(detailBox.y);
+    expect(pillBox.y + pillBox.height).toBeLessThanOrEqual(detailBox.y + detailBox.height);
+  }
+  await pill.click();
+  await expect(pill).toHaveCount(0);
+  await expect(transcript.getByText("message 64", { exact: true })).toBeInViewport();
+
+  // Job list scrolls on its own without scrolling the document or moving the detail header.
+  const listNav = page.getByRole("navigation", { name: "Jobs" });
+  const listMetrics = await listNav.evaluate((nav) => {
+    const panel = nav.parentElement as HTMLElement;
+    panel.scrollTop = 400;
+    return {
+      scrollHeight: panel.scrollHeight,
+      clientHeight: panel.clientHeight,
+      scrollTop: panel.scrollTop,
+      docScrollTop: document.scrollingElement?.scrollTop ?? 0,
+    };
+  });
+  expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+  expect(listMetrics.scrollTop).toBeGreaterThan(0);
+  expect(listMetrics.docScrollTop).toBe(0);
+  expect((await header.boundingBox())?.y).toBe(headerBefore?.y);
+
+  // Transcript preserves its scroll position across tab switches; non-transcript tabs are keyboard-scrollable and reset to top.
+  await transcriptPanel.evaluate((el) => {
+    el.scrollTop = 300;
+  });
+  const savedScrollTop = await transcriptPanel.evaluate((el) => el.scrollTop);
+  expect(savedScrollTop).toBeGreaterThan(0);
+
+  await detail.getByRole("tab", { name: "Prompt" }).click();
+  const promptPanel = detail.getByRole("tabpanel", { name: "Prompt" });
+  await expect(promptPanel).toBeVisible();
+  await promptPanel.focus();
+  await expect(promptPanel).toBeFocused();
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => promptPanel.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  await detail.getByRole("tab", { name: "Result" }).click();
+  await detail.getByRole("tab", { name: "Prompt" }).click();
+  await expect.poll(() => detail.getByRole("tabpanel", { name: "Prompt" }).evaluate((el) => el.scrollTop)).toBe(0);
+
+  await detail.getByRole("tab", { name: "Transcript" }).click();
+  await expect.poll(() => transcriptPanel.evaluate((el) => el.scrollTop)).toBe(savedScrollTop);
+
+  // On a short viewport with wrapped filters, the panel group keeps its minimum height and the console shell scrolls instead of clipping.
+  await page.setViewportSize({ width: 640, height: 420 });
+  const shortMetrics = await page.evaluate(() => {
+    const shell = document.querySelector("#root > div") as HTMLElement | null;
+    const panelGroup = document.querySelector("[data-panel-group]") as HTMLElement | null;
+    return {
+      panelHeight: panelGroup?.getBoundingClientRect().height ?? 0,
+      shellScrollHeight: shell?.scrollHeight ?? 0,
+      shellClientHeight: shell?.clientHeight ?? 0,
+    };
+  });
+  expect(shortMetrics.panelHeight).toBeGreaterThanOrEqual(320);
+  expect(shortMetrics.shellScrollHeight).toBeGreaterThan(shortMetrics.shellClientHeight);
 });

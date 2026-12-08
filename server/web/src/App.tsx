@@ -145,7 +145,7 @@ export function App() {
   }, []);
 
   return (
-    <div className="min-h-screen">
+    <div className={isConsole ? "flex h-dvh flex-col overflow-y-auto [&>.view-nav-bar]:shrink-0" : "min-h-screen"}>
       <ViewNav current={route.view} connectionState={connectionState} onNavigate={navigateView} />
       {route.view === "overview" ? (
         <OverviewView
@@ -166,8 +166,8 @@ export function App() {
       ) : route.view === "insights" ? (
         <InsightsView stats={statsQuery.data ?? null} days={route.days} loading={statsQuery.isLoading} error={statsError} onDaysChange={changeDays} onNavigate={navigateView} />
       ) : (
-        <main className="mx-auto flex max-w-[1600px] flex-col gap-4 p-6">
-          <header className="flex items-center justify-between">
+        <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-3 px-6 py-4">
+          <header className="flex shrink-0 items-center justify-between">
             <h1 className="text-2xl font-semibold tracking-tight">Refract dashboard</h1>
           </header>
           <ConsoleView

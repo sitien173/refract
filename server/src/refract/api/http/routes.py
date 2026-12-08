@@ -24,11 +24,85 @@ from refract.api.http.common import (
 from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
 from refract.api.http.overview import get_overview
+from refract.api.http.repos import REMOVED_WORKTREES_GROUP, repo_compare_key
 from refract.api.http.steps import steps_routes
 from refract.models import TERMINAL_STATES
+from refract.store.jobs import MAX_SEARCH_LENGTH
 
 _APP_STATIC_DIR = Path(__file__).resolve().parents[2] / "dashboard_static" / "app"
 _OUTPUT_PAGE = 500
+
+
+def _build_repo_options(
+    state: DashboardState,
+    projects: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[str]], bool]:
+    """Group `options.projects` into `options.repos` and map repo compare keys to project IDs."""
+    groups: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    project_ids_by_repo: dict[str, list[str]] = {}
+    unmapped = False
+
+    for project in projects:
+        root = project["root"]
+        info = state.repos.lookup(root) if root else None
+        if info is None:
+            if root:
+                unmapped = True
+            repo_root = root
+            branch = ""
+            removed = False
+        else:
+            repo_root = info.repo_root
+            branch = info.branch
+            removed = info.removed
+
+        key = repo_compare_key(repo_root)
+        if key not in groups:
+            groups[key] = (repo_root, [])
+            project_ids_by_repo[key] = []
+        groups[key][1].append({
+            "project_id": project["id"],
+            "root": root,
+            "branch": branch,
+            "removed": removed,
+        })
+        project_ids_by_repo[key].append(project["id"])
+
+    repos_list: list[dict[str, Any]] = []
+    for repo_key, (repo_root, worktrees) in sorted(
+        groups.items(),
+        key=lambda item: (item[1][0] == REMOVED_WORKTREES_GROUP, item[1][0]),
+    ):
+        worktrees.sort(
+            key=lambda wt: (
+                wt["removed"],
+                repo_compare_key(wt["root"]) != repo_key,
+                wt["root"],
+                wt["project_id"],
+            )
+        )
+        repos_list.append({"root": repo_root, "worktrees": worktrees})
+
+    return repos_list, project_ids_by_repo, unmapped
+
+
+def _annotate_job_repos(state: DashboardState, jobs: list[dict[str, Any]]) -> bool:
+    """Attach `repo_root`, `branch`, and `removed` to each job summary; return True if any root was unmapped."""
+    unmapped = False
+    for job in jobs:
+        root = job.get("project_root") or ""
+        info = state.repos.lookup(root) if root else None
+        if info is None:
+            if root:
+                unmapped = True
+            job["repo_root"] = None
+            job["branch"] = None
+            job["removed"] = None
+        else:
+            job["repo_root"] = info.repo_root
+            job["branch"] = info.branch
+            job["removed"] = info.removed
+    return unmapped
 
 
 def _jobs(state: DashboardState, request: Request) -> Response:
@@ -49,20 +123,47 @@ def _jobs(state: DashboardState, request: Request) -> Response:
             return api_error("limit must be an integer", 400, code="invalid_request", unchanged=NOTHING_MODIFIED)
 
     query = request.query_params
+    project_id = query.get("project") or None
+    repo = query.get("repo") or None
+    if repo is not None and project_id is not None:
+        return api_error(
+            "Cannot combine repo and project filters",
+            400,
+            code="invalid_request",
+            unchanged=NOTHING_MODIFIED,
+        )
+
+    q = query.get("q") or None
+    if q is not None and len(q) > MAX_SEARCH_LENGTH:
+        return api_error(
+            f"q must be at most {MAX_SEARCH_LENGTH} characters",
+            400,
+            code="invalid_request",
+            unchanged=NOTHING_MODIFIED,
+        )
+
+    options = runtime.database.job_filter_options()
+    repos_options, project_ids_by_repo, unmapped = _build_repo_options(state, options["projects"])
+    project_ids = project_ids_by_repo.get(repo_compare_key(repo), []) if repo is not None else None
+
     try:
         jobs, next_cursor = runtime.database.job_summaries(
             state=query.get("state") or None,
-            project_id=query.get("project") or None,
+            project_id=project_id,
+            project_ids=project_ids,
             agent=query.get("agent") or None,
             target=query.get("target") or None,
-            q=query.get("q") or None,
+            q=q,
             cursor=query.get("cursor") or None,
             limit=limit_val,
         )
     except ValueError as exc:
         return api_error(str(exc), 400, code="invalid_request", unchanged=NOTHING_MODIFIED)
 
-    options = runtime.database.job_filter_options()
+    if _annotate_job_repos(state, jobs) or unmapped:
+        state.signal_repo_refresh()
+
+    options["repos"] = repos_options
     return api_json_response({
         "jobs": jobs,
         "next_cursor": next_cursor,

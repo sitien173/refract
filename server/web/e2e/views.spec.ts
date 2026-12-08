@@ -112,16 +112,26 @@ test("navigates between Jobs and Targets, shows Live status, and skips the job l
   await expect(nav.getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current", "page");
 
   await expect(page.getByText(/Configuration is valid/)).toBeVisible();
-  await expect(page.getByRole("heading", { level: 3, name: "claude · 2 targets · 2 healthy" })).toBeVisible();
-  const cards = page.getByRole("article");
-  await expect(cards).toHaveCount(2);
-  await expect(cards.first()).toContainText("e2e");
-  await expect(cards.first()).toContainText("Healthy");
-  await expect(cards.first()).toContainText("closed");
-  await expect(cards.first()).toContainText(/[01]\/1/);
-  await expect(cards.first()).toContainText("0 s");
-  await expect(cards.first()).toContainText("No");
-  await expect(cards.nth(1)).toContainText("e2e-next");
+  await expect(page.getByRole("article")).toHaveCount(0);
+  await expect(page.getByText("2 targets, 2 healthy")).toBeVisible();
+
+  const table = page.getByRole("table", { name: "Targets" });
+  await expect(table).toBeVisible();
+  const headers = table.getByRole("columnheader");
+  await expect(headers).toHaveText(["Target", "Backend", "Model", "Health", "Breaker", "Active / Max", "Cooldown (s)", "Open until", "Probing"]);
+
+  const bodyRows = table.locator("tbody tr");
+  await expect(bodyRows).toHaveCount(2);
+  await expect(bodyRows.first().getByRole("rowheader")).toHaveText("e2e");
+  const firstCells = bodyRows.first().getByRole("cell");
+  await expect(firstCells.nth(0)).toHaveText("claude");
+  await expect(firstCells.nth(2)).toHaveText("Healthy");
+  await expect(firstCells.nth(3)).toHaveText("closed");
+  await expect(firstCells.nth(4)).toHaveText(/[01]\/1/);
+  await expect(firstCells.nth(5)).toHaveText("60");
+  await expect(firstCells.nth(6)).toHaveText("-");
+  await expect(firstCells.nth(7)).toHaveText("No");
+  await expect(bodyRows.nth(1).getByRole("rowheader")).toHaveText("e2e-next");
 
   expect(jobListRequests).toEqual([]);
 
@@ -179,6 +189,18 @@ test("sorts unhealthy and open-breaker targets first and displays invalid config
             probing: false,
           },
           {
+            id: "anthropic-half",
+            model: "claude-haiku",
+            backend: "anthropic",
+            max_concurrency: 2,
+            active: 1,
+            healthy: true,
+            circuit_open_until: "",
+            breaker_state: "half_open",
+            cooldown_s: 15,
+            probing: true,
+          },
+          {
             id: "codex-open",
             model: "gpt-5",
             backend: "codex",
@@ -210,14 +232,99 @@ test("sorts unhealthy and open-breaker targets first and displays invalid config
   await expect(alert).toContainText("Configuration error");
   await expect(alert).toContainText("Broken TOML at line 4");
 
-  const groupHeadings = page.locator("section[aria-labelledby] > h3");
-  await expect(groupHeadings).toHaveText(["codex · 2 targets · 1 healthy", "anthropic · 1 target · 1 healthy"]);
+  await expect(page.getByRole("article")).toHaveCount(0);
+  await expect(page.getByText("4 targets, 3 healthy")).toBeVisible();
 
-  const firstGroupCards = page.locator("section[aria-labelledby]").first().getByRole("article");
-  await expect(firstGroupCards.first().getByRole("heading", { level: 4 })).toHaveText("codex-open");
-  await expect(firstGroupCards.first()).toContainText("Unhealthy");
-  await expect(firstGroupCards.first()).toContainText("open");
-  await expect(firstGroupCards.nth(1).getByRole("heading", { level: 4 })).toHaveText("codex-ok");
+  const table = page.getByRole("table", { name: "Targets" });
+  const rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(4);
+  await expect(rows.locator('th[scope="row"]')).toHaveText(["codex-open", "anthropic-half", "anthropic-ok", "codex-ok"]);
+
+  const openRow = rows.nth(0);
+  await expect(openRow).toHaveAttribute("data-attention", "error");
+  const openBorder = await openRow.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { width: style.borderLeftWidth, color: style.borderLeftColor };
+  });
+  expect(openBorder.width).toBe("4px");
+  expect(openBorder.color).toBe("rgb(215, 0, 21)");
+  await expect(openRow.getByRole("cell").nth(2)).toHaveText("Unhealthy");
+  await expect(openRow.getByRole("cell").nth(3)).toHaveText("open");
+  await expect(openRow.getByRole("cell").nth(5)).toHaveText("60");
+  await expect(openRow.locator('time[datetime="2026-12-08T12:00:00Z"]')).toBeVisible();
+
+  const halfRow = rows.nth(1);
+  await expect(halfRow).toHaveAttribute("data-attention", "warning");
+  const halfBorder = await halfRow.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return { width: style.borderLeftWidth, color: style.borderLeftColor };
+  });
+  expect(halfBorder.width).toBe("4px");
+  expect(halfBorder.color).toBe("rgb(178, 80, 0)");
+  await expect(halfRow.getByRole("cell").nth(3)).toHaveText("half open");
+  await expect(halfRow.getByRole("cell").nth(7)).toHaveText("Yes");
+
+  // Table wrapper scrolls horizontally on a narrow window.
+  await page.setViewportSize({ width: 480, height: 800 });
+  const scrollMetrics = await table.evaluate((el) => {
+    const wrapper = el.parentElement as HTMLElement;
+    return { scrollWidth: wrapper.scrollWidth, clientWidth: wrapper.clientWidth };
+  });
+  expect(scrollMetrics.scrollWidth).toBeGreaterThan(scrollMetrics.clientWidth);
+});
+
+test("keeps the Targets table header sticky while scrolling inside the table wrapper", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.route("**/dashboard/api/targets", async (route) => {
+    const targets = Array.from({ length: 40 }, (_, index) => ({
+      id: `target-${String(index).padStart(2, "0")}`,
+      model: "gpt-5",
+      backend: "codex",
+      max_concurrency: 2,
+      active: 0,
+      healthy: true,
+      circuit_open_until: "",
+      breaker_state: "closed",
+      cooldown_s: 60,
+      probing: false,
+    }));
+    await route.fulfill({
+      json: {
+        targets,
+        config: {
+          attempted_at: "2026-12-08T11:00:00Z",
+          successful_at: "2026-12-08T11:00:00Z",
+          source_path: "/tmp/refract.toml",
+          modification_time: "",
+          revision: "r1",
+          valid: true,
+          latest_error: "",
+          last_known_good_revision: "r1",
+        },
+      },
+    });
+  });
+
+  await page.goto("/dashboard/targets");
+  await expect(page.getByRole("heading", { level: 2, name: "Target list" })).toBeVisible();
+  await expect(page.getByText("40 targets, 40 healthy")).toBeVisible();
+
+  const table = page.getByRole("table", { name: "Targets" });
+  const stickyMetrics = await table.evaluate((el) => {
+    const wrapper = el.parentElement as HTMLElement;
+    const headerRow = el.querySelector("thead tr") as HTMLElement;
+    wrapper.scrollTop = 600;
+    return {
+      scrollHeight: wrapper.scrollHeight,
+      clientHeight: wrapper.clientHeight,
+      scrollTop: wrapper.scrollTop,
+      headerTop: headerRow.getBoundingClientRect().top,
+      wrapperTop: wrapper.getBoundingClientRect().top,
+    };
+  });
+  expect(stickyMetrics.scrollHeight).toBeGreaterThan(stickyMetrics.clientHeight);
+  expect(stickyMetrics.scrollTop).toBeGreaterThan(0);
+  expect(Math.abs(stickyMetrics.headerTop - stickyMetrics.wrapperTop)).toBeLessThanOrEqual(1);
 });
 
 test("shows Reconnecting when the server event stream fails", async ({ page }) => {
@@ -486,4 +593,26 @@ test("displays a failover chain in Attempts and failure_kind with state badges i
   await expect(rows.nth(1)).toContainText("450 ms");
   await expect(rows.nth(2)).toContainText("timeout");
   await expect(rows.nth(2)).toContainText("4.5 s");
+});
+
+test("Overview, Insights, and Targets keep normal document scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 300 });
+  for (const [path, heading] of [
+    ["/dashboard/", "Overview"],
+    ["/dashboard/insights", "Insights"],
+    ["/dashboard/targets", "Targets"],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+    const metrics = await page.evaluate(() => {
+      window.scrollTo(0, 200);
+      return {
+        scrollHeight: document.scrollingElement?.scrollHeight ?? 0,
+        innerHeight: window.innerHeight,
+        scrollY: window.scrollY,
+      };
+    });
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.innerHeight);
+    expect(metrics.scrollY).toBeGreaterThan(0);
+  }
 });

@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import ReactMarkdown from "react-markdown";
 import { expect, it, vi } from "vitest";
 import { reduceTranscript, type TranscriptRow } from "../transcript/reduce";
-import { TranscriptView } from "./TranscriptView";
+import { scrollingElement, TranscriptView } from "./TranscriptView";
 
 vi.mock("react-markdown", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-markdown")>();
@@ -120,14 +120,15 @@ it("labels path-based tools with the path", () => {
   expect(trigger(/^Read/)).toHaveTextContent("/repo/src/a.ts");
 });
 
-it("filters to tool rows and exposes the filters as a labelled group", () => {
+it("shows every row without All or Tools filter buttons while keeping Expand all and Collapse all", () => {
   render(<TranscriptView rows={mixed()} />);
-  const group = screen.getByRole("group", { name: "Transcript filter" });
-  expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-  fireEvent.click(within(group).getByRole("button", { name: "Tools" }));
-  expect(within(group).getByRole("button", { name: "Tools" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.queryByText("visible answer")).toBeNull();
-  expect(screen.queryByText("src/changed.ts")).toBeNull();
+  expect(screen.queryByRole("group", { name: "Transcript filter" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "All" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Expand all" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Collapse all" })).toBeInTheDocument();
+  expect(screen.getByText("visible answer")).toBeInTheDocument();
+  expect(screen.getByText("src/changed.ts")).toBeInTheDocument();
   expect(trigger(/^Read/)).toBeInTheDocument();
 });
 
@@ -395,4 +396,77 @@ it("ignores scrolling of unrelated elements", async () => {
   await settle();
   expect(s.top()).toBe(600);
   other.remove();
+});
+
+it("resolves the transcript tab scroll container over the document scrolling element", () => {
+  const detailPanel = document.createElement("div");
+  detailPanel.style.overflow = "hidden";
+  const tabsRoot = document.createElement("div");
+  tabsRoot.style.position = "relative";
+  const tabPanel = document.createElement("div");
+  tabPanel.style.overflowY = "auto";
+  const section = document.createElement("section");
+  tabPanel.append(section);
+  tabsRoot.append(tabPanel);
+  detailPanel.append(tabsRoot);
+  document.body.append(detailPanel);
+
+  try {
+    // Even before content overflows, the fixed-frame tab panel is preferred over document.scrollingElement.
+    Object.defineProperty(tabPanel, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(tabPanel, "scrollHeight", { configurable: true, value: 200 });
+    expect(scrollingElement(section)).toBe(tabPanel);
+
+    // When content overflows, the tab panel is returned directly.
+    Object.defineProperty(tabPanel, "scrollHeight", { configurable: true, value: 1200 });
+    expect(scrollingElement(section)).toBe(tabPanel);
+
+    // If an inner scroll container does not overflow but an outer scroll container does, prefer the overflowing one.
+    Object.defineProperty(tabPanel, "scrollHeight", { configurable: true, value: 200 });
+    detailPanel.style.overflowY = "auto";
+    Object.defineProperty(detailPanel, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(detailPanel, "scrollHeight", { configurable: true, value: 900 });
+    expect(scrollingElement(section)).toBe(detailPanel);
+
+    // Without any scrollable ancestor, fall back to document.scrollingElement.
+    const orphan = document.createElement("section");
+    document.body.append(orphan);
+    expect(scrollingElement(orphan)).toBe(document.scrollingElement);
+    orphan.remove();
+  } finally {
+    detailPanel.remove();
+  }
+});
+
+it("positions Jump to latest inside the detail panel instead of fixed to the window", async () => {
+  const { container, rerender } = render(<Host rows={many(3)} />);
+  const s = scroller(container);
+  await settle();
+  s.set(100);
+  rerender(<Host rows={many(4)} />);
+  const pill = screen.getByRole("button", { name: "Jump to latest" });
+  const wrapper = pill.parentElement;
+  expect(wrapper).not.toBeNull();
+  expect(wrapper).toHaveClass("absolute", "inset-x-0", "bottom-4", "z-10");
+  expect(wrapper).not.toHaveClass("fixed");
+});
+
+it("resets scrollTop to 0 when a finished transcript mounts in a previously scrolled container", async () => {
+  const { container, rerender } = render(
+    <div data-scroller style={{ overflowY: "auto", height: 400 }}>
+      <TranscriptView key="j1" rows={many(40)} finished />
+    </div>,
+  );
+  const s = scroller(container);
+  await settle();
+  s.set(450);
+  expect(s.top()).toBe(450);
+
+  rerender(
+    <div data-scroller style={{ overflowY: "auto", height: 400 }}>
+      <TranscriptView key="j2" rows={many(40)} finished />
+    </div>,
+  );
+  await settle();
+  expect(s.top()).toBe(0);
 });

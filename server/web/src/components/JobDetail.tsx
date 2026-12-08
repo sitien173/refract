@@ -1,6 +1,8 @@
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
+import { jobStateTone, stateBadgeClass, stateDotClass } from "../lib/jobs";
 import { type DashboardTab, TABS } from "../router";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
 import { AttemptsPanel } from "./AttemptsPanel";
@@ -10,6 +12,7 @@ import { StepsChecklist } from "./StepsChecklist";
 import { TranscriptView } from "./TranscriptView";
 
 type DetailError = { status?: number; message?: string };
+type NonTranscriptTab = Exclude<DashboardTab, "transcript">;
 
 type JobDetailProps = {
   detail: Detail | null;
@@ -26,6 +29,7 @@ type JobDetailProps = {
 };
 
 const TAB_LABELS: Record<DashboardTab, string> = { transcript: "Transcript", prompt: "Prompt", result: "Result", metadata: "Metadata", attempts: "Attempts" };
+const TAB_PANEL_CLASS = "min-h-0 flex-1 overflow-y-auto rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
 function metadataRows(detail: Detail): [string, string | number | null | undefined][] {
   return [
@@ -50,7 +54,7 @@ function metadataRows(detail: Detail): [string, string | number | null | undefin
 
 function ErrorPanel({ error }: { error: DetailError }) {
   return (
-    <section aria-label="Job detail">
+    <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col">
       <div role="alert" className="callout callout-error">
         {error.status === 404 ? "Job not found." : (error.message ?? "Unable to load job.")}
       </div>
@@ -58,21 +62,15 @@ function ErrorPanel({ error }: { error: DetailError }) {
   );
 }
 
-function scrollingElement(node: HTMLElement | null): HTMLElement | null {
-  for (let el = node?.parentElement ?? null; el; el = el.parentElement) {
-    const { overflowY } = getComputedStyle(el);
-    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return el;
-  }
-  return document.scrollingElement as HTMLElement | null;
-}
-
 export function JobDetail({ detail, events, stats, tab, onTabChange, actions, loading, error, outputStatus, outputLoading, outputError }: JobDetailProps) {
   const stepsSlotRef = useRef<HTMLDivElement>(null);
+  const transcriptPanelRef = useRef<HTMLDivElement>(null);
+  const nonTranscriptRefs = useRef<Partial<Record<NonTranscriptTab, HTMLDivElement | null>>>({});
   const prevStepsLayout = useRef<{ jobId: string | null; height: number }>({ jobId: null, height: 0 });
+  const savedTranscriptScroll = useRef<{ jobId: string | null; top: number }>({ jobId: null, top: 0 });
+  const prevTab = useRef<DashboardTab>(tab);
 
-  // Keep a scrolled transcript anchored when steps mount or resize above it; native scroll anchoring locks to the job list pane.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: detail?.steps triggers measurement after commit
-  useLayoutEffect(() => {
+  const syncStepsScrollOffset = useCallback(() => {
     const slot = stepsSlotRef.current;
     const jobId = detail?.id ?? null;
     const height = slot ? slot.getBoundingClientRect().height : 0;
@@ -81,19 +79,47 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
     if (!slot || !jobId || prev.jobId !== jobId) return;
     const delta = height - prev.height;
     if (delta === 0) return;
-    const scroller = scrollingElement(slot);
-    if (!scroller || scroller.scrollTop <= 0) return;
-    const scrollerTop = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
-    if (slot.getBoundingClientRect().top <= scrollerTop) {
-      scroller.scrollTop += delta;
+    const scroller = transcriptPanelRef.current;
+    if (!scroller || scroller.hidden || scroller.scrollTop <= 0) return;
+    scroller.scrollTop += delta;
+    savedTranscriptScroll.current = { jobId, top: scroller.scrollTop };
+  }, [detail?.id]);
+
+  // Keep a scrolled transcript anchored when steps mount or resize above it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: detail?.steps triggers measurement after commit
+  useLayoutEffect(() => {
+    syncStepsScrollOffset();
+  }, [detail?.id, detail?.steps, syncStepsScrollOffset]);
+
+  // Preserve transcript scroll across tab switches (even if the browser clears scrollTop on display: none) and reset non-transcript tabs to top.
+  useLayoutEffect(() => {
+    const jobId = detail?.id ?? null;
+    const wasTab = prevTab.current;
+    prevTab.current = tab;
+    if (!jobId) return;
+    if (savedTranscriptScroll.current.jobId !== jobId) {
+      savedTranscriptScroll.current = { jobId, top: 0 };
     }
-  }, [detail?.id, detail?.steps]);
+    if (tab === "transcript") {
+      const panel = transcriptPanelRef.current;
+      if (panel && wasTab !== "transcript") {
+        panel.scrollTop = savedTranscriptScroll.current.top;
+      }
+      return;
+    }
+    const panel = nonTranscriptRefs.current[tab];
+    if (panel) panel.scrollTop = 0;
+  }, [tab, detail?.id]);
+
+  const setNonTranscriptRef = (name: NonTranscriptTab) => (node: HTMLDivElement | null) => {
+    nonTranscriptRefs.current[name] = node;
+  };
 
   // A failed first load replaces the pane; a failed refresh keeps the last good detail.
   if (error && !detail) return <ErrorPanel error={error} />;
   if (loading && !detail) {
     return (
-      <section aria-label="Job detail">
+      <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col">
         <p role="status" className="text-sm text-muted-foreground">
           Loading job…
         </p>
@@ -102,79 +128,110 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
   }
   if (!detail) {
     return (
-      <section aria-label="Job detail">
+      <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col">
         <p className="text-sm text-muted-foreground">Select a job to view its details.</p>
       </section>
     );
   }
+
+  const stateTone = jobStateTone(detail.state);
+
   return (
-    <section aria-label="Job detail" className="flex flex-col gap-4">
-      {error && (
-        <div role="status" className="callout callout-warning">
-          Showing the last loaded details. Refreshing failed: {error.message ?? "Unable to refresh job."}
-        </div>
-      )}
-      <h2 className="text-xl font-semibold tracking-tight break-all">Job {detail.id}</h2>
-      <p className="text-sm font-medium text-muted-foreground">{detail.state}</p>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-muted-foreground">Agent</dt>
-        <dd>{detail.agent ?? "Not specified"}</dd>
-        <dt className="text-muted-foreground">Target</dt>
-        <dd>{detail.target ?? "Not specified"}</dd>
-      </dl>
-      {actions}
-      {outputError && (
-        <div role="alert" className="callout callout-error">
-          {outputError}
-        </div>
-      )}
-      {outputLoading && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Loading output…
-        </p>
-      )}
-      {outputStatus?.available === false && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Output unavailable
-        </p>
-      )}
-      <JobProgress detail={detail} stats={stats ?? null} />
-      <div className="flex min-w-0 flex-col">
-        <div ref={stepsSlotRef} className="min-w-0 [&:not(:empty)]:pb-4">
-          <StepsChecklist steps={detail.steps} />
-        </div>
-        <Tabs value={tab} onValueChange={(value) => onTabChange(value as DashboardTab)}>
-          <TabsList aria-label="Job sections">
-            {TABS.map((value) => (
-              <TabsTrigger key={value} value={value}>
-                {TAB_LABELS[value]}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <TabsContent value="transcript" keepMounted aria-label="Transcript">
-            <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} finished={isTerminalJobState(detail.state)} />
-          </TabsContent>
-          <TabsContent value="prompt" aria-label="Prompt">
-            <Markdown text={detail.prompt} />
-          </TabsContent>
-          <TabsContent value="result" aria-label="Result">
-            {detail.result?.text ? <Markdown text={detail.result.text} /> : <p className="text-sm">No result yet.</p>}
-          </TabsContent>
-          <TabsContent value="metadata" aria-label="Metadata">
-            <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-              {metadataRows(detail).map(([label, value]) => (
-                <div key={label} className="contents">
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="break-all">{value ?? "Not specified"}</dd>
-                </div>
-              ))}
+    <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col gap-2.5">
+      <div data-slot="job-detail-header" className="flex shrink-0 flex-col">
+        <div className="flex flex-col gap-2">
+          {error && (
+            <div role="status" className="callout callout-warning">
+              Showing the last loaded details. Refreshing failed: {error.message ?? "Unable to refresh job."}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl font-semibold tracking-tight break-all">Job {detail.id}</h2>
+            <span
+              data-state-tone={stateTone}
+              className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium leading-tight", stateBadgeClass(stateTone))}
+            >
+              <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateDotClass(stateTone))} />
+              <span>{detail.state}</span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+            <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm">
+              <div className="flex items-baseline gap-2">
+                <dt className="text-muted-foreground">Agent</dt>
+                <dd>{detail.agent ?? "Not specified"}</dd>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <dt className="text-muted-foreground">Target</dt>
+                <dd>{detail.target ?? "Not specified"}</dd>
+              </div>
             </dl>
-          </TabsContent>
-          <TabsContent value="attempts" aria-label="Attempts">
-            <AttemptsPanel attempts={detail.attempts} />
-          </TabsContent>
-        </Tabs>
+            {actions}
+          </div>
+          {outputError && (
+            <div role="alert" className="callout callout-error">
+              {outputError}
+            </div>
+          )}
+          {outputLoading && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Loading output…
+            </p>
+          )}
+          {outputStatus?.available === false && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Output unavailable
+            </p>
+          )}
+          <JobProgress detail={detail} stats={stats ?? null} />
+        </div>
+        <div ref={stepsSlotRef} data-slot="steps-slot" className="min-w-0 [&:not(:empty)]:pt-2">
+          <StepsChecklist key={detail.id} steps={detail.steps} onToggle={syncStepsScrollOffset} />
+        </div>
       </div>
+      <Tabs value={tab} onValueChange={(value) => onTabChange(value as DashboardTab)} className="relative flex min-h-0 flex-1 flex-col gap-2.5">
+        <TabsList aria-label="Job sections" className="shrink-0">
+          {TABS.map((value) => (
+            <TabsTrigger key={value} value={value}>
+              {TAB_LABELS[value]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent
+          ref={transcriptPanelRef}
+          value="transcript"
+          keepMounted
+          tabIndex={0}
+          aria-label="Transcript"
+          className={TAB_PANEL_CLASS}
+          onScroll={(event) => {
+            if (tab === "transcript" && !event.currentTarget.hidden) {
+              savedTranscriptScroll.current = { jobId: detail.id, top: event.currentTarget.scrollTop };
+            }
+          }}
+        >
+          <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} finished={isTerminalJobState(detail.state)} />
+        </TabsContent>
+        <TabsContent ref={setNonTranscriptRef("prompt")} value="prompt" tabIndex={0} aria-label="Prompt" className={TAB_PANEL_CLASS}>
+          <Markdown text={detail.prompt} />
+        </TabsContent>
+        <TabsContent ref={setNonTranscriptRef("result")} value="result" tabIndex={0} aria-label="Result" className={TAB_PANEL_CLASS}>
+          {detail.result?.text ? <Markdown text={detail.result.text} /> : <p className="text-sm">No result yet.</p>}
+        </TabsContent>
+        <TabsContent ref={setNonTranscriptRef("metadata")} value="metadata" tabIndex={0} aria-label="Metadata" className={TAB_PANEL_CLASS}>
+          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+            {metadataRows(detail).map(([label, value]) => (
+              <div key={label} className="contents">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="break-all">{value ?? "Not specified"}</dd>
+              </div>
+            ))}
+          </dl>
+        </TabsContent>
+        <TabsContent ref={setNonTranscriptRef("attempts")} value="attempts" tabIndex={0} aria-label="Attempts" className={TAB_PANEL_CLASS}>
+          <AttemptsPanel attempts={detail.attempts} />
+        </TabsContent>
+      </Tabs>
     </section>
   );
 }

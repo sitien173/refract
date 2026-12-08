@@ -12,7 +12,7 @@ export type DashboardRoute = {
   days: StatsDays;
 };
 
-const FILTER_KEYS = ["state", "project", "agent", "target", "q"] as const;
+const FILTER_KEYS = ["state", "project", "repo", "agent", "target", "q"] as const;
 const CONSOLE_REDIRECT_KEYS = [...FILTER_KEYS, "cursor"] as const;
 const OVERVIEW_PATH = /^\/dashboard\/?$/;
 const JOBS_LIST_PATH = /^\/dashboard\/jobs\/?$/;

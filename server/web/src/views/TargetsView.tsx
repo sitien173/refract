@@ -10,7 +10,26 @@ export type TargetsViewProps = {
   onNavigate: (path: string) => void;
 };
 
+const HEADINGS = ["Target", "Backend", "Model", "Health", "Breaker", "Active / Max", "Cooldown (s)", "Open until", "Probing"] as const;
+
+const OPEN_UNTIL_FORMAT: Intl.DateTimeFormatOptions = {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+};
+
 const yesNo = (value: boolean) => (value ? "Yes" : "No");
+
+function formatOpenUntil(iso: string): string {
+  const trimmed = iso.trim();
+  if (!trimmed) return "-";
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return trimmed;
+  return new Date(parsed).toLocaleString(undefined, OPEN_UNTIL_FORMAT);
+}
 
 function targetAttentionRank(target: TargetView): number {
   if (!target.healthy || target.breaker_state === "open") return 0;
@@ -24,11 +43,15 @@ function breakerDotClass(state: string): string {
   return "bg-warning";
 }
 
-function cardAccentClass(target: TargetView): string {
+function rowAttention(target: TargetView): { tone: "error" | "warning" | "normal"; className: string } {
   const rank = targetAttentionRank(target);
-  if (rank === 0) return "ring-1 ring-destructive/30";
-  if (rank === 1) return "ring-1 ring-warning/30";
-  return "";
+  if (rank === 0) return { tone: "error", className: "border-l-4 border-l-destructive" };
+  if (rank === 1) return { tone: "warning", className: "border-l-4 border-l-warning" };
+  return { tone: "normal", className: "border-l-4 border-l-transparent" };
+}
+
+function sortTargets(targets: readonly TargetView[]): TargetView[] {
+  return [...targets].sort((a, b) => targetAttentionRank(a) - targetAttentionRank(b) || a.backend.localeCompare(b.backend) || a.id.localeCompare(b.id));
 }
 
 function ConfigurationSection({ config }: { config: ConfigHealth }) {
@@ -50,72 +73,14 @@ function ConfigurationSection({ config }: { config: ConfigHealth }) {
   );
 }
 
-function TargetCard({ target }: { target: TargetView }) {
-  return (
-    <article className={cn("flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card", cardAccentClass(target))}>
-      <h4 className="text-lg font-semibold tracking-tight">{target.id}</h4>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-sm [&>dt]:text-muted-foreground">
-        <dt>Backend</dt>
-        <dd>{target.backend}</dd>
-        <dt>Model</dt>
-        <dd>{target.model}</dd>
-        <dt>Health</dt>
-        <dd className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", target.healthy ? "bg-success" : "bg-destructive")} />
-          <span>{target.healthy ? "Healthy" : "Unhealthy"}</span>
-        </dd>
-        <dt>Breaker state</dt>
-        <dd className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", breakerDotClass(target.breaker_state))} />
-          <span>{target.breaker_state.replaceAll("_", " ")}</span>
-        </dd>
-        <dt>Concurrency</dt>
-        <dd className="tabular-nums">
-          {target.active}/{target.max_concurrency}
-        </dd>
-        <dt>Open until</dt>
-        <dd>{target.circuit_open_until || "Not open"}</dd>
-        <dt>Cooldown</dt>
-        <dd className="tabular-nums">{target.cooldown_s} s</dd>
-        <dt>Probing</dt>
-        <dd>{yesNo(target.probing)}</dd>
-      </dl>
-    </article>
-  );
-}
-
-type BackendGroup = {
-  backend: string;
-  targets: TargetView[];
-  healthyCount: number;
-  attentionRank: number;
-};
-
-function groupTargetsByBackend(targets: readonly TargetView[]): BackendGroup[] {
-  const map = new Map<string, BackendGroup>();
-  for (const t of targets) {
-    let group = map.get(t.backend);
-    if (!group) {
-      group = { backend: t.backend, targets: [], healthyCount: 0, attentionRank: 2 };
-      map.set(t.backend, group);
-    }
-    group.targets.push(t);
-    if (t.healthy) {
-      group.healthyCount += 1;
-    }
-    group.attentionRank = Math.min(group.attentionRank, targetAttentionRank(t));
-  }
-  for (const group of map.values()) {
-    group.targets.sort((a, b) => targetAttentionRank(a) - targetAttentionRank(b) || a.id.localeCompare(b.id));
-  }
-  return [...map.values()].sort((a, b) => a.attentionRank - b.attentionRank || a.backend.localeCompare(b.backend));
-}
-
 export function TargetsView({ targets, config, loading, error, onNavigate }: TargetsViewProps) {
   const hasData = config !== null || targets.length > 0;
+  const orderedTargets = sortTargets(targets);
+  const healthyCount = targets.filter((target) => target.healthy).length;
+  const summary = `${targets.length === 1 ? "1 target" : `${targets.length} targets`}, ${healthyCount} healthy`;
 
   return (
-    <main className="mx-auto flex max-w-4xl flex-col gap-4 p-6">
+    <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-6">
       <header className="flex items-center justify-between">
         <h1 className="text-2xl font-semibold tracking-tight">Targets</h1>
         <Button variant="secondary" onClick={() => onNavigate("/dashboard/jobs")}>
@@ -135,25 +100,64 @@ export function TargetsView({ targets, config, loading, error, onNavigate }: Tar
       {(!loading || hasData) && config && <ConfigurationSection config={config} />}
       {!loading && !error && targets.length === 0 && <p className="text-sm text-muted-foreground">No targets configured.</p>}
       {(!loading || hasData) && targets.length > 0 && (
-        <section aria-label="Targets" className="flex flex-col gap-6">
-          <h2 className="text-xl font-semibold tracking-tight">Targets</h2>
-          <div className="flex flex-col gap-6">
-            {groupTargetsByBackend(targets).map((group, index) => {
-              const headingId = `backend-${index}-heading`;
-              const countText = group.targets.length === 1 ? "1 target" : `${group.targets.length} targets`;
-              return (
-                <section key={group.backend} aria-labelledby={headingId} className="flex flex-col gap-3">
-                  <h3 id={headingId} className="text-lg font-semibold tracking-tight">
-                    {group.backend} · {countText} · {group.healthyCount} healthy
-                  </h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {group.targets.map((target) => (
-                      <TargetCard key={target.id} target={target} />
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-xl font-semibold tracking-tight">Target list</h2>
+            <p className="text-sm text-muted-foreground tabular-nums">{summary}</p>
+          </div>
+          <div className="max-h-[70vh] overflow-auto rounded-lg bg-card shadow-card">
+            <table aria-label="Targets" className="w-full border-collapse text-left text-sm">
+              <thead className="sticky top-0 z-10 bg-card text-muted-foreground">
+                <tr className="border-l-4 border-l-transparent">
+                  {HEADINGS.map((heading) => (
+                    <th key={heading} scope="col" className="bg-card px-3 py-2.5 font-medium whitespace-nowrap">
+                      {heading}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {orderedTargets.map((target) => {
+                  const attention = rowAttention(target);
+                  const openUntil = target.circuit_open_until.trim();
+                  return (
+                    <tr key={target.id} data-attention={attention.tone} className={cn("border-t border-border", attention.className)}>
+                      <th scope="row" className="px-3 py-2.5 font-semibold whitespace-nowrap text-foreground">
+                        {target.id}
+                      </th>
+                      <td className="px-3 py-2.5 whitespace-nowrap">{target.backend}</td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">{target.model || "-"}</td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", target.healthy ? "bg-success" : "bg-destructive")} />
+                          <span>{target.healthy ? "Healthy" : "Unhealthy"}</span>
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", breakerDotClass(target.breaker_state))} />
+                          <span>{target.breaker_state.replaceAll("_", " ")}</span>
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums whitespace-nowrap">
+                        {target.active}/{target.max_concurrency}
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums whitespace-nowrap">{target.cooldown_s.toLocaleString()}</td>
+                      <td className="px-3 py-2.5 tabular-nums whitespace-nowrap">
+                        {openUntil ? (
+                          <time dateTime={openUntil} title={openUntil}>
+                            {formatOpenUntil(openUntil)}
+                          </time>
+                        ) : (
+                          "-"
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">{yesNo(target.probing)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

@@ -28,12 +28,12 @@ it("shows loading and fetch errors without claiming the list is empty", () => {
   expect(screen.queryByText("No jobs found.")).not.toBeInTheDocument();
 });
 
-it("renders project groups with details open, summary name, path, and count", () => {
+it("renders single-worktree repository groups directly with details open, path, and N loaded count", () => {
   const jobs: JobSummary[] = [
-    makeJob({ id: "job-1111111111", project_root: "/path/to/alpha", agent: "consult", session: "s1" }),
-    makeJob({ id: "job-2222222222", project_root: "/path/to/beta", agent: "review", session: "s2" }),
-    makeJob({ id: "job-3333333333", project_root: "/path/to/alpha", agent: "plan", session: "s3" }),
-    makeJob({ id: "job-4444444444", project_root: null, agent: "code", session: "s4" }),
+    makeJob({ id: "job-1111111111", project_root: "/path/to/alpha", agent: "consult", session: "s1", created_at: "2026-11-08T11:03:00Z" }),
+    makeJob({ id: "job-2222222222", project_root: "/path/to/beta", agent: "review", session: "s2", created_at: "2026-11-08T11:02:00Z" }),
+    makeJob({ id: "job-3333333333", project_root: "/path/to/alpha", agent: "plan", session: "s3", created_at: "2026-11-08T11:01:00Z" }),
+    makeJob({ id: "job-4444444444", project_root: null, agent: "code", session: "s4", created_at: "2026-11-08T11:00:00Z" }),
   ];
 
   const { container } = render(<JobList jobs={jobs} selectedId="job-1111111111" onSelect={vi.fn()} />);
@@ -42,25 +42,24 @@ it("renders project groups with details open, summary name, path, and count", ()
   expect(details).toHaveLength(3);
   for (const el of details) {
     expect(el).toHaveAttribute("open");
-    expect(el).toHaveClass("group");
   }
 
   const summaries = container.querySelectorAll("summary");
   expect(summaries).toHaveLength(3);
   expect(summaries[0]).toHaveTextContent("alpha");
   expect(summaries[0]).toHaveTextContent("/path/to/alpha");
-  expect(summaries[0]).toHaveTextContent(/2 jobs$/);
+  expect(summaries[0]).toHaveTextContent(/2 loaded$/);
   expect(within(summaries[0]).getByText("alpha")).toHaveClass("shrink-0", "whitespace-nowrap");
   expect(summaries[0].querySelector("span[title]")).toHaveAttribute("title", "/path/to/alpha");
   expect(summaries[0].querySelector("span[title]")).toHaveClass("min-w-0", "truncate");
 
   expect(summaries[1]).toHaveTextContent("beta");
   expect(summaries[1]).toHaveTextContent("/path/to/beta");
-  expect(summaries[1]).toHaveTextContent(/1 job$/);
+  expect(summaries[1]).toHaveTextContent(/1 loaded$/);
   expect(summaries[1].querySelector("span[title]")).toHaveAttribute("title", "/path/to/beta");
 
   expect(summaries[2]).toHaveTextContent("No project");
-  expect(summaries[2]).toHaveTextContent(/1 job$/);
+  expect(summaries[2]).toHaveTextContent(/1 loaded$/);
 
   // Rows sit inside the right groups
   const group0Buttons = within(details[0]).getAllByRole("button");
@@ -79,6 +78,91 @@ it("renders project groups with details open, summary name, path, and count", ()
   expect(group2Buttons).toHaveLength(1);
   expect(group2Buttons[0]).toHaveTextContent("code · s4");
   expect(group2Buttons[0]).not.toHaveAttribute("aria-current");
+});
+
+it("renders worktree sub-groups labeled by branch with main first and removed worktrees last and collapsed", () => {
+  const jobs: JobSummary[] = [
+    makeJob({
+      id: "j-wt-gone",
+      project_id: "p-gone",
+      project_root: "/work/refract/.claude/worktrees/old-wt",
+      repo_root: "/work/refract",
+      branch: "",
+      removed: true,
+      agent: "consult",
+      session: "gone-ses",
+      created_at: "2026-12-08T10:05:00Z",
+    }),
+    makeJob({
+      id: "j-wt-feat",
+      project_id: "p-feat",
+      project_root: "/work/refract/.claude/worktrees/feat",
+      repo_root: "/work/refract",
+      branch: "feat/grouping",
+      removed: false,
+      agent: "worker-implement",
+      session: "feat-ses",
+      created_at: "2026-12-08T10:04:00Z",
+    }),
+    makeJob({
+      id: "j-main",
+      project_id: "p-main",
+      project_root: "/work/refract",
+      repo_root: "/work/refract",
+      branch: "main",
+      removed: false,
+      agent: "code-review",
+      session: "main-ses",
+      created_at: "2026-12-08T10:01:00Z",
+    }),
+    makeJob({
+      id: "j-orphan",
+      project_id: "p-orphan",
+      project_root: "/tmp/orphan-wt",
+      repo_root: "Removed worktrees",
+      branch: "",
+      removed: true,
+      agent: "general",
+      session: "orphan-ses",
+      created_at: "2026-12-08T10:06:00Z",
+    }),
+  ];
+
+  const { container } = render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
+
+  const topDetails = container.querySelectorAll<HTMLDetailsElement>("nav > details");
+  expect(topDetails).toHaveLength(2);
+
+  // Active repo group is first and open
+  expect(topDetails[0]).toHaveAttribute("open");
+  const repoSummary = topDetails[0].querySelector(":scope > summary");
+  expect(repoSummary).toHaveTextContent("refract");
+  expect(repoSummary).toHaveTextContent("/work/refract");
+  expect(repoSummary).toHaveTextContent(/3 loaded$/);
+
+  // Nested worktree sub-groups: main first (open), feat/grouping second (open), old-wt last (closed with "Removed" label)
+  const subDetails = topDetails[0].querySelectorAll<HTMLDetailsElement>(":scope > div > details");
+  expect(subDetails).toHaveLength(3);
+  expect(subDetails[0]).toHaveAttribute("open");
+  expect(subDetails[0].querySelector("summary")).toHaveTextContent("main");
+  expect(subDetails[0].querySelector("summary")).toHaveTextContent(/1 loaded$/);
+  expect(within(subDetails[0]).getByRole("button", { name: /main-ses/ })).toBeInTheDocument();
+
+  expect(subDetails[1]).toHaveAttribute("open");
+  expect(subDetails[1].querySelector("summary")).toHaveTextContent("feat/grouping");
+  expect(subDetails[1].querySelector("summary")).toHaveTextContent(/1 loaded$/);
+  expect(within(subDetails[1]).getByRole("button", { name: /feat-ses/ })).toBeInTheDocument();
+
+  expect(subDetails[2]).not.toHaveAttribute("open");
+  const removedSummary = subDetails[2].querySelector("summary");
+  expect(removedSummary).toHaveTextContent("old-wt");
+  expect(removedSummary).toHaveTextContent("Removed");
+  expect(removedSummary).toHaveTextContent(/1 loaded$/);
+
+  // Sentinel Removed worktrees group is last and starts closed
+  expect(topDetails[1]).not.toHaveAttribute("open");
+  expect(topDetails[1].querySelector(":scope > summary")).toHaveTextContent("Removed worktrees");
+  expect(topDetails[1].querySelector(":scope > summary")).toHaveTextContent(/1 loaded$/);
 });
 
 it("renders job rows with title, state badge, relative time, and meta, omitting full job ID", () => {
@@ -186,4 +270,90 @@ it("shows failure_kind inside failed rows only and omits it on non-failed rows",
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("opens a removed worktree group when it contains the selected job and preserves user toggles on rerender", () => {
+  const jobs: JobSummary[] = [
+    makeJob({
+      id: "j-gone",
+      project_id: "p-gone",
+      project_root: "/work/refract/.claude/worktrees/old-wt",
+      repo_root: "/work/refract",
+      branch: "",
+      removed: true,
+      session: "gone-ses",
+      created_at: "2026-12-08T10:02:00Z",
+    }),
+    makeJob({
+      id: "j-main",
+      project_id: "p-main",
+      project_root: "/work/refract",
+      repo_root: "/work/refract",
+      branch: "main",
+      removed: false,
+      session: "main-ses",
+      created_at: "2026-12-08T10:01:00Z",
+    }),
+  ];
+
+  // Deep link / reload directly to the job inside the removed worktree opens that sub-group.
+  const { container, rerender } = render(<JobList jobs={jobs} selectedId="j-gone" onSelect={vi.fn()} />);
+  const subDetails = container.querySelectorAll<HTMLDetailsElement>("nav > details > div > details");
+  expect(subDetails).toHaveLength(2);
+  expect(subDetails[1]).toHaveAttribute("open");
+  const selectedButton = within(subDetails[1]).getByRole("button", { name: /gone-ses/ });
+  expect(selectedButton).toBeVisible();
+  expect(selectedButton).toHaveAttribute("aria-current", "page");
+
+  // Switching selection away does not force the already-open group closed.
+  rerender(<JobList jobs={jobs} selectedId="j-main" onSelect={vi.fn()} />);
+  expect(subDetails[1]).toHaveAttribute("open");
+});
+
+it("opens an all-removed repository group and sentinel group when they contain the selected job and keeps user-opened groups open", () => {
+  const jobs: JobSummary[] = [
+    makeJob({
+      id: "j-all-removed",
+      project_id: "p-removed-repo",
+      project_root: "/work/deleted-repo",
+      repo_root: "/work/deleted-repo",
+      branch: "",
+      removed: true,
+      session: "deleted-repo-ses",
+      created_at: "2026-12-08T10:03:00Z",
+    }),
+    makeJob({
+      id: "j-orphan",
+      project_id: "p-orphan",
+      project_root: "/tmp/orphan-wt",
+      repo_root: "Removed worktrees",
+      branch: "",
+      removed: true,
+      session: "orphan-ses",
+      created_at: "2026-12-08T10:02:00Z",
+    }),
+  ];
+
+  // Selecting a job inside a standalone all-removed repository opens that repository group.
+  const { container, rerender } = render(<JobList jobs={jobs} selectedId="j-all-removed" onSelect={vi.fn()} />);
+  const topDetails = container.querySelectorAll<HTMLDetailsElement>("nav > details");
+  expect(topDetails).toHaveLength(2);
+  expect(topDetails[0]).toHaveAttribute("open");
+  expect(within(topDetails[0]).getByRole("button", { name: /deleted-repo-ses/ })).toBeVisible();
+  expect(topDetails[1]).not.toHaveAttribute("open");
+
+  // Selecting a job inside the Removed worktrees sentinel opens both the sentinel and its worktree sub-group.
+  rerender(<JobList jobs={jobs} selectedId="j-orphan" onSelect={vi.fn()} />);
+  expect(topDetails[1]).toHaveAttribute("open");
+  const orphanSub = topDetails[1].querySelector<HTMLDetailsElement>(":scope > div > details");
+  expect(orphanSub).toHaveAttribute("open");
+  expect(within(topDetails[1]).getByRole("button", { name: /orphan-ses/ })).toBeVisible();
+
+  // A user-opened group stays open across rerenders when nothing inside it is selected.
+  const secondRender = render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
+  const closedRepo = secondRender.container.querySelectorAll<HTMLDetailsElement>("nav > details")[0];
+  expect(closedRepo).not.toHaveAttribute("open");
+  closedRepo.open = true;
+  secondRender.rerender(<JobList jobs={[...jobs]} selectedId={null} onSelect={vi.fn()} />);
+  expect(closedRepo).toHaveAttribute("open");
 });

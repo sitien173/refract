@@ -72,9 +72,7 @@ export type MarkdownProps = { text: string };
 
 /** Safe markdown: raw HTML is never parsed and unsafe URL schemes are dropped by react-markdown's default `urlTransform`. */
 export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
-  const [raw, setRaw] = useState(false);
-  const tooLong = text.length > MARKDOWN_LIMIT;
-  if (tooLong) {
+  if (text.length > MARKDOWN_LIMIT) {
     return (
       <div className="flex flex-col gap-2">
         <p role="status" className="callout">
@@ -85,24 +83,10 @@ export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
     );
   }
   return (
-    <div className="flex flex-col gap-2">
-      <fieldset aria-label="Markdown view" className="m-0 min-w-0 border-0 p-0 inline-flex w-fit gap-1">
-        <Button type="button" variant={raw ? "ghost" : "secondary"} size="sm" aria-pressed={!raw} onClick={() => setRaw(false)}>
-          Rendered
-        </Button>
-        <Button type="button" variant={raw ? "secondary" : "ghost"} size="sm" aria-pressed={raw} onClick={() => setRaw(true)}>
-          Raw
-        </Button>
-      </fieldset>
-      {raw ? (
-        <pre className="font-mono text-xs whitespace-pre-wrap">{text}</pre>
-      ) : (
-        <div className="markdown">
-          <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
-            {text}
-          </ReactMarkdown>
-        </div>
-      )}
+    <div className="markdown">
+      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+        {text}
+      </ReactMarkdown>
     </div>
   );
 });

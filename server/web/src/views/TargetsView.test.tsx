@@ -26,18 +26,45 @@ const config = {
   last_known_good_revision: "r1",
 };
 
-it("renders target details and valid config health with explicit text labels", () => {
-  render(<TargetsView targets={[target]} config={config} loading={false} error={null} onNavigate={vi.fn()} />);
+it("renders one targets table with 9 column headers, summary line, row header, status dots with text, and valid config health", () => {
+  const { container } = render(<TargetsView targets={[target]} config={config} loading={false} error={null} onNavigate={vi.fn()} />);
   expect(screen.getByRole("heading", { level: 1, name: "Targets" })).toBeInTheDocument();
-  expect(screen.getByText("local")).toBeInTheDocument();
-  expect(screen.getByText("model-x")).toBeInTheDocument();
-  expect(screen.getByText("codex")).toBeInTheDocument();
-  expect(screen.getByText("Healthy")).toBeInTheDocument();
-  expect(screen.getByText("closed")).toBeInTheDocument();
-  expect(screen.getByText("1/3")).toBeInTheDocument();
-  expect(screen.getByText("Not open")).toBeInTheDocument();
-  expect(screen.getByText("0 s")).toBeInTheDocument();
-  expect(screen.getByText("No")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 2, name: "Target list" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { level: 2, name: "Targets" })).not.toBeInTheDocument();
+  expect(screen.getByText("1 target, 1 healthy")).toBeInTheDocument();
+  expect(screen.queryAllByRole("article")).toHaveLength(0);
+
+  const main = screen.getByRole("main");
+  expect(main).not.toHaveClass("max-w-4xl");
+  expect(main).toHaveClass("max-w-[1600px]");
+
+  const table = screen.getByRole("table", { name: "Targets" });
+  expect(table.parentElement).toHaveClass("max-h-[70vh]", "overflow-auto");
+
+  const thead = table.querySelector("thead");
+  expect(thead).not.toBeNull();
+  expect(thead).toHaveClass("sticky", "top-0");
+
+  const columnHeaders = within(table).getAllByRole("columnheader");
+  expect(columnHeaders.map((th) => th.textContent)).toEqual(["Target", "Backend", "Model", "Health", "Breaker", "Active / Max", "Cooldown (s)", "Open until", "Probing"]);
+  for (const th of columnHeaders) {
+    expect(th).toHaveAttribute("scope", "col");
+  }
+
+  const bodyRows = container.querySelectorAll("tbody tr");
+  expect(bodyRows).toHaveLength(1);
+  const row = bodyRows[0] as HTMLElement;
+  const rowHeader = within(row).getByRole("rowheader");
+  expect(rowHeader).toHaveTextContent("local");
+  expect(rowHeader).toHaveAttribute("scope", "row");
+
+  const cells = within(row).getAllByRole("cell");
+  expect(cells.map((cell) => cell.textContent)).toEqual(["codex", "model-x", "Healthy", "closed", "1/3", "0", "-", "No"]);
+  expect(cells[2].querySelector('[aria-hidden="true"]')).toHaveClass("bg-success");
+  expect(cells[3].querySelector('[aria-hidden="true"]')).toHaveClass("bg-success");
+  expect(cells[4]).toHaveClass("tabular-nums");
+  expect(cells[5]).toHaveClass("tabular-nums");
+
   expect(screen.getByText(/Configuration is valid/)).toBeInTheDocument();
   expect(screen.queryByRole("navigation", { name: "Views" })).not.toBeInTheDocument();
   expect(screen.queryByText(/board|card/i)).not.toBeInTheDocument();
@@ -85,34 +112,78 @@ it("keeps last good targets and config and shows Refresh failed when a later ref
   expect(screen.getByText(/Configuration is valid/)).toBeInTheDocument();
 });
 
-it("sorts unhealthy and open-breaker targets first within and across backend groups", () => {
+it("orders rows by attention rank, backend, and ID with left accents, local open-until formatting, and summary counts", () => {
+  const openIso = "2026-12-08T10:00:00Z";
   const multiTargets = [
     { ...target, id: "anthropic-1", backend: "anthropic", healthy: true, breaker_state: "closed" },
     { ...target, id: "codex-ok", backend: "codex", healthy: true, breaker_state: "closed" },
     { ...target, id: "codex-half", backend: "codex", healthy: true, breaker_state: "half_open", probing: true },
+    { ...target, id: "pi-open", backend: "pi", healthy: true, breaker_state: "open", circuit_open_until: openIso, cooldown_s: 30 },
     { ...target, id: "codex-down", backend: "codex", healthy: false, breaker_state: "closed" },
-    { ...target, id: "codex-open", backend: "codex", healthy: true, breaker_state: "open", circuit_open_until: "2026-12-08T10:00:00Z", cooldown_s: 60 },
-    { ...target, id: "pi-1", backend: "pi", healthy: true, breaker_state: "closed" },
+    { ...target, id: "codex-open", backend: "codex", healthy: true, breaker_state: "open", circuit_open_until: openIso, cooldown_s: 60 },
   ];
 
   const { container } = render(<TargetsView targets={multiTargets} config={config} loading={false} error={null} onNavigate={vi.fn()} />);
 
-  const sections = container.querySelectorAll("section[aria-labelledby]");
-  expect(sections).toHaveLength(3);
+  expect(screen.getByText("6 targets, 5 healthy")).toBeInTheDocument();
+  expect(screen.queryAllByRole("article")).toHaveLength(0);
+  expect(container.querySelectorAll("section[aria-labelledby]")).toHaveLength(0);
 
-  const headings = container.querySelectorAll("section[aria-labelledby] > h3");
-  expect([...headings].map((h) => h.textContent)).toEqual(["codex · 4 targets · 3 healthy", "anthropic · 1 target · 1 healthy", "pi · 1 target · 1 healthy"]);
-  expect(headings[0].id).toBe("backend-0-heading");
-  expect(sections[0].getAttribute("aria-labelledby")).toBe("backend-0-heading");
+  const bodyRows = Array.from(container.querySelectorAll<HTMLTableRowElement>("tbody tr"));
+  expect(bodyRows.map((row) => within(row).getByRole("rowheader").textContent)).toEqual(["codex-down", "codex-open", "pi-open", "codex-half", "anthropic-1", "codex-ok"]);
 
-  const codexCards = within(sections[0] as HTMLElement).getAllByRole("article");
-  expect(codexCards.map((card) => within(card).getByRole("heading", { level: 4 }).textContent)).toEqual(["codex-down", "codex-open", "codex-half", "codex-ok"]);
-  expect(codexCards[0]).toHaveTextContent("Unhealthy");
-  expect(codexCards[1]).toHaveTextContent("open");
-  expect(codexCards[1]).toHaveTextContent("60 s");
-  expect(codexCards[2]).toHaveTextContent("half open");
-  expect(codexCards[2]).toHaveTextContent("Yes");
+  // Rank 0 rows (unhealthy or open breaker): red left accent.
+  for (const idx of [0, 1, 2]) {
+    expect(bodyRows[idx]).toHaveAttribute("data-attention", "error");
+    expect(bodyRows[idx]).toHaveClass("border-l-4", "border-l-destructive");
+  }
+  const downCells = within(bodyRows[0]).getAllByRole("cell");
+  expect(downCells[2]).toHaveTextContent("Unhealthy");
+  expect(downCells[2].querySelector('[aria-hidden="true"]')).toHaveClass("bg-destructive");
+  expect(downCells[6]).toHaveTextContent("-");
 
-  const grids = container.querySelectorAll(".grid.gap-3.sm\\:grid-cols-2");
-  expect(grids).toHaveLength(3);
+  const openCells = within(bodyRows[1]).getAllByRole("cell");
+  expect(openCells[3]).toHaveTextContent("open");
+  expect(openCells[3].querySelector('[aria-hidden="true"]')).toHaveClass("bg-destructive");
+  expect(openCells[5]).toHaveTextContent("60");
+  const openTime = openCells[6].querySelector("time");
+  expect(openTime).not.toBeNull();
+  expect(openTime).toHaveAttribute("dateTime", openIso);
+  expect(openTime?.textContent).not.toBe("-");
+  expect(openTime?.textContent).not.toBe(openIso);
+
+  // Rank 1 row (other non-closed breaker): yellow left accent.
+  expect(bodyRows[3]).toHaveAttribute("data-attention", "warning");
+  expect(bodyRows[3]).toHaveClass("border-l-4", "border-l-warning");
+  const halfCells = within(bodyRows[3]).getAllByRole("cell");
+  expect(halfCells[3]).toHaveTextContent("half open");
+  expect(halfCells[3].querySelector('[aria-hidden="true"]')).toHaveClass("bg-warning");
+  expect(halfCells[7]).toHaveTextContent("Yes");
+
+  // Rank 2 rows (healthy + closed): neutral accent.
+  for (const idx of [4, 5]) {
+    expect(bodyRows[idx]).toHaveAttribute("data-attention", "normal");
+    expect(bodyRows[idx]).not.toHaveClass("border-l-destructive");
+    expect(bodyRows[idx]).not.toHaveClass("border-l-warning");
+  }
+});
+
+it("falls back for empty model and unparseable open-until values and renders no sort or expansion controls", () => {
+  const { container } = render(
+    <TargetsView
+      targets={[{ ...target, id: "custom-1", model: "", circuit_open_until: "not-a-timestamp", breaker_state: "open" }]}
+      config={config}
+      loading={false}
+      error={null}
+      onNavigate={vi.fn()}
+    />,
+  );
+  const table = screen.getByRole("table", { name: "Targets" });
+  expect(within(table).queryAllByRole("button")).toHaveLength(0);
+  expect(table.querySelectorAll("details")).toHaveLength(0);
+
+  const row = container.querySelector("tbody tr") as HTMLElement;
+  const cells = within(row).getAllByRole("cell");
+  expect(cells[1]).toHaveTextContent("-");
+  expect(cells[6]).toHaveTextContent("not-a-timestamp");
 });

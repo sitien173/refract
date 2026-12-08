@@ -59,41 +59,50 @@ export function ConsoleView({
   onLoadMore,
 }: ConsoleViewProps) {
   return (
-    <section aria-label="Job console" className="flex flex-col gap-4">
-      <JobFilters filters={filters} options={options} onChange={onFilter} />
-      <ResizablePanelGroup direction="horizontal" className="flex min-h-[70vh]">
-        <ResizablePanel defaultSize={35} minSize={20}>
-          <div className="flex h-full flex-col gap-2 overflow-y-auto rounded-lg bg-card p-3 shadow-card">
-            <JobList jobs={jobs} selectedId={selectedId} onSelect={onSelect} loading={listLoading} error={listError} />
-            {nextCursor && (
-              <Button variant="secondary" disabled={loadingMore} onClick={onLoadMore}>
-                {loadingMore ? "Loading jobs…" : "Load more jobs"}
-              </Button>
-            )}
-          </div>
-        </ResizablePanel>
-        <ResizableHandle aria-label="Resize job list and detail" />
-        <ResizablePanel defaultSize={65} minSize={30}>
-          <div className="flex h-full flex-col gap-3 overflow-y-auto rounded-lg bg-card p-5 shadow-card">
-            <JobDetail
-              detail={detail}
-              events={events}
-              stats={stats}
-              tab={tab}
-              onTabChange={onTabChange}
-              actions={actions}
-              loading={detailLoading}
-              error={detailError}
-              outputStatus={outputStatus}
-              outputLoading={outputLoading}
-              outputError={outputError}
-            />
-            <div className="text-sm text-muted-foreground" role="status" aria-live="polite" aria-label="Announcements">
-              {announcement}
+    <section aria-label="Job console" className="flex flex-1 min-h-0 flex-col gap-3">
+      <div className="shrink-0">
+        <JobFilters filters={filters} options={options} onChange={onFilter} />
+      </div>
+      <div className="flex flex-1 min-h-80 flex-col">
+        <ResizablePanelGroup direction="horizontal" className="h-full min-h-0 flex-1">
+          <ResizablePanel defaultSize={35} minSize={20} className="min-h-0">
+            <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto rounded-lg bg-card p-3 shadow-card">
+              <JobList jobs={jobs} selectedId={selectedId} onSelect={onSelect} loading={listLoading} error={listError} />
+              {nextCursor && (
+                <Button variant="secondary" className="shrink-0" disabled={loadingMore} onClick={onLoadMore}>
+                  {loadingMore ? "Loading jobs…" : "Load more jobs"}
+                </Button>
+              )}
             </div>
-          </div>
-        </ResizablePanel>
-      </ResizablePanelGroup>
+          </ResizablePanel>
+          <ResizableHandle aria-label="Resize job list and detail" />
+          <ResizablePanel defaultSize={65} minSize={30} className="min-h-0">
+            <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg bg-card p-4 shadow-card">
+              <JobDetail
+                detail={detail}
+                events={events}
+                stats={stats}
+                tab={tab}
+                onTabChange={onTabChange}
+                actions={actions}
+                loading={detailLoading}
+                error={detailError}
+                outputStatus={outputStatus}
+                outputLoading={outputLoading}
+                outputError={outputError}
+              />
+              <div
+                className={announcement ? "mt-2 shrink-0 text-sm text-muted-foreground" : "shrink-0 text-sm text-muted-foreground"}
+                role="status"
+                aria-live="polite"
+                aria-label="Announcements"
+              >
+                {announcement}
+              </div>
+            </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </div>
     </section>
   );
 }

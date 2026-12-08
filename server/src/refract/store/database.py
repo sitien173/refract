@@ -257,12 +257,13 @@ class Database:
         )
 
     def job_summaries(
-        self, *, state: str | None = None, project_id: str | None = None, agent: str | None = None,
+        self, *, state: str | None = None, project_id: str | None = None,
+        project_ids: Sequence[str] | None = None, agent: str | None = None,
         target: str | None = None, q: str | None = None, cursor: str | None = None, limit: int = 100,
     ) -> tuple[list[dict[str, Any]], str | None]:
         rows, next_cursor = jobs.summaries(
-            self._connection, state=state, project_id=project_id, agent=agent, target=target, q=q,
-            cursor=cursor, limit=limit,
+            self._connection, state=state, project_id=project_id, project_ids=project_ids,
+            agent=agent, target=target, q=q, cursor=cursor, limit=limit,
         )
         return rows, next_cursor
 

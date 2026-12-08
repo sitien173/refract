@@ -153,7 +153,7 @@ it("discards a late load-more response after the filter changes", async () => {
   renderApp();
   await settle();
   fireEvent.click(screen.getByRole("button", { name: "Load more jobs" }));
-  fireEvent.change(screen.getByLabelText("Search jobs"), { target: { value: "fresh" } });
+  fireEvent.change(screen.getByLabelText("Search"), { target: { value: "fresh" } });
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await settle();
   expect(screen.getByRole("button", { name: /fresh-job/ })).toBeInTheDocument();
@@ -445,7 +445,7 @@ it("restores deep-link filters, selects the retry job, and keeps the retry annou
   renderApp();
   await settle();
   expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
-  expect(screen.getByLabelText("Search jobs")).toHaveValue("needle");
+  expect(screen.getByLabelText("Search")).toHaveValue("needle");
   fireEvent.click(screen.getByRole("button", { name: "Retry job" }));
   await settle();
   expect(location.pathname).toBe("/dashboard/jobs/new-job");
@@ -705,4 +705,88 @@ it("refetches the open job when the server signals a change", async () => {
   await act(async () => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "old", kind: "terminal" }) }));
   await settle();
   expect(api.getJob.mock.calls.length).toBeGreaterThan(before);
+});
+
+it("switches between repo and project query parameters without sending both together", async () => {
+  const choose = (option: HTMLElement) => {
+    fireEvent.pointerDown(option);
+    fireEvent.mouseDown(option);
+    fireEvent.pointerUp(option);
+    fireEvent.mouseUp(option);
+    fireEvent.click(option);
+  };
+  const pageWithRepos = {
+    jobs: [],
+    next_cursor: null,
+    options: {
+      states: [],
+      projects: [
+        { id: "p-main", root: "/work/refract" },
+        { id: "p-feat", root: "/work/refract/.claude/worktrees/feat" },
+      ],
+      repos: [
+        {
+          root: "/work/refract",
+          worktrees: [
+            { project_id: "p-main", root: "/work/refract", branch: "main", removed: false },
+            { project_id: "p-feat", root: "/work/refract/.claude/worktrees/feat", branch: "feat/ui", removed: false },
+          ],
+        },
+      ],
+      agents: [],
+      targets: [],
+    },
+  } as unknown as JobPage;
+  api.getJobs.mockResolvedValue(pageWithRepos);
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  api.getJobs.mockClear();
+  fireEvent.click(screen.getByRole("combobox", { name: "Filter by repository" }));
+  await settle(300);
+  choose(screen.getByRole("option", { name: "/work/refract" }));
+  await settle();
+
+  expect(location.search).toBe("?repo=%2Fwork%2Frefract");
+  expect(api.getJobs).toHaveBeenCalledTimes(1);
+  expect(api.getJobs).toHaveBeenLastCalledWith({ repo: "/work/refract" }, expect.any(AbortSignal));
+
+  api.getJobs.mockClear();
+  fireEvent.click(screen.getByRole("combobox", { name: "Filter by repository" }));
+  await settle(300);
+  choose(screen.getByRole("option", { name: "feat/ui" }));
+  await settle();
+
+  expect(location.search).toBe("?project=p-feat");
+  expect(api.getJobs).toHaveBeenCalledTimes(1);
+  expect(api.getJobs).toHaveBeenLastCalledWith({ project: "p-feat" }, expect.any(AbortSignal));
+});
+
+it("uses a fixed 100dvh frame on the Jobs route and keeps normal document scroll on Overview, Insights, and Targets", async () => {
+  history.replaceState({}, "", "/dashboard/jobs");
+  const { container } = renderApp();
+  await settle();
+
+  const shell = container.firstElementChild as HTMLElement;
+  expect(shell).toHaveClass("flex", "h-dvh", "flex-col", "overflow-y-auto");
+  expect(shell).not.toHaveClass("min-h-screen");
+  expect(shell).not.toHaveClass("overflow-hidden");
+
+  const main = screen.getByRole("main");
+  expect(main).toHaveClass("flex-1", "min-h-0");
+  expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" }).closest("header")).toHaveClass("shrink-0");
+
+  for (const path of ["/dashboard/", "/dashboard/insights", "/dashboard/targets"]) {
+    cleanup();
+    queryClient = createTestQueryClient();
+    history.replaceState({}, "", path);
+    const rendered = renderApp();
+    await settle();
+    const otherShell = rendered.container.firstElementChild as HTMLElement;
+    expect(otherShell).toHaveClass("min-h-screen");
+    expect(otherShell).not.toHaveClass("h-dvh");
+    expect(otherShell).not.toHaveClass("overflow-y-auto");
+    expect(otherShell).not.toHaveClass("overflow-hidden");
+  }
 });

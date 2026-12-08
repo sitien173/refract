@@ -16,11 +16,18 @@ it("routes /dashboard and /dashboard/ without console filter parameters to the o
 });
 
 it("redirects /dashboard/ with any console filter or cursor parameter to /dashboard/jobs keeping all parameters", () => {
-  for (const query of ["state=failed", "project=p1", "agent=adviser", "target=codex-main", "q=needle", "cursor=abc123", "state=failed&q=err&extra=1"]) {
+  for (const query of ["state=failed", "project=p1", "repo=%2Fwork%2Frefract", "agent=adviser", "target=codex-main", "q=needle", "cursor=abc123", "state=failed&q=err&extra=1"]) {
     const url = new URL(`http://localhost/dashboard/?${query}`);
     expect(routeRedirect(url)).toBe(`/dashboard/jobs?${query}`);
     expect(readRoute(url).view).toBe("console");
   }
+  expect(readRoute(new URL("http://localhost/dashboard/?repo=%2Fwork%2Frefract&q=err"))).toEqual({
+    view: "console",
+    jobId: null,
+    filters: { repo: "/work/refract", q: "err" },
+    tab: "transcript",
+    days: 7,
+  });
   expect(readRoute(new URL("http://localhost/dashboard/?state=failed&q=err"))).toEqual({
     view: "console",
     jobId: null,

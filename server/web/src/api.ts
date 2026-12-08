@@ -5,6 +5,9 @@ export const JobSummarySchema = z.object({
   state: z.string(),
   project_id: z.string().nullable(),
   project_root: z.string().nullable(),
+  repo_root: z.string().nullish(),
+  branch: z.string().nullish(),
+  removed: z.boolean().nullish(),
   agent: z.string().nullable(),
   profile: z.string().nullable(),
   target: z.string().nullable(),
@@ -16,9 +19,24 @@ export const JobSummarySchema = z.object({
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
+export const RepoWorktreeOptionSchema = z.object({
+  project_id: z.string(),
+  root: z.string(),
+  branch: z.string(),
+  removed: z.boolean(),
+});
+export type RepoWorktreeOption = z.infer<typeof RepoWorktreeOptionSchema>;
+
+export const RepoOptionSchema = z.object({
+  root: z.string(),
+  worktrees: z.array(RepoWorktreeOptionSchema),
+});
+export type RepoOption = z.infer<typeof RepoOptionSchema>;
+
 export const JobOptionsSchema = z.object({
   states: z.array(z.string()),
   projects: z.array(z.object({ id: z.string(), root: z.string() })),
+  repos: z.array(RepoOptionSchema).nullish(),
   agents: z.array(z.string()),
   targets: z.array(z.string()),
 });

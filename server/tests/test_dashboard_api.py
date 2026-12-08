@@ -516,6 +516,19 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     assert body["options"] == {
         "states": ["succeeded"],
         "projects": [{"id": "proj-1", "root": "/path/to/project"}],
+        "repos": [
+            {
+                "root": "/path/to/project",
+                "worktrees": [
+                    {
+                        "project_id": "proj-1",
+                        "root": "/path/to/project",
+                        "branch": "",
+                        "removed": False,
+                    }
+                ],
+            }
+        ],
         "agents": ["agent-alpha"],
         "targets": ["target-1"],
     }
@@ -523,10 +536,14 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     assert len(body["jobs"]) == 1
     job = body["jobs"][0]
     expected_keys = {
-        "id", "state", "project_id", "project_root", "agent", "profile",
-        "target", "session", "from_job", "failure_kind", "created_at", "updated_at"
+        "id", "state", "project_id", "project_root", "repo_root", "branch", "removed",
+        "agent", "profile", "target", "session", "from_job", "failure_kind",
+        "created_at", "updated_at",
     }
     assert set(job.keys()) == expected_keys
+    assert job["repo_root"] is None
+    assert job["branch"] is None
+    assert job["removed"] is None
     assert job["id"] == "job-alpha"
     assert job["state"] == "succeeded"
     assert job["project_id"] == "proj-1"
@@ -1804,5 +1821,371 @@ async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_type
         assert empty_view is not None
         mcp_empty = json.loads(await tools._job_response(runtime, empty_view, attempts=True))
         assert detail_empty["attempts"] == mcp_empty["attempts"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_repo_metadata_options_filter_and_pagination(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import subprocess
+    from urllib.parse import quote
+
+    from refract.api.http.repos import REMOVED_WORKTREES_GROUP
+    from refract.store.database import Database
+
+    repo_a = tmp_path / "repo-a"
+    wt_a = repo_a / ".claude" / "worktrees" / "wt-ui"
+    gone_a = repo_a / ".claude" / "worktrees" / "wt-gone"
+    repo_b = tmp_path / "repo-b"
+    orphan = tmp_path / "orphan-gone"
+    repo_a.mkdir()
+    wt_a.mkdir(parents=True)
+    repo_b.mkdir()
+
+    norm_a = repo_a.resolve().as_posix()
+    norm_wt_a = wt_a.resolve().as_posix()
+    norm_gone_a = gone_a.resolve().as_posix()
+    norm_b = repo_b.resolve().as_posix()
+    norm_orphan = orphan.resolve().as_posix()
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p_a_main = db.upsert_project(project_id="p-a-main", root=norm_a)
+        p_a_wt = db.upsert_project(project_id="p-a-wt", root=norm_wt_a)
+        p_a_gone = db.upsert_project(project_id="p-a-gone", root=norm_gone_a)
+        p_b = db.upsert_project(project_id="p-b", root=norm_b)
+        p_orphan = db.upsert_project(project_id="p-orphan", root=norm_orphan)
+
+        specs = [
+            ("job-a1", p_a_main.id, "2026-12-08T10:00:01+00:00"),
+            ("job-b1", p_b.id, "2026-12-08T10:00:02+00:00"),
+            ("job-a2", p_a_wt.id, "2026-12-08T10:00:03+00:00"),
+            ("job-o1", p_orphan.id, "2026-12-08T10:00:04+00:00"),
+            ("job-a3", p_a_gone.id, "2026-12-08T10:00:05+00:00"),
+            ("job-b2", p_b.id, "2026-12-08T10:00:06+00:00"),
+        ]
+        for job_id, pid, created_at in specs:
+            db.create_job(
+                job_id=job_id,
+                project_id=pid,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session="s",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET created_at=? WHERE id=?",
+                    (created_at, job_id),
+                )
+
+        def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            cwd = argv[2]
+            if cwd == norm_a:
+                stdout = (
+                    f"worktree {norm_a}\nHEAD 111\nbranch refs/heads/main\n\n"
+                    f"worktree {norm_wt_a}\nHEAD 222\nbranch refs/heads/feat/ui\n"
+                )
+            elif cwd == norm_b:
+                stdout = f"worktree {norm_b}\nHEAD 333\nbranch refs/heads/dev\n"
+            else:
+                stdout = ""
+            return subprocess.CompletedProcess(args=argv, returncode=0 if stdout else 128, stdout=stdout, stderr="")
+
+        state = DashboardState(runtime=SimpleNamespace(database=db))
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        state.repos.refresh([norm_a, norm_wt_a, norm_gone_a, norm_b, norm_orphan])
+
+        def fail_git(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("git must never run during a request")
+
+        monkeypatch.setattr(subprocess, "run", fail_git)
+        app = Starlette(routes=register_dashboard_routes(state))
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        assert status == 200
+        by_id = {j["id"]: j for j in body["jobs"]}
+        assert (by_id["job-a1"]["repo_root"], by_id["job-a1"]["branch"], by_id["job-a1"]["removed"]) == (
+            norm_a, "main", False
+        )
+        assert (by_id["job-a2"]["repo_root"], by_id["job-a2"]["branch"], by_id["job-a2"]["removed"]) == (
+            norm_a, "feat/ui", False
+        )
+        assert (by_id["job-a3"]["repo_root"], by_id["job-a3"]["branch"], by_id["job-a3"]["removed"]) == (
+            norm_a, "", True
+        )
+        assert (by_id["job-b1"]["repo_root"], by_id["job-b1"]["branch"], by_id["job-b1"]["removed"]) == (
+            norm_b, "dev", False
+        )
+        assert (by_id["job-o1"]["repo_root"], by_id["job-o1"]["branch"], by_id["job-o1"]["removed"]) == (
+            REMOVED_WORKTREES_GROUP, "", True
+        )
+
+        # options.projects keeps its exact shape.
+        assert all(set(item.keys()) == {"id", "root"} for item in body["options"]["projects"])
+        # options.repos groups worktrees (main first, active next, removed last) and puts sentinel repo last.
+        assert body["options"]["repos"] == [
+            {
+                "root": norm_a,
+                "worktrees": [
+                    {"project_id": p_a_main.id, "root": norm_a, "branch": "main", "removed": False},
+                    {"project_id": p_a_wt.id, "root": norm_wt_a, "branch": "feat/ui", "removed": False},
+                    {"project_id": p_a_gone.id, "root": norm_gone_a, "branch": "", "removed": True},
+                ],
+            },
+            {
+                "root": norm_b,
+                "worktrees": [
+                    {"project_id": p_b.id, "root": norm_b, "branch": "dev", "removed": False},
+                ],
+            },
+            {
+                "root": REMOVED_WORKTREES_GROUP,
+                "worktrees": [
+                    {"project_id": p_orphan.id, "root": norm_orphan, "branch": "", "removed": True},
+                ],
+            },
+        ]
+
+        # Filter by repo and paginate across 2 pages (3 Repo A jobs with limit=2).
+        q_repo_a = quote(norm_a, safe="")
+        status, page1, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2", method="GET"
+        )
+        assert status == 200
+        assert [j["id"] for j in page1["jobs"]] == ["job-a3", "job-a2"]
+        assert page1["next_cursor"] is not None
+
+        q_cursor = quote(page1["next_cursor"], safe="")
+        status, page2, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2&cursor={q_cursor}", method="GET"
+        )
+        assert status == 200
+        assert [j["id"] for j in page2["jobs"]] == ["job-a1"]
+        assert page2["next_cursor"] is None
+
+        # Filter by sentinel removed-worktrees group.
+        q_removed = quote(REMOVED_WORKTREES_GROUP, safe="")
+        status, removed_page, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_removed}", method="GET"
+        )
+        assert status == 200
+        assert [j["id"] for j in removed_page["jobs"]] == ["job-o1"]
+
+        # Unknown repo returns an empty page.
+        status, empty_page, _ = await api_request(
+            app, "/dashboard/api/jobs?repo=%2Fno%2Fsuch%2Frepo", method="GET"
+        )
+        assert status == 200
+        assert empty_page["jobs"] == []
+        assert empty_page["next_cursor"] is None
+        assert len(empty_page["options"]["repos"]) == 3
+
+        # Unknown repo still validates cursor.
+        status, bad_cursor, _ = await api_request(
+            app, "/dashboard/api/jobs?repo=%2Fno%2Fsuch%2Frepo&cursor=not-valid", method="GET"
+        )
+        assert status == 400
+        assert bad_cursor["code"] == "invalid_request"
+
+        # Combining repo and project returns 400 invalid_request.
+        status, conflict, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&project={p_a_main.id}", method="GET"
+        )
+        assert status == 400
+        assert conflict["code"] == "invalid_request"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_q_matches_all_seven_fields_case_insensitive_escaped_and_max_length(
+    tmp_path: Any,
+) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/alpha_root/service")
+        p2 = db.upsert_project(project_id="p2", root="/beta/other")
+
+        db.create_job(
+            job_id="job-id-uniq",
+            project_id=p1.id,
+            agent="agent-one",
+            profile="prof-fast",
+            prompt="p1",
+            plan_json="{}",
+            session="sess-one",
+        )
+        db.create_job(
+            job_id="job-other",
+            project_id=p2.id,
+            agent="agent-two",
+            profile="prof-slow",
+            prompt="p2",
+            plan_json="{}",
+            session="sess-two",
+        )
+        with db._connection:
+            db._connection.execute("UPDATE jobs SET state='failed' WHERE id='job-id-uniq'")
+            db._connection.execute("UPDATE jobs SET state='succeeded' WHERE id='job-other'")
+        _attempt(db, "job-id-uniq", "tgt-primary")
+        _attempt(db, "job-other", "tgt-backup")
+
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+
+        # Matches job-id-uniq across all 7 fields (case-insensitively).
+        for term in (
+            "ID-UNIQ",
+            "ALPHA_ROOT",
+            "FAILED",
+            "AGENT-ONE",
+            "PROF-FAST",
+            "TGT-PRIMARY",
+            "SESS-ONE",
+        ):
+            status, body, _ = await api_request(app, f"/dashboard/api/jobs?q={term}", method="GET")
+            assert status == 200, term
+            assert [j["id"] for j in body["jobs"]] == ["job-id-uniq"], term
+
+        # Underscore in q is escaped, not treated as a wildcard.
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?q=alphaXroot", method="GET")
+        assert status == 200
+        assert body["jobs"] == []
+
+        # Combining q with another filter preserves AND precedence over the OR search group.
+        status, body, _ = await api_request(
+            app, "/dashboard/api/jobs?state=succeeded&q=AGENT-ONE", method="GET"
+        )
+        assert status == 200
+        assert body["jobs"] == []
+
+        # Maximum q length is 200 characters; 201 returns 400 invalid_request.
+        status, body, _ = await api_request(app, f"/dashboard/api/jobs?q={'a' * 200}", method="GET")
+        assert status == 200
+        assert body["jobs"] == []
+
+        status, body, _ = await api_request(app, f"/dashboard/api/jobs?q={'a' * 201}", method="GET")
+        assert status == 400
+        assert body["code"] == "invalid_request"
+    finally:
+        db.close()
+
+
+def test_store_job_summaries_project_ids_empty_and_q_length_validation(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/r1")
+        p2 = db.upsert_project(project_id="p2", root="/r2")
+        p3 = db.upsert_project(project_id="p3", root="/r3")
+        for idx, pid in enumerate((p1.id, p2.id, p3.id)):
+            db.create_job(
+                job_id=f"j-{idx}",
+                project_id=pid,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session="s",
+            )
+
+        rows, next_cursor = db.job_summaries(project_ids=[])
+        assert rows == []
+        assert next_cursor is None
+
+        rows, _ = db.job_summaries(project_ids=[p1.id, p3.id])
+        assert {r["id"] for r in rows} == {"j-0", "j-2"}
+
+        with pytest.raises(ValueError, match="200"):
+            db.job_summaries(q="x" * 201)
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_request_path_makes_no_filesystem_calls(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import subprocess
+    from pathlib import Path
+    from urllib.parse import quote
+
+    from refract.store.database import Database
+
+    repo = tmp_path / "repo"
+    wt = repo / ".claude" / "worktrees" / "wt1"
+    wt.mkdir(parents=True)
+    norm_repo = repo.resolve().as_posix()
+    norm_wt = wt.resolve().as_posix()
+    raw_repo = f"{norm_repo}/."
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p_main = db.upsert_project(project_id="p-main", root=raw_repo)
+        p_wt = db.upsert_project(project_id="p-wt", root=norm_wt)
+        db.create_job(
+            job_id="j-main",
+            project_id=p_main.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="p",
+            plan_json="{}",
+            session="s",
+        )
+        db.create_job(
+            job_id="j-wt",
+            project_id=p_wt.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="p",
+            plan_json="{}",
+            session="s",
+        )
+
+        porcelain = (
+            f"worktree {norm_repo}\nHEAD 111\nbranch refs/heads/main\n\n"
+            f"worktree {norm_wt}\nHEAD 222\nbranch refs/heads/feat/no-fs\n"
+        )
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda argv, **kwargs: subprocess.CompletedProcess(
+                args=argv, returncode=0, stdout=porcelain, stderr=""
+            ),
+        )
+
+        state = DashboardState(runtime=SimpleNamespace(database=db))
+        state.repos.refresh([raw_repo, norm_wt])
+
+        def fail_fs(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Request path must not call Path.resolve or Path.exists")
+
+        app = Starlette(routes=register_dashboard_routes(state))
+        q_repo = quote(norm_repo, safe="")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "resolve", fail_fs)
+            mp.setattr(Path, "exists", fail_fs)
+            mp.setattr(subprocess, "run", fail_fs)
+            status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+            filtered_status, filtered, _ = await api_request(
+                app, f"/dashboard/api/jobs?repo={q_repo}", method="GET"
+            )
+
+        assert status == 200
+        by_id = {j["id"]: j for j in body["jobs"]}
+        assert by_id["j-main"]["repo_root"] == norm_repo
+        assert by_id["j-main"]["branch"] == "main"
+        assert by_id["j-wt"]["repo_root"] == norm_repo
+        assert by_id["j-wt"]["branch"] == "feat/no-fs"
+
+        assert filtered_status == 200
+        assert {j["id"] for j in filtered["jobs"]} == {"j-main", "j-wt"}
     finally:
         db.close()

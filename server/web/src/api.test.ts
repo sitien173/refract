@@ -64,6 +64,73 @@ describe("dashboard API", () => {
     expect(fetcher.mock.calls[0][1]).toMatchObject({ cache: "no-store" });
   });
 
+  it("parses optional repo metadata on job summaries and options.repos while keeping legacy payloads valid", async () => {
+    const repoOptions = [
+      {
+        root: "/work/refract",
+        worktrees: [
+          { project_id: "p1", root: "/work/refract", branch: "main", removed: false },
+          { project_id: "p2", root: "/work/refract/.claude/worktrees/feat", branch: "feat/ui", removed: false },
+        ],
+      },
+    ];
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(200, {
+          jobs: [sampleJobSummary],
+          next_cursor: null,
+          options: { states: [], projects: [{ id: "p1", root: "/work/refract" }], agents: [], targets: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response(200, {
+          jobs: [{ ...sampleJobSummary, repo_root: null, branch: null, removed: null }],
+          next_cursor: null,
+          options: { states: [], projects: [], repos: null, agents: [], targets: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response(200, {
+          jobs: [{ ...sampleJobSummary, project_id: "p2", project_root: "/work/refract/.claude/worktrees/feat", repo_root: "/work/refract", branch: "feat/ui", removed: false }],
+          next_cursor: null,
+          options: { states: [], projects: [{ id: "p1", root: "/work/refract" }], repos: repoOptions, agents: [], targets: [] },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response(200, {
+          jobs: [],
+          next_cursor: null,
+          options: {
+            states: [],
+            projects: [],
+            repos: [{ root: "/work/refract", worktrees: [{ project_id: "p1", root: "/work/refract", branch: "main", removed: "no" }] }],
+            agents: [],
+            targets: [],
+          },
+        }),
+      );
+
+    const legacy = await getJobs({}, fetcher as typeof fetch);
+    expect(legacy.jobs[0].repo_root).toBeUndefined();
+    expect(legacy.options.repos).toBeUndefined();
+
+    const unmapped = await getJobs({}, fetcher as typeof fetch);
+    expect(unmapped.jobs[0]).toMatchObject({ repo_root: null, branch: null, removed: null });
+    expect(unmapped.options.repos).toBeNull();
+
+    const mapped = await getJobs({ repo: "/work/refract" }, fetcher as typeof fetch);
+    expect(fetcher).toHaveBeenLastCalledWith("/dashboard/api/jobs?repo=%2Fwork%2Frefract", expect.objectContaining({ cache: "no-store" }));
+    expect(mapped.jobs[0]).toMatchObject({ repo_root: "/work/refract", branch: "feat/ui", removed: false });
+    expect(mapped.options.repos).toEqual(repoOptions);
+
+    await expect(getJobs({}, fetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 200,
+      code: "invalid_response",
+    });
+  });
+
   it("keeps timeout_s and target_count optional on job detail and parses them when present", async () => {
     const fetcher = vi
       .fn()
