@@ -9,6 +9,7 @@
 - Breaking: the database schema is now version 4. On start, the daemon backs up a version 3 database to `refract.db.3.bak` and migrates it in one transaction that adds `attempts.reasoning TEXT NOT NULL DEFAULT ''`. Version 1 and version 2 databases migrate through the chain (`refract.db.1.bak`, `refract.db.2.bak`, `refract.db.3.bak`). Downgrading to an older daemon retires a version 4 database to `refract.db.4.bak` and starts an empty database.
 - Added `reasoning` to the `job` envelope (`submit`, `wait`, `cancel`, `answer`, `list`) and to each `attempts` entry in `wait`, updated the `profile` MCP config tool to accept and return `{targets, timeout_s, reasoning}`, added a `Reasoning` row to the web dashboard `Metadata` tab, and updated the `refract tui` profile config form to read, show, and write agent entry `reasoning`.
 - Updated `plugin/skills/coordinating-work/references/tool-contract.md`, `plugin/skills/coordinating-work/SKILL.md` (`Implement Reasoning` and `Review Reasoning` in `# ROUTE`), `server/README.md`, `server/CLI_ARGUMENTS.md` (`agy` 1.5.26), `site/mcp-tools.md`, and `server/config.v4.toml`.
+- Updated the `agy` flag tables in `server/CLI_ARGUMENTS.md` and `site/backends.md` to `agy` 1.5.26: `--mode` adds `auto`, `--print-timeout` defaults to `0s`, `--project` accepts a project name, and the tables add `--disable-slash-commands`, `--input-format`, `--json-schema`, `--output-format`, `-r`, `--resume`, `--remote-agent`, `--remote-control`, and `--settings` and the new subcommands.
 
 ## 4.1.4 - 2026-12-08
 

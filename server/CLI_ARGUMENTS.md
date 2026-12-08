@@ -2,8 +2,8 @@
 
 Refract 4.1.4 · [Repository](https://github.com/sitien173/refract)
 
-Flags were last checked on 2026-10-26 against the versions below. For `agy`
-1.5.26, only `--model` and `--effort` were re-checked on 2026-12-08:
+Flags were last checked on 2026-10-26 against the versions below. The `agy`
+flags were checked again against 1.5.26 on 2026-12-08:
 
 - Antigravity CLI (`agy`) 1.5.26
 - Codex CLI (`codex-cli`) 0.160.1
@@ -218,21 +218,29 @@ Available flags:
 | `--add-dir` | Additional workspace directory; repeatable |
 | `--agent` | Agent for this CLI session |
 | `-c`, `--continue` | Continue the most recent conversation |
-| `--conversation` | Resume a conversation ID |
+| `--conversation`, `-r`, `--resume` | Resume a conversation ID; library-owned |
 | `--dangerously-skip-permissions` | Auto-approve tool permission requests; Refract-owned |
-| `--effort` | Effort level for compatible base model IDs; not used by Refract (see below) |
+| `--disable-slash-commands` | Disable slash command and skill expansion in print mode |
+| `--effort` | Effort level `low`, `medium`, `high`, `xhigh`, or `max` for compatible base model IDs; not used by Refract (see below) |
 | `-i`, `--prompt-interactive` | Initial prompt followed by an interactive session |
-| `--log-file` | Override internal log path |
-| `--mode` | `accept-edits` or `plan` |
+| `--input-format` | `text` or `stream-json`; library-owned |
+| `--json-schema` | JSON schema string or schema file path for structured output |
+| `--log-file` | Override internal log path; library-owned |
+| `--mode` | `accept-edits`, `auto`, or `plan` |
 | `--model` | Session model |
 | `--new-project` | Create a project for this session |
+| `--output-format` | `text`, `json`, or `stream-json`; library-owned |
 | `-p`, `--print`, `--prompt` | One-shot non-interactive prompt |
-| `--print-timeout` | Print-mode wait duration; default `5m0s` |
-| `--project` | Project ID |
+| `--print-timeout` | Print-mode time limit; default `0s` waits until the turn completes |
+| `--project` | Project ID or project name |
+| `--remote-agent` | Run conversations on remote agents |
+| `--remote-control` | Create a remote connection at startup |
 | `--sandbox` | Enable terminal restrictions |
+| `--settings` | Session-only settings as inline JSON or a file path; never saved |
 
-`agent`, `models`, plugin management, install, update, and changelog are
-subcommands, not execution options.
+`acp`, `agent`, `agents`, `changelog`, `conversations`, `help`, `install`,
+`mcp`, `mic-serve`, `models`, `plugin`, `plugins`, `remote-control`, `update`,
+and `usage` are subcommands, not execution options.
 
 The library owns `--print`, the prompt, `--conversation`, `--log-file`,
 `--output-format`, and `--input-format`. Refract adds `--dangerously-skip-permissions`. New sessions

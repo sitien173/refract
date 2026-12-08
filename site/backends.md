@@ -74,7 +74,7 @@ Keep one option or value per TOML array item. Repeat both items for repeatable o
 
 The library owns the non-interactive transport, the workspace, the prompt, output parsing, and the session argument. Refract adds only the permission flags and the target `args`. For Claude Code and Pi, Refract passes `model`, the effective `reasoning` (from `submit`, the profile agent entry, or `target.reasoning`), and `system_prompt` as request fields, and the library turns them into CLI arguments. For Agy, Refract passes only `model` to the library; when an effective reasoning level is set, Refract validates it and rewrites `model` to the matching `agy models` catalog variant before calling the library and never sends `--effort`. For Codex, Refract translates `model`, the effective `reasoning`, and `backend_profile` itself, so the library receives no Codex target fields. The library returns an error when `args` sets a flag it owns, for example `--output-format`, or sets a flag for a field the target already gives, for example `--model` with `model`. Refract maps each library outcome to retry and the circuit breaker. Avoid duplicating target fields or transport options in `args`; target arguments should be options only because the library supplies the prompt. Refract rejects the reserved end-of-options token `--`, NUL bytes, and, for Codex, `--cd`, `-C`, and their attached-value forms, so a target cannot leave its isolated worktree. Options such as Codex `--ephemeral` and Pi `--no-session` disable persistence and therefore prevent resuming that backend context on a later job. Refract applies these checks when loading TOML and when a target is constructed programmatically.
 
-Flags were last checked on 2026-10-26 against the versions below. For `agy` 1.5.26, only `--model` and `--effort` were re-checked on 2026-12-08:
+Flags were last checked on 2026-10-26 against the versions below. The `agy` flags were checked again against 1.5.26 on 2026-12-08:
 
 - Antigravity CLI (`agy`) 1.5.26
 - Codex CLI (`codex-cli`) 0.160.1
@@ -92,20 +92,27 @@ Available flags:
 | `--add-dir` | Additional workspace directory; repeatable |
 | `--agent` | Agent for this CLI session |
 | `-c`, `--continue` | Continue the most recent conversation |
-| `--conversation` | Resume a conversation ID |
+| `--conversation`, `-r`, `--resume` | Resume a conversation ID; library-owned |
 | `--dangerously-skip-permissions` | Auto-approve tool permission requests; Refract-owned |
-| `--effort` | Effort level for compatible base model IDs; not used by Refract (see below) |
+| `--disable-slash-commands` | Disable slash command and skill expansion in print mode |
+| `--effort` | Effort level `low`, `medium`, `high`, `xhigh`, or `max` for compatible base model IDs; not used by Refract (see below) |
 | `-i`, `--prompt-interactive` | Initial prompt followed by an interactive session |
-| `--log-file` | Override internal log path |
-| `--mode` | `accept-edits` or `plan` |
+| `--input-format` | `text` or `stream-json`; library-owned |
+| `--json-schema` | JSON schema string or schema file path for structured output |
+| `--log-file` | Override internal log path; library-owned |
+| `--mode` | `accept-edits`, `auto`, or `plan` |
 | `--model` | Session model |
 | `--new-project` | Create a project for this session |
+| `--output-format` | `text`, `json`, or `stream-json`; library-owned |
 | `-p`, `--print`, `--prompt` | One-shot non-interactive prompt |
-| `--print-timeout` | Print-mode wait duration; default `5m0s` |
-| `--project` | Project ID |
+| `--print-timeout` | Print-mode time limit; default `0s` waits until the turn completes |
+| `--project` | Project ID or project name |
+| `--remote-agent` | Run conversations on remote agents |
+| `--remote-control` | Create a remote connection at startup |
 | `--sandbox` | Enable terminal restrictions |
+| `--settings` | Session-only settings as inline JSON or a file path; never saved |
 
-`agent`, `models`, plugin management, install, update, and changelog are subcommands, not execution options.
+`acp`, `agent`, `agents`, `changelog`, `conversations`, `help`, `install`, `mcp`, `mic-serve`, `models`, `plugin`, `plugins`, `remote-control`, `update`, and `usage` are subcommands, not execution options.
 
 The library owns `--print`, the prompt, `--conversation`, `--log-file`, `--output-format`, and `--input-format`. Refract adds `--dangerously-skip-permissions` for non-interactive execution. New sessions (no stored conversation ID) are created with `--new-project`, so agy registers the working directory as a project and loads its project context files from the first job. Everything else uses the Agy CLI default unless selected by target fields or `args`. The target `model` field is translated to `--model`; configure `--add-dir` or sandbox behavior explicitly when required. Agy `system_prompt` is ignored. Refract never sends `--effort` to `agy`; live `agy` 1.5.26 checks showed `--effort` works only with base model IDs and fails with level IDs and display names. Instead, when an effective `reasoning` level is set (from `submit`, the profile agent entry, or `target.reasoning`), Refract validates it against `low`, `medium`, `high`, and `xhigh` and rewrites `--model` to the matching variant from the `agy models` catalog (30 s timeout, 1-hour cache) while keeping the target's name form; see the Antigravity section of [`server/CLI_ARGUMENTS.md`](https://github.com/sitien173/refract/blob/main/server/CLI_ARGUMENTS.md) for the live checks, cache rules, and errors.
 
