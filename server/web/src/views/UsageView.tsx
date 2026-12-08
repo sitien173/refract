@@ -1,8 +1,9 @@
 import { RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import type { ProviderQuota, QuotaStatus, Quotas } from "../api";
-import { formatPercentLeft, formatResetTime, leftPercent, providerHint, QUOTA_STATUS_LABELS, quotaIndicatorClass } from "../components/QuotaStrip";
+import { clampPercent, formatPercentUsed, formatResetTime, providerHint, QUOTA_STATUS_LABELS, quotaIndicatorClass } from "../components/QuotaStrip";
 
 function statusBadgeClass(status: QuotaStatus): string {
   if (status === "error" || status === "login_expired") return "bg-error-surface text-error-foreground";
@@ -17,7 +18,7 @@ function hintClass(provider: ProviderQuota): string {
   return "text-sm text-muted-foreground";
 }
 
-function ProviderCard({ provider, now }: { provider: ProviderQuota; now?: number }) {
+export function ProviderCard({ provider, now }: { provider: ProviderQuota; now?: number }) {
   const hint = providerHint(provider);
   const cardClass = provider.stale
     ? "flex flex-col gap-3 rounded-lg border border-dashed border-warning-foreground/50 bg-warning-surface/40 p-4 shadow-card"
@@ -45,8 +46,7 @@ function ProviderCard({ provider, now }: { provider: ProviderQuota; now?: number
       {provider.windows.length > 0 && (
         <ul className="flex flex-col gap-3">
           {provider.windows.map((win) => {
-            const left = leftPercent(win.used_percent);
-            const percentText = formatPercentLeft(win.used_percent);
+            const percentText = formatPercentUsed(win.used_percent);
             const resetText = formatResetTime(win.resets_at, now);
             return (
               <li key={win.id} className="flex flex-col gap-1">
@@ -55,7 +55,7 @@ function ProviderCard({ provider, now }: { provider: ProviderQuota; now?: number
                   <span className="font-medium tabular-nums">{percentText}</span>
                 </div>
                 <Progress
-                  value={left}
+                  value={clampPercent(win.used_percent)}
                   aria-label={`${provider.label} ${win.label} quota`}
                   aria-valuetext={`${percentText}${provider.stale ? " (stale)" : ""}`}
                   indicatorClassName={quotaIndicatorClass(win.used_percent, provider.stale)}
@@ -88,6 +88,14 @@ export type UsageViewProps = {
 };
 
 export function UsageView({ quotas, quotasLoading, quotasError, quotasRefreshing, onRefreshQuotas, onNavigate, now }: UsageViewProps) {
+  const [announcement, setAnnouncement] = useState("");
+  const wasRefreshing = useRef(false);
+  useEffect(() => {
+    if (quotasRefreshing) setAnnouncement("Refreshing quotas");
+    else if (wasRefreshing.current) setAnnouncement(quotasError ? "" : "Quotas refreshed");
+    wasRefreshing.current = Boolean(quotasRefreshing);
+  }, [quotasRefreshing, quotasError]);
+
   return (
     <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-6">
       <header className="flex items-center justify-between">
@@ -96,10 +104,22 @@ export function UsageView({ quotas, quotasLoading, quotasError, quotasRefreshing
       <section aria-label="Provider quotas" className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xl font-semibold tracking-tight">Provider quotas</h2>
-          <Button variant="outline" size="sm" aria-label="Refresh quotas" disabled={Boolean(quotasRefreshing)} onClick={() => onRefreshQuotas?.()}>
+          <Button
+            variant="outline"
+            size="sm"
+            aria-label="Refresh quotas"
+            aria-disabled={quotasRefreshing ? "true" : undefined}
+            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            onClick={() => {
+              if (!quotasRefreshing) onRefreshQuotas?.();
+            }}
+          >
             <RefreshCw className={`size-3.5${quotasRefreshing ? " animate-spin motion-reduce:animate-none" : ""}`} aria-hidden="true" />
             Refresh
           </Button>
+          <span className="sr-only" aria-live="polite">
+            {announcement}
+          </span>
         </div>
         {quotasError && !quotas && (
           <div role="alert" className="callout callout-error">

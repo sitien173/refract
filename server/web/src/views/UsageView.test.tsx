@@ -67,14 +67,14 @@ it("renders quota cards without token tables or a day selector and links to Insi
   const quotasRegion = screen.getByRole("region", { name: "Provider quotas" });
   const claudeCard = within(quotasRegion).getByRole("article", { name: "Claude quota" });
   const fiveHourBar = within(claudeCard).getByRole("progressbar", { name: "Claude 5h quota" });
-  expect(fiveHourBar).toHaveAttribute("aria-valuenow", "78");
-  expect(fiveHourBar).toHaveAttribute("aria-valuetext", "78% left");
-  expect(within(claudeCard).getByText("78% left")).toBeInTheDocument();
+  expect(fiveHourBar).toHaveAttribute("aria-valuenow", "22");
+  expect(fiveHourBar).toHaveAttribute("aria-valuetext", "22% used");
+  expect(within(claudeCard).getByText("22% used")).toBeInTheDocument();
   expect(within(claudeCard).getByText("in 2h 10m")).toBeInTheDocument();
   const weeklyBar = within(claudeCard).getByRole("progressbar", { name: "Claude weekly quota" });
-  expect(weeklyBar).toHaveAttribute("aria-valuenow", "32");
-  expect(weeklyBar).toHaveAttribute("aria-valuetext", "32% left");
-  expect(within(claudeCard).getByText("32% left")).toBeInTheDocument();
+  expect(weeklyBar).toHaveAttribute("aria-valuenow", "68");
+  expect(weeklyBar).toHaveAttribute("aria-valuetext", "68% used");
+  expect(within(claudeCard).getByText("68% used")).toBeInTheDocument();
 
   const codexCard = within(quotasRegion).getByRole("article", { name: "Codex quota" });
   expect(codexCard).toHaveTextContent("No login");
@@ -136,9 +136,9 @@ it("shows stale cards with fetched_at and handles ok providers with zero windows
   expect(claudeCard).toHaveTextContent("2026-12-08T09:30:00+00:00");
   expect(claudeCard).toHaveTextContent("HTTP 429");
   const staleBar = within(claudeCard).getByRole("progressbar", { name: "Claude 5h quota" });
-  expect(staleBar).toHaveAttribute("aria-valuenow", "18");
-  expect(staleBar).toHaveAttribute("aria-valuetext", "18% left (stale)");
-  expect(within(claudeCard).getByText("18% left")).toBeInTheDocument();
+  expect(staleBar).toHaveAttribute("aria-valuenow", "82");
+  expect(staleBar).toHaveAttribute("aria-valuetext", "82% used (stale)");
+  expect(within(claudeCard).getByText("82% used")).toBeInTheDocument();
 
   const codexCard = screen.getByRole("article", { name: "Codex quota" });
   expect(codexCard).toHaveTextContent("No quota windows reported");
@@ -163,7 +163,7 @@ it("shows loading, initial error alerts, and refresh warnings for quotas", () =>
   expect(screen.getByRole("article", { name: "Claude quota" })).toBeInTheDocument();
 });
 
-it("renders a Refresh quotas button that triggers onRefreshQuotas and disables while refreshing", () => {
+it("renders a Refresh quotas button that triggers onRefreshQuotas, stays focusable while refreshing, and announces the result", () => {
   const onRefreshQuotas = vi.fn();
   const { rerender } = render(<UsageView quotas={fullQuotas} onRefreshQuotas={onRefreshQuotas} quotasRefreshing={false} onNavigate={vi.fn()} now={NOW} />);
 
@@ -173,5 +173,18 @@ it("renders a Refresh quotas button that triggers onRefreshQuotas and disables w
   expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
 
   rerender(<UsageView quotas={fullQuotas} onRefreshQuotas={onRefreshQuotas} quotasRefreshing onNavigate={vi.fn()} now={NOW} />);
-  expect(screen.getByRole("button", { name: "Refresh quotas" })).toBeDisabled();
+  const pendingButton = screen.getByRole("button", { name: "Refresh quotas" });
+  expect(pendingButton).toBeEnabled();
+  expect(pendingButton).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByText("Refreshing quotas")).toHaveAttribute("aria-live", "polite");
+  fireEvent.click(pendingButton);
+  expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
+
+  rerender(<UsageView quotas={fullQuotas} onRefreshQuotas={onRefreshQuotas} quotasRefreshing={false} onNavigate={vi.fn()} now={NOW} />);
+  expect(screen.getByRole("button", { name: "Refresh quotas" })).not.toHaveAttribute("aria-disabled");
+  expect(screen.getByText("Quotas refreshed")).toHaveAttribute("aria-live", "polite");
+
+  rerender(<UsageView quotas={fullQuotas} onRefreshQuotas={onRefreshQuotas} quotasRefreshing onNavigate={vi.fn()} now={NOW} />);
+  rerender(<UsageView quotas={fullQuotas} quotasError="Probe failed" onRefreshQuotas={onRefreshQuotas} quotasRefreshing={false} onNavigate={vi.fn()} now={NOW} />);
+  expect(screen.queryByText("Quotas refreshed")).not.toBeInTheDocument();
 });

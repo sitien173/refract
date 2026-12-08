@@ -334,7 +334,7 @@ it("navigates to Usage from Views navigation, keeps the quota strip, skips other
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-it("shares one quota query across views with one poll per 60 s", async () => {
+it("shares one quota query across views with one poll per 120 s", async () => {
   mockMotion({ transitions: false });
   history.replaceState({}, "", "/dashboard/");
   renderApp();
@@ -348,7 +348,7 @@ it("shares one quota query across views with one poll per 60 s", async () => {
   expect(location.pathname).toBe("/dashboard/usage");
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 
-  await settle(39_999);
+  await settle(99_999);
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 
   await settle(1);
@@ -367,7 +367,7 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
   await settle();
 
   const strip = screen.getByRole("region", { name: "Quota summary" });
-  expect(within(strip).getByText("75% left")).toBeInTheDocument();
+  expect(within(strip).getByText("5h 25% used")).toBeInTheDocument();
 
   const updatedQuotas: Quotas = {
     probing: true,
@@ -400,7 +400,7 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
   await settle();
 
   expect(api.getQuotas).toHaveBeenLastCalledWith({ refresh: true });
-  expect(refreshButton).toBeDisabled();
+  expect(refreshButton).toHaveAttribute("aria-disabled", "true");
 
   await act(async () => {
     resolveRefresh(updatedQuotas);
@@ -408,9 +408,9 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
   });
 
   expect(refreshButton).toBeEnabled();
-  expect(within(strip).getByText("40% left")).toBeInTheDocument();
+  expect(within(strip).getByText("5h 60% used")).toBeInTheDocument();
   const claudeCard = screen.getByRole("article", { name: "Claude quota" });
-  expect(within(claudeCard).getByText("40% left")).toBeInTheDocument();
+  expect(within(claudeCard).getByText("60% used")).toBeInTheDocument();
 
   api.getQuotas.mockRejectedValueOnce(new DashboardApiError("Quota probe offline", 503, "http_error"));
   fireEvent.click(refreshButton);
@@ -419,7 +419,7 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
   expect(refreshButton).toBeEnabled();
   const quotasRegion = screen.getByRole("region", { name: "Provider quotas" });
   expect(within(quotasRegion).getByRole("status")).toHaveTextContent("Showing last loaded quotas. Refreshing failed: Quota probe offline");
-  expect(within(strip).getByText("40% left")).toBeInTheDocument();
+  expect(within(strip).getByText("5h 60% used")).toBeInTheDocument();
 });
 
 it("replaces unknown /dashboard/... paths with /dashboard/ via replaceState and renders Overview", async () => {

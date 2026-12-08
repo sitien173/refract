@@ -161,7 +161,7 @@ describe("queries hook", () => {
     expect(onNotFound).toHaveBeenCalledTimes(1);
   });
 
-  it("fetches quotas under key ['quotas'] and refetches every 60 s without calling fetch", async () => {
+  it("fetches quotas under key ['quotas'] and refetches every 120 s without calling fetch", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const queryClient = createTestQueryClient();
     const load = vi.fn().mockResolvedValue(sampleQuotas);
@@ -181,7 +181,7 @@ describe("queries hook", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(59_999);
+      await vi.advanceTimersByTimeAsync(119_999);
     });
     expect(load).toHaveBeenCalledTimes(1);
 
@@ -191,10 +191,33 @@ describe("queries hook", () => {
     expect(load).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(120_000);
     });
     expect(load).toHaveBeenCalledTimes(3);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight ['quotas'] fetch so its older result cannot overwrite a forced refresh", async () => {
+    const queryClient = createTestQueryClient();
+    const olderQuotas: Quotas = { ...sampleQuotas, providers: [{ ...sampleQuotas.providers[0], fetched_at: "2026-12-08T10:00:00+00:00" }] };
+    const refreshedQuotas: Quotas = { ...sampleQuotas, providers: [{ ...sampleQuotas.providers[0], fetched_at: "2026-12-08T10:05:00+00:00" }] };
+    const background = deferred<Quotas>();
+    const backgroundFetch = queryClient.query({ queryKey: ["quotas"], queryFn: () => background.promise }).catch(() => undefined);
+    const load = vi.fn().mockResolvedValue(refreshedQuotas);
+
+    const { result } = renderHook(() => useRefreshQuotas({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    await act(async () => {
+      background.resolve(olderQuotas);
+      await backgroundFetch;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(queryClient.getQueryData(["quotas"])).toEqual(refreshedQuotas);
   });
 
   it("refreshes quotas with refresh=1 and writes the result into the ['quotas'] cache", async () => {

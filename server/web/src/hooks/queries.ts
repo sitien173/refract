@@ -20,7 +20,7 @@ import {
 export const FALLBACK_POLL_MS = 30_000;
 /** Targets poll interval; no SSE signal exists for target health or config reloads. */
 export const TARGETS_POLL_MS = 15_000;
-export const QUOTAS_POLL_MS = 60_000;
+export const QUOTAS_POLL_MS = 120_000;
 const ERROR_POLL_MS = 5000;
 
 export function useJobDetail(
@@ -74,7 +74,8 @@ export function useRefreshQuotas(options?: { load?: (options: { refresh: true })
 
   return useMutation({
     mutationFn: () => load({ refresh: true }),
-    onSuccess: (data) => {
+    onSuccess: async (data) => {
+      await queryClient.cancelQueries({ queryKey: ["quotas"] });
       queryClient.setQueryData(["quotas"], data);
     },
   });

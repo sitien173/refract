@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import type { Overview, OverviewActiveJob, StatsResponse, TargetsResponse, TargetView } from "../api";
+import type { Overview, OverviewActiveJob, Quotas, StatsResponse, TargetsResponse, TargetView } from "../api";
 import { DailyChart, fillDays, fixed } from "../components/DailyChart";
 import { type JobStateTone, jobStateTone } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
 import { jobPath } from "../router";
+import { ProviderCard } from "./UsageView";
 
 export type OverviewViewProps = {
   overview: Overview | null;
@@ -17,6 +18,9 @@ export type OverviewViewProps = {
   stats: StatsResponse | null;
   statsLoading: boolean;
   statsError: string | null;
+  quotas?: Quotas | null;
+  quotasLoading?: boolean;
+  quotasError?: string | null;
   onNavigate: (path: string) => void;
   nowMs?: number;
 };
@@ -753,6 +757,47 @@ function TargetsSummaryCard({
   );
 }
 
+function QuotasCard({
+  quotas,
+  loading,
+  error,
+  nowMs,
+  onNavigate,
+}: {
+  quotas: Quotas | null;
+  loading: boolean;
+  error: string | null;
+  nowMs: number;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <section aria-labelledby="quotas-heading" className="flex flex-col gap-4 rounded-lg bg-card p-5 shadow-card">
+      <div className="flex items-center justify-between gap-2">
+        <h2 id="quotas-heading" className="text-lg font-semibold tracking-tight">
+          Provider quotas
+        </h2>
+        <a
+          href="/dashboard/usage"
+          onClick={(e) => handleLinkClick(e, "/dashboard/usage", onNavigate)}
+          className="text-xs font-medium text-primary hover:underline active:scale-[0.97] motion-reduce:active:scale-100"
+        >
+          Open Usage
+        </a>
+      </div>
+      {error && !quotas && <p className="callout callout-error text-sm">{error}</p>}
+      {loading && !quotas && <p className="text-sm text-muted-foreground">Loading quotas…</p>}
+      {quotas && quotas.providers.length === 0 && <p className="text-sm text-muted-foreground">No quota providers configured.</p>}
+      {quotas && quotas.providers.length > 0 && (
+        <div className="grid gap-4 md:grid-cols-3">
+          {quotas.providers.map((provider) => (
+            <ProviderCard key={provider.id} provider={provider} now={nowMs} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function UsageCard({
   stats,
   loading,
@@ -845,6 +890,9 @@ export function OverviewView({
   stats,
   statsLoading,
   statsError,
+  quotas = null,
+  quotasLoading = false,
+  quotasError = null,
   onNavigate,
   nowMs: overrideNowMs,
 }: OverviewViewProps) {
@@ -890,6 +938,8 @@ export function OverviewView({
       </div>
 
       <TargetsSummaryCard targets={targets} loading={targetsLoading} error={targetsError} onNavigate={onNavigate} />
+
+      {(quotas || quotasLoading || quotasError) && <QuotasCard quotas={quotas} loading={quotasLoading} error={quotasError} nowMs={nowMs} onNavigate={onNavigate} />}
 
       <UsageCard stats={stats} loading={statsLoading} error={statsError} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
     </main>

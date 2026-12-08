@@ -247,6 +247,43 @@ describe("OverviewView", () => {
     expect(main.querySelector("[class*='animate-']")).toBeNull();
   });
 
+  it("shows provider quota cards as percent used with an Open Usage link when quotas load", () => {
+    const { onNavigate } = renderOverview({
+      quotas: {
+        probing: true,
+        providers: [
+          {
+            id: "codex",
+            label: "Codex",
+            status: "ok",
+            stale: false,
+            fetched_at: "2026-12-08T10:00:00+00:00",
+            hint: null,
+            windows: [
+              { id: "primary", label: "5h", used_percent: 0, window_minutes: 300, resets_at: null },
+              { id: "secondary", label: "weekly", used_percent: 52, window_minutes: 10080, resets_at: null },
+            ],
+          },
+        ],
+      },
+    });
+
+    const card = screen.getByRole("region", { name: "Provider quotas" });
+    const codex = within(card).getByRole("article", { name: "Codex quota" });
+    expect(within(codex).getByText("0% used")).toBeInTheDocument();
+    expect(within(codex).getByText("52% used")).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("link", { name: "Open Usage" }));
+    expect(onNavigate).toHaveBeenCalledWith("/dashboard/usage");
+  });
+
+  it("shows quota loading and error states and hides the quota card without quota data", () => {
+    const { unmount } = renderOverview({ quotasLoading: true });
+    expect(within(screen.getByRole("region", { name: "Provider quotas" })).getByText("Loading quotas…")).toBeInTheDocument();
+    unmount();
+    renderOverview({ quotasError: "Quotas endpoint failed" });
+    expect(within(screen.getByRole("region", { name: "Provider quotas" })).getByText("Quotas endpoint failed")).toBeInTheDocument();
+  });
+
   it("turns the Needs you tile amber for pending questions and near-timeout jobs and links each to /dashboard/jobs/<id>", () => {
     const { onNavigate } = renderOverview({
       overview: makeOverview({

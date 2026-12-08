@@ -27,7 +27,7 @@ from refract.runner.agy_catalog import run_agy_command
 log = get_logger("quotas")
 
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity")
-CACHE_TTL_S: float = 60.0
+CACHE_TTL_S: float = 120.0
 REFRESH_MIN_INTERVAL_S: float = 10.0
 REMOTE_TIMEOUT_S: float = 5.0
 AGY_USAGE_TIMEOUT_S: float = 20.0

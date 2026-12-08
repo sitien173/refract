@@ -63,10 +63,11 @@ export function App() {
   const activeRefreshError = refreshQuotasMutation.error && refreshFailedAt >= quotasQuery.dataUpdatedAt ? refreshQuotasMutation.error : null;
   const quotasErrorSource = activeRefreshError ?? quotasQuery.error;
   const quotasError = quotasErrorSource ? (messageOf(quotasErrorSource) ?? "Unable to load quotas.") : null;
+  const { mutate: mutateRefreshQuotas, isPending: refreshQuotasPending } = refreshQuotasMutation;
   const refreshQuotas = useCallback(() => {
-    if (refreshQuotasMutation.isPending) return;
-    refreshQuotasMutation.mutate();
-  }, [refreshQuotasMutation]);
+    if (refreshQuotasPending) return;
+    mutateRefreshQuotas();
+  }, [mutateRefreshQuotas, refreshQuotasPending]);
 
   const pages = useJobPages(route.filters, undefined, isConsole);
 
@@ -178,6 +179,9 @@ export function App() {
           stats={overviewStatsQuery.data ?? null}
           statsLoading={overviewStatsQuery.isLoading}
           statsError={overviewStatsError}
+          quotas={quotasQuery.data ?? null}
+          quotasLoading={quotasQuery.isPending}
+          quotasError={quotasError}
           onNavigate={navigateView}
         />
       ) : route.view === "targets" ? (

@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { Quotas } from "../api";
-import { QuotaStrip, quotaIndicatorClass } from "./QuotaStrip";
+import { headerWindow, QuotaStrip, quotaIndicatorClass } from "./QuotaStrip";
 
 const NOW = Date.parse("2026-12-08T10:00:00Z");
 
@@ -9,7 +9,7 @@ afterEach(() => {
   cleanup();
 });
 
-it("renders the peak bar as percent left and lists every window and reset time in the tooltip", async () => {
+it("shows the 5h window as percent used in the strip and lists every window and reset time in the tooltip", async () => {
   const quotas: Quotas = {
     probing: true,
     providers: [
@@ -32,20 +32,37 @@ it("renders the peak bar as percent left and lists every window and reset time i
 
   const strip = screen.getByRole("region", { name: "Quota summary" });
   const bar = within(strip).getByRole("progressbar", { name: "Claude quota" });
-  expect(bar).toHaveAttribute("aria-valuenow", "32");
-  expect(bar).toHaveAttribute("aria-valuetext", "32% left");
-  expect(within(strip).getByText("32% left")).toBeInTheDocument();
+  expect(bar).toHaveAttribute("aria-valuenow", "22");
+  expect(bar).toHaveAttribute("aria-valuetext", "5h 22% used");
+  expect(within(strip).getByText("5h 22% used")).toBeInTheDocument();
 
   const trigger = within(strip).getByRole("button", { name: /Claude/ });
   fireEvent.focus(trigger);
 
   const tooltip = await screen.findByRole("tooltip");
   expect(tooltip).toHaveTextContent("5h");
-  expect(tooltip).toHaveTextContent("78% left");
+  expect(tooltip).toHaveTextContent("22% used");
   expect(tooltip).toHaveTextContent("in 2h 10m");
   expect(tooltip).toHaveTextContent("weekly");
-  expect(tooltip).toHaveTextContent("32% left");
+  expect(tooltip).toHaveTextContent("68% used");
   expect(tooltip).toHaveTextContent("in 3d 4h");
+});
+
+it("picks the most used 5h window, and falls back to the peak window without a 5h window", () => {
+  expect(
+    headerWindow([
+      { id: "gemini-weekly", label: "Gemini Models weekly", used_percent: 90, window_minutes: 10080, resets_at: null },
+      { id: "gemini-5h", label: "Gemini Models 5h", used_percent: 7, window_minutes: 300, resets_at: null },
+      { id: "3p-5h", label: "Claude and GPT models 5h", used_percent: 12, window_minutes: 300, resets_at: null },
+    ])?.id,
+  ).toBe("3p-5h");
+  expect(
+    headerWindow([
+      { id: "daily", label: "daily", used_percent: 30, window_minutes: 1440, resets_at: null },
+      { id: "weekly", label: "weekly", used_percent: 60, window_minutes: 10080, resets_at: null },
+    ])?.id,
+  ).toBe("weekly");
+  expect(headerWindow([])).toBeNull();
 });
 
 it("keeps warning colors tied to used_percent thresholds", () => {
@@ -77,11 +94,11 @@ it("marks stale readings visually and shows fetched_at and the failure hint in t
   const trigger = within(strip).getByRole("button", { name: /Codex/ });
   expect(trigger).toHaveAttribute("data-stale", "true");
   expect(within(trigger).getByText("Stale")).toBeInTheDocument();
-  expect(within(trigger).getByText("55% left")).toBeInTheDocument();
+  expect(within(trigger).getByText("5h 45% used")).toBeInTheDocument();
 
   const bar = within(trigger).getByRole("progressbar", { name: "Codex quota" });
-  expect(bar).toHaveAttribute("aria-valuenow", "55");
-  expect(bar).toHaveAttribute("aria-valuetext", "55% left (stale)");
+  expect(bar).toHaveAttribute("aria-valuenow", "45");
+  expect(bar).toHaveAttribute("aria-valuetext", "5h 45% used (stale)");
 
   fireEvent.focus(trigger);
 
@@ -90,7 +107,7 @@ it("marks stale readings visually and shows fetched_at and the failure hint in t
   expect(tooltip).toHaveTextContent("HTTP 429");
   expect(tooltip).toHaveTextContent("2026-12-08T09:45:00+00:00");
   expect(tooltip).toHaveTextContent("5h");
-  expect(tooltip).toHaveTextContent("55% left");
+  expect(tooltip).toHaveTextContent("45% used");
 });
 
 it("renders error, disabled, and ok-without-windows providers with their hints", async () => {

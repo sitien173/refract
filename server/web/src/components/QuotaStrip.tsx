@@ -18,16 +18,12 @@ export function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value));
 }
 
-export function leftPercent(usedPercent: number): number {
-  return 100 - clampPercent(usedPercent);
-}
-
 export function formatPercent(value: number): string {
   return `${Math.round(clampPercent(value))}%`;
 }
 
-export function formatPercentLeft(usedPercent: number): string {
-  return `${formatPercent(leftPercent(usedPercent))} left`;
+export function formatPercentUsed(usedPercent: number): string {
+  return `${formatPercent(usedPercent)} used`;
 }
 
 export function peakWindow(windows: readonly QuotaWindow[]): QuotaWindow | null {
@@ -38,6 +34,13 @@ export function peakWindow(windows: readonly QuotaWindow[]): QuotaWindow | null 
     }
   }
   return peak;
+}
+
+const FIVE_HOUR_MINUTES = 300;
+
+/** The header strip shows the 5h window (the most used one when a provider has several); without one, the peak window. */
+export function headerWindow(windows: readonly QuotaWindow[]): QuotaWindow | null {
+  return peakWindow(windows.filter((win) => win.window_minutes === FIVE_HOUR_MINUTES)) ?? peakWindow(windows);
 }
 
 export function quotaIndicatorClass(usedPercent: number, stale: boolean): string {
@@ -119,7 +122,7 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
     <section aria-label="Quota summary" className="flex flex-wrap items-center gap-2">
       <TooltipProvider>
         {quotas.providers.map((provider) => {
-          const peak = peakWindow(provider.windows);
+          const peak = headerWindow(provider.windows);
           const hint = providerHint(provider);
           const triggerClass = provider.stale
             ? "inline-flex items-center gap-2 rounded-md border border-dashed border-warning-foreground/50 bg-warning-surface/60 px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-warning-surface motion-reduce:transition-none"
@@ -132,13 +135,13 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
                 {peak ? (
                   <>
                     <Progress
-                      value={leftPercent(peak.used_percent)}
+                      value={clampPercent(peak.used_percent)}
                       aria-label={`${provider.label} quota`}
-                      aria-valuetext={`${formatPercentLeft(peak.used_percent)}${provider.stale ? " (stale)" : ""}`}
+                      aria-valuetext={`${peak.window_minutes === FIVE_HOUR_MINUTES ? "5h " : ""}${formatPercentUsed(peak.used_percent)}${provider.stale ? " (stale)" : ""}`}
                       className="w-16"
                       indicatorClassName={quotaIndicatorClass(peak.used_percent, provider.stale)}
                     />
-                    <span className="tabular-nums text-muted-foreground">{formatPercentLeft(peak.used_percent)}</span>
+                    <span className="tabular-nums text-muted-foreground">{`${peak.window_minutes === FIVE_HOUR_MINUTES ? "5h " : ""}${formatPercentUsed(peak.used_percent)}`}</span>
                     {provider.stale && <span className="rounded-sm bg-warning-surface px-1 py-0.5 text-[0.6875rem] font-medium text-warning-foreground">Stale</span>}
                   </>
                 ) : (
@@ -162,7 +165,7 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
                           <li key={win.id} className="flex items-baseline justify-between gap-3">
                             <span className="font-medium text-foreground">{win.label}</span>
                             <span className="flex items-baseline gap-2 tabular-nums">
-                              <span>{formatPercentLeft(win.used_percent)}</span>
+                              <span>{formatPercentUsed(win.used_percent)}</span>
                               {win.resets_at && resetText && (
                                 <time dateTime={win.resets_at} title={win.resets_at} className="text-muted-foreground">
                                   Resets {resetText}

@@ -115,7 +115,7 @@ def test_quota_fixture_files_are_valid_json_objects(filename: str) -> None:
 
 def test_constants_and_timeouts() -> None:
     assert quotas.PROVIDERS == ("claude", "codex", "antigravity")
-    assert quotas.CACHE_TTL_S == 60.0
+    assert quotas.CACHE_TTL_S == 120.0
     assert quotas.REFRESH_MIN_INTERVAL_S == 10.0
     assert quotas.REMOTE_TIMEOUT_S == 5.0
     assert quotas.AGY_USAGE_TIMEOUT_S == 20.0
@@ -880,12 +880,12 @@ def test_monitor_caches_ok_for_ttl_and_reprobes_after_expiry(
     assert first["stale"] is False
     assert calls == 1
 
-    now[0] = 159.9
+    now[0] = 219.9
     second = monitor.read("claude")
     assert second == first
     assert calls == 1
 
-    now[0] = 160.0
+    now[0] = 220.0
     third = monitor.read("claude")
     assert third["status"] == "ok"
     assert calls == 2
@@ -931,7 +931,7 @@ def test_monitor_force_bypasses_ttl_but_honors_min_refresh_interval(
     assert within_floor == first
     assert calls == 1
 
-    # Forced read at REFRESH_MIN_INTERVAL_S bypasses the 60 s cache TTL.
+    # Forced read at REFRESH_MIN_INTERVAL_S bypasses the 120 s cache TTL.
     now[0] = 110.0
     refreshed = monitor.read("claude", force=True)
     assert calls == 2
@@ -950,7 +950,7 @@ def test_monitor_force_bypasses_ttl_but_honors_min_refresh_interval(
     assert monitor.read("claude", force=True) == refreshed
     assert calls == 2
 
-    # Normal read within 60 s of the forced probe still uses the cache.
+    # Normal read within 120 s of the forced probe still uses the cache.
     now[0] = 125.0
     assert monitor.read("claude") == refreshed
     assert calls == 2
@@ -1036,7 +1036,7 @@ def test_monitor_caches_errors_for_ttl_and_logs_warning_once(
         first = monitor.read("claude")
         now[0] = 40.0
         second = monitor.read("claude")
-        now[0] = 70.0
+        now[0] = 130.0
         third = monitor.read("claude")
 
     assert first["status"] == "error"
@@ -1085,7 +1085,7 @@ def test_monitor_stale_keeps_last_good_windows_and_fetched_at_and_recovers(
     assert isinstance(good_windows, list) and len(good_windows) == 3
 
     # Failure after success -> error with stale=True and old windows + fetched_at.
-    now[0] = 61.0
+    now[0] = 121.0
     mode[0] = "503"
     stale_err = monitor.read("claude")
     assert stale_err["status"] == "error"
@@ -1095,7 +1095,7 @@ def test_monitor_stale_keeps_last_good_windows_and_fetched_at_and_recovers(
     assert stale_err["fetched_at"] == good_fetched_at
 
     # Expired login after success -> login_expired with stale=True and old windows.
-    now[0] = 122.0
+    now[0] = 242.0
     mode[0] = "401"
     stale_expired = monitor.read("claude")
     assert stale_expired["status"] == "login_expired"
@@ -1105,7 +1105,7 @@ def test_monitor_stale_keeps_last_good_windows_and_fetched_at_and_recovers(
     assert stale_expired["fetched_at"] == good_fetched_at
 
     # Missing login after success -> no_login with stale=True and old windows.
-    now[0] = 183.0
+    now[0] = 363.0
     cred_path.unlink()
     stale_no_login = monitor.read("claude")
     assert stale_no_login["status"] == "no_login"
@@ -1115,7 +1115,7 @@ def test_monitor_stale_keeps_last_good_windows_and_fetched_at_and_recovers(
 
     # Recovery -> fresh ok reading clears stale flag.
     _write_claude_login()
-    now[0] = 244.0
+    now[0] = 484.0
     mode[0] = "recovered"
     recovered = monitor.read("claude")
     assert recovered["status"] == "ok"
@@ -1181,7 +1181,7 @@ def test_monitor_antigravity_stale_windows_after_failure_and_recovery(
     assert isinstance(good_fetched_at, str)
     assert isinstance(good_windows, list) and len(good_windows) == 4
 
-    now[0] = 61.0
+    now[0] = 121.0
     mode[0] = "timeout"
     stale_timeout = monitor.read("antigravity")
     assert stale_timeout["status"] == "unavailable"
@@ -1190,7 +1190,7 @@ def test_monitor_antigravity_stale_windows_after_failure_and_recovery(
     assert stale_timeout["windows"] == good_windows
     assert stale_timeout["fetched_at"] == good_fetched_at
 
-    now[0] = 122.0
+    now[0] = 242.0
     mode[0] = "error"
     stale_error = monitor.read("antigravity")
     assert stale_error["status"] == "error"
@@ -1200,7 +1200,7 @@ def test_monitor_antigravity_stale_windows_after_failure_and_recovery(
     assert stale_error["fetched_at"] == good_fetched_at
     assert "raw-secret" not in json.dumps(stale_error)
 
-    now[0] = 183.0
+    now[0] = 363.0
     mode[0] = "no_login"
     stale_no_login = monitor.read("antigravity")
     assert stale_no_login["status"] == "no_login"
@@ -1209,7 +1209,7 @@ def test_monitor_antigravity_stale_windows_after_failure_and_recovery(
     assert stale_no_login["windows"] == good_windows
     assert stale_no_login["fetched_at"] == good_fetched_at
 
-    now[0] = 244.0
+    now[0] = 484.0
     mode[0] = "recovered"
     recovered = monitor.read("antigravity")
     assert recovered["status"] == "ok"

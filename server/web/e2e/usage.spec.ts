@@ -79,16 +79,16 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   const banner = page.getByRole("banner");
   const strip = banner.getByRole("region", { name: "Quota summary" });
   const claudeTrigger = strip.getByRole("button", { name: /^Claude\b/ });
-  await expect(claudeTrigger).toContainText("32% left");
+  await expect(claudeTrigger).toContainText("5h 22% used");
   const claudeBar = strip.getByRole("progressbar", { name: "Claude quota" });
-  await expect(claudeBar).toHaveAttribute("aria-valuenow", "32");
-  await expect(claudeBar).toHaveAttribute("aria-valuetext", "32% left");
+  await expect(claudeBar).toHaveAttribute("aria-valuenow", "22");
+  await expect(claudeBar).toHaveAttribute("aria-valuetext", "5h 22% used");
   await claudeTrigger.focus();
   const tooltip = page.getByRole("tooltip");
   await expect(tooltip).toContainText("5h");
-  await expect(tooltip).toContainText("78% left");
+  await expect(tooltip).toContainText("22% used");
   await expect(tooltip).toContainText("weekly");
-  await expect(tooltip).toContainText("32% left");
+  await expect(tooltip).toContainText("68% used");
 
   const nav = page.getByRole("navigation", { name: "Views" });
   await nav.getByRole("link", { name: "Usage" }).click();
@@ -97,12 +97,12 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   await expect(strip).toBeVisible();
 
   const claudeCard = page.getByRole("article", { name: "Claude quota" });
-  await expect(claudeCard).toContainText("78% left");
-  await expect(claudeCard).toContainText("32% left");
+  await expect(claudeCard).toContainText("22% used");
+  await expect(claudeCard).toContainText("68% used");
 
   const codexCard = page.getByRole("article", { name: "Codex quota" });
   await expect(codexCard).toHaveAttribute("data-stale", "true");
-  await expect(codexCard).toContainText("55% left");
+  await expect(codexCard).toContainText("45% used");
   await expect(codexCard).toContainText("2026-12-08T09:45:00+00:00");
   await expect(codexCard).toContainText("HTTP 429");
 
@@ -169,19 +169,20 @@ test("usage view Refresh button requests refresh=1 and updates cards and header 
 
   const strip = page.getByRole("banner").getByRole("region", { name: "Quota summary" });
   const claudeCard = page.getByRole("article", { name: "Claude quota" });
-  await expect(claudeCard).toContainText("78% left");
-  await expect(strip.getByRole("button", { name: /^Claude\b/ })).toContainText("78% left");
+  await expect(claudeCard).toContainText("22% used");
+  await expect(strip.getByRole("button", { name: /^Claude\b/ })).toContainText("22% used");
 
   const refreshButton = page.getByRole("button", { name: "Refresh quotas" });
   await expect(refreshButton).toBeEnabled();
   await refreshButton.click();
 
-  await expect(refreshButton).toBeDisabled();
+  await expect(refreshButton).toHaveAttribute("aria-disabled", "true");
+  await expect(refreshButton).toBeFocused();
   releaseRefresh();
 
-  await expect(refreshButton).toBeEnabled();
-  await expect(claudeCard).toContainText("45% left");
-  await expect(claudeCard.getByRole("progressbar", { name: "Claude 5h quota" })).toHaveAttribute("aria-valuenow", "45");
-  await expect(strip.getByRole("button", { name: /^Claude\b/ })).toContainText("45% left");
+  await expect(refreshButton).not.toHaveAttribute("aria-disabled");
+  await expect(claudeCard).toContainText("55% used");
+  await expect(claudeCard.getByRole("progressbar", { name: "Claude 5h quota" })).toHaveAttribute("aria-valuenow", "55");
+  await expect(strip.getByRole("button", { name: /^Claude\b/ })).toContainText("55% used");
   expect(seenUrls).toEqual(["/dashboard/api/quotas", "/dashboard/api/quotas?refresh=1"]);
 });
