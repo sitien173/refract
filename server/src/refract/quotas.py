@@ -1,13 +1,13 @@
-"""Read local CLI logins, probe provider quota endpoints, and cache normalized readings."""
+"""Probe provider quotas from local CLI logins and cache normalized readings."""
 
 from __future__ import annotations
 
-import errno
 import http.client
 import json
 import math
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -20,27 +20,24 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
 
 from refract.logging_setup import get_logger
+from refract.runner.agy_catalog import run_agy_command
 
 log = get_logger("quotas")
 
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity")
 CACHE_TTL_S: float = 60.0
 REMOTE_TIMEOUT_S: float = 5.0
-LOOPBACK_TIMEOUT_S: float = 2.0
+AGY_USAGE_TIMEOUT_S: float = 20.0
 MAX_RESPONSE_BYTES: int = 256 * 1024
 
 _DISABLED_HINT = "Quota probes are off"
-_UNAVAILABLE_HINT = "Start Antigravity"
 _LOGGED_FAILURE_STATUSES = frozenset({"login_expired", "unavailable", "error"})
 _CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
-_ANTIGRAVITY_USAGE_URL = (
-    "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-)
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_EPOCH_RESET_SENTINEL = datetime(1970, 1, 1, 0, 0, 1, tzinfo=UTC)
+_NOT_LOGGED_IN_MARKER = "not logged in"
 
 _CLAUDE_BUCKET_LABELS: dict[str, str] = {
     "five_hour": "5h",
@@ -132,7 +129,7 @@ class _ProbeFailure(Exception):
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse every redirect so bearer and CSRF tokens are never forwarded elsewhere."""
+    """Refuse every redirect so bearer tokens are never forwarded elsewhere."""
 
     def redirect_request(
         self,
@@ -180,20 +177,6 @@ def _read_json_dict(path: Path) -> dict[str, Any] | None:
 
 def _non_empty_str(value: object) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
-
-
-def _valid_port(value: object) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if 0 < value < 65536 else None
-    if isinstance(value, str):
-        try:
-            port = int(value.strip())
-        except ValueError:
-            return None
-        return port if 0 < port < 65536 else None
-    return None
 
 
 def _finite_float(value: object) -> float | None:
@@ -248,10 +231,6 @@ def _codex_home() -> Path:
     return Path(override).expanduser() if override else Path.home() / ".codex"
 
 
-def _antigravity_home() -> Path:
-    return Path.home() / ".gemini" / "antigravity-cli"
-
-
 def _read_claude_credentials() -> str | None:
     """Read Claude Code's OAuth access token from ``.credentials.json``."""
     data = _read_json_dict(_claude_home() / ".credentials.json")
@@ -275,32 +254,6 @@ def _read_codex_credentials() -> tuple[str, str | None] | None:
     if access_token is None:
         return None
     return access_token, _non_empty_str(tokens.get("account_id"))
-
-
-def _read_antigravity_credentials() -> tuple[int, str] | None:
-    """Read the newest valid ``daemon/ls_*.json`` discovery file for Antigravity."""
-    daemon_dir = _antigravity_home() / "daemon"
-    if not daemon_dir.is_dir():
-        return None
-    candidates: list[tuple[float, str, Path]] = []
-    for path in daemon_dir.glob("ls_*.json"):
-        try:
-            if not path.is_file():
-                continue
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        candidates.append((mtime, path.name, path))
-    candidates.sort(reverse=True)
-    for _mtime, _name, path in candidates:
-        data = _read_json_dict(path)
-        if data is None:
-            continue
-        port = _valid_port(data.get("httpPort"))
-        csrf_token = _non_empty_str(data.get("csrfToken"))
-        if port is not None and csrf_token is not None:
-            return port, csrf_token
-    return None
 
 
 def _build_claude_request(token: str) -> urllib.request.Request:
@@ -334,35 +287,18 @@ def _build_codex_request(
     )
 
 
-def _build_antigravity_request(port: int, csrf_token: str) -> urllib.request.Request:
-    return urllib.request.Request(
-        _ANTIGRAVITY_USAGE_URL.format(port=port),
-        data=b"{}",
-        method="POST",
-        headers={
-            "Accept": "application/json",
-            "Content-Type": "application/json",
-            "x-codeium-csrf-token": csrf_token,
-            "User-Agent": _user_agent(),
-        },
-    )
-
-
-def _is_loopback_request(request: urllib.request.Request) -> bool:
-    host = urlsplit(request.full_url).hostname
-    return host in _LOOPBACK_HOSTS
-
-
-def _build_opener(request: urllib.request.Request) -> urllib.request.OpenerDirector:
-    handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
-    if _is_loopback_request(request):
-        handlers.append(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener(*handlers)
+def _build_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirect())
 
 
 def _open(request: urllib.request.Request, timeout: float) -> Any:
-    """Open a quota probe request with redirects refused and loopback direct."""
-    return _build_opener(request).open(request, timeout=timeout)
+    """Open a quota probe request with redirects refused."""
+    return _build_opener().open(request, timeout=timeout)
+
+
+def _run_agy_usage(timeout_s: float = AGY_USAGE_TIMEOUT_S) -> tuple[int, str, str] | None:
+    """Run ``agy usage --json`` and return ``(code, stdout, stderr)``, or ``None`` if absent."""
+    return run_agy_command(("usage", "--json"), timeout_s=timeout_s)
 
 
 def _no_login_hint(provider: str) -> str:
@@ -398,18 +334,11 @@ def _make_entry(
     )
 
 
-def _is_connection_refused(exc: object) -> bool:
-    if isinstance(exc, ConnectionRefusedError):
-        return True
-    return isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ECONNREFUSED
-
-
 def _fetch_json(
     request: urllib.request.Request,
     *,
     timeout: float,
     provider: str,
-    allow_unavailable: bool = False,
 ) -> dict[str, Any]:
     try:
         with _open(request, timeout) as response:
@@ -428,17 +357,10 @@ def _fetch_json(
     except TimeoutError:
         raise _ProbeFailure("error", "timeout") from None
     except URLError as exc:
-        reason = exc.reason
-        if _is_connection_refused(reason):
-            if allow_unavailable:
-                raise _ProbeFailure("unavailable", _UNAVAILABLE_HINT) from None
-            raise _ProbeFailure("error", "network error") from None
-        if isinstance(reason, TimeoutError):
+        if isinstance(exc.reason, TimeoutError):
             raise _ProbeFailure("error", "timeout") from None
         raise _ProbeFailure("error", "network error") from None
-    except (http.client.HTTPException, OSError) as exc:
-        if _is_connection_refused(exc) and allow_unavailable:
-            raise _ProbeFailure("unavailable", _UNAVAILABLE_HINT) from None
+    except (http.client.HTTPException, OSError):
         raise _ProbeFailure("error", "network error") from None
 
     if not isinstance(body, (bytes, bytearray)):
@@ -512,56 +434,65 @@ def _parse_codex_usage(data: object) -> tuple[_QuotaWindow, ...]:
     return tuple(windows)
 
 
-def _collect_antigravity_buckets(data: dict[str, Any]) -> list[dict[str, Any]]:
-    buckets: list[dict[str, Any]] = []
-    resp_obj = data.get("response")
-    if resp_obj is not None:
-        if not isinstance(resp_obj, dict):
-            raise _ProbeFailure("error", "invalid response")
-        groups = resp_obj.get("groups")
-        if isinstance(groups, list):
-            for group in groups:
-                if not isinstance(group, dict):
-                    continue
-                group_buckets = group.get("buckets")
-                if isinstance(group_buckets, list):
-                    buckets.extend(b for b in group_buckets if isinstance(b, dict))
-        if not buckets and isinstance(resp_obj.get("buckets"), list):
-            buckets.extend(b for b in resp_obj["buckets"] if isinstance(b, dict))
-    top_buckets = data.get("buckets")
-    if not buckets and isinstance(top_buckets, list):
-        buckets.extend(b for b in top_buckets if isinstance(b, dict))
-    if resp_obj is None and not isinstance(top_buckets, list):
+def _parse_antigravity_reset_time(value: object) -> str | None:
+    text = _non_empty_str(value)
+    if text is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    if parsed <= _EPOCH_RESET_SENTINEL:
+        return None
+    return text
+
+
+def _parse_antigravity_usage(data: object) -> tuple[_QuotaWindow, ...]:
+    if not isinstance(data, dict) or data.get("status") != "SUCCESS":
         raise _ProbeFailure("error", "invalid response")
-    return buckets
-
-
-def _parse_antigravity_summary(data: object) -> tuple[_QuotaWindow, ...]:
-    if not isinstance(data, dict):
+    command = data.get("command")
+    if not isinstance(command, dict):
+        raise _ProbeFailure("error", "invalid response")
+    command_data = command.get("data")
+    if not isinstance(command_data, dict):
+        raise _ProbeFailure("error", "invalid response")
+    groups = command_data.get("groups")
+    if not isinstance(groups, list):
         raise _ProbeFailure("error", "invalid response")
     windows: list[_QuotaWindow] = []
-    for bucket in _collect_antigravity_buckets(data):
-        bucket_id = _non_empty_str(bucket.get("bucketId"))
-        if bucket_id is None:
+    for group in groups:
+        if not isinstance(group, dict):
             continue
-        remaining = _finite_float(bucket.get("remainingFraction"))
-        remaining_fraction = 0.0 if remaining is None else remaining
-        raw_window = bucket.get("window")
-        window_str = (
-            raw_window
-            if isinstance(raw_window, str)
-            else (str(raw_window) if raw_window is not None else None)
-        )
-        label = _non_empty_str(bucket.get("displayName")) or bucket_id
-        windows.append(
-            _QuotaWindow(
-                id=bucket_id,
-                label=label,
-                used_percent=_clamp_percent(round((1.0 - remaining_fraction) * 100.0, 4)),
-                window_minutes=_window_to_minutes(window_str),
-                resets_at=_non_empty_str(bucket.get("resetTime")),
+        group_name = _non_empty_str(group.get("name"))
+        buckets = group.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            bucket_id = _non_empty_str(bucket.get("id"))
+            if bucket_id is None:
+                continue
+            remaining = _finite_float(bucket.get("remaining_fraction"))
+            remaining_fraction = 0.0 if remaining is None else remaining
+            window_str = _non_empty_str(bucket.get("window"))
+            if group_name and window_str:
+                label = f"{group_name} {window_str}"
+            elif group_name:
+                label = group_name
+            else:
+                label = bucket_id
+            windows.append(
+                _QuotaWindow(
+                    id=bucket_id,
+                    label=label,
+                    used_percent=_clamp_percent(round((1.0 - remaining_fraction) * 100.0, 4)),
+                    window_minutes=_window_to_minutes(window_str),
+                    resets_at=_parse_antigravity_reset_time(bucket.get("reset_time")),
+                )
             )
-        )
     return tuple(windows)
 
 
@@ -591,17 +522,24 @@ def _probe_codex() -> tuple[_QuotaWindow, ...]:
 
 
 def _probe_antigravity() -> tuple[_QuotaWindow, ...]:
-    creds = _read_antigravity_credentials()
-    if creds is None:
+    try:
+        result = _run_agy_usage(AGY_USAGE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise _ProbeFailure("unavailable", "agy usage timed out") from None
+    except OSError:
+        raise _ProbeFailure("error", "failed to run agy") from None
+    if result is None:
         raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
-    port, csrf_token = creds
-    payload = _fetch_json(
-        _build_antigravity_request(port, csrf_token),
-        timeout=LOOPBACK_TIMEOUT_S,
-        provider="antigravity",
-        allow_unavailable=True,
-    )
-    return _parse_antigravity_summary(payload)
+    returncode, stdout, stderr = result
+    if _NOT_LOGGED_IN_MARKER in stdout.lower() or _NOT_LOGGED_IN_MARKER in stderr.lower():
+        raise _ProbeFailure("no_login", _no_login_hint("antigravity"))
+    if returncode != 0:
+        raise _ProbeFailure("error", "agy usage failed")
+    try:
+        payload = json.loads(stdout)
+    except ValueError:
+        raise _ProbeFailure("error", "invalid response") from None
+    return _parse_antigravity_usage(payload)
 
 
 def _probe_entry(provider: str) -> _QuotaEntry:
@@ -711,8 +649,8 @@ class QuotaMonitor:
 
 
 __all__ = [
+    "AGY_USAGE_TIMEOUT_S",
     "CACHE_TTL_S",
-    "LOOPBACK_TIMEOUT_S",
     "MAX_RESPONSE_BYTES",
     "PROVIDERS",
     "REMOTE_TIMEOUT_S",

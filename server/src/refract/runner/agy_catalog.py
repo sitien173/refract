@@ -150,46 +150,59 @@ def _decode_output(data: bytes | str) -> str:
     return data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
 
 
-def _run_agy_models(timeout_s: float = CATALOG_TIMEOUT_S) -> str:
+def run_agy_command(
+    args: Sequence[str], *, timeout_s: float
+) -> tuple[int, str, str] | None:
+    """Run ``agy`` with literal ``args``; return ``(code, stdout, stderr)`` or ``None`` if absent."""
     executable = shutil.which("agy")
     if executable is None:
-        raise AgyCatalogError("agy executable was not found on PATH.")
-    argv = [executable, "models"]
+        return None
+    argv = [executable, *args]
     try:
         argv = prepare_command(argv)
     except OSError:
-        # Standalone .cmd/.bat shims without a companion .ps1 are safe with fixed literal "models".
+        # Standalone .cmd/.bat shims without a companion .ps1 are safe with fixed literal args.
         pass
-    try:
-        with subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            shell=False,
-            **process_group_kwargs(),
-        ) as process:
+    with subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+        **process_group_kwargs(),
+    ) as process:
+        try:
+            stdout_data, stderr_data = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            kill_process_tree(process.pid)
             try:
-                stdout_data, stderr_data = process.communicate(timeout=timeout_s)
-            except subprocess.TimeoutExpired as exc:
-                kill_process_tree(process.pid)
-                try:
-                    process.communicate(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.communicate()
-                raise AgyCatalogError(
-                    f"agy models timed out after {timeout_s:g}s."
-                ) from exc
-            returncode = process.returncode
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise
+        returncode = process.returncode
+    return returncode, _decode_output(stdout_data), _decode_output(stderr_data)
+
+
+def _run_agy_models(timeout_s: float = CATALOG_TIMEOUT_S) -> str:
+    try:
+        result = run_agy_command(("models",), timeout_s=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        raise AgyCatalogError(
+            f"agy models timed out after {timeout_s:g}s."
+        ) from exc
     except OSError as exc:
         raise AgyCatalogError(f"Failed to run agy models: {exc}") from exc
+    if result is None:
+        raise AgyCatalogError("agy executable was not found on PATH.")
+    returncode, stdout_text, stderr_text = result
     if returncode != 0:
-        stderr_text = _decode_output(stderr_data).strip()
-        first_line = stderr_text.splitlines()[0] if stderr_text else ""
+        stderr_clean = stderr_text.strip()
+        first_line = stderr_clean.splitlines()[0] if stderr_clean else ""
         detail = f": {first_line}" if first_line else ""
         raise AgyCatalogError(f"agy models exited with code {returncode}{detail}.")
-    return _decode_output(stdout_data)
+    return stdout_text
 
 
 class AgyCatalogCache:
@@ -377,6 +390,7 @@ __all__ = [
     "resolve_target_variants",
     "resolve_variant",
     "review_identity",
+    "run_agy_command",
     "run_with_catalog",
     "split_model_level",
 ]

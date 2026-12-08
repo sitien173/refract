@@ -309,17 +309,17 @@ Read endpoints for the dashboard include:
 
 `GET /dashboard/api/quotas` reads live provider quotas from local CLI logins and returns HTTP 200 with `probing` and `providers` in the order `claude`, `codex`, `antigravity`. The route accepts loopback clients only.
 
-Probes run only when the route is requested, with no background polling. Each provider's reading (including errors) is cached in memory for 60 seconds behind a per-provider lock. A failed probe after a good reading keeps the last good windows with `stale: true` and their `fetched_at`. Refract reads each credential file only during a probe, keeps no copy, never refreshes tokens, never writes credential files, and never reads the macOS Keychain.
+Probes run only when the route is requested, with no background polling. Each provider's reading (including errors) is cached in memory for 60 seconds behind a per-provider lock. A failed probe after a good reading keeps the last good windows with `stale: true` and their `fetched_at`. Refract reads Claude and Codex credential files only during a probe, keeps no copy, never refreshes tokens, never writes credential files, and never reads the macOS Keychain. For Antigravity, Refract does not read credential files itself; it runs `agy usage --json`, which uses and may refresh its own login and writes its own log.
 
-| Provider | File read | Endpoint called |
+| Provider | Login source | Probe method |
 | --- | --- | --- |
 | Claude | `.credentials.json` under `CLAUDE_CONFIG_DIR` (default `~/.claude`) | `https://api.anthropic.com/api/oauth/usage` (`api.anthropic.com`, 5 s timeout) |
 | Codex | `auth.json` under `CODEX_HOME` (default `~/.codex`) | `https://chatgpt.com/backend-api/wham/usage` (`chatgpt.com`, 5 s timeout) |
-| Antigravity | Newest `daemon/ls_*.json` under `~/.gemini/antigravity-cli` | `http://127.0.0.1:<port>/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary` (`127.0.0.1`, direct without proxy, 2 s timeout) |
+| Antigravity | Local `agy` CLI login | Runs `agy usage --json` (20 s timeout) |
 
-These three endpoints are private provider endpoints, not public APIs, and providers may change or block them without notice. Every probe refuses HTTP redirects and sends `User-Agent: refract/<version>`.
+The Claude and Codex HTTP endpoints are private provider endpoints, not public APIs, and providers may change or block them without notice; `agy usage --json` output may also change across `agy` releases. HTTP probes refuse redirects and send `User-Agent: refract/<version>`.
 
-Set `REFRACT_QUOTA_PROBE=0` to turn off all quota probes. When disabled, the route reads no credential files and returns `probing: false` with status `disabled` for every provider.
+Set `REFRACT_QUOTA_PROBE=0` to turn off all quota probes. When disabled, the route reads no credential files, runs no CLI probes, and returns `probing: false` with status `disabled` for every provider.
 
 ## Stats
 

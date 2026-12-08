@@ -1,0 +1,53 @@
+{
+  "conversation_id": "",
+  "status": "SUCCESS",
+  "response": "Gemini Models\nWeekly Limit Remaining\t71%\nFive Hour Limit Remaining\t94%\nClaude and GPT models\nWeekly Limit Remaining\t100%\nFive Hour Limit Remaining\t100%",
+  "command": {
+    "name": "usage",
+    "data": {
+      "description": "Current usage limits across model groups.",
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "description": "Usage limits for Gemini models.",
+          "buckets": [
+            {
+              "id": "gemini-weekly",
+              "name": "Weekly Limit Remaining",
+              "description": "Weekly quota window.",
+              "window": "weekly",
+              "remaining_fraction": 0.7100343108177185,
+              "reset_time": "2026-12-13T01:43:15Z"
+            },
+            {
+              "id": "gemini-5h",
+              "name": "Five Hour Limit Remaining",
+              "window": "5h",
+              "remaining_fraction": 0.9353659749031067,
+              "reset_time": "2026-12-08T19:37:58Z"
+            }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "buckets": [
+            {
+              "id": "3p-weekly",
+              "name": "Weekly Limit Remaining",
+              "window": "weekly",
+              "remaining_fraction": 1,
+              "reset_time": "1970-01-01T00:00:00Z"
+            },
+            {
+              "id": "3p-5h",
+              "name": "Five Hour Limit Remaining",
+              "window": "5h",
+              "remaining_fraction": 1,
+              "reset_time": "1970-01-01T00:00:00Z"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

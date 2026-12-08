@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import threading
 import urllib.request
 import urllib.response
@@ -19,6 +20,7 @@ import pytest
 from refract import quotas
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "quotas"
+_REAL_RUN_AGY_USAGE = quotas._run_agy_usage
 
 
 class _FakeUrlResponse(urllib.response.addinfourl):
@@ -63,6 +65,28 @@ def test_conftest_blocks_quotas_open_by_default() -> None:
         quotas._open(req, 1.0)
 
 
+def test_conftest_blocks_agy_usage_by_default() -> None:
+    with pytest.raises(AssertionError):
+        quotas._run_agy_usage()
+
+
+def test_run_agy_usage_delegates_to_run_agy_command_with_json_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run_agy_command(
+        args: tuple[str, ...], *, timeout_s: float
+    ) -> tuple[int, str, str]:
+        seen["args"] = tuple(args)
+        seen["timeout_s"] = timeout_s
+        return 0, "{}", ""
+
+    monkeypatch.setattr(quotas, "run_agy_command", fake_run_agy_command)
+    assert _REAL_RUN_AGY_USAGE() == (0, "{}", "")
+    assert seen == {"args": ("usage", "--json"), "timeout_s": quotas.AGY_USAGE_TIMEOUT_S}
+
+
 def test_conftest_clears_provider_home_env_vars() -> None:
     assert os.environ.get("CLAUDE_CONFIG_DIR") is None
     assert os.environ.get("CODEX_HOME") is None
@@ -74,7 +98,7 @@ def test_conftest_clears_provider_home_env_vars() -> None:
     [
         "claude_usage.json",
         "codex_usage.json",
-        "antigravity_summary.json",
+        "antigravity_usage.json",
     ],
     ids=["claude", "codex", "antigravity"],
 )
@@ -93,7 +117,10 @@ def test_constants_and_timeouts() -> None:
     assert quotas.PROVIDERS == ("claude", "codex", "antigravity")
     assert quotas.CACHE_TTL_S == 60.0
     assert quotas.REMOTE_TIMEOUT_S == 5.0
-    assert quotas.LOOPBACK_TIMEOUT_S == 2.0
+    assert quotas.AGY_USAGE_TIMEOUT_S == 20.0
+    assert not hasattr(quotas, "LOOPBACK_TIMEOUT_S")
+    assert "LOOPBACK_TIMEOUT_S" not in quotas.__all__
+    assert "AGY_USAGE_TIMEOUT_S" in quotas.__all__
 
 
 def test_user_agent_uses_package_version(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -168,52 +195,6 @@ def test_codex_credentials_default_home_and_env_override(
     assert quotas._read_codex_credentials() == ("codex-tok-2", None)
 
 
-def test_antigravity_credentials_picks_newest_valid_ls_json_only(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert quotas._read_antigravity_credentials() is None
-
-    daemon_dir = Path.home() / ".gemini" / "antigravity-cli" / "daemon"
-    daemon_dir.mkdir(parents=True)
-    # Non-file env var discovery must be ignored.
-    monkeypatch.setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9999")
-    monkeypatch.setenv("ANTIGRAVITY_CSRF_TOKEN", "env-csrf-ignored")
-    assert quotas._read_antigravity_credentials() is None
-
-    older = daemon_dir / "ls_older.json"
-    older.write_text(
-        json.dumps({"httpPort": 41001, "csrfToken": "csrf-older"}),
-        encoding="utf-8",
-    )
-    newer = daemon_dir / "ls_newer.json"
-    newer.write_text(
-        json.dumps({"httpPort": 42002, "csrfToken": "csrf-newer"}),
-        encoding="utf-8",
-    )
-    corrupt_newest = daemon_dir / "ls_corrupt.json"
-    corrupt_newest.write_text("{bad json", encoding="utf-8")
-
-    os.utime(older, (1_700_000_000, 1_700_000_000))
-    os.utime(newer, (1_700_000_100, 1_700_000_100))
-    os.utime(corrupt_newest, (1_700_000_200, 1_700_000_200))
-
-    assert quotas._read_antigravity_credentials() == (42002, "csrf-newer")
-
-
-def test_antigravity_credentials_requires_valid_port_and_csrf() -> None:
-    daemon_dir = Path.home() / ".gemini" / "antigravity-cli" / "daemon"
-    daemon_dir.mkdir(parents=True)
-    (daemon_dir / "ls_no_csrf.json").write_text(
-        json.dumps({"httpPort": 42002}),
-        encoding="utf-8",
-    )
-    (daemon_dir / "ls_bool_port.json").write_text(
-        json.dumps({"httpPort": True, "csrfToken": "csrf"}),
-        encoding="utf-8",
-    )
-    assert quotas._read_antigravity_credentials() is None
-
-
 def test_request_builders_set_expected_urls_headers_and_no_browser_ua(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -238,18 +219,6 @@ def test_request_builders_set_expected_urls_headers_and_no_browser_ua(
     codex_no_acct = quotas._build_codex_request("tok-codex", None)
     assert "chatgpt-account-id" not in _headers_lower(codex_no_acct)
 
-    agy_req = quotas._build_antigravity_request(42421, "csrf-123")
-    agy_headers = _headers_lower(agy_req)
-    assert agy_req.full_url == (
-        "http://127.0.0.1:42421/"
-        "exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-    )
-    assert agy_req.get_method() == "POST"
-    assert agy_req.data == b"{}"
-    assert agy_headers["x-codeium-csrf-token"] == "csrf-123"
-    assert agy_headers["content-type"] == "application/json"
-    assert agy_headers["user-agent"] == "refract/4.1.4"
-
 
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_opener_refuses_every_redirect_without_second_request(
@@ -271,40 +240,19 @@ def test_opener_refuses_every_redirect_without_second_request(
 
     monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", fake_https_open)
     req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage")
-    opener = quotas._build_opener(req)
+    opener = quotas._build_opener()
     with pytest.raises(quotas._RedirectRefusedError):
         opener.open(req, timeout=1.0)
     assert calls == 1
 
 
-def test_opener_uses_no_proxy_for_loopback_and_system_proxy_for_remote(
+def test_opener_uses_system_proxy_for_remote(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8443")
 
-    loopback_req = urllib.request.Request("http://127.0.0.1:42421/quota")
-    loopback_opener = quotas._build_opener(loopback_req)
-    loopback_proxy_handlers = [
-        h for h in loopback_opener.handlers if isinstance(h, urllib.request.ProxyHandler)
-    ]
-    assert all(handler.proxies == {} for handler in loopback_proxy_handlers)
-
-    seen_hosts: list[str] = []
-
-    def fake_http_open(
-        _self: urllib.request.HTTPHandler, req: urllib.request.Request
-    ) -> Any:
-        seen_hosts.append(req.host)
-        return _make_urllib_response(req.full_url, code=200, msg="OK", body=b"{}")
-
-    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", fake_http_open)
-    with loopback_opener.open(loopback_req, timeout=1.0):
-        pass
-    assert seen_hosts == ["127.0.0.1:42421"]
-
-    remote_req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage")
-    remote_opener = quotas._build_opener(remote_req)
+    remote_opener = quotas._build_opener()
     remote_proxy_handlers = [
         h for h in remote_opener.handlers if isinstance(h, urllib.request.ProxyHandler)
     ]
@@ -333,6 +281,10 @@ def _load_fixture_bytes(filename: str) -> bytes:
     return (FIXTURES_DIR / filename).read_bytes()
 
 
+def _load_fixture_text(filename: str) -> str:
+    return (FIXTURES_DIR / filename).read_text(encoding="utf-8")
+
+
 def _write_claude_login(token: str = "fake-claude-token") -> Path:
     claude_dir = Path.home() / ".claude"
     claude_dir.mkdir(parents=True, exist_ok=True)
@@ -355,20 +307,6 @@ def _write_codex_login(
         tokens["account_id"] = account_id
     path = codex_dir / "auth.json"
     path.write_text(json.dumps({"tokens": tokens}), encoding="utf-8")
-    return path
-
-
-def _write_antigravity_discovery(
-    port: int = 42421,
-    csrf_token: str = "fake-csrf-token",
-) -> Path:
-    daemon_dir = Path.home() / ".gemini" / "antigravity-cli" / "daemon"
-    daemon_dir.mkdir(parents=True, exist_ok=True)
-    path = daemon_dir / "ls_active.json"
-    path.write_text(
-        json.dumps({"pid": 1234, "httpPort": port, "csrfToken": csrf_token}),
-        encoding="utf-8",
-    )
     return path
 
 
@@ -491,17 +429,16 @@ def test_probe_codex_parses_fixture_and_epoch_resets(
     }
 
 
-def test_probe_antigravity_parses_fixture_and_missing_remaining_fraction(
+def test_probe_antigravity_parses_usage_fixture_and_epoch_resets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_antigravity_discovery(port=42421, csrf_token="csrf-1")
-    seen: list[tuple[urllib.request.Request, float]] = []
+    seen: list[float] = []
 
-    def fake_open(req: urllib.request.Request, timeout: float) -> _FakeResponse:
-        seen.append((req, timeout))
-        return _FakeResponse(_load_fixture_bytes("antigravity_summary.json"))
+    def fake_run_agy_usage(timeout_s: float = quotas.AGY_USAGE_TIMEOUT_S) -> tuple[int, str, str]:
+        seen.append(timeout_s)
+        return 0, _load_fixture_text("antigravity_usage.json"), ""
 
-    monkeypatch.setattr(quotas, "_open", fake_open)
+    monkeypatch.setattr(quotas, "_run_agy_usage", fake_run_agy_usage)
     entry = quotas._probe_provider("antigravity")
 
     assert set(entry.keys()) == ENTRY_KEYS
@@ -509,45 +446,135 @@ def test_probe_antigravity_parses_fixture_and_missing_remaining_fraction(
     assert entry["label"] == "Antigravity"
     assert entry["status"] == "ok"
     assert entry["stale"] is False
+    assert isinstance(entry["fetched_at"], str)
     assert entry["hint"] is None
-    assert len(seen) == 1
-    assert seen[0][1] == quotas.LOOPBACK_TIMEOUT_S
+    assert seen == [quotas.AGY_USAGE_TIMEOUT_S]
 
     windows = entry["windows"]
     assert isinstance(windows, list)
-    assert len(windows) == 2
-    assert windows[0] == {
-        "id": "gemini-weekly",
-        "label": "Weekly Limit Remaining",
-        "used_percent": 15.0,
-        "window_minutes": 10080,
-        "resets_at": "2026-09-30T12:00:00Z",
-    }
-    assert windows[1] == {
-        "id": "gemini-5h",
-        "label": "5-Hour Limit Remaining",
-        "used_percent": 50.0,
-        "window_minutes": 300,
-        "resets_at": "2026-09-23T16:00:00Z",
-    }
+    assert len(windows) == 4
+    for window in windows:
+        assert set(window.keys()) == WINDOW_KEYS
 
-    # Missing remainingFraction counts as 0 remaining -> 100% used.
-    missing_rf_body = json.dumps(
-        {"response": {"buckets": [{"bucketId": "gemini-pro", "window": "daily"}]}}
-    ).encode("utf-8")
+    assert windows == [
+        {
+            "id": "gemini-weekly",
+            "label": "Gemini Models weekly",
+            "used_percent": 28.9966,
+            "window_minutes": 10080,
+            "resets_at": "2026-12-13T01:43:15Z",
+        },
+        {
+            "id": "gemini-5h",
+            "label": "Gemini Models 5h",
+            "used_percent": 6.4634,
+            "window_minutes": 300,
+            "resets_at": "2026-12-08T19:37:58Z",
+        },
+        {
+            "id": "3p-weekly",
+            "label": "Claude and GPT models weekly",
+            "used_percent": 0.0,
+            "window_minutes": 10080,
+            "resets_at": None,
+        },
+        {
+            "id": "3p-5h",
+            "label": "Claude and GPT models 5h",
+            "used_percent": 0.0,
+            "window_minutes": 300,
+            "resets_at": None,
+        },
+    ]
+
+
+def test_probe_antigravity_handles_fallbacks_clamping_resets_and_missing_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "buckets": [
+                            {
+                                "id": "gemini-pro",
+                                "window": "daily",
+                                "reset_time": "1970-01-01T00:00:01Z",
+                            },
+                            {
+                                "id": "   ",
+                                "window": "5h",
+                                "remaining_fraction": 0.5,
+                            },
+                            {
+                                "window": "weekly",
+                                "remaining_fraction": 0.5,
+                            },
+                        ]
+                    },
+                    {
+                        "name": "Edge Models",
+                        "buckets": [
+                            {
+                                "id": "edge-nan",
+                                "window": "30m",
+                                "remaining_fraction": "NaN",
+                                "reset_time": "not-a-timestamp",
+                            },
+                            {
+                                "id": "edge-over",
+                                "window": "5h",
+                                "remaining_fraction": 1.5,
+                                "reset_time": "1969-12-31T23:59:59Z",
+                            },
+                            {
+                                "id": "edge-under",
+                                "remaining_fraction": -0.25,
+                                "reset_time": "1970-01-01T00:00:02Z",
+                            },
+                        ],
+                    },
+                ]
+            },
+        },
+    }
     monkeypatch.setattr(
-        quotas, "_open", lambda _req, _timeout: _FakeResponse(missing_rf_body)
+        quotas, "_run_agy_usage", lambda _timeout=20.0: (0, json.dumps(payload), "")
     )
-    entry2 = quotas._probe_provider("antigravity")
-    assert entry2["status"] == "ok"
-    assert entry2["windows"] == [
+    entry = quotas._probe_provider("antigravity")
+    assert entry["status"] == "ok"
+    assert entry["windows"] == [
         {
             "id": "gemini-pro",
             "label": "gemini-pro",
             "used_percent": 100.0,
             "window_minutes": 1440,
             "resets_at": None,
-        }
+        },
+        {
+            "id": "edge-nan",
+            "label": "Edge Models 30m",
+            "used_percent": 100.0,
+            "window_minutes": 30,
+            "resets_at": None,
+        },
+        {
+            "id": "edge-over",
+            "label": "Edge Models 5h",
+            "used_percent": 0.0,
+            "window_minutes": 300,
+            "resets_at": None,
+        },
+        {
+            "id": "edge-under",
+            "label": "Edge Models",
+            "used_percent": 100.0,
+            "window_minutes": None,
+            "resets_at": "1970-01-01T00:00:02Z",
+        },
     ]
 
 
@@ -592,9 +619,37 @@ def test_no_login_status_and_macos_claude_keychain_hint(
     assert codex_missing["status"] == "no_login"
     assert codex_missing["hint"] == "Run `codex` once"
 
+    monkeypatch.setattr(quotas, "_run_agy_usage", lambda _timeout=20.0: None)
     agy_missing = quotas._probe_provider("antigravity")
     assert agy_missing["status"] == "no_login"
     assert agy_missing["hint"] == "Run `agy` once"
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr"),
+    [
+        (1, "", "You are not logged into Antigravity.\n"),
+        (0, "You are not logged into Antigravity.\n", ""),
+        (2, "ERROR: User NOT LOGGED IN", ""),
+        (1, '{"status": "ERROR", "response": "Not logged in to Antigravity"}', ""),
+    ],
+    ids=["stderr-exit-1", "stdout-exit-0", "mixed-case-exit-2", "json-response"],
+)
+def test_antigravity_not_logged_in_output_maps_to_no_login(
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+) -> None:
+    monkeypatch.setattr(
+        quotas,
+        "_run_agy_usage",
+        lambda _timeout=20.0: (returncode, stdout, stderr),
+    )
+    entry = quotas._probe_provider("antigravity")
+    assert entry["status"] == "no_login"
+    assert entry["hint"] == "Run `agy` once"
+    assert entry["windows"] == []
 
 
 def test_http_401_maps_to_login_expired(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -611,19 +666,91 @@ def test_http_401_maps_to_login_expired(monkeypatch: pytest.MonkeyPatch) -> None
     assert "secret body" not in json.dumps(entry)
 
 
-def test_antigravity_connection_refused_maps_to_unavailable(
+def test_antigravity_timeout_maps_to_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _write_antigravity_discovery()
+    def raise_timeout(_timeout: float = 20.0) -> Any:
+        raise subprocess.TimeoutExpired(
+            ["agy", "usage", "--json"],
+            20.0,
+            output="raw-timeout-stdout",
+            stderr="raw-timeout-stderr",
+        )
 
-    def fake_open(_req: urllib.request.Request, _timeout: float) -> Any:
-        raise URLError(ConnectionRefusedError(111, "Connection refused"))
-
-    monkeypatch.setattr(quotas, "_open", fake_open)
+    monkeypatch.setattr(quotas, "_run_agy_usage", raise_timeout)
     entry = quotas._probe_provider("antigravity")
     assert entry["status"] == "unavailable"
-    assert entry["hint"] == "Start Antigravity"
+    assert entry["hint"] == "agy usage timed out"
     assert entry["windows"] == []
+    assert "raw-timeout" not in json.dumps(entry)
+
+
+def test_antigravity_oserror_maps_to_error_without_leaking_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_oserror(_timeout: float = 20.0) -> Any:
+        raise OSError("cannot execute /secret/bin/agy")
+
+    monkeypatch.setattr(quotas, "_run_agy_usage", raise_oserror)
+    entry = quotas._probe_provider("antigravity")
+    assert entry["status"] == "error"
+    assert entry["hint"] == "failed to run agy"
+    assert entry["windows"] == []
+    assert "/secret/bin/agy" not in json.dumps(entry)
+
+
+def test_antigravity_nonzero_exit_maps_to_error_without_raw_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        quotas,
+        "_run_agy_usage",
+        lambda _timeout=20.0: (1, "raw-stdout-secret", "raw-stderr-secret"),
+    )
+    entry = quotas._probe_provider("antigravity")
+    assert entry["status"] == "error"
+    assert entry["hint"] == "agy usage failed"
+    assert entry["windows"] == []
+    serialized = json.dumps(entry)
+    assert "raw-stdout-secret" not in serialized
+    assert "raw-stderr-secret" not in serialized
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "{not json raw-leak",
+        "[]",
+        "null",
+        json.dumps({"status": "ERROR", "response": "raw-leak", "command": {"data": {"groups": []}}}),
+        json.dumps({"command": {"data": {"groups": []}}}),
+        json.dumps({"status": "SUCCESS"}),
+        json.dumps({"status": "SUCCESS", "command": {}}),
+        json.dumps({"status": "SUCCESS", "command": {"data": {}}}),
+        json.dumps({"status": "SUCCESS", "command": {"data": {"groups": {}}}}),
+    ],
+    ids=[
+        "invalid-json",
+        "list",
+        "null",
+        "status-not-success",
+        "missing-status",
+        "missing-command",
+        "missing-data",
+        "missing-groups",
+        "non-list-groups",
+    ],
+)
+def test_antigravity_invalid_json_or_schema_maps_to_error(
+    monkeypatch: pytest.MonkeyPatch,
+    stdout: str,
+) -> None:
+    monkeypatch.setattr(quotas, "_run_agy_usage", lambda _timeout=20.0: (0, stdout, ""))
+    entry = quotas._probe_provider("antigravity")
+    assert entry["status"] == "error"
+    assert entry["hint"] == "invalid response"
+    assert entry["windows"] == []
+    assert "raw-leak" not in json.dumps(entry)
 
 
 @pytest.mark.parametrize(
@@ -836,6 +963,100 @@ def test_monitor_stale_keeps_last_good_windows_and_fetched_at_and_recovers(
     ]
 
 
+def test_monitor_antigravity_stale_windows_after_failure_and_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+    mode = ["ok"]
+
+    def fake_run_agy_usage(_timeout: float = 20.0) -> tuple[int, str, str] | None:
+        if mode[0] == "ok":
+            return 0, _load_fixture_text("antigravity_usage.json"), ""
+        if mode[0] == "timeout":
+            raise subprocess.TimeoutExpired(["agy", "usage", "--json"], 20.0)
+        if mode[0] == "error":
+            return 1, "", "backend error raw-secret"
+        if mode[0] == "no_login":
+            return 1, "", "You are not logged into Antigravity."
+        recovered_payload = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-5h",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.25,
+                                    "reset_time": "2026-12-09T02:00:00Z",
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+        }
+        return 0, json.dumps(recovered_payload), ""
+
+    monkeypatch.setattr(quotas, "_run_agy_usage", fake_run_agy_usage)
+    monitor = quotas.QuotaMonitor(clock=lambda: now[0])
+
+    good = monitor.read("antigravity")
+    assert good["status"] == "ok"
+    assert good["stale"] is False
+    good_windows = good["windows"]
+    good_fetched_at = good["fetched_at"]
+    assert isinstance(good_fetched_at, str)
+    assert isinstance(good_windows, list) and len(good_windows) == 4
+
+    now[0] = 61.0
+    mode[0] = "timeout"
+    stale_timeout = monitor.read("antigravity")
+    assert stale_timeout["status"] == "unavailable"
+    assert stale_timeout["stale"] is True
+    assert stale_timeout["hint"] == "agy usage timed out"
+    assert stale_timeout["windows"] == good_windows
+    assert stale_timeout["fetched_at"] == good_fetched_at
+
+    now[0] = 122.0
+    mode[0] = "error"
+    stale_error = monitor.read("antigravity")
+    assert stale_error["status"] == "error"
+    assert stale_error["stale"] is True
+    assert stale_error["hint"] == "agy usage failed"
+    assert stale_error["windows"] == good_windows
+    assert stale_error["fetched_at"] == good_fetched_at
+    assert "raw-secret" not in json.dumps(stale_error)
+
+    now[0] = 183.0
+    mode[0] = "no_login"
+    stale_no_login = monitor.read("antigravity")
+    assert stale_no_login["status"] == "no_login"
+    assert stale_no_login["stale"] is True
+    assert stale_no_login["hint"] == "Run `agy` once"
+    assert stale_no_login["windows"] == good_windows
+    assert stale_no_login["fetched_at"] == good_fetched_at
+
+    now[0] = 244.0
+    mode[0] = "recovered"
+    recovered = monitor.read("antigravity")
+    assert recovered["status"] == "ok"
+    assert recovered["stale"] is False
+    assert recovered["hint"] is None
+    assert recovered["windows"] == [
+        {
+            "id": "gemini-5h",
+            "label": "Gemini Models 5h",
+            "used_percent": 75.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-09T02:00:00Z",
+        }
+    ]
+
+
 def test_monitor_single_flight_two_threads_cause_one_open_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -965,7 +1186,7 @@ def test_monitor_3xx_through_real_opener_returns_error_without_second_request(
     monkeypatch.setattr(
         quotas,
         "_open",
-        lambda req, timeout: quotas._build_opener(req).open(req, timeout=timeout),
+        lambda req, timeout: quotas._build_opener().open(req, timeout=timeout),
     )
 
     monitor = quotas.QuotaMonitor(clock=lambda: 10.0)
@@ -982,14 +1203,13 @@ def test_sentinel_token_path_and_body_never_appear_in_entry_or_caplog(
 ) -> None:
     sentinel_claude = "SENTINEL-CLAUDE-TOKEN-998877"
     sentinel_codex = "SENTINEL-CODEX-TOKEN-665544"
-    sentinel_csrf = "SENTINEL-AGY-CSRF-332211"
+    sentinel_agy = "SENTINEL-AGY-RAW-OUTPUT-332211"
     sentinel_body = "SENTINEL-RAW-BODY-445566"
 
     claude_path = _write_claude_login(sentinel_claude)
     codex_path = _write_codex_login(sentinel_codex, "SENTINEL-ACCT-1122")
-    agy_path = _write_antigravity_discovery(42421, sentinel_csrf)
 
-    scenarios: list[tuple[str, str, Any]] = [
+    http_scenarios: list[tuple[str, str, Any]] = [
         (
             "claude",
             "login_expired",
@@ -1023,16 +1243,45 @@ def test_sentinel_token_path_and_body_never_appear_in_entry_or_caplog(
                 f"not-json {sentinel_body} {sentinel_codex}".encode()
             ),
         ),
+    ]
+
+    agy_scenarios: list[tuple[str, Any]] = [
         (
-            "antigravity",
             "unavailable",
-            lambda _req, _t: (_ for _ in ()).throw(
-                URLError(ConnectionRefusedError(111, f"refused {sentinel_csrf} {agy_path}"))
+            lambda _t=20.0: (_ for _ in ()).throw(
+                subprocess.TimeoutExpired(
+                    ["agy", "usage", "--json"],
+                    20.0,
+                    output=sentinel_agy,
+                    stderr=sentinel_agy,
+                )
             ),
+        ),
+        (
+            "error",
+            lambda _t=20.0: (_ for _ in ()).throw(OSError(f"spawn failed {sentinel_agy}")),
+        ),
+        (
+            "error",
+            lambda _t=20.0: (1, sentinel_agy, f"stderr {sentinel_agy}"),
+        ),
+        (
+            "error",
+            lambda _t=20.0: (0, f"not-json {sentinel_agy}", ""),
         ),
     ]
 
-    for idx, (provider, expected_status, opener) in enumerate(scenarios):
+    secrets = (
+        sentinel_claude,
+        sentinel_codex,
+        "SENTINEL-ACCT-1122",
+        sentinel_agy,
+        sentinel_body,
+        str(claude_path),
+        str(codex_path),
+    )
+
+    for idx, (provider, expected_status, opener) in enumerate(http_scenarios):
         caplog.clear()
         monkeypatch.setattr(quotas, "_open", opener)
         monitor = quotas.QuotaMonitor(clock=lambda t=float(idx): t)
@@ -1044,16 +1293,23 @@ def test_sentinel_token_path_and_body_never_appear_in_entry_or_caplog(
         log_dump = caplog.text + " ".join(
             f"{r.getMessage()} {r.__dict__}" for r in caplog.records
         )
-        for secret in (
-            sentinel_claude,
-            sentinel_codex,
-            "SENTINEL-ACCT-1122",
-            sentinel_csrf,
-            sentinel_body,
-            str(claude_path),
-            str(codex_path),
-            str(agy_path),
-        ):
+        for secret in secrets:
+            assert secret not in serialized
+            assert secret not in log_dump
+
+    for idx, (expected_status, agy_runner) in enumerate(agy_scenarios):
+        caplog.clear()
+        monkeypatch.setattr(quotas, "_run_agy_usage", agy_runner)
+        monitor = quotas.QuotaMonitor(clock=lambda t=float(idx): t)
+        with caplog.at_level("DEBUG", logger="refract"):
+            entry = monitor.read("antigravity")
+        assert entry["status"] == expected_status
+        assert len(caplog.records) == 1
+        serialized = json.dumps(entry)
+        log_dump = caplog.text + " ".join(
+            f"{r.getMessage()} {r.__dict__}" for r in caplog.records
+        )
+        for secret in secrets:
             assert secret not in serialized
             assert secret not in log_dump
 
