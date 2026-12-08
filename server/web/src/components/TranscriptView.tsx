@@ -1,5 +1,5 @@
 import { Brain, ChevronRight, CircleDot, FilePen, Info, MessageSquare, TriangleAlert, Wrench } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { brief, clip } from "../transcript/brief";
@@ -10,8 +10,6 @@ const BOTTOM_THRESHOLD_PX = 24;
 /** Frames to keep re-aiming at the end while off-screen rows settle to their real height. */
 const SETTLE_FRAMES = 6;
 const COLLAPSIBLE_KINDS = new Set(["assistant", "thinking", "tool", "notice"]);
-
-type Filter = "all" | "tools";
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -125,13 +123,17 @@ const TranscriptRowItem = memo(function TranscriptRowItem({ row, open, complete,
   );
 });
 
-/** The element that really scrolls the transcript: the nearest overflowing scroll container, else the page. */
-function scrollingElement(node: HTMLElement | null): HTMLElement | null {
+/** The element that really scrolls the transcript: the nearest overflowing scroll container, else the nearest scroll container, else the page. */
+export function scrollingElement(node: HTMLElement | null): HTMLElement | null {
+  let candidate: HTMLElement | null = null;
   for (let el = node?.parentElement ?? null; el; el = el.parentElement) {
     const { overflowY } = getComputedStyle(el);
-    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return el;
+    if (overflowY === "auto" || overflowY === "scroll") {
+      if (el.scrollHeight > el.clientHeight) return el;
+      if (!candidate) candidate = el;
+    }
   }
-  return document.scrollingElement as HTMLElement | null;
+  return candidate ?? (document.scrollingElement as HTMLElement | null);
 }
 
 /**
@@ -163,7 +165,6 @@ export type TranscriptViewProps = {
 
 /** Renders the reduced transcript as a collapsible timeline that follows the tail while the reader is at the bottom. */
 export function TranscriptView({ rows = [], terminal = false, finished = false }: TranscriptViewProps) {
-  const [filter, setFilter] = useState<Filter>("all");
   const [toggles, setToggles] = useState<Readonly<Record<string, boolean>>>({});
   const [behind, setBehind] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
@@ -174,9 +175,7 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
   const stopFollow = useRef<() => void>(() => {});
 
   const onToggle = useCallback((id: string, open: boolean) => setToggles((prev) => ({ ...prev, [id]: open })), []);
-  const visible = useMemo(() => (filter === "tools" ? rows.filter((row) => row.kind === "tool") : rows), [rows, filter]);
-  const setAll = (open: boolean) =>
-    setToggles((prev) => ({ ...prev, ...Object.fromEntries(visible.filter((row) => COLLAPSIBLE_KINDS.has(row.kind)).map((row) => [row.id, open])) }));
+  const setAll = (open: boolean) => setToggles((prev) => ({ ...prev, ...Object.fromEntries(rows.filter((row) => COLLAPSIBLE_KINDS.has(row.kind)).map((row) => [row.id, open])) }));
 
   useEffect(() => {
     // Scroll events do not bubble, so capture them at the document and ignore scrollers that do not contain the transcript.
@@ -221,6 +220,14 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
     };
   };
 
+  // Reset a previously scrolled transcript container to the top when opening a finished job.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per mounted transcript (keyed by job id)
+  useLayoutEffect(() => {
+    if (!finished) return;
+    const scroller = scrollingElement(sectionRef.current);
+    if (scroller && !scroller.hidden) scroller.scrollTop = 0;
+  }, []);
+
   // `rows` changes on every append, so this runs once per batch; a job that is already finished opens at the top instead of the end.
   // biome-ignore lint/correctness/useExhaustiveDependencies: rows is the trigger, not a value read here
   useLayoutEffect(() => {
@@ -250,14 +257,6 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
   return (
     <section ref={sectionRef} aria-label="Output transcript" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <fieldset aria-label="Transcript filter" className="m-0 min-w-0 border-0 p-0 inline-flex gap-1">
-          <Button variant={filter === "all" ? "secondary" : "ghost"} size="sm" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
-            All
-          </Button>
-          <Button variant={filter === "tools" ? "secondary" : "ghost"} size="sm" aria-pressed={filter === "tools"} onClick={() => setFilter("tools")}>
-            Tools
-          </Button>
-        </fieldset>
         <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
           Expand all
         </Button>
@@ -269,14 +268,14 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
         {behind ? "New events below" : ""}
       </p>
       {behind && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-10 flex justify-center">
+        <div data-slot="jump-to-latest" className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center">
           <Button size="sm" className="pointer-events-auto shadow-card" onClick={jump}>
             Jump to latest
           </Button>
         </div>
       )}
       <ol className="flex flex-col gap-2">
-        {visible.map((row) => (
+        {rows.map((row) => (
           <TranscriptRowItem
             key={row.id}
             row={row}

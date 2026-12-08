@@ -1,11 +1,13 @@
 import { expect, test } from "@playwright/test";
 
-const parseCount = (text: string | null) => Number((text ?? "").replaceAll(",", "").trim());
-
-test("usage view shows disabled providers, switches day windows, and updates seeded token tables", async ({ page }) => {
+test("usage view shows disabled providers in the header strip and cards and links to Insights", async ({ page }) => {
   await page.goto("/dashboard/usage");
 
-  const strip = page.getByRole("region", { name: "Quota summary" });
+  await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Views" });
+  await expect(nav.getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
+
+  const strip = page.getByRole("banner").getByRole("region", { name: "Quota summary" });
   await expect(strip).toBeVisible();
   for (const label of ["Claude", "Codex", "Antigravity"]) {
     await expect(strip.getByRole("button", { name: new RegExp(`^${label}\\b`) })).toContainText("Disabled");
@@ -18,42 +20,17 @@ test("usage view shows disabled providers, switches day windows, and updates see
     await expect(card).toContainText("Quota probes are off");
   }
 
-  const tokens = page.getByRole("region", { name: "Token usage" });
-  const windowSelect = tokens.getByRole("combobox", { name: "Time window" });
-  await expect(windowSelect).toHaveText("7 days");
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Time window" })).toHaveCount(0);
 
-  const backendTable = tokens.getByRole("table", { name: "Tokens by backend" });
-  const claudeRow = backendTable.locator("tbody tr", { hasText: "claude" });
-  await expect(claudeRow).toBeVisible();
-  expect(parseCount(await claudeRow.locator("td").nth(1).textContent())).toBeGreaterThanOrEqual(101);
-  await expect(claudeRow.locator("td").nth(2)).toHaveText("7,070");
-  await expect(claudeRow.locator("td").nth(3)).toHaveText("5,050");
-
-  await windowSelect.click();
-  await page.getByRole("option", { name: "30 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/usage\?days=30$/);
-  await expect(windowSelect).toHaveText("30 days");
-
-  await expect(claudeRow.locator("td").nth(2)).toHaveText("7,140");
-  await expect(claudeRow.locator("td").nth(3)).toHaveText("5,100");
-  expect(parseCount(await claudeRow.locator("td").nth(1).textContent())).toBeGreaterThanOrEqual(102);
-
-  await tokens.getByRole("tab", { name: "By model" }).click();
-  const modelRow = tokens.getByRole("table", { name: "Tokens by model" }).locator("tbody tr", { hasText: "e2e" });
-  await expect(modelRow.locator("td").nth(2)).toHaveText("7,140");
-  await expect(modelRow.locator("td").nth(3)).toHaveText("5,100");
-
-  await tokens.getByRole("tab", { name: "By target" }).click();
-  const targetRow = tokens.getByRole("table", { name: "Tokens by target" }).locator("tbody tr", { hasText: "e2e" });
-  await expect(targetRow.locator("td").nth(2)).toHaveText("7,140");
-  await expect(targetRow.locator("td").nth(3)).toHaveText("5,100");
-
-  await page.goto("/dashboard/usage?days=30");
-  await expect(tokens.getByRole("combobox", { name: "Time window" })).toHaveText("30 days");
-  await expect(backendTable.locator("tbody tr", { hasText: "claude" }).locator("td").nth(3)).toHaveText("5,100");
+  const main = page.getByRole("main");
+  await expect(main).toContainText("Token usage by model, backend, and target is on Insights.");
+  await main.getByRole("link", { name: "Insights" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/insights$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Insights" })).toBeVisible();
 });
 
-test("header navigation switches between Console and Usage and shares one quota poll", async ({ page }) => {
+test("views navigation switches between Jobs and Usage and shares one quota poll", async ({ page }) => {
   let quotaCalls = 0;
   await page.route(/\/dashboard\/api\/quotas(\?.*)?$/, async (route) => {
     quotaCalls += 1;
@@ -96,10 +73,11 @@ test("header navigation switches between Console and Usage and shares one quota 
     });
   });
 
-  await page.goto("/dashboard/");
+  await page.goto("/dashboard/jobs");
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
 
-  const strip = page.getByRole("region", { name: "Quota summary" });
+  const banner = page.getByRole("banner");
+  const strip = banner.getByRole("region", { name: "Quota summary" });
   const claudeTrigger = strip.getByRole("button", { name: /^Claude\b/ });
   await expect(claudeTrigger).toContainText("68%");
   await expect(strip.getByRole("progressbar", { name: "Claude quota" })).toHaveAttribute("aria-valuenow", "68");
@@ -110,10 +88,10 @@ test("header navigation switches between Console and Usage and shares one quota 
   await expect(tooltip).toContainText("weekly");
   await expect(tooltip).toContainText("68%");
 
-  const nav = page.getByRole("navigation", { name: "Dashboard" });
+  const nav = page.getByRole("navigation", { name: "Views" });
   await nav.getByRole("link", { name: "Usage" }).click();
   await expect(page).toHaveURL(/\/dashboard\/usage$/);
-  await expect(page.getByRole("region", { name: "Usage", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
   await expect(strip).toBeVisible();
 
   const codexCard = page.getByRole("article", { name: "Codex quota" });
@@ -122,8 +100,8 @@ test("header navigation switches between Console and Usage and shares one quota 
   await expect(codexCard).toContainText("HTTP 429");
   expect(quotaCalls).toBe(1);
 
-  await nav.getByRole("link", { name: "Console" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/$/);
+  await nav.getByRole("link", { name: "Jobs" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/jobs$/);
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
   await expect(strip).toBeVisible();
   expect(quotaCalls).toBe(1);

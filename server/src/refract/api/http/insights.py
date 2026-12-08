@@ -72,6 +72,10 @@ def get_stats(database: Any, days: int = 7,
     by_backend: dict[str, dict[str, int]] = {}
     by_model: dict[str, dict[str, int]] = {}
     by_target: dict[str, dict[str, int]] = {}
+    total_tokens: dict[str, int] = {
+        "input": 0, "uncached_input": 0, "output": 0,
+        "cache_read": 0, "cache_write": 0, "jobs": 0,
+    }
 
     def token_accumulator(mapping: dict[str, dict[str, int]], key: str) -> dict[str, int]:
         return mapping.setdefault(key, {"input": 0, "uncached_input": 0, "output": 0,
@@ -121,12 +125,16 @@ def get_stats(database: Any, days: int = 7,
             for name, value in values.items():
                 totals[name] += value
             totals["jobs"] += 1
+        for name, value in values.items():
+            total_tokens[name] += value
+        total_tokens["jobs"] += 1
+
+    def with_cache_ratio(item: dict[str, int]) -> dict[str, int | float]:
+        denom = item["uncached_input"] + item["cache_read"]
+        return {**item, "cache_hit_ratio": item["cache_read"] / denom if denom else 0.0}
 
     def add_cache_ratio(values: dict[str, dict[str, int]]) -> dict[str, dict[str, int | float]]:
-        return {key: {**item, "cache_hit_ratio": item["cache_read"] /
-                      (item["uncached_input"] + item["cache_read"])
-                      if item["uncached_input"] + item["cache_read"] else 0.0}
-                for key, item in values.items()}
+        return {key: with_cache_ratio(item) for key, item in values.items()}
 
     return {
         "days": days,
@@ -140,6 +148,7 @@ def get_stats(database: Any, days: int = 7,
                             "attempts_by_reason": by_reason,
                             "unknown_skipped_targets": unknown_skipped_targets,
                             "unknown_attempts": unknown_attempts},
-        "tokens": {"by_backend": add_cache_ratio(by_backend), "by_model": add_cache_ratio(by_model),
+        "tokens": {"total": with_cache_ratio(total_tokens),
+                   "by_backend": add_cache_ratio(by_backend), "by_model": add_cache_ratio(by_model),
                    "by_target": add_cache_ratio(by_target)},
     }

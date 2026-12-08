@@ -5,6 +5,9 @@ export const JobSummarySchema = z.object({
   state: z.string(),
   project_id: z.string().nullable(),
   project_root: z.string().nullable(),
+  repo_root: z.string().nullish(),
+  branch: z.string().nullish(),
+  removed: z.boolean().nullish(),
   agent: z.string().nullable(),
   profile: z.string().nullable(),
   target: z.string().nullable(),
@@ -16,9 +19,24 @@ export const JobSummarySchema = z.object({
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
+export const RepoWorktreeOptionSchema = z.object({
+  project_id: z.string(),
+  root: z.string(),
+  branch: z.string(),
+  removed: z.boolean(),
+});
+export type RepoWorktreeOption = z.infer<typeof RepoWorktreeOptionSchema>;
+
+export const RepoOptionSchema = z.object({
+  root: z.string(),
+  worktrees: z.array(RepoWorktreeOptionSchema),
+});
+export type RepoOption = z.infer<typeof RepoOptionSchema>;
+
 export const JobOptionsSchema = z.object({
   states: z.array(z.string()),
   projects: z.array(z.object({ id: z.string(), root: z.string() })),
+  repos: z.array(RepoOptionSchema).nullish(),
   agents: z.array(z.string()),
   targets: z.array(z.string()),
 });
@@ -59,6 +77,32 @@ export type Step = z.infer<typeof StepSchema>;
 export const StepsSchema = z.array(StepSchema);
 export type Steps = z.infer<typeof StepsSchema>;
 
+export const AttemptTokensSchema = z.object({
+  context_used: z.number().nullish(),
+  context_window: z.number().nullish(),
+  input: z.number().nullish(),
+  output: z.number().nullish(),
+  cache_read: z.number().nullish(),
+  cache_write: z.number().nullish(),
+});
+export type AttemptTokens = z.infer<typeof AttemptTokensSchema>;
+
+export const AttemptSchema = z.object({
+  seq: z.number(),
+  reason: z.string(),
+  target: z.string(),
+  backend: z.string(),
+  model: z.string().nullable(),
+  state: z.string(),
+  failure_kind: z.string().nullable(),
+  started_at: z.string(),
+  finished_at: z.string().nullable(),
+  duration_ms: z.number().nullable(),
+  replay_safe: z.boolean(),
+  tokens: AttemptTokensSchema.nullish(),
+});
+export type Attempt = z.infer<typeof AttemptSchema>;
+
 export const JobDetailSchema = JobSummarySchema.extend({
   started_at: z.string().nullable(),
   finished_at: z.string().nullable(),
@@ -66,6 +110,7 @@ export const JobDetailSchema = JobSummarySchema.extend({
   result: JobResultSchema,
   pending_question: PendingQuestionSchema.nullable(),
   steps: StepsSchema.nullish(),
+  attempts: z.array(AttemptSchema).nullish(),
   timeout_s: z.number().nullish(),
   target_count: z.number().nullish(),
   reasoning: z.string().nullish(),
@@ -83,6 +128,134 @@ export const OutputPageSchema = z.object({
   terminal: z.boolean(),
 });
 export type OutputPage = z.infer<typeof OutputPageSchema>;
+
+export const TargetViewSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  backend: z.string(),
+  max_concurrency: z.number(),
+  active: z.number(),
+  healthy: z.boolean(),
+  circuit_open_until: z.string(),
+  breaker_state: z.string(),
+  cooldown_s: z.number(),
+  probing: z.boolean(),
+});
+export type TargetView = z.infer<typeof TargetViewSchema>;
+
+export const ConfigHealthSchema = z.object({
+  attempted_at: z.string(),
+  successful_at: z.string(),
+  source_path: z.string(),
+  modification_time: z.string(),
+  revision: z.string(),
+  valid: z.boolean(),
+  latest_error: z.string(),
+  last_known_good_revision: z.string(),
+});
+export type ConfigHealth = z.infer<typeof ConfigHealthSchema>;
+
+export const TargetsResponseSchema = z.object({
+  targets: z.array(TargetViewSchema),
+  config: ConfigHealthSchema,
+});
+export type TargetsResponse = z.infer<typeof TargetsResponseSchema>;
+
+export const TokenTotalsSchema = z.object({
+  input: z.number(),
+  uncached_input: z.number(),
+  output: z.number(),
+  cache_read: z.number(),
+  cache_write: z.number(),
+  jobs: z.number(),
+  cache_hit_ratio: z.number(),
+});
+export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
+
+export const StatsResponseSchema = z.object({
+  days: z.number(),
+  work_delegated: z.object({
+    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
+    by_state: z.record(z.string(), z.number()),
+    breakdown: z.array(
+      z.object({
+        profile: z.string(),
+        agent: z.string(),
+        target: z.string(),
+        state: z.string(),
+        jobs: z.number(),
+      }),
+    ),
+    worker_hours: z.number(),
+    success_rate: z.number(),
+    daily: z.record(z.string(), z.object({ succeeded: z.number(), failed: z.number() })),
+  }),
+  failover_saves: z.object({
+    skipped_targets: z.number(),
+    retries: z.number(),
+    attempts_by_reason: z.record(z.string(), z.number()),
+    unknown_skipped_targets: z.number(),
+    unknown_attempts: z.number(),
+  }),
+  tokens: z.object({
+    total: TokenTotalsSchema,
+    by_backend: z.record(z.string(), TokenTotalsSchema),
+    by_model: z.record(z.string(), TokenTotalsSchema),
+    by_target: z.record(z.string(), TokenTotalsSchema),
+  }),
+});
+export const STATS_DAYS = [1, 7, 30, 365] as const;
+export type StatsDays = (typeof STATS_DAYS)[number];
+export type StatsResponse = z.infer<typeof StatsResponseSchema>;
+
+export const OverviewStepsSummarySchema = z.object({
+  done: z.number(),
+  total: z.number(),
+  current: z.string().nullable(),
+});
+export type OverviewStepsSummary = z.infer<typeof OverviewStepsSummarySchema>;
+
+export const OverviewActiveJobSchema = z.object({
+  id: z.string(),
+  state: z.string(),
+  agent: z.string().nullable(),
+  profile: z.string().nullable(),
+  target: z.string().nullable(),
+  project_root: z.string().nullable(),
+  created_at: z.string(),
+  started_at: z.string().nullable(),
+  attempt_seq: z.number().nullable(),
+  attempt_started_at: z.string().nullable(),
+  timeout_s: z.number(),
+  deadline_at: z.string().nullable(),
+  steps: OverviewStepsSummarySchema.nullable(),
+  pending_question: PendingQuestionSchema.nullable(),
+});
+export type OverviewActiveJob = z.infer<typeof OverviewActiveJobSchema>;
+
+export const OverviewFailureJobSchema = z.object({
+  id: z.string(),
+  agent: z.string().nullable(),
+  target: z.string().nullable(),
+  failure_kind: z.string().nullable(),
+  finished_at: z.string(),
+});
+export type OverviewFailureJob = z.infer<typeof OverviewFailureJobSchema>;
+
+export const OverviewSchema = z.object({
+  now: z.string(),
+  counts: z.object({
+    running: z.number(),
+    queued: z.number(),
+  }),
+  active: z.array(OverviewActiveJobSchema),
+  recent_failures: z.object({
+    since: z.string(),
+    count: z.number(),
+    jobs: z.array(OverviewFailureJobSchema),
+  }),
+});
+export type Overview = z.infer<typeof OverviewSchema>;
 
 export const JobActionResponseSchema = z.object({
   job_id: z.string(),
@@ -120,57 +293,6 @@ export const QuotasSchema = z.object({
   providers: z.array(ProviderQuotaSchema),
 });
 export type Quotas = z.infer<typeof QuotasSchema>;
-
-export const TokenTotalsSchema = z.object({
-  input: z.number(),
-  uncached_input: z.number(),
-  output: z.number(),
-  cache_read: z.number(),
-  cache_write: z.number(),
-  jobs: z.number(),
-  cache_hit_ratio: z.number(),
-});
-export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
-
-export const StatsBreakdownRowSchema = z.object({
-  profile: z.string(),
-  agent: z.string(),
-  target: z.string(),
-  state: z.string(),
-  jobs: z.number(),
-});
-export type StatsBreakdownRow = z.infer<typeof StatsBreakdownRowSchema>;
-
-export const StatsDailyCountsSchema = z.object({
-  succeeded: z.number(),
-  failed: z.number(),
-});
-export type StatsDailyCounts = z.infer<typeof StatsDailyCountsSchema>;
-
-export const StatsSchema = z.object({
-  days: z.number(),
-  work_delegated: z.object({
-    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
-    by_state: z.record(z.string(), z.number()),
-    breakdown: z.array(StatsBreakdownRowSchema),
-    worker_hours: z.number(),
-    success_rate: z.number(),
-    daily: z.record(z.string(), StatsDailyCountsSchema),
-  }),
-  failover_saves: z.object({
-    skipped_targets: z.number(),
-    retries: z.number(),
-    attempts_by_reason: z.record(z.string(), z.number()),
-    unknown_skipped_targets: z.number(),
-    unknown_attempts: z.number(),
-  }),
-  tokens: z.object({
-    by_backend: z.record(z.string(), TokenTotalsSchema),
-    by_model: z.record(z.string(), TokenTotalsSchema),
-    by_target: z.record(z.string(), TokenTotalsSchema),
-  }),
-});
-export type Stats = z.infer<typeof StatsSchema>;
 
 /** Job states after which a job never changes again (mirrors TERMINAL_STATES on the server). */
 export const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
@@ -259,6 +381,28 @@ export function getJobOutput(
   return request(OutputPageSchema, `${base}/jobs/${encodeURIComponent(id)}/output?after=${after}`, { signal }, fetcher);
 }
 
+export function getTargets(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<TargetsResponse> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(TargetsResponseSchema, `${base}/targets`, { signal }, fetcher);
+}
+
+export function getOverview(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Overview> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(OverviewSchema, `${base}/overview`, { signal }, fetcher);
+}
+
+/** `tzOffsetMinutes` is the UTC offset in minutes, east positive; `-new Date().getTimezoneOffset()` in a browser. */
+export function getStats(
+  days: StatsDays,
+  tzOffsetMinutes: number,
+  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
+  maybeSignal?: AbortSignal,
+): Promise<StatsResponse> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  const offset = tzOffsetMinutes || 0;
+  return request(StatsResponseSchema, `${base}/stats?days=${days}&tz_offset_minutes=${offset}`, { signal }, fetcher);
+}
+
 export function postJobAction(
   id: string,
   action: "cancel" | "answer",
@@ -304,18 +448,4 @@ export function submitFromJob(
 export function getQuotas(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Quotas> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(QuotasSchema, `${base}/quotas`, { signal }, fetcher);
-}
-
-export function getStats(
-  days: number,
-  tzOffsetMinutes = 0,
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
-  maybeSignal?: AbortSignal,
-): Promise<Stats> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  const query = new URLSearchParams({
-    days: String(days),
-    tz_offset_minutes: String(tzOffsetMinutes),
-  });
-  return request(StatsSchema, `${base}/stats?${query}`, { signal }, fetcher);
 }

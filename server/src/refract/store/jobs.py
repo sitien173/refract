@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,6 +19,16 @@ _TERMINAL = tuple(sorted(TERMINAL_STATES))
 _TERMINAL_SQL = ",".join("?" for _ in _TERMINAL)
 _LATEST = "SELECT a.{column} FROM attempts a WHERE a.job_id=j.id {extra} ORDER BY a.seq DESC LIMIT 1"
 _TARGET = "COALESCE((" + _LATEST.format(column="target", extra="") + "), '')"
+MAX_SEARCH_LENGTH = 200
+_SEARCH_COLUMNS = (
+    "j.id",
+    "COALESCE(p.root, '')",
+    "j.state",
+    "j.agent",
+    "j.profile",
+    _TARGET,
+    "j.session",
+)
 # Model, duration, and token totals live on attempts; the job row reports them through these columns.
 DERIVED = ", ".join([
     f"{_TARGET} AS target",
@@ -31,6 +41,39 @@ DERIVED = ", ".join([
       for column in ("tok_context_used", "tok_context_window")),
 ])
 RECORD = f"SELECT j.*, {DERIVED} FROM jobs j"
+_ACTIVE_OVERVIEW_SQL = (
+    "WITH active_jobs AS ("
+    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json"
+    " FROM jobs WHERE state = 'queued'"
+    " UNION ALL"
+    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json"
+    " FROM jobs WHERE state = 'running'"
+    ")"
+    " SELECT j.id, j.state, j.agent, j.profile, COALESCE(p.root, '') AS project_root,"
+    " j.created_at, j.started_at, j.plan_json,"
+    " COALESCE(a.target, '') AS target,"
+    " a.seq AS attempt_seq,"
+    " a.started_at AS attempt_started_at,"
+    " a.steps AS steps"
+    " FROM active_jobs j"
+    " LEFT JOIN projects p ON j.project_id = p.id"
+    " LEFT JOIN attempts a ON a.id = ("
+    "  SELECT a2.id FROM attempts a2 WHERE a2.job_id = j.id ORDER BY a2.seq DESC LIMIT 1"
+    " )"
+    " ORDER BY j.created_at, j.id"
+)
+_RECENT_FAILURES_COUNT_SQL = (
+    "SELECT COUNT(*) FROM jobs"
+    " WHERE state = 'failed' AND COALESCE(finished_at, updated_at) >= ?"
+)
+_RECENT_FAILURES_SQL = (
+    f"SELECT j.id, j.agent, {_TARGET} AS target, j.failure_kind,"
+    " COALESCE(j.finished_at, j.updated_at) AS finished_at"
+    " FROM jobs j"
+    " WHERE j.state = 'failed' AND COALESCE(j.finished_at, j.updated_at) >= ?"
+    " ORDER BY COALESCE(j.finished_at, j.updated_at) DESC, j.id DESC"
+    " LIMIT ?"
+)
 
 
 def encode_cursor(created_at: str, job_id: str) -> str:
@@ -184,6 +227,17 @@ def live(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
     return [dict(row) for row in conn.execute(sql, (limit,)).fetchall()]
 
 
+def active_overview(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(_ACTIVE_OVERVIEW_SQL).fetchall()
+    return [dict(row) for row in rows]
+
+
+def recent_failures(conn: sqlite3.Connection, since: str, *, limit: int = 10) -> tuple[int, list[dict[str, Any]]]:
+    total = int(conn.execute(_RECENT_FAILURES_COUNT_SQL, (since,)).fetchone()[0])
+    rows = conn.execute(_RECENT_FAILURES_SQL, (since, limit)).fetchall()
+    return total, [dict(row) for row in rows]
+
+
 def for_project(conn: sqlite3.Connection, project_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(f"{RECORD} WHERE j.project_id=? ORDER BY j.created_at DESC", (project_id,))
     return [dict(row) for row in rows]
@@ -210,21 +264,39 @@ def overview(
 def summaries(
     conn: sqlite3.Connection, *, state: str | None, project_id: str | None, agent: str | None,
     target: str | None, q: str | None, cursor: str | None, limit: int,
+    project_ids: Sequence[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     if limit <= 0 or limit > 200:
         raise ValueError("limit must be between 1 and 200")
+    if project_id is not None and project_ids is not None:
+        raise ValueError("Cannot filter by both project and repo")
+    if q is not None and len(q) > MAX_SEARCH_LENGTH:
+        raise ValueError(f"q must be at most {MAX_SEARCH_LENGTH} characters")
+    decoded_cursor = decode_cursor(cursor) if cursor else None
+    id_list: list[str] | None = None
+    if project_ids is not None:
+        id_list = list(project_ids)
+        if not id_list:
+            return [], None
     clauses: list[str] = []
     params: list[Any] = []
     for column, value in (("j.state", state), ("j.project_id", project_id), ("j.agent", agent), (_TARGET, target)):
         if value is not None:
             clauses.append(f"{column} = ?")
             params.append(value)
+    if id_list is not None:
+        placeholders = ", ".join("?" for _ in id_list)
+        clauses.append(f"j.project_id IN ({placeholders})")
+        params.extend(id_list)
     if q:
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        clauses.append("j.id LIKE ? ESCAPE '\\' COLLATE NOCASE")
-        params.append(f"%{escaped}%")
-    if cursor:
-        created_at, cursor_id = decode_cursor(cursor)
+        pattern = f"%{escaped}%"
+        clauses.append(
+            "(" + " OR ".join(f"{col} LIKE ? ESCAPE '\\' COLLATE NOCASE" for col in _SEARCH_COLUMNS) + ")"
+        )
+        params.extend([pattern] * len(_SEARCH_COLUMNS))
+    if decoded_cursor is not None:
+        created_at, cursor_id = decoded_cursor
         clauses.append("(j.created_at < ? OR (j.created_at = ? AND j.id < ?))")
         params.extend([created_at, created_at, cursor_id])
     sql = (

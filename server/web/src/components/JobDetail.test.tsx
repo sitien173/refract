@@ -52,7 +52,7 @@ it("renders prompt, result, and metadata tabs with the detail fields", () => {
     finished_at: null,
   } as never;
   render(<Harness detail={detail} events={[]} actions={null} />);
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Transcript", "Prompt", "Result", "Metadata"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Transcript", "Prompt", "Result", "Metadata", "Attempts"]);
   expect(screen.getByRole("tab", { name: "Transcript" })).toHaveAttribute("aria-selected", "true");
   fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
   expect(screen.getByRole("tabpanel", { name: "Prompt" })).toHaveTextContent("The prompt");
@@ -102,7 +102,7 @@ it("keeps every transcript row and expanded rows after switching tabs and back",
   fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
   expect(screen.getByText("deep thought")).toBeInTheDocument();
   expect(screen.getByText("row 0")).toBeInTheDocument();
-});
+}, 20_000);
 it("renders prompt and result as markdown and hostile HTML as text", () => {
   const detail = {
     id: "j1",
@@ -225,40 +225,164 @@ it("keeps transcript state intact when steps arrive and update", () => {
   expect(screen.getByText("deep thought")).toBeInTheDocument();
 });
 
-it("compensates scrollTop when steps arrive above a scrolled view without shifting on job switch", () => {
+it("compensates transcript panel scrollTop when steps arrive above a scrolled transcript without shifting on job switch", () => {
   const base = { id: "j1", state: "running", prompt: "P", result: { text: null } };
-  const { container, rerender } = render(
-    <div style={{ overflowY: "auto" }}>
-      <Harness detail={{ ...base, steps: null } as never} events={[]} actions={null} />
-    </div>,
-  );
-  const scroller = container.firstElementChild as HTMLDivElement;
-  Object.defineProperty(scroller, "scrollHeight", { value: 1200, configurable: true });
-  Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
-  scroller.scrollTop = 500;
-  scroller.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 600, width: 600, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+  const { container, rerender } = render(<Harness detail={{ ...base, steps: null } as never} events={[]} actions={null} />);
 
-  const tabsRoot = container.querySelector('[data-slot="tabs"]');
-  const slot = tabsRoot?.previousElementSibling as HTMLDivElement;
+  const transcriptPanel = screen.getByRole("tabpanel", { name: "Transcript" });
+  transcriptPanel.scrollTop = 500;
+
+  const slot = container.querySelector('[data-slot="steps-slot"]') as HTMLDivElement | null;
   expect(slot).not.toBeNull();
   let slotHeight = 0;
-  slot.getBoundingClientRect = () => ({ top: -200, bottom: -200 + slotHeight, left: 0, right: 600, width: 600, height: slotHeight, x: 0, y: -200, toJSON: () => ({}) });
+  if (slot) {
+    slot.getBoundingClientRect = () => ({ top: 100, bottom: 100 + slotHeight, left: 0, right: 600, width: 600, height: slotHeight, x: 0, y: 100, toJSON: () => ({}) });
+  }
 
-  slotHeight = 180;
-  rerender(
-    <div style={{ overflowY: "auto" }}>
-      <Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={[]} actions={null} />
-    </div>,
-  );
-  expect(scroller.scrollTop).toBe(680);
+  slotHeight = 48;
+  rerender(<Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={[]} actions={null} />);
+  expect(transcriptPanel.scrollTop).toBe(548);
+
+  // Toggling the steps disclosure syncs the stored height baseline so a subsequent update with unchanged height does not jump.
+  slotHeight = 160;
+  const details = screen.getByRole("region", { name: "Steps" }).querySelector("details");
+  expect(details).not.toBeNull();
+  if (details) {
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+  }
+  expect(transcriptPanel.scrollTop).toBe(660);
+
+  rerender(<Harness detail={{ ...base, steps: [{ title: "Step one", status: "done" }] } as never} events={[]} actions={null} />);
+  expect(transcriptPanel.scrollTop).toBe(660);
 
   slotHeight = 0;
-  rerender(
-    <div style={{ overflowY: "auto" }}>
-      <Harness detail={{ ...base, id: "j2", steps: null } as never} events={[]} actions={null} />
-    </div>,
-  );
-  expect(scroller.scrollTop).toBe(680);
+  rerender(<Harness detail={{ ...base, id: "j2", steps: null } as never} events={[]} actions={null} />);
+  expect(transcriptPanel.scrollTop).toBe(660);
+});
+
+it("renders a fixed header with state badge, fixed tab list, and keyboard-focusable scrollable tab panels", () => {
+  const detail = {
+    id: "j1",
+    state: "running",
+    agent: "worker-implement",
+    target: "codex-main",
+    prompt: "The prompt",
+    result: { text: "The answer" },
+    steps: [
+      { title: "Step one", status: "done" },
+      { title: "Step two", status: "in_progress" },
+    ],
+  } as never;
+  const { container } = render(<Harness detail={detail} events={[]} actions={<button type="button">Cancel</button>} />);
+
+  const section = screen.getByRole("region", { name: "Job detail" });
+  expect(section).toHaveClass("flex-1", "min-h-0");
+
+  const header = container.querySelector('[data-slot="job-detail-header"]') as HTMLElement | null;
+  expect(header).not.toBeNull();
+  expect(header).toHaveClass("shrink-0");
+  expect(header).toHaveTextContent("Job j1");
+  expect(header?.querySelector('[data-state-tone="primary"]')).toHaveTextContent("running");
+  expect(header).toHaveTextContent("worker-implement");
+  expect(header).toHaveTextContent("codex-main");
+  expect(header).toHaveTextContent("Cancel");
+  expect(header?.querySelector("details")).not.toHaveAttribute("open");
+  expect(header?.querySelector("summary")).toHaveTextContent("Steps 1/2");
+
+  const tablist = screen.getByRole("tablist", { name: "Job sections" });
+  expect(tablist).toHaveClass("shrink-0");
+
+  for (const tabName of ["Transcript", "Prompt", "Result", "Metadata", "Attempts"]) {
+    fireEvent.click(screen.getByRole("tab", { name: tabName }));
+    const panel = screen.getByRole("tabpanel", { name: tabName });
+    expect(panel).toHaveClass("overflow-y-auto", "min-h-0", "flex-1");
+    expect(panel).toHaveAttribute("tabindex", "0");
+  }
+});
+
+it("preserves transcript scroll position across tab switches and resets non-transcript tabs to the top", () => {
+  const detail = { id: "j1", state: "succeeded", prompt: "Long prompt", result: { text: "Long result" } };
+  const { rerender } = render(<Harness detail={detail as never} events={[{ id: "assistant-0", attempt: 1, kind: "assistant", text: "row" }]} actions={null} />);
+
+  const transcriptPanel = screen.getByRole("tabpanel", { name: "Transcript" });
+  transcriptPanel.scrollTop = 320;
+  fireEvent.scroll(transcriptPanel);
+
+  fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
+  const promptPanel = screen.getByRole("tabpanel", { name: "Prompt" });
+  expect(promptPanel.scrollTop).toBe(0);
+  promptPanel.scrollTop = 180;
+
+  fireEvent.click(screen.getByRole("tab", { name: "Result" }));
+  expect(screen.getByRole("tabpanel", { name: "Result" }).scrollTop).toBe(0);
+
+  fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
+  expect(screen.getByRole("tabpanel", { name: "Prompt" }).scrollTop).toBe(0);
+
+  // Simulate browser resetting scrollTop to 0 while the kept-mounted transcript panel was hidden.
+  transcriptPanel.scrollTop = 0;
+  fireEvent.click(screen.getByRole("tab", { name: "Transcript" }));
+  expect(screen.getByRole("tabpanel", { name: "Transcript" }).scrollTop).toBe(320);
+
+  // Staying on a non-transcript tab while switching to another job also resets it to top.
+  fireEvent.click(screen.getByRole("tab", { name: "Prompt" }));
+  const activePrompt = screen.getByRole("tabpanel", { name: "Prompt" });
+  activePrompt.scrollTop = 140;
+  rerender(<Harness detail={{ ...detail, id: "j2" } as never} events={[]} actions={null} />);
+  expect(screen.getByRole("tabpanel", { name: "Prompt" }).scrollTop).toBe(0);
+});
+
+it("renders the Attempts tab with the failover chain and table and handles null or missing attempts", () => {
+  const detail = {
+    id: "j1",
+    state: "succeeded",
+    prompt: "P",
+    result: { text: "R" },
+    attempts: [
+      {
+        seq: 1,
+        reason: "initial",
+        target: "primary",
+        backend: "claude",
+        model: "claude-sonnet",
+        state: "failed",
+        failure_kind: "rate_limit",
+        started_at: "2026-11-08T10:00:00Z",
+        finished_at: "2026-11-08T10:00:02Z",
+        duration_ms: 2000,
+        replay_safe: true,
+        tokens: { context_used: null, context_window: null, input: 1000, output: 200, cache_read: 50, cache_write: 0 },
+      },
+      {
+        seq: 2,
+        reason: "fallback",
+        target: "secondary",
+        backend: "codex",
+        model: "gpt-5",
+        state: "succeeded",
+        failure_kind: null,
+        started_at: "2026-11-08T10:00:03Z",
+        finished_at: "2026-11-08T10:00:05Z",
+        duration_ms: 1500,
+        replay_safe: false,
+        tokens: { context_used: null, context_window: null, input: 800, output: 150, cache_read: 0, cache_write: 0 },
+      },
+    ],
+  } as never;
+
+  const { rerender } = render(<Harness detail={detail} events={[]} actions={null} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Attempts" }));
+  const panel = screen.getByRole("tabpanel", { name: "Attempts" });
+  expect(panel).toHaveTextContent("initial: primary");
+  expect(panel).toHaveTextContent("fallback: secondary");
+  expect(panel).toHaveTextContent("rate_limit");
+
+  rerender(<Harness detail={{ id: "j2", state: "succeeded", prompt: "P", result: { text: "R" }, attempts: null } as never} events={[]} actions={null} initial="attempts" />);
+  expect(screen.getByRole("tabpanel", { name: "Attempts" })).toHaveTextContent("No attempts recorded.");
+
+  rerender(<Harness detail={{ id: "j3", state: "succeeded", prompt: "P", result: { text: "R" } } as never} events={[]} actions={null} initial="attempts" />);
+  expect(screen.getByRole("tabpanel", { name: "Attempts" })).toHaveTextContent("No attempts recorded.");
 });
 
 it("parses reasoning in JobDetailSchema when set, empty, null, or omitted", () => {

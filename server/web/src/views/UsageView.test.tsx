@@ -1,75 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { Quotas, Stats } from "../api";
-import { createQueryWrapper, createTestQueryClient } from "../test/query";
+import type { Quotas } from "../api";
 import { UsageView } from "./UsageView";
 
 const NOW = Date.parse("2026-12-08T10:00:00Z");
-
-const choose = (option: HTMLElement) => {
-  fireEvent.pointerDown(option);
-  fireEvent.mouseDown(option);
-  fireEvent.pointerUp(option);
-  fireEvent.mouseUp(option);
-  fireEvent.click(option);
-};
-
-const emptyStats = (days: number): Stats => ({
-  days,
-  work_delegated: {
-    by_agent: {},
-    by_state: {},
-    breakdown: [],
-    worker_hours: 0,
-    success_rate: 0,
-    daily: {},
-  },
-  failover_saves: {
-    skipped_targets: 0,
-    retries: 0,
-    attempts_by_reason: {},
-    unknown_skipped_targets: 0,
-    unknown_attempts: 0,
-  },
-  tokens: {
-    by_backend: {},
-    by_model: {},
-    by_target: {},
-  },
-});
-
-const fullStats = (days: number): Stats => ({
-  days,
-  work_delegated: {
-    by_agent: { implement: { succeeded: 12 } },
-    by_state: { succeeded: 12 },
-    breakdown: [{ profile: "default", agent: "implement", target: "cc/opus", state: "succeeded", jobs: 12 }],
-    worker_hours: 1.5,
-    success_rate: 1,
-    daily: { "2026-12-08": { succeeded: 12, failed: 0 } },
-  },
-  failover_saves: {
-    skipped_targets: 0,
-    retries: 0,
-    attempts_by_reason: { initial: 12 },
-    unknown_skipped_targets: 0,
-    unknown_attempts: 0,
-  },
-  tokens: {
-    by_backend: {
-      claude: { input: 1000, uncached_input: 700, output: 500, cache_read: 200, cache_write: 100, jobs: 10, cache_hit_ratio: 0.2222 },
-      codex: { input: 400, uncached_input: 300, output: 150, cache_read: 100, cache_write: 0, jobs: 2, cache_hit_ratio: 0.25 },
-    },
-    by_model: {
-      opus: { input: 1000, uncached_input: 700, output: 500, cache_read: 200, cache_write: 100, jobs: 10, cache_hit_ratio: 0.2222 },
-      "gpt-5": { input: 400, uncached_input: 300, output: 150, cache_read: 100, cache_write: 0, jobs: 2, cache_hit_ratio: 0.25 },
-    },
-    by_target: {
-      "cc/opus": { input: 1000, uncached_input: 700, output: 500, cache_read: 200, cache_write: 100, jobs: 10, cache_hit_ratio: 0.2222 },
-      "codex/gpt-5": { input: 400, uncached_input: 300, output: 150, cache_read: 100, cache_write: 0, jobs: 2, cache_hit_ratio: 0.25 },
-    },
-  },
-});
 
 const fullQuotas: Quotas = {
   probing: true,
@@ -111,14 +45,24 @@ afterEach(() => {
   cleanup();
 });
 
-it("renders full quota cards, token totals, breakdown tabs, and switches day windows", async () => {
-  const onDaysChange = vi.fn();
-  const loadStats = vi.fn().mockImplementation((days: number) => Promise.resolve(fullStats(days)));
-  const queryClient = createTestQueryClient();
+it("renders quota cards without token tables or a day selector and links to Insights in-app", () => {
+  const onNavigate = vi.fn();
+  let parentSawDefaultPrevented: boolean | null = null;
 
-  render(<UsageView days={7} onDaysChange={onDaysChange} quotas={fullQuotas} loadStats={loadStats} now={NOW} />, {
-    wrapper: createQueryWrapper(queryClient),
-  });
+  render(
+    // biome-ignore lint/a11y/noStaticElementInteractions: test wrapper observes click bubbling after UsageView handles the Insights link click
+    // biome-ignore lint/a11y/useKeyWithClickEvents: test wrapper observes click bubbling after UsageView handles the Insights link click
+    <div
+      onClick={(event) => {
+        parentSawDefaultPrevented = event.defaultPrevented;
+        event.preventDefault();
+      }}
+    >
+      <UsageView quotas={fullQuotas} onNavigate={onNavigate} now={NOW} />
+    </div>,
+  );
+
+  expect(screen.getByRole("heading", { level: 1, name: "Usage" })).toBeInTheDocument();
 
   const quotasRegion = screen.getByRole("region", { name: "Provider quotas" });
   const claudeCard = within(quotasRegion).getByRole("article", { name: "Claude quota" });
@@ -136,39 +80,26 @@ it("renders full quota cards, token totals, breakdown tabs, and switches day win
   expect(agyCard).toHaveTextContent("Unavailable");
   expect(agyCard).toHaveTextContent("Start Antigravity");
 
-  const tokenRegion = screen.getByRole("region", { name: "Token usage" });
-  const backendTable = await within(tokenRegion).findByRole("table", { name: "Tokens by backend" });
-  expect(backendTable).toHaveTextContent("claude");
-  expect(backendTable).toHaveTextContent("codex");
-  expect(within(backendTable).getByRole("progressbar", { name: "Cache hit ratio for claude" })).toHaveAttribute("aria-valuenow", "22");
-  expect(backendTable).toHaveTextContent("22.2%");
+  expect(screen.queryByRole("region", { name: "Token usage" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByRole("combobox", { name: "Time window" })).not.toBeInTheDocument();
 
-  const totals = within(tokenRegion).getByLabelText("Token totals");
-  expect(totals).toHaveTextContent("12");
-  expect(totals).toHaveTextContent("1,000");
-  expect(totals).toHaveTextContent("650");
-  expect(totals).toHaveTextContent("300");
+  const insightsLink = screen.getByRole("link", { name: "Insights" });
+  expect(insightsLink).toHaveAttribute("href", "/dashboard/insights");
+  expect(insightsLink.closest("p")).toHaveTextContent("Token usage by model, backend, and target is on Insights.");
 
-  fireEvent.click(within(tokenRegion).getByRole("tab", { name: "By model" }));
-  const modelTable = within(tokenRegion).getByRole("table", { name: "Tokens by model" });
-  expect(modelTable).toHaveTextContent("opus");
-  expect(modelTable).toHaveTextContent("gpt-5");
+  fireEvent(insightsLink, createEvent.click(insightsLink, { button: 0 }));
+  expect(parentSawDefaultPrevented).toBe(true);
+  expect(onNavigate).toHaveBeenCalledWith("/dashboard/insights");
 
-  fireEvent.click(within(tokenRegion).getByRole("tab", { name: "By target" }));
-  const targetTable = within(tokenRegion).getByRole("table", { name: "Tokens by target" });
-  expect(targetTable).toHaveTextContent("cc/opus");
-  expect(targetTable).toHaveTextContent("codex/gpt-5");
-
-  const trigger = within(tokenRegion).getByRole("combobox", { name: "Time window" });
-  expect(trigger).toHaveTextContent("7 days");
-  fireEvent.click(trigger);
-  await screen.findByRole("listbox");
-  await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
-  choose(screen.getByRole("option", { name: "30 days" }));
-  await waitFor(() => expect(onDaysChange).toHaveBeenCalledWith(30));
+  onNavigate.mockClear();
+  parentSawDefaultPrevented = null;
+  fireEvent(insightsLink, createEvent.click(insightsLink, { button: 0, ctrlKey: true }));
+  expect(parentSawDefaultPrevented).toBe(false);
+  expect(onNavigate).not.toHaveBeenCalled();
 });
 
-it("shows stale cards with fetched_at and handles ok providers with zero windows", async () => {
+it("shows stale cards with fetched_at and handles ok providers with zero windows", () => {
   const quotas: Quotas = {
     probing: true,
     providers: [
@@ -193,9 +124,7 @@ it("shows stale cards with fetched_at and handles ok providers with zero windows
     ],
   };
 
-  render(<UsageView days={7} onDaysChange={vi.fn()} quotas={quotas} loadStats={vi.fn().mockResolvedValue(emptyStats(7))} now={NOW} />, {
-    wrapper: createQueryWrapper(createTestQueryClient()),
-  });
+  render(<UsageView quotas={quotas} onNavigate={vi.fn()} now={NOW} />);
 
   const claudeCard = screen.getByRole("article", { name: "Claude quota" });
   expect(claudeCard).toHaveAttribute("data-stale", "true");
@@ -208,25 +137,21 @@ it("shows stale cards with fetched_at and handles ok providers with zero windows
   expect(codexCard).toHaveTextContent("No quota windows reported");
 });
 
-it("shows empty states when no providers or token usage exist", async () => {
-  render(<UsageView days={7} onDaysChange={vi.fn()} quotas={{ probing: true, providers: [] }} loadStats={vi.fn().mockResolvedValue(emptyStats(7))} now={NOW} />, {
-    wrapper: createQueryWrapper(createTestQueryClient()),
-  });
+it("shows empty state when no quota providers are configured", () => {
+  render(<UsageView quotas={{ probing: true, providers: [] }} onNavigate={vi.fn()} now={NOW} />);
 
   expect(screen.getByText("No quota providers configured.")).toBeInTheDocument();
-  expect(await screen.findByText("No token usage in this window.")).toBeInTheDocument();
-  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  expect(screen.queryByRole("article")).not.toBeInTheDocument();
 });
 
-it("shows alerts when quotas or stats fail to load", async () => {
-  const loadStats = vi.fn().mockRejectedValue(new Error("Stats unavailable"));
+it("shows loading, initial error alerts, and refresh warnings for quotas", () => {
+  const { rerender } = render(<UsageView quotas={null} quotasLoading onNavigate={vi.fn()} now={NOW} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading quotas");
 
-  render(<UsageView days={7} onDaysChange={vi.fn()} quotas={null} quotasError="Quotas endpoint failed" loadStats={loadStats} now={NOW} />, {
-    wrapper: createQueryWrapper(createTestQueryClient()),
-  });
+  rerender(<UsageView quotas={null} quotasError="Quotas endpoint failed" onNavigate={vi.fn()} now={NOW} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("Quotas endpoint failed");
 
-  await waitFor(() => {
-    const alerts = screen.getAllByRole("alert");
-    expect(alerts.map((el) => el.textContent)).toEqual(["Quotas endpoint failed", "Stats unavailable"]);
-  });
+  rerender(<UsageView quotas={fullQuotas} quotasError="Temporary outage" onNavigate={vi.fn()} now={NOW} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Showing last loaded quotas. Refreshing failed: Temporary outage");
+  expect(screen.getByRole("article", { name: "Claude quota" })).toBeInTheDocument();
 });

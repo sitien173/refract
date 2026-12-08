@@ -22,6 +22,8 @@
   --color-primary-foreground: #ffffff;
   --color-destructive: #d70015;
   --color-destructive-foreground: #ffffff;
+  --color-success: #1f7a34;
+  --color-warning: #b25000;
   --color-warning-surface: #fff8e6;
   --color-warning-foreground: #6b4a00;
   --color-error-surface: #fff1f1;
@@ -96,6 +98,12 @@ body {
   .callout-warning {
     background: var(--color-warning-surface);
     color: var(--color-warning-foreground);
+  }
+
+  .view-nav-bar {
+    background: rgb(255 255 255 / 0.8);
+    backdrop-filter: saturate(180%) blur(16px);
+    -webkit-backdrop-filter: saturate(180%) blur(16px);
   }
 
   /* Off-screen rows skip layout and paint; `auto none` leaves width unconstrained while `auto 2.5rem` remembers height. */
@@ -235,6 +243,14 @@ body {
   transform: scale(0.97);
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  .view-nav-bar {
+    background: var(--color-card);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -243,6 +259,11 @@ body {
     animation-iteration-count: 1;
     transition-duration: 0.01ms;
     scroll-behavior: auto;
+  }
+  .view-nav-link:active,
+  [data-slot="button"]:active {
+    scale: 1;
+    transform: none;
   }
 }
 
