@@ -407,11 +407,34 @@ def test_review_of_remaining_targets_with_open_circuits_returns_targets_unavaila
         asyncio.run(runtime.close())
 
 
-def test_review_of_unknown_or_other_project_job_returns_unknown_job(tmp_path: Path) -> None:
+def test_review_of_unknown_job_returns_unknown_job(tmp_path: Path) -> None:
     from refract.config import TargetConfig
 
     targets = (
         TargetConfig(id="t1", backend="codex", model="m1"),
+        TargetConfig(id="t2", backend="claude", model="m2"),
+    )
+    runtime, project = _make_review_runtime(tmp_path, targets)
+    try:
+        with pytest.raises(OrchestrationError) as raised:
+            runtime.admission.prepare(
+                str(uuid.uuid4()),
+                project.id,
+                "code-review",
+                "Review.",
+                review_of=["does-not-exist"],
+            )
+        assert raised.value.code == "unknown_job"
+    finally:
+        asyncio.run(runtime.close())
+
+
+def test_review_of_accepts_terminal_job_from_another_project(tmp_path: Path) -> None:
+    from refract.config import TargetConfig
+
+    targets = (
+        TargetConfig(id="t1", backend="codex", model="m1", reasoning="low"),
+        TargetConfig(id="t1-high", backend="codex", model="m1", reasoning="high"),
         TargetConfig(id="t2", backend="claude", model="m2"),
     )
     runtime, project = _make_review_runtime(tmp_path, targets)
@@ -421,10 +444,20 @@ def test_review_of_unknown_or_other_project_job_returns_unknown_job(tmp_path: Pa
         other_project = register_project(runtime, str(other_root))
         other_job = _finish_job_with_attempts(runtime, other_project, [("t1", "succeeded", "")])
 
-        for bad_id in ("does-not-exist", other_job):
-            with pytest.raises(OrchestrationError) as raised:
-                runtime.admission.prepare(str(uuid.uuid4()), project.id, "code-review", "Review.", review_of=[bad_id])
-            assert raised.value.code == "unknown_job"
+        review_id = str(uuid.uuid4())
+        runtime.admission.prepare(
+            review_id,
+            project.id,
+            "code-review",
+            "Review.",
+            review_of=[other_job],
+        )
+
+        plan = json.loads(runtime.database.job_record(review_id)["plan_json"])
+        assert plan["selection"]["targets"] == ["t2"]
+        assert [item["id"] for item in plan["targets"]] == ["t2"]
+        assert plan["review_of"] == [other_job]
+        assert plan["excluded_targets"] == ["t1", "t1-high"]
     finally:
         asyncio.run(runtime.close())
 

@@ -232,7 +232,7 @@ class Admission:
                 selected_profile = profile.strip() or catalog.default_profile
                 plan = resolve_execution_plan(agent, catalog, selected_profile, agents)
                 if review_ids:
-                    plan = self._exclude_review_targets(plan, project.id, review_ids)
+                    plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:
                     plan = self._pin_target(plan, selected_profile, target, after)
                 self.ensure_candidates_available(plan)
@@ -280,11 +280,11 @@ class Admission:
             review_of=review_of,
         )
 
-    def _attempted_identities(self, project_id: str, review_of: tuple[str, ...]) -> set[tuple[str, str]]:
+    def _attempted_identities(self, review_of: tuple[str, ...]) -> set[tuple[str, str]]:
         identities: set[tuple[str, str]] = set()
         for source_id in review_of:
             record = self.database.job_record(source_id)
-            if record is None or record["project_id"] != project_id:
+            if record is None:
                 raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
             if record["state"] not in TERMINAL_STATES:
                 raise OrchestrationError(
@@ -309,9 +309,9 @@ class Admission:
         return identities
 
     def _exclude_review_targets(
-        self, plan: ExecutionPlan, project_id: str, review_of: tuple[str, ...],
+        self, plan: ExecutionPlan, review_of: tuple[str, ...],
     ) -> ExecutionPlan:
-        excluded_identities = self._attempted_identities(project_id, review_of)
+        excluded_identities = self._attempted_identities(review_of)
         excluded_ids = tuple(
             candidate.id
             for candidate in plan.targets

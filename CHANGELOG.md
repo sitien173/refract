@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed `submit(review_of=[...])` to accept terminal job IDs from any project, so a Gate 3 review on the main checkout can exclude the models of implement jobs that ran in a wave worktree. This fixes issue #21.
 - Added a Claude Code terminal progress mod in `plugin/hooks/refract-progress.mjs` and `plugin/hooks/progress-rows.mjs` (registered in `plugin/hooks/hooks.json`) that exposes the `refract_progress` tool (`mcp__refract__refract_progress`) for the Coordinator row and polls `list` every 3 seconds while Refract is active to draw up to 3 live worker rows above the prompt on the terminal surface.
 - Updated the daemon in `server/src/refract/runner/instructions.py`, `attempts.py`, and `submission.py` to append a progress-steps instruction (`STEPS_INSTRUCTION`) to every attempt with an ask environment (unless the rendered agent text already mentions `refract update-steps`) and count it in the submit-time agent size check.
 - Added the Claude Code `mcp__refract__refract_progress` rule to `plugin/skills/coordinating-work/references/progress.md`, and added `refract update-steps` steps to the Gate 2 dispatch envelope in `plugin/skills/executing-plans/implementer-prompt.md` and the later-review prompt list in `plugin/skills/coordinating-work/references/review.md`.
