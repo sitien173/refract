@@ -5,6 +5,8 @@ This file owns the phase prompt (`phase-<NN>/prompt.md`) and the Gate 2 `submit.
 Write `<plugin-root>`, `<code-root>`, and `<records-root>` as absolute paths. Workers run without the plugin loaded and can mis-resolve relative paths. `<code-root>` is where the worker edits and runs code; `<records-root>` holds `docs/plans/<slug>/`.
 Outside a wave, `<code-root>` and `<records-root>` are both `<repo-root>`.
 In a [wave](../coordinating-work/references/waves.md), `<code-root>` is the phase worktree and `<records-root>` is the main checkout.
+Under `Done When`, list only the phase `Worker Checks`. The Coordinator runs the phase `Verification Checks`, such as the full test suite, at Gate 2.
+When a phase of an older plan has no `Worker Checks`, list its `Verification Checks` instead, and omit the `Done When` line that says the Coordinator runs them.
 
 ## Phase Prompt (`docs/plans/<slug>/phase-<NN>/prompt.md`)
 
@@ -41,8 +43,9 @@ Read-only / Forbidden:
 
 ## Done When
 - <observable acceptance criterion>
-- Run from `<code-root>`:
-  - `<exact verification command>` (Baseline: <expected baseline result>)
+- Run from `<code-root>`, once each:
+  - `<exact Worker Checks command>`
+- For final verification, run only the commands listed above. The Coordinator runs the other phase `Verification Checks`.
 
 ## Rules
 Read and follow these bundled contracts:

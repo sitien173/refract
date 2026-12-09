@@ -16,7 +16,8 @@ For each task in order:
    and the fix addresses the root cause. For a behavior-preserving refactor,
    keep passing characterization coverage green.
 2. **Verify.** Run the targeted tests for this task. Leave the full `Done When`
-   commands for the end of the phase.
+   commands for the end of the phase. Run a build command only once, after the
+   last edit that changes its output.
 3. **Record.** Append a `## Task <M>` block to `<plan-dir>/phase-<NN>/notes.md`,
    creating the file from `notes-template.md` when it is missing. Fill every
    sub-section, using `- none` when empty, and record the exact RED and GREEN
@@ -26,7 +27,10 @@ For each task in order:
 
 1. Run each fresh verification command from the phase `Done When` once.
    Do not repeat a passing check, and do not add loops or checks that the
-   prompt does not list.
+   prompt does not list. Leave the full test suite to the Coordinator unless
+   `Done When` lists it.
+   A per-task GREEN run of the same command counts when no later edit
+   affects it. Otherwise run the command once against the final state.
 2. Create `<plan-dir>/phase-<NN>/journal.md` from `journal-template.md` when it
    is missing, and fill its META.
 3. Append the `# EXTERNAL RESPONSE` block from `erp.md` under
@@ -40,7 +44,9 @@ intact. A `FIX:` batch runs only the checks its prompt lists.
 ## Scope
 
 - Edit code only in the `<code-root>` named by the prompt, and only the paths
-  under `Files` in `prompt.md`, plus `notes.md` and `journal.md`.
+  under `Files` in `prompt.md`, plus `notes.md` and `journal.md`. A `FIX:`
+  batch edits only the allowed paths that its prompt lists, plus `notes.md` and
+  `journal.md`.
 - Write phase records only under `<records-root>`. Outside a wave it equals
   `<code-root>`; in a wave it is the main checkout. If a sandbox means you
   cannot write under `<records-root>`, return `BLOCKED` with that error.

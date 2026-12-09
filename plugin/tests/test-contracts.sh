@@ -325,6 +325,8 @@ grep -qF 'During a wave, you may still edit main-checkout `.handover.md`' "$coor
 grep -qF 'waves.md#waiting' skills/coordinating-work/references/tool-contract.md
 grep -qF 'excludes main-checkout `.handover.md`' skills/coordinating-work/references/review.md
 grep -qF '`<plugin-root>/shared/worker-contract.md`' skills/coordinating-work/references/review.md
+grep -qF 'Add any build whose output the fix must commit as the last step' skills/coordinating-work/references/review.md
+grep -qF 'the tests for the findings as affected checks' skills/coordinating-work/references/review.md
 grep -qF 'Before the phase lands on the plan branch' skills/coordinating-work/references/git-anchors.md
 
 if grep -R -E '\bcodex\b|\bagy\b|backend-write|frontend-write|review-read|backend-read|frontend-read|Cross-Validation' "${public_workflow_files[@]}"; then
@@ -428,6 +430,18 @@ grep -qF 'only when their `Files:` lists are disjoint' skills/writing-plans/SKIL
 grep -qF 'neither needs an API, schema, or fixture the other creates' skills/writing-plans/SKILL.md
 grep -qF 'lockfiles or `CHANGELOG.md` force a dependency' skills/writing-plans/SKILL.md
 grep -qF 'Reject cycles and unknown phase numbers.' skills/writing-plans/SKILL.md
+grep -qF '**Worker Checks:**' skills/writing-plans/SKILL.md
+grep -qF '**Worker checks**' skills/coordinating-work/SKILL.md
+grep -qF 'list only the phase `Worker Checks`' skills/executing-plans/implementer-prompt.md
+grep -qF 'has no `Worker Checks`, list its `Verification Checks` instead' skills/executing-plans/implementer-prompt.md
+grep -qF 'or a build whose output the phase commits' skills/writing-plans/SKILL.md
+grep -qF 'have no plan baseline, because they can name files that the phase creates' skills/writing-plans/SKILL.md
+grep -qF 'For final verification, run only the commands listed above.' skills/executing-plans/implementer-prompt.md
+grep -qF 'For final verification, the worker runs only these' skills/coordinating-work/SKILL.md
+if grep -qF 'Worker Checks command>` (Baseline' skills/executing-plans/implementer-prompt.md; then
+    printf 'implementer-prompt.md gives Worker Checks a baseline\n' >&2
+    exit 1
+fi
 
 handover=skills/coordinating-work/references/handover.md
 grep -qF 'wave_base: <commit|null>' "$handover"
@@ -495,6 +509,10 @@ grep -qF 'Edit code only in `<code-root>`' "$implementer"
 grep -qF 'Write phase records only under `<records-root>`.' shared/worker-contract.md
 grep -qF 'cannot write under `<records-root>`, return `BLOCKED`' shared/worker-contract.md
 grep -qF 'Do not repeat a passing check, and do not add loops or checks that the' shared/worker-contract.md
+grep -qF 'Leave the full test suite to the Coordinator unless' shared/worker-contract.md
+grep -qF 'last edit that changes its output.' shared/worker-contract.md
+grep -qF 'A per-task GREEN run of the same command counts when no later edit' shared/worker-contract.md
+grep -qF 'batch edits only the allowed paths that its prompt lists' shared/worker-contract.md
 grep -qF 'repository-relative paths from both `<code-root>` and `<records-root>`' shared/erp.md
 grep -qF 'refract/<slug>/phase-<NN>' "$waves"
 grep -qF 'git check-ignore -q "$LOCATION"' "$waves"

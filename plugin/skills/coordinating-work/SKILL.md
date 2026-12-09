@@ -22,6 +22,9 @@ and handover. Workers edit files. You judge, commit, and report.
 - **Coordination files**: `PLAN.md`, `DESIGN.md`, `.handover.md`, and the
   current `phase-<NN>/` files. These are the only files you edit during a plan.
 - **Phase validation**: every command under the phase `Verification Checks`.
+- **Worker checks**: every command under the phase `Worker Checks`. They run the tests for the phase files
+  and any build whose output the phase commits. For final verification, the worker runs only these, or the `Verification Checks`
+  when a phase has no `Worker Checks`. You run phase validation.
 
 ## Executor and Rigor
 
