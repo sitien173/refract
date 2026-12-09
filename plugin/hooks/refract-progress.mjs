@@ -66,6 +66,7 @@ const PROGRESS_TOOL_SPEC = {
 
 let coordinatorState = null;
 let coordinatorFinishedAt = null;
+let coordinatorStartedAt = null;
 let coordinatorVersion = 0;
 let workerRows = [];
 let gitRoot = null;
@@ -218,6 +219,7 @@ function resetModuleState() {
   stopHideTimer();
   coordinatorState = null;
   coordinatorFinishedAt = null;
+  coordinatorStartedAt = null;
   coordinatorVersion = 0;
   workerRows = [];
   gitRoot = null;
@@ -290,6 +292,11 @@ async function followProjectPath($, path) {
   startPollTimer($);
 }
 
+function parseTimestamp(value) {
+  const ms = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function parseWorkerRow(item) {
   if (item === null || typeof item !== "object" || Array.isArray(item)) {
     return null;
@@ -317,7 +324,7 @@ function parseWorkerRow(item) {
       current: typeof item.steps.current === "string" ? item.steps.current : null,
     };
   }
-  return { agent, target_id: targetId, steps };
+  return { agent, target_id: targetId, steps, createdAtMs: parseTimestamp(item.created_at) };
 }
 
 function parseListWorkers(result) {
@@ -505,6 +512,9 @@ export function register(on) {
     if (checked.error) {
       return { deny: checked.error };
     }
+    if (coordinatorState === null || coordinatorFinishedAt !== null) {
+      coordinatorStartedAt = await safeClockNow($);
+    }
     coordinatorState = checked.value;
     coordinatorVersion += 1;
     await updateCoordinatorSchedule($, coordinatorState.steps, coordinatorVersion);
@@ -541,9 +551,16 @@ export function register(on) {
     ) {
       ensurePolling($);
     }
+    // Worker created_at is server wall time, so compare it with Date.now().
+    const wallNow = Date.now();
     const rows = formatProgressRows({
-      coordinator: visibleCoordinator,
-      workers: workerRows,
+      coordinator:
+        visibleCoordinator !== null && coordinatorStartedAt !== null
+          ? { ...visibleCoordinator, elapsedMs: (coordinatorFinishedAt ?? now) - coordinatorStartedAt }
+          : visibleCoordinator,
+      workers: workerRows.map((worker) =>
+        worker.createdAtMs === null ? worker : { ...worker, elapsedMs: wallNow - worker.createdAtMs },
+      ),
       width: resolveRenderWidth(e),
     });
     if (rows.length === 0) {

@@ -147,8 +147,25 @@ function buildBar(done, total) {
   return BAR_FILLED.repeat(filled) + BAR_EMPTY.repeat(BAR_WIDTH - filled);
 }
 
-function composeRow({ prefix, bar, count, tail, width }) {
-  const middle = [bar, count].filter(Boolean).join(" ");
+function formatElapsed(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) {
+    return "";
+  }
+  const total = Math.floor(Math.max(0, ms) / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const pad = (n) => String(n).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}h ${pad(minutes)}m`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${pad(total % 60)}s`;
+  }
+  return `${total}s`;
+}
+
+function composeRow({ prefix, bar, count, elapsed = "", tail, width }) {
+  const middle = [bar, count, elapsed].filter(Boolean).join(" ");
   const full = [prefix, middle, tail].filter(Boolean).join(" ");
   if (full.length <= width) {
     return full;
@@ -219,6 +236,7 @@ function formatCoordinatorRow(coordinator, width) {
     prefix: title,
     bar,
     count: `${done}/${total}`,
+    elapsed: formatElapsed(coordinator.elapsedMs),
     tail,
     width,
   });
@@ -234,6 +252,7 @@ function formatWorkerRow(worker, width) {
   if (!label) {
     return null;
   }
+  const elapsed = formatElapsed(worker.elapsedMs);
   const steps = worker.steps;
   if (
     !steps ||
@@ -246,6 +265,7 @@ function formatWorkerRow(worker, width) {
       prefix: label,
       bar: "",
       count: "",
+      elapsed,
       tail: "running",
       width,
     });
@@ -261,6 +281,7 @@ function formatWorkerRow(worker, width) {
     prefix: label,
     bar,
     count: `${done}/${total}`,
+    elapsed,
     tail: current,
     width,
   });
@@ -275,7 +296,7 @@ function resolveWidth(width) {
 
 /**
  * Formats Coordinator and active worker state into at most 4 terminal row strings:
- * 1 Coordinator row and up to 3 worker rows.
+ * 1 Coordinator row and up to 3 worker rows. A row shows its optional elapsedMs after the count.
  */
 export function formatProgressRows({ coordinator = null, workers = [], width = DEFAULT_WIDTH } = {}) {
   const safeWidth = resolveWidth(width);
