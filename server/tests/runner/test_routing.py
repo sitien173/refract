@@ -400,3 +400,128 @@ async def test_a_cancel_set_before_routing_returns_none_without_a_read_or_a_coun
     assert await _route(router, plan, cancel_event=cancel_event) is None
     assert reader.calls == []
     assert (await _route(router, plan))[0] == "a"
+
+
+async def _resume_gated(router, plan, target_id: str, *, threshold: int = 95, job_id: str = "job-1",
+                        cancel_event: CancelEvent | None = None):
+    return await router.resume_gated(job_id, plan, target_id, threshold, cancel_event or CancelEvent())
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_true_for_a_gated_provider_and_reads_only_that_provider() -> None:
+    reader = FakeReader({"codex": FULL, "claude": FULL})
+    plan = _plan(("codex-a", "codex"), ("claude-b", "claude"))
+    assert await _resume_gated(routing.Router(reader), plan, "codex-a") is True
+    assert reader.providers == ["codex"]
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_false_for_an_ungated_provider() -> None:
+    reader = FakeReader({"codex": _reading((80, None))})
+    plan = _plan(("codex-a", "codex"), ("claude-b", "claude"))
+    assert await _resume_gated(routing.Router(reader), plan, "codex-a") is False
+    assert reader.providers == ["codex"]
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_uses_the_threshold_it_is_given() -> None:
+    reader = FakeReader({"codex": _reading((80, None))})
+    plan = _plan(("codex-a", "codex"))
+    router = routing.Router(reader)
+    assert await _resume_gated(router, plan, "codex-a", threshold=95) is False
+    assert await _resume_gated(router, plan, "codex-a", threshold=80) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reading", [
+    _reading((99, None), status="error"), _reading((99, None), stale=True), _reading((99, None), status="disabled"),
+], ids=["error-status", "stale", "disabled"])
+async def test_resume_gated_is_false_for_a_reading_that_gate_percent_ignores(reading: dict) -> None:
+    assert await _resume_gated(routing.Router(FakeReader({"codex": reading})), _plan(("a", "codex")), "a") is False
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_false_when_the_reader_raises() -> None:
+    reader = FakeReader(raises=True)
+    assert await _resume_gated(routing.Router(reader), _plan(("a", "claude"), ("b", "claude")), "a") is False
+    assert reader.providers == ["claude"]
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_runs_for_a_plan_with_one_target() -> None:
+    assert await _resume_gated(routing.Router(FakeReader({"claude": FULL})), _plan(("a", "claude")), "a") is True
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_false_without_a_read_for_an_environment_target() -> None:
+    reader = FakeReader({"claude": FULL})
+    plan = _plan(("a", "claude"), ("b", "claude"), environment=("a",))
+    assert await _resume_gated(routing.Router(reader), plan, "a") is False
+    assert reader.calls == []
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_false_without_a_read_for_a_pi_target() -> None:
+    reader = FakeReader({"claude": FULL})
+    assert await _resume_gated(routing.Router(reader), _plan(("p", "pi"), ("b", "claude")), "p") is False
+    assert reader.calls == []
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_false_without_a_reader() -> None:
+    assert await _resume_gated(routing.Router(None), _plan(("a", "claude")), "a") is False
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_is_false_for_a_target_outside_the_plan() -> None:
+    reader = FakeReader({"claude": FULL})
+    assert await _resume_gated(routing.Router(reader), _plan(("a", "claude")), "missing") is False
+    assert reader.calls == []
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_reads_off_the_loop_and_off_the_database_executor() -> None:
+    reader = FakeReader()
+    await _resume_gated(routing.Router(reader), _plan(("a", "claude")), "a")
+    threads = [thread for _provider, thread in reader.calls]
+    assert threads
+    assert all(thread is not threading.main_thread() for thread in threads)
+    assert all(not thread.name.startswith("refract-db") for thread in threads)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_resume_read_returns_none() -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(FakeReader):
+        def __call__(self, provider: str) -> dict:
+            started.set()
+            release.wait(5)
+            return super().__call__(provider)
+
+    cancel_event = CancelEvent()
+    check = asyncio.create_task(_resume_gated(
+        routing.Router(Slow({"claude": FULL})), _plan(("a", "claude")), "a", cancel_event=cancel_event,
+    ))
+    assert await asyncio.to_thread(started.wait, 2), "the reader never started"
+    cancel_event.set()
+    try:
+        assert await asyncio.wait_for(check, 2) is None
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_resume_gated_logs_one_event_only_when_it_gates(caplog) -> None:
+    caplog.set_level(logging.DEBUG, logger="refract")
+    plan = _plan(("codex-a", "codex"), ("claude-b", "claude"))
+    router = routing.Router(FakeReader({"codex": _reading((97, None), (40, None)), "claude": _reading((10, None))}))
+    assert await _resume_gated(router, plan, "claude-b", job_id="job-8") is False
+    assert [r for r in caplog.records if getattr(r, "event", "") == "routing.resume_gated"] == []
+    assert await _resume_gated(router, plan, "codex-a", job_id="job-8") is True
+    records = [r for r in caplog.records if getattr(r, "event", "") == "routing.resume_gated"]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.INFO
+    assert (record.job_id, record.target, record.provider, record.used_percent) == ("job-8", "codex-a", "codex", 97.0)

@@ -97,6 +97,7 @@ const ATTEMPT_REASONS = [
   ["retry", "Retry"],
   ["fresh_session", "Fresh session"],
   ["fallback", "Fallback"],
+  ["resume", "Resume"],
 ] as const;
 
 function FailoverSaves({ saves }: { saves: StatsResponse["failover_saves"] }) {

@@ -81,6 +81,12 @@ def expire_open(conn: sqlite3.Connection, job_id: str) -> int:
     return conn.execute("UPDATE questions SET state='expired' WHERE job_id=? AND state='open'", (job_id,)).rowcount
 
 
+@writes
+def expire_open_for_attempt(conn: sqlite3.Connection, attempt_id: int) -> int:
+    """Expire the open questions the attempt asked; its worker is gone, so none can be answered."""
+    return conn.execute("UPDATE questions SET state='expired' WHERE attempt_id=? AND state='open'", (attempt_id,)).rowcount
+
+
 def open_for_job(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]:
     rows = conn.execute("SELECT * FROM questions WHERE job_id=? AND state='open' ORDER BY id", (job_id,)).fetchall()
     return [dict(row) for row in rows]

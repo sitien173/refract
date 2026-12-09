@@ -21,6 +21,8 @@
 - Changed `using-refract` to require a reproduced bug and a root cause with evidence before a fix, and to stop and ask the user after 3 failed fixes.
 - Changed every plugin skill description to say only when to use the skill.
 - Added `server/tests/test_live_plugin_skills.py`, a `live` test that runs `claude -p` with the plugin of the checkout and checks that a request loads the expected skill before other tools. It runs only with `-m live`.
+- Added a silent resume. When an attempt is not `replay_safe` and fails with a `transient` error, on a target that streams, after the driver reported a session ID, and the error is not `timeout` or `idle_timeout`, the server resumes the failed attempt's own backend session once. The resume runs on the same target with the fixed `RESUME_PROMPT`, after a quota check that skips it when the provider is gated (`routing.resume_gated` log event). It is one `attempts` row with the reason `resume`, nothing follows it, and a failed resume ends the job failed with `failure_kind` and `next_target`. The Insights view shows the `Resume` attempt count.
+- Changed the database schema to version 5, which adds `resume` to the values that `attempts.reason` accepts. On start, the daemon backs up a version 4 database to `refract.db.4.bak` and migrates it in place. Downgrade risk: an older Refract treats a schema 5 database as an unknown version, retires it to `refract.db.5.bak`, and starts with an empty database.
 
 ## 4.1.5 - 2026-12-09
 

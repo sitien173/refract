@@ -49,7 +49,13 @@ const full: StatsResponse = {
     success_rate: 0.5,
     daily: { "2026-11-09": { succeeded: 1, failed: 1 }, "2026-11-10": { succeeded: 3, failed: 0 } },
   },
-  failover_saves: { skipped_targets: 4, retries: 2, attempts_by_reason: { initial: 9, retry: 2, fresh_session: 1, fallback: 4 }, unknown_skipped_targets: 1, unknown_attempts: 3 },
+  failover_saves: {
+    skipped_targets: 4,
+    retries: 2,
+    attempts_by_reason: { initial: 9, retry: 2, fresh_session: 1, fallback: 4, resume: 3 },
+    unknown_skipped_targets: 1,
+    unknown_attempts: 3,
+  },
   tokens: {
     total: combinedTotal,
     by_backend: { codex: gpt, claude, unassigned: none },
@@ -181,6 +187,7 @@ it("shows failover saves with a note for unknown counts and hides it when zero",
   expect(kpi("Retry attempts")).toHaveTextContent("2");
   expect(kpi("Fresh session attempts")).toHaveTextContent("1");
   expect(kpi("Fallback attempts")).toHaveTextContent("4");
+  expect(kpi("Resume attempts")).toHaveTextContent("3");
   expect(screen.getByText("Unknown for 1 job (skipped targets) and 3 jobs (attempts).")).toBeInTheDocument();
   unmount();
 

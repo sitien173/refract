@@ -39,6 +39,15 @@ def emit_tool_use() -> None:
     emit({"type": "assistant", "message": {"content": [block]}})
 
 
+def emit_session(session_id: str) -> None:
+    """Print the Claude init event that carries the session ID."""
+    emit({"type": "system", "subtype": "init", "session_id": session_id})
+
+
+def _resumed_session() -> str:
+    return sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else ""
+
+
 def _extract_mode(text: str) -> str:
     match = re.search(r"E2E_MODE=([a-zA-Z0-9_]+)", text)
     return match.group(1) if match else ""
@@ -107,8 +116,19 @@ def _fail(diagnostic: str) -> None:
     raise SystemExit(1)
 
 
+# A resume sends the fixed resume prompt on stdin, with no E2E_MODE. For that exact prompt only, the session ID in --resume selects the mode.
+RESUME_SESSION_MODES = {"e2e-resume-ok": "resume_ok", "e2e-resume-fail": "resume_fail"}
+# This copy of the fixed resume prompt keeps the fixture independent of refract.
+RESUME_PROMPT = (
+    "Your previous turn stopped because of a provider error. Continue the task from where you stopped. "
+    "Do not repeat completed steps. Give your final answer in the format the task requires."
+)
+
 _write_ready_file(prompt)
 mode = _extract_mode(prompt)
+if not mode and prompt.strip() == RESUME_PROMPT:
+    mode = RESUME_SESSION_MODES.get(_resumed_session(), "")
+session_id = "e2e-session"
 
 if mode == "block":
     emit_stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Waiting for cancellation"}})
@@ -136,6 +156,20 @@ elif mode == "tool_started":
     output = "Tool started completed"
 elif mode == "tool_then_fail_transient":
     emit_tool_use()
+    _fail("rate_limit")
+elif mode == "tool_session_fail_once":
+    emit_session("e2e-resume-ok")
+    emit_tool_use()
+    _fail("rate_limit")
+elif mode == "tool_session_fail_twice":
+    emit_session("e2e-resume-fail")
+    emit_tool_use()
+    _fail("rate_limit")
+elif mode == "resume_ok":
+    session_id = _resumed_session()
+    output = "RESUME_PROMPT received"
+elif mode == "resume_fail":
+    emit_session(_resumed_session())
     _fail("rate_limit")
 elif mode == "ask":
     output = _run_ask(prompt)
@@ -223,4 +257,4 @@ if "--log-file" in sys.argv:
     raise SystemExit(0)
 
 emit_stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": output}})
-emit({"type": "result", "subtype": "success", "result": output, "session_id": "e2e-session"})
+emit({"type": "result", "subtype": "success", "result": output, "session_id": session_id})

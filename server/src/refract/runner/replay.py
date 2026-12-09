@@ -20,7 +20,12 @@ from typing import Literal
 
 from refract.config import RetryPolicy
 
-type Reason = Literal["retry", "fresh_session", "fallback"]
+type Reason = Literal["retry", "fresh_session", "fallback", "resume"]
+
+RESUME_PROMPT = (
+    "Your previous turn stopped because of a provider error. Continue the task from where you stopped. "
+    "Do not repeat completed steps. Give your final answer in the format the task requires."
+)
 
 
 def replay_safe(*, streams: bool, tool_started: bool, asked_question: bool) -> bool:
@@ -44,15 +49,27 @@ class Attempt:
     error_code: str
     error: str
     replay_safe: bool
+    session_id: str = ""
+    streams: bool = True
+
+
+def _resumable(attempt: Attempt) -> bool:
+    """A transient failure of a streaming target that gave a session ID; a timeout leaves the conversation unknown."""
+    return (
+        attempt.failure_kind == "transient" and attempt.streams and bool(attempt.session_id)
+        and attempt.error_code not in {"timeout", "idle_timeout"}
+    )
 
 
 def next_step(
     attempt: Attempt, *, policy: RetryPolicy, retries_done: int, fresh_used: bool, target_remains: bool,
-    cancelled: bool,
+    cancelled: bool, resume_used: bool = False,
 ) -> Reason | None:
     """The first matching row of the DESIGN.md attempt table, or None to finish the job."""
-    if cancelled or attempt.outcome == "SUCCESS" or not attempt.replay_safe:
+    if cancelled or attempt.outcome == "SUCCESS" or resume_used:
         return None
+    if not attempt.replay_safe:
+        return "resume" if _resumable(attempt) else None
     if retries_done < policy.attempts and matches_retry_policy(policy, attempt.error_code, attempt.error):
         return "retry"
     if attempt.failure_kind == "context_overflow" and not fresh_used:

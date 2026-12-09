@@ -154,6 +154,26 @@ class Router:
         })
         return order
 
+    async def resume_gated(
+        self, job_id: str, plan: ExecutionPlan, target_id: str, threshold: int, cancel_event: CancelEvent,
+    ) -> bool | None:
+        """Whether the quota gate blocks a resume on `target_id`; None when the job is cancelled during the read."""
+        provider = gateable_targets(plan).get(target_id)
+        if self._reader is None or provider is None:
+            return False
+        readings = await self._read_all(self._reader, {provider}, cancel_event)
+        if readings is None:
+            return None
+        reading = readings[provider]
+        percent = None if reading is None else gate_percent(reading, threshold, datetime.now(UTC))
+        if percent is None:
+            return False
+        log.info("Resume blocked by the quota gate", extra={
+            "event": "routing.resume_gated", "job_id": job_id, "target": target_id, "provider": provider,
+            "used_percent": percent,
+        })
+        return True
+
     async def _read_all(
         self, reader: QuotaReader, providers: set[str], cancel_event: CancelEvent,
     ) -> dict[str, Mapping[str, Any] | None] | None:

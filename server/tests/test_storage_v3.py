@@ -120,7 +120,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 4
+    assert _user_version(path) == 5
 
 
 def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
@@ -198,7 +198,7 @@ def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 4
+    assert _user_version(path) == 5
 
 
 def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:

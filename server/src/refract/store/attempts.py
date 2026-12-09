@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
+from refract.store import questions
 from refract.store.pool import writes
 from refract.store.schema import utc_now
 
@@ -104,7 +105,7 @@ def finish(
     conn: sqlite3.Connection, attempt_id: int, state: str, *, failure_kind: str | None, replay_safe: bool,
     model: str, duration_ms: int | None, tokens: dict[str, int | None] | None,
 ) -> None:
-    """Close one attempt with its own outcome, duration, and tokens."""
+    """Close one attempt with its own outcome, duration, and tokens; its open questions expire in the same transaction."""
     conn.execute(
         """UPDATE attempts SET state=?, failure_kind=?, model=?, finished_at=?, duration_ms=?, replay_safe=?,
            tok_context_used=?, tok_context_window=?, tok_input=?, tok_output=?, tok_cache_read=?, tok_cache_write=?
@@ -112,6 +113,7 @@ def finish(
         (state, failure_kind, model or None, utc_now(), duration_ms, int(bool(replay_safe)),
          *token_values(tokens), attempt_id),
     )
+    questions.expire_open_for_attempt(conn, attempt_id)
 
 
 def finish_job_attempts(
@@ -123,7 +125,8 @@ def finish_job_attempts(
 
     With nothing to record (no attempt rows and no target) no row is written. An `attempts` count above the rows
     present adds `retry` rows so the table holds that many. `replay_safe` is the final attempt's value; rows closed
-    before it were followed by a retry or fallback, which the runtime allows only for replay-safe attempts.
+    before it were followed by a retry or fallback, which the runtime allows only for replay-safe attempts. A
+    `resume` row can also follow an attempt that is not replay safe.
     """
     rows = conn.execute("SELECT * FROM attempts WHERE job_id=? ORDER BY seq", (job_id,)).fetchall()
     target = target or (rows[-1]["target"] if rows else "")

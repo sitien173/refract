@@ -168,7 +168,7 @@ For folder plans, `executing-plans` owns the phase-file checkpoint.
 | `BLOCKED` | No checkpoint. Answer each `CLARIFICATIONS NEEDED` item from the plan or the user, then submit one resumed job carrying only the answers. For an escalation item, apply a remedy below instead. |
 | `CONTINUE_CONTEXT` | Validate what exists and checkpoint if it passes. Submit one resumed job saying "Continue Phase <NN>". |
 | ERP block or `NEXT` missing | Submit one resumed job asking for the ERP response of the current state. |
-| Job failed, cancelled, or interrupted | Partial changes remain on disk. Reconcile and report them, then read `failure_kind` and apply [Recovery](references/tool-contract.md#recovery): `submit(from_job=<job id>)` once onto `next_target` if the prompt and file set still hold; otherwise submit a new job. The server already retries, opens a fresh session, and falls back on its own when `replay_safe`. |
+| Job failed, cancelled, or interrupted | Partial changes remain on disk. Reconcile and report them, then read `failure_kind` and apply [Recovery](references/tool-contract.md#recovery): `submit(from_job=<job id>)` once onto `next_target` if the prompt and file set still hold; otherwise submit a new job. The server already retries, opens a fresh session, and falls back on its own when `replay_safe`, and it resumes once after an eligible transient provider error, as the tool contract describes. |
 
 When a `BLOCKED` item
 reports missing context, failed fixes, or a task beyond the worker, take the first

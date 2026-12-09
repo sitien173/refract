@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 
 from refract.store import attempts, jobs, questions, schema
+from refract.store.database import Database
 from refract.store.pool import Pool
 
 
@@ -83,3 +84,44 @@ def test_earlier_attempts_default_to_not_replay_safe_and_keep_recorded_evidence(
     assert [(r["seq"], r["target"], r["replay_safe"]) for r in rows] == [
         (1, "t1", 1), (2, "t2", 0), (3, "t3", 0), (4, "t3", 0), (5, "t3", 1),
     ]
+
+
+def test_finishing_an_attempt_expires_its_open_questions_only(tmp_path):
+    database = Database(tmp_path / "refract.db")
+    try:
+        database.upsert_project(project_id="p", root="/p")
+        for job_id in ("a", "b"):
+            database.create_job(job_id=job_id, project_id="p", agent="consult", profile="prof",
+                                prompt="hello", plan_json="{}", session="s")
+            database.start_job(job_id)
+        first = database.begin_attempt("a", "t1", "initial")
+        database.begin_attempt("b", "t1", "initial")
+        expiring = database.ask_question("a", "which file?")
+        other = database.ask_question("b", "which dir?")
+        assert first is not None and expiring is not None and other is not None
+
+        database.finish_attempt(first, "failed", failure_kind="transient", replay_safe=False)
+
+        assert database.question(expiring)["state"] == "expired"
+        assert database.question(other)["state"] == "open"
+    finally:
+        database.close()
+
+
+def test_finishing_an_attempt_keeps_its_answered_questions(tmp_path):
+    database = Database(tmp_path / "refract.db")
+    try:
+        database.upsert_project(project_id="p", root="/p")
+        database.create_job(job_id="a", project_id="p", agent="consult", profile="prof",
+                            prompt="hello", plan_json="{}", session="s")
+        database.start_job("a")
+        attempt = database.begin_attempt("a", "t1", "initial")
+        question = database.ask_question("a", "proceed?")
+        assert attempt is not None and question is not None
+        assert database.answer_question(question, "yes") is True
+
+        database.finish_attempt(attempt, "failed", failure_kind="transient", replay_safe=False)
+
+        assert database.question(question)["state"] == "answered"
+    finally:
+        database.close()

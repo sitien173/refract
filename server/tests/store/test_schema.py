@@ -1,4 +1,4 @@
-"""Schema v4 DDL, state CHECKs, in-place v1/v2/v3 migrations, and `.bak` retire for other versions."""
+"""Schema v5 DDL, state CHECKs, in-place v1/v2/v3/v4 migrations, and `.bak` retire for other versions."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ V3_TABLES = {
     "target_health",
 }
 _V2_CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
+# Frozen: schema versions 1 to 4 accept these reasons only; `resume` arrived with schema 5.
+_V4_ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback")
 
 
 def open_pool(tmp_path: Path, name: str = "refract.db") -> Pool:
@@ -61,11 +63,11 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_fresh_database_is_schema_v4_with_foreign_keys(tmp_path):
+def test_fresh_database_is_schema_v5_with_foreign_keys(tmp_path):
     pool = open_pool(tmp_path)
     try:
         connection = pool.connection
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tables(connection) == V3_TABLES
         attempt_columns = {
@@ -83,7 +85,7 @@ def test_fresh_database_is_schema_v4_with_foreign_keys(tmp_path):
         pool.close()
 
 
-def test_reopening_a_v4_database_keeps_it(tmp_path):
+def test_reopening_a_v5_database_keeps_it(tmp_path):
     pool = open_pool(tmp_path)
     pool.connection.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
     pool.connection.commit()
@@ -160,7 +162,7 @@ def test_attempts_and_questions_cascade_with_the_job_and_seq_is_unique(tmp_path)
         pool.close()
 
 
-@pytest.mark.parametrize("version", [21, 5, 0])
+@pytest.mark.parametrize("version", [21, 6, 0])
 def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplog):
     path = tmp_path / "refract.db"
     make_legacy(path, version, wal=True)
@@ -171,7 +173,7 @@ def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplo
         backup = tmp_path / f"refract.db.{version}.bak"
         for suffix in ("", "-wal", "-shm"):
             assert digest(Path(f"{backup}{suffix}")) == before[suffix]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert tables(pool.connection) == V3_TABLES
     finally:
         pool.close()
@@ -192,7 +194,7 @@ def test_missing_wal_and_shm_are_fine(tmp_path):
         assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("refract.db.21.bak")) == [
             "refract.db.21.bak", "refract.db.21.bak-shm", "refract.db.21.bak-wal",
         ]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 5
     finally:
         pool.close()
 
@@ -217,7 +219,7 @@ def test_empty_database_file_is_used_without_a_backup(tmp_path):
     (tmp_path / "refract.db").touch()
     pool = open_pool(tmp_path)
     try:
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert not [p for p in tmp_path.iterdir() if ".bak" in p.name]
     finally:
         pool.close()
@@ -292,7 +294,7 @@ def test_retire_leaves_a_dangling_symlink_backup_intact_and_uses_the_next_name(t
     with closing(sqlite3.connect(tmp_path / "refract.db.21.bak.1")) as backup:
         assert backup.execute("SELECT note FROM legacy").fetchone()[0] == "kept"
     with closing(sqlite3.connect(path)) as fresh:
-        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def test_retire_retries_the_whole_set_and_removes_partial_copies_when_a_name_is_taken_mid_set(tmp_path, monkeypatch):
@@ -416,7 +418,7 @@ def _legacy_ddl(version: int) -> str:
     col = "workflow" if version == 1 else "agent"
     states = _in_sql(get_args(JobState))
     failure_kinds = _in_sql(FAILURE_KINDS)
-    attempt_reasons = _in_sql(schema.ATTEMPT_REASONS)
+    attempt_reasons = _in_sql(_V4_ATTEMPT_REASONS)
     question_states = _in_sql(schema.QUESTION_STATES)
     card_states = _in_sql(_V2_CARD_STATES)
     return f"""
@@ -618,7 +620,7 @@ def _v3_ddl() -> str:
     """Authentic DDL for historical schema v3 (attempts.steps without attempts.reasoning)."""
     states = _in_sql(get_args(JobState))
     failure_kinds = _in_sql(FAILURE_KINDS)
-    attempt_reasons = _in_sql(schema.ATTEMPT_REASONS)
+    attempt_reasons = _in_sql(_V4_ATTEMPT_REASONS)
     question_states = _in_sql(schema.QUESTION_STATES)
     return f"""
     CREATE TABLE projects (
@@ -768,15 +770,148 @@ def _table_infos(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
     }
 
 
-def _assert_matches_fresh_v4_schema(migrated: sqlite3.Connection, tmp_path: Path) -> None:
-    fresh_path = tmp_path / "fresh-v4.db"
+def _assert_matches_fresh_v5_schema(migrated: sqlite3.Connection, tmp_path: Path) -> None:
+    fresh_path = tmp_path / "fresh-v5.db"
     schema.initialize(fresh_path)
     with closing(sqlite3.connect(fresh_path)) as fresh:
         assert _schema_snapshot(migrated) == _schema_snapshot(fresh)
         assert _table_infos(migrated) == _table_infos(fresh)
 
 
-def test_v3_database_migrates_to_v4_with_backup_preserves_attempt_rows_and_matches_fresh_schema(tmp_path):
+def _v4_ddl() -> str:
+    """Authentic DDL for historical schema v4: v3 plus attempts.reasoning, with the 4 old attempt reasons."""
+    ddl = _v3_ddl()
+    reasoning = "steps TEXT,\n        reasoning TEXT NOT NULL DEFAULT '',\n        UNIQUE"
+    assert "steps TEXT,\n        UNIQUE" in ddl
+    return ddl.replace("steps TEXT,\n        UNIQUE", reasoning).replace("PRAGMA user_version=3", "PRAGMA user_version=4")
+
+
+def _make_v4_db(path: Path, *, wal: bool) -> None:
+    """Create a populated v4 database with attempts, linked and unlinked questions, and optional WAL sidecars."""
+    scratch = path.parent / ".scratch-v4"
+    scratch.mkdir()
+    db_file = scratch / "refract.db"
+    with closing(sqlite3.connect(db_file)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(_v4_ddl())
+        conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
+        plan = json.dumps({"profile": "default", "agent": "worker-implement", "selection": {"targets": ["t1"]}, "targets": []})
+        conn.execute(
+            "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
+            "VALUES ('j1', 'p1', 'worker-implement', 'default', 's1', 'do work', 'running', ?, 'now', 'now')",
+            (plan,),
+        )
+        conn.execute(
+            "INSERT INTO attempts(id, job_id, seq, reason, target, backend, model, state, failure_kind, replay_safe, "
+            "started_at, finished_at, duration_ms, tok_input, steps, reasoning) "
+            "VALUES (10, 'j1', 1, 'initial', 't1', 'claude', 'm1', 'failed', 'transient', 1, 'now', 'later', 120, 42, "
+            "'[{\"title\":\"Step\",\"status\":\"done\"}]', 'first reasoning')"
+        )
+        conn.execute(
+            "INSERT INTO attempts(id, job_id, seq, reason, target, backend, model, state, started_at, reasoning) "
+            "VALUES (11, 'j1', 2, 'fallback', 't2', 'codex', NULL, 'running', 'now', '')"
+        )
+        conn.execute(
+            "INSERT INTO questions(id, job_id, attempt_id, text, state, answer, asked_at, answered_at) "
+            "VALUES (20, 'j1', 10, 'proceed?', 'answered', 'yes', 'now', 'later')"
+        )
+        conn.execute(
+            "INSERT INTO questions(id, job_id, attempt_id, text, state, asked_at) "
+            "VALUES (21, 'j1', 11, 'which file?', 'open', 'now')"
+        )
+        conn.execute("INSERT INTO questions(id, job_id, attempt_id, text, state, asked_at) VALUES (22, 'j1', NULL, 'loose', 'open', 'now')")
+        conn.commit()
+        if wal:
+            for suffix in ("", "-wal", "-shm"):
+                shutil.copyfile(scratch / f"refract.db{suffix}", Path(f"{path}{suffix}"))
+    if not wal:
+        with closing(sqlite3.connect(db_file)) as conn:
+            conn.execute("PRAGMA journal_mode=DELETE")
+        shutil.copyfile(db_file, path)
+    shutil.rmtree(scratch)
+
+
+def _rows(connection: sqlite3.Connection, table: str) -> list[dict]:
+    connection.row_factory = sqlite3.Row
+    return [dict(row) for row in connection.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()]
+
+
+def test_v4_database_migrates_to_v5_with_backup_keeps_rows_and_links_and_matches_fresh_schema(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v4_db(path, wal=True)
+    before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
+
+    schema.initialize(path)
+
+    backup = tmp_path / "refract.db.4.bak"
+    for suffix in ("", "-wal", "-shm"):
+        assert digest(Path(f"{backup}{suffix}")) == before[suffix]
+    with closing(sqlite3.connect(backup)) as backup_conn:
+        assert backup_conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        old_attempts = _rows(backup_conn, "attempts")
+        old_questions = _rows(backup_conn, "questions")
+    assert [row["id"] for row in old_attempts] == [10, 11]
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert _rows(conn, "attempts") == old_attempts
+        assert _rows(conn, "questions") == old_questions
+        assert [row["attempt_id"] for row in old_questions] == [10, 11, None]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        _assert_matches_fresh_v5_schema(conn, tmp_path)
+
+
+def test_migrated_v5_attempts_check_accepts_resume_and_rejects_unknown_reasons(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v4_db(path, wal=False)
+    schema.initialize(path)
+
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j1', 3, 'resume', 't2', 'running', 'now')"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            conn.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j1', 4, 'bogus', 't2', 'running', 'now')"
+            )
+
+
+def test_fresh_database_accepts_the_resume_attempt_reason(tmp_path):
+    pool = open_pool(tmp_path)
+    try:
+        seed_job(pool.connection)
+        pool.connection.execute(
+            "INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j', 1, 'resume', 't', 'running', 'now')"
+        )
+        assert pool.connection.execute("SELECT reason FROM attempts").fetchone()[0] == "resume"
+    finally:
+        pool.close()
+
+
+def test_v4_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v4_db(path, wal=False)
+    with closing(sqlite3.connect(path)) as conn:
+        # A row that the v5 CHECK rejects makes the copy back into the new attempts table fail after the drop.
+        conn.execute("PRAGMA ignore_check_constraints=ON")
+        conn.execute(
+            "INSERT INTO attempts(job_id, seq, reason, target, state, started_at) VALUES ('j1', 3, 'bogus', 't2', 'failed', 'now')"
+        )
+        conn.commit()
+    before = digest(path)
+
+    with pytest.raises(RuntimeError, match=r"refract\.db\.4\.bak"):
+        schema.initialize(path)
+
+    assert digest(path) == before
+    assert (tmp_path / "refract.db.4.bak").exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == 3
+        assert conn.execute("SELECT attempt_id FROM questions WHERE id=20").fetchone()[0] == 10
+
+
+def test_v3_database_migrates_to_v5_with_backup_preserves_attempt_rows_and_matches_fresh_schema(tmp_path):
     path = tmp_path / "refract.db"
     _make_v3_db(path, wal=True)
     before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
@@ -791,13 +926,13 @@ def test_v3_database_migrates_to_v4_with_backup_preserves_attempt_rows_and_match
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         rows = [dict(row) for row in conn.execute("SELECT * FROM attempts ORDER BY seq").fetchall()]
         assert [row["id"] for row in rows] == [10, 11]
         assert [row["reasoning"] for row in rows] == ["", ""]
         assert rows[0]["steps"] == '[{"title":"Step","status":"done"}]'
         assert rows[1]["steps"] is None
-        _assert_matches_fresh_v4_schema(conn, tmp_path)
+        _assert_matches_fresh_v5_schema(conn, tmp_path)
 
 
 def test_v3_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp_path):
@@ -817,7 +952,7 @@ def test_v3_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
-def test_v2_database_migrates_to_v4_with_backup_preserves_rows_and_matches_fresh_schema(tmp_path):
+def test_v2_database_migrates_to_v5_with_backup_preserves_rows_and_matches_fresh_schema(tmp_path):
     path = tmp_path / "refract.db"
     _make_v2_db(path, wal=True)
     before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
@@ -837,7 +972,7 @@ def test_v2_database_migrates_to_v4_with_backup_preserves_rows_and_matches_fresh
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         assert tables(conn) == V3_TABLES
         assert conn.execute("SELECT id, root FROM projects").fetchall()[0]["root"] == "/repo"
         assert {row["id"]: row["agent"] for row in conn.execute("SELECT id, agent FROM jobs")} == {
@@ -862,7 +997,7 @@ def test_v2_database_migrates_to_v4_with_backup_preserves_rows_and_matches_fresh
         }
         health = dict(conn.execute("SELECT * FROM target_health WHERE target_id='t1'").fetchone())
         assert (health["consecutive_failures"], health["cooldown_s"], health["probe_job_id"]) == (2, 60, "j1")
-        _assert_matches_fresh_v4_schema(conn, tmp_path)
+        _assert_matches_fresh_v5_schema(conn, tmp_path)
 
 
 def test_v2_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp_path):
@@ -886,7 +1021,7 @@ def test_v2_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp
         assert conn.execute("SELECT COUNT(*) FROM card_moves").fetchone()[0] == 1
 
 
-def test_migrate_v1_to_v2_writes_literal_version_2_and_resumes_to_v4(tmp_path):
+def test_migrate_v1_to_v2_writes_literal_version_2_and_resumes_to_v5(tmp_path):
     path = tmp_path / "refract.db"
     _make_v1_db(path, wal=False)
 
@@ -901,12 +1036,13 @@ def test_migrate_v1_to_v2_writes_literal_version_2_and_resumes_to_v4(tmp_path):
 
     assert (tmp_path / "refract.db.2.bak").exists()
     assert (tmp_path / "refract.db.3.bak").exists()
+    assert (tmp_path / "refract.db.4.bak").exists()
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         assert tables(conn) == V3_TABLES
 
 
-def test_v1_database_migrates_to_v4_with_mapped_values_backups_and_preserves_rows(tmp_path):
+def test_v1_database_migrates_to_v5_with_mapped_values_backups_and_preserves_rows(tmp_path):
     path = tmp_path / "refract.db"
     _make_v1_db(path, wal=True)
     before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
@@ -927,7 +1063,7 @@ def test_v1_database_migrates_to_v4_with_mapped_values_backups_and_preserves_row
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
         assert tables(conn) == V3_TABLES
         expected = {
             "j1": "worker-implement",
@@ -960,7 +1096,7 @@ def test_v1_database_migrates_to_v4_with_mapped_values_backups_and_preserves_row
         assert (question["job_id"], question["attempt_id"], question["answer"]) == ("j1", 10, "yes")
         health = dict(conn.execute("SELECT * FROM target_health WHERE target_id='t1'").fetchone())
         assert (health["consecutive_failures"], health["cooldown_s"], health["probe_job_id"]) == (2, 60, "j1")
-        _assert_matches_fresh_v4_schema(conn, tmp_path)
+        _assert_matches_fresh_v5_schema(conn, tmp_path)
 
 
 def test_v1_migration_failure_rolls_back_and_names_backup(tmp_path, monkeypatch):

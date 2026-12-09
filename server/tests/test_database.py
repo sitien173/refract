@@ -596,7 +596,7 @@ def test_fresh_database_is_schema_v3_without_removed_tables(tmp_path) -> None:
     Database(path).close()
 
     with closing(sqlite3.connect(path)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert not tables & {
         "job_metrics", "telemetry_outbox", "sessions", "target_sessions", "cards", "card_jobs", "card_moves",

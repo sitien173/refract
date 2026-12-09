@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from refract.config import RetryPolicy
-from refract.runner.replay import Attempt, matches_retry_policy, next_step, replay_safe
+from refract.runner.replay import (
+    RESUME_PROMPT,
+    Attempt,
+    matches_retry_policy,
+    next_step,
+    replay_safe,
+)
 from tests.runner.support import OK, OVERFLOW, TRANSIENT, ScriptedDrivers, Step, run_job, target
 
 RETRY = RetryPolicy(2, ("rate_limit",), ())
@@ -107,3 +113,73 @@ def test_matching_retry_code_wins_over_fresh_session_and_fallback(kind: str, out
     assert next_step(attempt, policy=policy, retries_done=0, **kwargs) == "retry"
     expected = "fresh_session" if kind == "context_overflow" else "fallback"
     assert next_step(attempt, policy=policy, retries_done=1, **kwargs) == expected
+
+
+def _resumable(**changes) -> Attempt:
+    fields = {
+        "outcome": "RETRYABLE", "failure_kind": "transient", "error_code": "rate_limit", "error": "",
+        "replay_safe": False, "session_id": "sid-1", "streams": True,
+    }
+    return Attempt(**{**fields, **changes})
+
+
+def _step(attempt: Attempt, *, resume_used: bool = False, cancelled: bool = False, policy: RetryPolicy = RETRY):
+    return next_step(
+        attempt, policy=policy, retries_done=0, fresh_used=False, target_remains=True, cancelled=cancelled,
+        resume_used=resume_used,
+    )
+
+
+def test_resume_prompt_is_the_fixed_text() -> None:
+    assert RESUME_PROMPT == (
+        "Your previous turn stopped because of a provider error. Continue the task from where you stopped. "
+        "Do not repeat completed steps. Give your final answer in the format the task requires."
+    )
+
+
+def test_row2_a_transient_failure_after_a_tool_with_a_session_id_resumes() -> None:
+    assert _step(_resumable()) == "resume"
+
+
+def test_row2_resume_wins_over_a_matching_retry_policy_and_a_remaining_target() -> None:
+    assert _step(_resumable(), policy=RETRY) == "resume"
+
+
+@pytest.mark.parametrize("changes", [
+    {"session_id": ""},
+    {"streams": False},
+    {"error_code": "timeout"},
+    {"error_code": "idle_timeout"},
+    {"failure_kind": "context_overflow", "error_code": "context_overflow"},
+    {"outcome": "TARGET_FATAL", "failure_kind": "target_fatal"},
+    {"outcome": "REQUEST_FATAL", "failure_kind": "request_fatal", "error_code": "execution_error"},
+], ids=["empty-session-id", "no-streaming", "timeout", "idle-timeout", "context-overflow", "target-fatal", "request-fatal"])
+def test_row3_an_unsafe_attempt_that_row2_excludes_finishes_the_job(changes: dict) -> None:
+    assert _step(_resumable(**changes)) is None
+
+
+def test_row1_a_used_resume_finishes_the_job() -> None:
+    assert _step(_resumable(), resume_used=True) is None
+
+
+def test_row1_a_cancel_finishes_the_job_before_a_resume() -> None:
+    assert _step(_resumable(), cancelled=True) is None
+
+
+def test_row1_a_success_finishes_the_job_before_a_resume() -> None:
+    assert _step(_resumable(outcome="SUCCESS", failure_kind=None, error_code="")) is None
+
+
+def test_row1_a_used_resume_finishes_the_job_even_for_a_replay_safe_failure() -> None:
+    assert _step(_resumable(replay_safe=True), resume_used=True) is None
+
+
+@pytest.mark.parametrize("resume_used", [False, None], ids=["explicit-false", "default"])
+def test_replay_safe_rows_do_not_change_when_resume_is_not_used(resume_used: bool | None) -> None:
+    kwargs = {} if resume_used is None else {"resume_used": resume_used}
+    common = {"fresh_used": False, "target_remains": True, "cancelled": False, **kwargs}
+    safe = _resumable(replay_safe=True)
+    assert next_step(safe, policy=RETRY, retries_done=0, **common) == "retry"
+    assert next_step(safe, policy=RETRY, retries_done=2, **common) == "fallback"
+    overflow = _resumable(replay_safe=True, failure_kind="context_overflow", error_code="context_overflow")
+    assert next_step(overflow, policy=RETRY, retries_done=0, **common) == "fresh_session"
