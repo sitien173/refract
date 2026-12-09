@@ -229,7 +229,14 @@ async def test_dashboard_routes_serve_spa_shell_for_deep_links(tmp_path, monkeyp
     (static / "index.html").write_text("<main>SPA shell</main>", encoding="utf-8")
     monkeypatch.setattr("refract.api.http.routes._APP_STATIC_DIR", static, raising=False)
     app = Starlette(routes=register_dashboard_routes(DashboardState()))
-    for path in ("/dashboard", "/dashboard/", "/dashboard/jobs/job-1", "/dashboard/targets"):
+    for path in (
+        "/dashboard",
+        "/dashboard/",
+        "/dashboard/jobs/job-1",
+        "/dashboard/targets",
+        "/dashboard/insights",
+        "/dashboard/usage",
+    ):
         status, body = await request(app, path)
         assert status == 200
         assert body == b"<main>SPA shell</main>"

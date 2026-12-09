@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
 
-test("usage view shows disabled providers in the header strip and cards and links to Insights", async ({ page }) => {
-  await page.goto("/dashboard/usage");
+test("Overview Quotas row shows disabled providers in the header strip and cards without a link to a removed view", async ({ page }) => {
+  await page.goto("/dashboard/");
 
-  await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
 
   const strip = page.getByRole("banner").getByRole("region", { name: "Quota summary" });
   await expect(strip).toBeVisible();
@@ -13,24 +13,19 @@ test("usage view shows disabled providers in the header strip and cards and link
     await expect(strip.getByRole("button", { name: new RegExp(`^${label}\\b`) })).toContainText("Disabled");
   }
 
-  const quotas = page.getByRole("region", { name: "Provider quotas" });
+  const row = page.getByRole("region", { name: "Quotas", exact: true });
+  const quotas = row.getByRole("region", { name: "Provider quotas" });
   for (const label of ["Claude", "Codex", "Antigravity"]) {
     const card = quotas.getByRole("article", { name: `${label} quota` });
     await expect(card).toContainText("Disabled");
     await expect(card).toContainText("Quota probes are off");
   }
 
-  await expect(page.getByRole("table")).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Time window" })).toHaveCount(0);
-
-  const main = page.getByRole("main");
-  await expect(main).toContainText("Token usage by model, backend, and target is on Insights.");
-  await main.getByRole("link", { name: "Insights" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/insights$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Insights" })).toBeVisible();
+  await expect(row.getByRole("link")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open Usage" })).toHaveCount(0);
 });
 
-test("views navigation switches between Jobs and Usage and shares one quota poll", async ({ page }) => {
+test("views navigation switches between Jobs and Overview and shares one quota poll", async ({ page }) => {
   let quotaCalls = 0;
   await page.route(/\/dashboard\/api\/quotas(\?.*)?$/, async (route) => {
     quotaCalls += 1;
@@ -91,9 +86,10 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   await expect(tooltip).toContainText("68% used");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await nav.getByRole("link", { name: "Usage" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/usage$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Usage" })).toBeVisible();
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs"]);
+  await nav.getByRole("link", { name: "Overview" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(strip).toBeVisible();
 
   const claudeCard = page.getByRole("article", { name: "Claude quota" });
@@ -117,7 +113,7 @@ test("views navigation switches between Jobs and Usage and shares one quota poll
   expect(quotaCalls).toBe(1);
 });
 
-test("usage view Refresh button requests refresh=1 and updates cards and header strip", async ({ page }) => {
+test("Overview Quotas row Refresh button requests refresh=1 and updates cards and header strip", async ({ page }) => {
   const seenUrls: string[] = [];
   let releaseRefresh!: () => void;
   const refreshPending = new Promise<void>((resolve) => {
@@ -165,7 +161,7 @@ test("usage view Refresh button requests refresh=1 and updates cards and header 
     });
   });
 
-  await page.goto("/dashboard/usage");
+  await page.goto("/dashboard/");
 
   const strip = page.getByRole("banner").getByRole("region", { name: "Quota summary" });
   const claudeCard = page.getByRole("article", { name: "Claude quota" });

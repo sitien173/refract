@@ -1,5 +1,6 @@
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
@@ -373,3 +374,397 @@ def test_stats_tokens_total_zero_when_empty_or_no_tokens(metrics_db):
         "jobs": 1,
         "cache_hit_ratio": 0.0,
     }
+
+
+def _empty_db():
+    return SimpleNamespace(_connection=_connect())
+
+
+def _insert_job_row(
+    connection: sqlite3.Connection,
+    job_id: str,
+    state: str,
+    finished_at: str | None,
+    *,
+    updated_at: str | None = None,
+    agent: str = "implement",
+    profile: str = "balanced",
+) -> None:
+    stamp = updated_at or finished_at or "2026-01-01T00:00:00+00:00"
+    connection.execute(
+        "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
+        " created_at, finished_at, updated_at) VALUES (?, 'p', ?, ?, 's', ?, '{}', ?, ?, ?)",
+        (job_id, agent, profile, state, stamp, finished_at, stamp),
+    )
+
+
+@pytest.mark.parametrize(
+    ("days", "expected_bucket_s", "edge_count", "non_edge_count"),
+    [
+        (1, 3600, 24, 25),
+        (7, 21600, 28, 29),
+        (30, 86400, 30, 31),
+        (365, 86400, 365, 366),
+    ],
+    ids=["1d", "7d", "30d", "365d"],
+)
+def test_stats_series_bucket_size_count_and_empty_shape(
+    days: int, expected_bucket_s: int, edge_count: int, non_edge_count: int,
+) -> None:
+    db = _empty_db()
+    try:
+        edge_now = datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC)
+        on_edge = get_stats(db, days, 0, now=edge_now)
+        assert on_edge["bucket_s"] == expected_bucket_s
+        series = on_edge["series"]
+        assert len(series) == edge_count
+        starts = [entry["start_s"] for entry in series]
+        assert starts == sorted(starts)
+        assert all(
+            later - earlier == expected_bucket_s
+            for earlier, later in pairwise(starts)
+        )
+        assert starts[0] == int((edge_now - timedelta(days=days)).timestamp())
+        assert starts[-1] == int(edge_now.timestamp()) - expected_bucket_s
+        for entry in series:
+            assert entry == {
+                "start_s": entry["start_s"],
+                "jobs_finished_by_state": {},
+                "success_rate_by_target": {},
+                "mean_attempt_duration_ms_by_target": {},
+                "tokens_by_model": {},
+                "attempts_by_reason": {},
+            }
+
+        mid_now = datetime(2026, 1, 3, 0, 17, 42, tzinfo=UTC)
+        off_edge = get_stats(db, days, 0, now=mid_now)
+        assert off_edge["bucket_s"] == expected_bucket_s
+        assert len(off_edge["series"]) == non_edge_count
+
+        micro_now = datetime(2026, 1, 3, 0, 0, 0, 1, tzinfo=UTC)
+        just_past_edge = get_stats(db, days, 0, now=micro_now)
+        assert len(just_past_edge["series"]) == non_edge_count
+    finally:
+        db._connection.close()
+
+
+@pytest.mark.parametrize(
+    ("days", "tz_offset", "now", "expected_count", "expected_first_iso"),
+    [
+        # +345 (+05:45): 00:15Z is 06:00 local -> on both 1h and 6h edges.
+        (1, 345, datetime(2026, 1, 3, 0, 15, 0, tzinfo=UTC), 24, "2026-01-02T00:15:00+00:00"),
+        (7, 345, datetime(2026, 1, 3, 0, 15, 0, tzinfo=UTC), 28, "2025-12-27T00:15:00+00:00"),
+        # +345 (+05:45): 00:00Z is 05:45 local -> not on edge; bucket starts at 23:15Z (05:00 local).
+        (1, 345, datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC), 25, "2026-01-01T23:15:00+00:00"),
+        # -210 (-03:30): 03:30Z is 00:00 local -> on 1d edge.
+        (30, -210, datetime(2026, 1, 3, 3, 30, 0, tzinfo=UTC), 30, "2025-12-04T03:30:00+00:00"),
+        # -210 (-03:30): 00:00Z is 20:30 local -> not on 1d edge; first bucket starts 03:30Z prior day.
+        (30, -210, datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC), 31, "2025-12-03T03:30:00+00:00"),
+        # Whole-hour +120 (+02:00): 22:00Z is 00:00 local -> on 1d edge.
+        (30, 120, datetime(2026, 1, 2, 22, 0, 0, tzinfo=UTC), 30, "2025-12-03T22:00:00+00:00"),
+        # UTC offset 0: 06:00Z is on 6h edge.
+        (7, 0, datetime(2026, 1, 3, 6, 0, 0, tzinfo=UTC), 28, "2025-12-27T06:00:00+00:00"),
+    ],
+    ids=[
+        "plus345-1d-edge",
+        "plus345-7d-edge",
+        "plus345-1d-mid",
+        "minus210-30d-edge",
+        "minus210-30d-mid",
+        "plus120-30d-edge",
+        "utc-7d-edge",
+    ],
+)
+def test_stats_series_bucket_edges_respect_exact_timezone_offset(
+    days: int, tz_offset: int, now: datetime, expected_count: int, expected_first_iso: str,
+) -> None:
+    db = _empty_db()
+    try:
+        result = get_stats(db, days, tz_offset, now=now)
+        series = result["series"]
+        bucket_s = result["bucket_s"]
+        offset_s = tz_offset * 60
+        assert len(series) == expected_count
+        expected_first_s = int(datetime.fromisoformat(expected_first_iso).timestamp())
+        assert series[0]["start_s"] == expected_first_s
+        for entry in series:
+            assert (entry["start_s"] + offset_s) % bucket_s == 0
+    finally:
+        db._connection.close()
+
+
+def test_stats_series_bucket_and_window_boundaries() -> None:
+    db = _empty_db()
+    try:
+        # With +345 (+05:45), 1h edges fall at :15 past each UTC hour.
+        # Window: [2026-01-02T00:30:00Z, 2026-01-03T00:30:00Z) -> 25 buckets.
+        # First bucket: 2026-01-02T00:15:00Z; second bucket: 2026-01-02T01:15:00Z;
+        # Last bucket: 2026-01-03T00:15:00Z.
+        now = datetime(2026, 1, 3, 0, 30, 0, tzinfo=UTC)
+        start = now - timedelta(days=1)
+        edge = datetime(2026, 1, 2, 1, 15, 0, tzinfo=UTC)
+        conn = db._connection
+
+        _insert_job_row(conn, "before-start", "succeeded", (start - timedelta(microseconds=1)).isoformat())
+        _insert_job_row(conn, "at-start", "succeeded", start.isoformat())
+        _insert_job_row(conn, "before-edge", "failed", (edge - timedelta(microseconds=1)).isoformat())
+        _insert_job_row(conn, "at-edge", "cancelled", edge.isoformat())
+        _insert_job_row(conn, "before-end", "interrupted", (now - timedelta(microseconds=1)).isoformat())
+        _insert_job_row(conn, "at-end", "succeeded", now.isoformat())
+        _insert_job_row(conn, "after-end", "succeeded", (now + timedelta(seconds=1)).isoformat())
+
+        result = get_stats(db, 1, 345, now=now)
+        by_start = {entry["start_s"]: entry["jobs_finished_by_state"] for entry in result["series"]}
+
+        first_s = int(datetime(2026, 1, 2, 0, 15, 0, tzinfo=UTC).timestamp())
+        second_s = int(edge.timestamp())
+        last_s = int(datetime(2026, 1, 3, 0, 15, 0, tzinfo=UTC).timestamp())
+
+        assert len(result["series"]) == 25
+        assert by_start[first_s] == {"succeeded": 1, "failed": 1}
+        assert by_start[second_s] == {"cancelled": 1}
+        assert by_start[last_s] == {"interrupted": 1}
+        assert sum(sum(counts.values()) for counts in by_start.values()) == 4
+    finally:
+        db._connection.close()
+
+
+def _insert_attempt_row(
+    connection: sqlite3.Connection,
+    job_id: str,
+    seq: int,
+    *,
+    reason: str = "initial",
+    target: str = "primary",
+    backend: str = "codex",
+    model: str | None = "gpt-5",
+    state: str = "succeeded",
+    started_at: str,
+    finished_at: str | None = None,
+    duration_ms: int | None = None,
+    tok_input: int | None = None,
+    tok_output: int | None = None,
+    tok_cache_read: int | None = None,
+    tok_cache_write: int | None = None,
+) -> None:
+    connection.execute(
+        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state,"
+        " started_at, finished_at, duration_ms, tok_input, tok_output, tok_cache_read,"
+        " tok_cache_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            job_id, seq, reason, target, backend, model, state, started_at,
+            finished_at, duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write,
+        ),
+    )
+
+
+def test_stats_series_failover_credits_per_attempt_tokens_and_duration() -> None:
+    db = _empty_db()
+    try:
+        conn = db._connection
+        now = datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC)
+        # Job with 2 attempts on 2 targets and 2 models (claude + codex).
+        _insert_job_row(conn, "failover-job", "succeeded", "2026-01-02T12:20:00+00:00")
+        _insert_attempt_row(
+            conn, "failover-job", 1,
+            reason="initial", target="t-claude", backend="claude",
+            model="anthropic/claude-alpha", state="failed",
+            started_at="2026-01-02T12:05:00+00:00",
+            finished_at="2026-01-02T12:10:00+00:00",
+            duration_ms=5000,
+            tok_input=150, tok_output=30, tok_cache_read=20, tok_cache_write=30,
+        )
+        _insert_attempt_row(
+            conn, "failover-job", 2,
+            reason="fallback", target="t-codex", backend="codex",
+            model="openai-codex/gpt-beta", state="succeeded",
+            started_at="2026-01-02T12:12:00+00:00",
+            finished_at="2026-01-02T12:20:00+00:00",
+            duration_ms=15000,
+            tok_input=100, tok_output=10, tok_cache_read=40, tok_cache_write=5,
+        )
+
+        result = get_stats(db, 1, 0, now=now)
+        bucket_s_12 = int(datetime(2026, 1, 2, 12, 0, 0, tzinfo=UTC).timestamp())
+        bucket = next(entry for entry in result["series"] if entry["start_s"] == bucket_s_12)
+
+        assert bucket["jobs_finished_by_state"] == {"succeeded": 1}
+        assert bucket["success_rate_by_target"] == {"t-codex": 1.0}
+        assert bucket["mean_attempt_duration_ms_by_target"] == {
+            "t-claude": 5000.0,
+            "t-codex": 15000.0,
+        }
+        assert bucket["tokens_by_model"]["claude-alpha"]["total"] == 180
+        assert bucket["tokens_by_model"]["claude-alpha"]["cache_hit_ratio"] == pytest.approx(20 / 120)
+        assert bucket["tokens_by_model"]["gpt-beta"]["total"] == 115
+        assert bucket["tokens_by_model"]["gpt-beta"]["cache_hit_ratio"] == pytest.approx(0.4)
+        assert bucket["attempts_by_reason"] == {"initial": 1, "fallback": 1}
+    finally:
+        db._connection.close()
+
+
+def test_stats_series_success_rate_duration_tokens_and_reason_edge_cases() -> None:
+    db = _empty_db()
+    try:
+        conn = db._connection
+        now = datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC)
+        b10 = "2026-01-02T10:15:00+00:00"
+        b11 = "2026-01-02T11:15:00+00:00"
+
+        # Bucket 10:
+        # 1. Target t1: 1 succeeded, 1 failed, 1 cancelled -> success_rate 0.5;
+        #    duration_ms = 0 and 100 and None -> mean 50.0 (zero counts, null skipped).
+        _insert_job_row(conn, "j-ok", "succeeded", b10)
+        _insert_attempt_row(
+            conn, "j-ok", 1, reason="initial", target="t1", backend="pi",
+            model="openrouter/shared-model", state="succeeded",
+            started_at=b10, finished_at=b10, duration_ms=0,
+            tok_input=105, tok_output=15, tok_cache_read=10, tok_cache_write=5,
+        )
+        _insert_job_row(conn, "j-fail", "failed", b10)
+        _insert_attempt_row(
+            conn, "j-fail", 1, reason="retry", target="t1", backend="agy",
+            model="shared-model", state="failed",
+            started_at=b10, finished_at=b10, duration_ms=100,
+            tok_input=50, tok_output=10, tok_cache_read=10, tok_cache_write=5,
+        )
+        _insert_job_row(conn, "j-cancel", "cancelled", b10)
+        _insert_attempt_row(
+            conn, "j-cancel", 1, reason="fresh_session", target="t1", backend="codex",
+            model="ignored-no-tokens", state="cancelled",
+            started_at=b10, finished_at=b10, duration_ms=None,
+            tok_input=None, tok_output=None, tok_cache_read=None, tok_cache_write=None,
+        )
+
+        # 2. Target cancel-only: only cancelled/interrupted -> absent from success_rate_by_target;
+        #    null duration -> absent from mean_attempt_duration_ms_by_target;
+        #    output-only tokens -> cache_hit_ratio is None.
+        _insert_job_row(conn, "j-cancel-only", "cancelled", b10)
+        _insert_attempt_row(
+            conn, "j-cancel-only", 1, reason="initial", target="t-cancel-only", backend="codex",
+            model="zero-denom-model", state="cancelled",
+            started_at=b10, finished_at=b10, duration_ms=None,
+            tok_input=0, tok_output=50, tok_cache_read=0, tok_cache_write=0,
+        )
+        _insert_job_row(conn, "j-int-only", "interrupted", b10)
+        _insert_attempt_row(
+            conn, "j-int-only", 1, reason="initial", target="t-cancel-only", backend="claude",
+            model=None, state="interrupted",
+            started_at=b10, finished_at=b10, duration_ms=None,
+            tok_input=30, tok_output=10, tok_cache_read=0, tok_cache_write=30,
+        )
+
+        # 3. Job with no attempts and finished_at=NULL (uses updated_at) -> target "unknown".
+        _insert_job_row(conn, "j-no-att", "succeeded", None, updated_at=b10)
+
+        # 4. Attempt with empty model string merges into "unassigned", and empty target -> "unknown".
+        _insert_job_row(conn, "j-empty-meta", "failed", b10)
+        _insert_attempt_row(
+            conn, "j-empty-meta", 1, reason="initial", target="", backend="agy",
+            model="", state="failed",
+            started_at=b10, finished_at=b10, duration_ms=0,
+            tok_input=0, tok_output=20, tok_cache_read=0, tok_cache_write=0,
+        )
+
+        # 5. Running job with running attempt started in bucket 10 (no finished_at):
+        #    counted in attempts_by_reason, excluded from jobs_finished_by_state / duration / tokens.
+        _insert_job_row(conn, "j-running", "running", None, updated_at=b10)
+        _insert_attempt_row(
+            conn, "j-running", 1, reason="fallback", target="t-running", backend="codex",
+            model="running-model", state="running",
+            started_at=b10, finished_at=None, duration_ms=None,
+        )
+
+        # 6. Attempt that started in bucket 10 and finished in bucket 11:
+        #    reason goes in bucket 10; duration and tokens go in bucket 11.
+        _insert_job_row(conn, "j-cross-bucket", "succeeded", b11)
+        _insert_attempt_row(
+            conn, "j-cross-bucket", 1, reason="retry", target="t-cross", backend="codex",
+            model="cross-model", state="succeeded",
+            started_at=b10, finished_at=b11, duration_ms=420,
+            tok_input=40, tok_output=5, tok_cache_read=10, tok_cache_write=0,
+        )
+
+        # 7. Attempt that started before window start and finished in bucket 11:
+        #    excluded from attempts_by_reason; included in bucket 11 duration and tokens.
+        _insert_job_row(conn, "j-pre-window", "succeeded", b11)
+        _insert_attempt_row(
+            conn, "j-pre-window", 1, reason="initial", target="t-pre", backend="codex",
+            model="pre-model", state="succeeded",
+            started_at="2026-01-01T23:55:00+00:00",
+            finished_at=b11, duration_ms=800,
+            tok_input=20, tok_output=5, tok_cache_read=0, tok_cache_write=0,
+        )
+
+        # 8. Attempt that started in bucket 11 and finished at/after window end:
+        #    included in bucket 11 attempts_by_reason; excluded from duration and tokens.
+        _insert_job_row(conn, "j-post-window", "succeeded", now.isoformat())
+        _insert_attempt_row(
+            conn, "j-post-window", 1, reason="fresh_session", target="t-post", backend="codex",
+            model="post-model", state="succeeded",
+            started_at=b11, finished_at=now.isoformat(), duration_ms=999,
+            tok_input=100, tok_output=50, tok_cache_read=0, tok_cache_write=0,
+        )
+
+        result = get_stats(db, 1, 0, now=now)
+        by_start = {entry["start_s"]: entry for entry in result["series"]}
+        bucket_10 = by_start[int(datetime(2026, 1, 2, 10, 0, 0, tzinfo=UTC).timestamp())]
+        bucket_11 = by_start[int(datetime(2026, 1, 2, 11, 0, 0, tzinfo=UTC).timestamp())]
+
+        assert bucket_10["jobs_finished_by_state"] == {
+            "succeeded": 2,
+            "failed": 2,
+            "cancelled": 2,
+            "interrupted": 1,
+        }
+        assert bucket_10["success_rate_by_target"] == {
+            "t1": 0.5,
+            "unknown": 0.5,
+        }
+        assert "t-cancel-only" not in bucket_10["success_rate_by_target"]
+        assert "t-running" not in bucket_10["success_rate_by_target"]
+
+        assert bucket_10["mean_attempt_duration_ms_by_target"] == {
+            "t1": 50.0,
+            "unknown": 0.0,
+        }
+        assert "t-cancel-only" not in bucket_10["mean_attempt_duration_ms_by_target"]
+
+        # shared-model merges pi (uncached=90, cr=10, cw=5, out=15 -> total=120)
+        # and agy (uncached=50, cr=10, cw=5, out=10 -> total=75):
+        # total=195, uncached=140, cr=20 -> ratio = 20 / 160 = 0.125.
+        assert bucket_10["tokens_by_model"]["shared-model"]["total"] == 195
+        assert bucket_10["tokens_by_model"]["shared-model"]["cache_hit_ratio"] == pytest.approx(0.125)
+        assert bucket_10["tokens_by_model"]["zero-denom-model"] == {
+            "total": 50,
+            "cache_hit_ratio": None,
+        }
+        # unassigned merges claude (uncached=0, cr=0, cw=30, out=10 -> total=40)
+        # and agy (uncached=0, cr=0, cw=0, out=20 -> total=20): total=60, ratio=None.
+        assert bucket_10["tokens_by_model"]["unassigned"] == {
+            "total": 60,
+            "cache_hit_ratio": None,
+        }
+        assert "ignored-no-tokens" not in bucket_10["tokens_by_model"]
+        assert "running-model" not in bucket_10["tokens_by_model"]
+
+        assert bucket_10["attempts_by_reason"] == {
+            "initial": 4,
+            "retry": 2,
+            "fresh_session": 1,
+            "fallback": 1,
+        }
+
+        assert bucket_11["jobs_finished_by_state"] == {"succeeded": 2}
+        assert bucket_11["success_rate_by_target"] == {"t-cross": 1.0, "t-pre": 1.0}
+        assert bucket_11["mean_attempt_duration_ms_by_target"] == {
+            "t-cross": 420.0,
+            "t-pre": 800.0,
+        }
+        assert bucket_11["tokens_by_model"] == {
+            "cross-model": {"total": 45, "cache_hit_ratio": pytest.approx(0.25)},
+            "pre-model": {"total": 25, "cache_hit_ratio": 0.0},
+        }
+        assert bucket_11["attempts_by_reason"] == {"fresh_session": 1}
+    finally:
+        db._connection.close()

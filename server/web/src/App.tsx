@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { DashboardApiError, StatsDays } from "./api";
+import type { DashboardApiError, StatsDays, StatsResponse } from "./api";
 import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -13,10 +13,7 @@ import { useServerEvents } from "./hooks/useServerEvents";
 import { type DashboardTab, daysUrl, jobPath, readRoute, routeRedirect, tabUrl } from "./router";
 import type { TranscriptRow } from "./transcript/reduce";
 import { ConsoleView } from "./views/ConsoleView";
-import { InsightsView } from "./views/InsightsView";
 import { OverviewView } from "./views/OverviewView";
-import { TargetsView } from "./views/TargetsView";
-import { UsageView } from "./views/UsageView";
 
 const CONSOLE_PATH = "/dashboard/jobs";
 const NO_ROWS: readonly TranscriptRow[] = [];
@@ -76,16 +73,14 @@ export function App() {
   const overviewQuery = useOverview({ enabled: isOverview });
   const overviewError = overviewQuery.error ? (messageOf(overviewQuery.error) ?? "Unable to load overview.") : null;
 
-  const targetsQuery = useTargets({ enabled: route.view === "targets" || isOverview });
-  const targets = targetsQuery.data?.targets ?? [];
-  const config = targetsQuery.data?.config ?? null;
+  const targetsQuery = useTargets({ enabled: isOverview });
   const targetsError = targetsQuery.error ? (messageOf(targetsQuery.error) ?? "Unable to load targets.") : null;
 
-  const overviewStatsQuery = useStats(7, { enabled: isOverview });
-  const overviewStatsError = overviewStatsQuery.error ? (messageOf(overviewStatsQuery.error) ?? "Unable to load usage.") : null;
-
-  const statsQuery = useStats(route.days, { enabled: route.view === "insights" });
-  const statsError = statsQuery.error ? (messageOf(statsQuery.error) ?? "Unable to load insights.") : null;
+  const statsQuery = useStats(route.days, { enabled: isOverview });
+  const statsError = statsQuery.error ? (messageOf(statsQuery.error) ?? "Unable to load usage.") : null;
+  // A failed request for a new range drops the placeholder data, so keep the last good response for the Overview panels.
+  const [lastGoodStats, setLastGoodStats] = useState<StatsResponse | null>(null);
+  if (statsQuery.data && statsQuery.data !== lastGoodStats) setLastGoodStats(statsQuery.data);
 
   const detailQuery = useJobDetail(route.jobId, { onNotFound: clearSelection });
   const detail = detailQuery.data?.id === route.jobId ? detailQuery.data : null;
@@ -179,20 +174,11 @@ export function App() {
           targets={targetsQuery.data ?? null}
           targetsLoading={targetsQuery.isLoading}
           targetsError={targetsError}
-          stats={overviewStatsQuery.data ?? null}
-          statsLoading={overviewStatsQuery.isLoading}
-          statsError={overviewStatsError}
-          quotas={quotasQuery.data ?? null}
-          quotasLoading={quotasQuery.isPending}
-          quotasError={quotasError}
-          onNavigate={navigateView}
-        />
-      ) : route.view === "targets" ? (
-        <TargetsView targets={targets} config={config} loading={targetsQuery.isLoading} error={targetsError} onNavigate={navigateView} />
-      ) : route.view === "insights" ? (
-        <InsightsView stats={statsQuery.data ?? null} days={route.days} loading={statsQuery.isLoading} error={statsError} onDaysChange={changeDays} onNavigate={navigateView} />
-      ) : route.view === "usage" ? (
-        <UsageView
+          stats={statsQuery.data ?? lastGoodStats}
+          statsLoading={statsQuery.isLoading}
+          statsError={statsError}
+          days={route.days}
+          onDaysChange={changeDays}
           quotas={quotasQuery.data ?? null}
           quotasLoading={quotasQuery.isPending}
           quotasError={quotasError}

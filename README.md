@@ -40,8 +40,8 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 - **Parallel waves.** Plan phases can declare dependencies. Independent phases run in separate Git worktrees.
 - **Durable jobs.** Jobs, sessions, and results persist in a local SQLite store. Jobs running during a restart are marked `interrupted` and can be retried.
 - **Worker questions and steps.** A worker can ask the Coordinator a question mid-job with `refract ask` and post a live progress checklist with `refract update-steps`.
-- **Live dashboard.** Overview, Jobs, Insights, Targets, and Usage views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, cancel, retry, and answer jobs.
-- **Provider quotas.** The Usage view shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
+- **Live dashboard.** Overview and Jobs views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, cancel, retry, and answer jobs.
+- **Provider quotas.** The Overview page shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
 
 ### Requirements
 

@@ -217,7 +217,11 @@ it("renders OverviewView on /dashboard/ without running the job list query, poll
   const navBar = nav.closest("header") as HTMLElement;
   expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   expect(within(nav).getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current");
-  expect(within(nav).getByRole("link", { name: "Usage" })).not.toHaveAttribute("aria-current");
+  expect(
+    within(nav)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toEqual(["Overview", "Jobs"]);
   expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
   expect(within(navBar).getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
 
@@ -245,6 +249,70 @@ it("renders OverviewView on /dashboard/ without running the job list query, poll
   expect(location.pathname).toBe("/dashboard/jobs");
   expect(location.search).toBe("?state=running");
   expect(api.getJobs).toHaveBeenCalled();
+});
+
+it("reads ?days=30 on /dashboard/ with one stats query for that range and stays on Overview", async () => {
+  history.replaceState({}, "", "/dashboard/?days=30");
+  renderApp();
+  await settle();
+
+  expect(location.pathname).toBe("/dashboard/");
+  expect(location.search).toBe("?days=30");
+  expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
+  expect(api.getJobs).not.toHaveBeenCalled();
+  expect(api.getStats).toHaveBeenCalledTimes(1);
+  expect(api.getStats).toHaveBeenCalledWith(30, expect.any(Number), expect.any(AbortSignal));
+  expect(within(screen.getByRole("group", { name: "Time range" })).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(screen.getByRole("region", { name: "Worker hours" })).getByText("Last 30 days")).toBeInTheDocument();
+});
+
+it("changes ?days= from the Overview picker, refetches stats, and labels old data with its real range while the new range loads", async () => {
+  const slow30 = deferred<StatsResponse>();
+  api.getStats.mockImplementation((days: StatsDays) => (days === 30 ? slow30.promise : Promise.resolve(sampleStats(days))));
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+
+  const picker = screen.getByRole("group", { name: "Time range" });
+  expect(within(picker).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(screen.getByRole("region", { name: "Worker hours" })).getByText("Last 7 days")).toBeInTheDocument();
+
+  fireEvent.click(within(picker).getByRole("button", { name: "30 days" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/");
+  expect(location.search).toBe("?days=30");
+  expect(api.getStats).toHaveBeenLastCalledWith(30, expect.any(Number), expect.any(AbortSignal));
+  expect(within(picker).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+  const workerHours = screen.getByRole("region", { name: "Worker hours" });
+  expect(within(workerHours).getByText("Last 7 days")).toBeInTheDocument();
+  expect(workerHours).toHaveTextContent("1.25");
+  expect(screen.getByRole("status", { name: "Stats range" })).toHaveTextContent("Loading 30 days");
+
+  await act(async () => slow30.resolve(sampleStats(30, 9)));
+  await settle();
+  expect(within(screen.getByRole("region", { name: "Worker hours" })).getByText("Last 30 days")).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Worker hours" })).toHaveTextContent("3.50");
+  expect(screen.queryByRole("status", { name: "Stats range" })).not.toBeInTheDocument();
+});
+
+it("keeps old stats and shows Refresh failed on each stats panel when the new range fails to load", async () => {
+  api.getStats.mockImplementation((days: StatsDays) =>
+    days === 30 ? Promise.reject(new DashboardApiError("Stats unavailable", 500, "http_error")) : Promise.resolve(sampleStats(days)),
+  );
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+
+  fireEvent.click(within(screen.getByRole("group", { name: "Time range" })).getByRole("button", { name: "30 days" }));
+  await settle(5_000);
+
+  const workerHours = screen.getByRole("region", { name: "Worker hours" });
+  expect(within(workerHours).getByRole("alert")).toHaveTextContent("Refresh failed: Stats unavailable");
+  expect(within(workerHours).getByText("Last 7 days")).toBeInTheDocument();
+  expect(workerHours).toHaveTextContent("1.25");
+  expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByRole("alert")).toHaveTextContent("Refresh failed: Stats unavailable");
+  expect(screen.queryByRole("status", { name: "Stats range" })).not.toBeInTheDocument();
 });
 
 it("redirects /dashboard/?state=failed to /dashboard/jobs?state=failed via replaceState keeping all parameters", async () => {
@@ -280,9 +348,11 @@ it("renders the console heading, region, view navigation, and success token dot 
     const nav = screen.getByRole("navigation", { name: "Views" });
     expect(within(nav).getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
     expect(within(nav).getByRole("link", { name: "Overview" })).not.toHaveAttribute("aria-current");
-    expect(within(nav).getByRole("link", { name: "Insights" })).not.toHaveAttribute("aria-current");
-    expect(within(nav).getByRole("link", { name: "Targets" })).not.toHaveAttribute("aria-current");
-    expect(within(nav).getByRole("link", { name: "Usage" })).not.toHaveAttribute("aria-current");
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Overview", "Jobs"]);
     expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Live updates" })).toHaveTextContent("Reconnecting");
@@ -296,44 +366,35 @@ it("renders the console heading, region, view navigation, and success token dot 
   }
 });
 
-it("navigates to Usage from Views navigation, keeps the quota strip, skips other view queries, and links to Insights", async () => {
-  mockMotion({ transitions: false });
-  const fetchSpy = vi.spyOn(globalThis, "fetch");
-  history.replaceState({}, "", "/dashboard/usage");
-  renderApp();
-  await settle();
-
-  expect(screen.getByRole("heading", { level: 1, name: "Usage" })).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Provider quotas" })).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
-
-  const nav = screen.getByRole("navigation", { name: "Views" });
-  expect(within(nav).getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
-  expect(api.getQuotas).toHaveBeenCalledTimes(1);
-  expect(api.getJobs).not.toHaveBeenCalled();
-  expect(api.getJob).not.toHaveBeenCalled();
-  expect(api.getJobOutput).not.toHaveBeenCalled();
-  expect(api.getOverview).not.toHaveBeenCalled();
-  expect(api.getTargets).not.toHaveBeenCalled();
-  expect(api.getStats).not.toHaveBeenCalled();
-
-  const main = screen.getByRole("main");
-  fireEvent.click(within(main).getByRole("link", { name: "Insights" }));
-  await settle();
-
-  expect(location.pathname).toBe("/dashboard/insights");
-  expect(screen.getByRole("heading", { level: 1, name: "Insights" })).toBeInTheDocument();
-  expect(within(nav).getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
-  expect(api.getStats).toHaveBeenCalledWith(7, expect.any(Number), expect.any(AbortSignal));
-
-  history.replaceState({}, "", "/dashboard/usage");
-  act(() => window.dispatchEvent(new PopStateEvent("popstate")));
-  await settle();
-  expect(screen.getByRole("heading", { level: 1, name: "Usage" })).toBeInTheDocument();
-  expect(fetchSpy).not.toHaveBeenCalled();
+it("opens Overview and replaces the URL for the removed Insights, Targets, and Usage paths", async () => {
+  for (const path of ["/dashboard/insights?days=30", "/dashboard/insights", "/dashboard/targets", "/dashboard/targets/", "/dashboard/usage", "/dashboard/usage/"]) {
+    cleanup();
+    queryClient = createTestQueryClient();
+    api.getJobs.mockClear();
+    api.getStats.mockClear();
+    history.replaceState({}, "", path);
+    const replaceSpy = vi.spyOn(history, "replaceState");
+    renderApp();
+    await settle();
+    expect(location.pathname).toBe("/dashboard/");
+    expect(location.search).toBe("");
+    expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/");
+    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+    for (const name of ["Targets", "Quotas"]) {
+      expect(screen.getByRole("region", { name })).toBeInTheDocument();
+    }
+    const nav = screen.getByRole("navigation", { name: "Views" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Overview", "Jobs"]);
+    expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
+    expect(api.getJobs).not.toHaveBeenCalled();
+    expect(api.getStats).toHaveBeenCalledWith(7, expect.any(Number), expect.any(AbortSignal));
+    replaceSpy.mockRestore();
+  }
 });
 
 it("shares one quota query across views with one poll per 120 s", async () => {
@@ -345,9 +406,9 @@ it("shares one quota query across views with one poll per 120 s", async () => {
 
   const nav = screen.getByRole("navigation", { name: "Views" });
   await settle(20_000);
-  fireEvent.click(within(nav).getByRole("link", { name: "Usage" }));
+  fireEvent.click(within(nav).getByRole("link", { name: "Jobs" }));
   await settle();
-  expect(location.pathname).toBe("/dashboard/usage");
+  expect(location.pathname).toBe("/dashboard/jobs");
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 
   await settle(99_999);
@@ -356,20 +417,21 @@ it("shares one quota query across views with one poll per 120 s", async () => {
   await settle(1);
   expect(api.getQuotas).toHaveBeenCalledTimes(2);
 
-  fireEvent.click(within(nav).getByRole("link", { name: "Jobs" }));
+  fireEvent.click(within(nav).getByRole("link", { name: "Overview" }));
   await settle(20_000);
-  expect(location.pathname).toBe("/dashboard/jobs");
+  expect(location.pathname).toBe("/dashboard/");
   expect(api.getQuotas).toHaveBeenCalledTimes(2);
 });
 
-it("refreshes quotas on Usage view with refresh=1, disables while pending, updates header strip cache, and shows failures", async () => {
+it("refreshes quotas from the Overview Quotas row with refresh=1, marks the button busy while pending, updates the header strip cache, and shows failures", async () => {
   mockMotion({ transitions: false });
-  history.replaceState({}, "", "/dashboard/usage");
+  history.replaceState({}, "", "/dashboard/");
   renderApp();
   await settle();
 
   const strip = screen.getByRole("region", { name: "Quota summary" });
   expect(within(strip).getByText("5h 25% used")).toBeInTheDocument();
+  const quotasRow = screen.getByRole("region", { name: "Quotas" });
 
   const updatedQuotas: Quotas = {
     probing: true,
@@ -396,7 +458,7 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
       }),
   );
 
-  const refreshButton = screen.getByRole("button", { name: "Refresh quotas" });
+  const refreshButton = within(quotasRow).getByRole("button", { name: "Refresh quotas" });
   expect(refreshButton).toBeEnabled();
   fireEvent.click(refreshButton);
   await settle();
@@ -411,7 +473,7 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
 
   expect(refreshButton).toBeEnabled();
   expect(within(strip).getByText("5h 60% used")).toBeInTheDocument();
-  const claudeCard = screen.getByRole("article", { name: "Claude quota" });
+  const claudeCard = within(quotasRow).getByRole("article", { name: "Claude quota" });
   expect(within(claudeCard).getByText("60% used")).toBeInTheDocument();
 
   api.getQuotas.mockRejectedValueOnce(new DashboardApiError("Quota probe offline", 503, "http_error"));
@@ -419,8 +481,9 @@ it("refreshes quotas on Usage view with refresh=1, disables while pending, updat
   await settle();
 
   expect(refreshButton).toBeEnabled();
-  const quotasRegion = screen.getByRole("region", { name: "Provider quotas" });
-  expect(within(quotasRegion).getByRole("status")).toHaveTextContent("Showing last loaded quotas. Refreshing failed: Quota probe offline");
+  expect(within(within(quotasRow).getByRole("region", { name: "Provider quotas" })).getByRole("status")).toHaveTextContent(
+    "Showing last loaded quotas. Refreshing failed: Quota probe offline",
+  );
   expect(within(strip).getByText("5h 60% used")).toBeInTheDocument();
 });
 
@@ -445,99 +508,28 @@ it("replaces unknown /dashboard/... paths with /dashboard/ via replaceState and 
   }
 });
 
-it("renders InsightsView on /dashboard/insights with URL days switching, stale data retention, and debounced SSE refreshes", async () => {
-  const sources: { onmessage: ((event: { data: string }) => void) | null }[] = [];
-  vi.stubGlobal(
-    "EventSource",
-    class {
-      onopen = null;
-      onmessage: ((event: { data: string }) => void) | null = null;
-      onerror = null;
-      readyState = 1;
-      constructor() {
-        sources.push(this);
-      }
-      close() {}
-    },
-  );
-
-  const slow30 = deferred<StatsResponse>();
-  api.getStats.mockImplementation((days: StatsDays) => {
-    if (days === 30) return slow30.promise;
-    return Promise.resolve(sampleStats(days, days === 7 ? 2 : 5));
-  });
-
-  history.replaceState({}, "", "/dashboard/insights?days=bogus");
-  renderApp();
-  await settle();
-
-  expect(screen.getByRole("heading", { level: 1, name: "Insights" })).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
-  expect(api.getJobs).not.toHaveBeenCalled();
-  expect(api.getTargets).not.toHaveBeenCalled();
-  expect(api.getStats).toHaveBeenCalledWith(7, expect.any(Number), expect.any(AbortSignal));
-  expect(screen.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
-
-  const nav = screen.getByRole("navigation", { name: "Views" });
-  expect(within(nav).getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
-  expect(screen.getByText("Worker hours", { selector: "dt" }).nextElementSibling).toHaveTextContent("1.25");
-
-  // Switching to 30 days updates URL immediately and keeps 7-day data visible while refetching
-  fireEvent.click(screen.getByRole("button", { name: "30 days" }));
-  await settle();
-  expect(location.search).toBe("?days=30");
-  expect(screen.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByText("Worker hours", { selector: "dt" }).nextElementSibling).toHaveTextContent("1.25");
-
-  await act(async () => slow30.resolve(sampleStats(30, 9)));
-  await settle();
-  expect(screen.getByText("Worker hours", { selector: "dt" }).nextElementSibling).toHaveTextContent("3.50");
-
-  // SSE steps frame causes no stats refetch; burst of terminal frames causes one refetch after 10 s
-  const callsBefore = api.getStats.mock.calls.length;
-  act(() => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "j1", kind: "steps" }) }));
-  await settle(20_000);
-  expect(api.getStats).toHaveBeenCalledTimes(callsBefore);
-
-  api.getStats.mockResolvedValue(sampleStats(30, 11));
-  act(() => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "j1", kind: "terminal" }) }));
-  await settle(4_000);
-  act(() => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "j2", kind: "terminal" }) }));
-  await settle(9_999);
-  expect(api.getStats).toHaveBeenCalledTimes(callsBefore);
-  await settle(1);
-  expect(api.getStats).toHaveBeenCalledTimes(callsBefore + 1);
-  expect(screen.getByText("Jobs finished", { selector: "dt" }).nextElementSibling).toHaveTextContent("11");
-});
-
-it("renders TargetsView on /dashboard/targets without running the job list query, polls targets every 15 s, and keeps data on refresh failure", async () => {
+it("polls targets every 15 s on Overview, keeps the last good targets with Refresh failed, and stops polling on Jobs", async () => {
   api.getTargets.mockResolvedValueOnce(sampleTargets()).mockRejectedValue(new DashboardApiError("Targets unavailable", 500, "http_error"));
-  history.replaceState({}, "", "/dashboard/targets");
+  history.replaceState({}, "", "/dashboard/");
   renderApp();
   await settle();
 
-  expect(screen.getByRole("heading", { level: 1, name: "Targets" })).toBeInTheDocument();
-  expect(screen.getByText("codex-main")).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
-  expect(api.getJobs).not.toHaveBeenCalled();
+  const targetsRow = screen.getByRole("region", { name: "Targets" });
+  expect(within(targetsRow).getByRole("rowheader", { name: "codex-main" })).toBeInTheDocument();
   expect(api.getTargets).toHaveBeenCalledTimes(1);
 
-  const nav = screen.getByRole("navigation", { name: "Views" });
-  expect(within(nav).getByRole("link", { name: "Targets" })).toHaveAttribute("aria-current", "page");
-  expect(within(nav).getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current");
-
-  // 15 s poll fails: keeps last good data and shows Refresh failed
   await settle(15_000);
   expect(api.getTargets).toHaveBeenCalledTimes(2);
-  expect(screen.getByRole("alert")).toHaveTextContent("Refresh failed: Targets unavailable");
-  expect(screen.getByText("codex-main")).toBeInTheDocument();
+  for (const alert of within(targetsRow).getAllByRole("alert")) {
+    expect(alert).toHaveTextContent("Refresh failed: Targets unavailable");
+  }
+  expect(within(targetsRow).getByRole("rowheader", { name: "codex-main" })).toBeInTheDocument();
 
-  // Navigating back to Jobs stops targets polling and starts job list loading
+  const nav = screen.getByRole("navigation", { name: "Views" });
   fireEvent.click(within(nav).getByRole("link", { name: "Jobs" }));
   await settle();
   expect(location.pathname).toBe("/dashboard/jobs");
   expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
-  expect(api.getJobs).toHaveBeenCalled();
   const targetsCallsBefore = api.getTargets.mock.calls.length;
   await settle(30_000);
   expect(api.getTargets).toHaveBeenCalledTimes(targetsCallsBefore);
@@ -919,7 +911,7 @@ it("switches between repo and project query parameters without sending both toge
   expect(api.getJobs).toHaveBeenLastCalledWith({ project: "p-feat" }, expect.any(AbortSignal));
 });
 
-it("uses a fixed 100dvh frame on the Jobs route and keeps normal document scroll on Overview, Insights, Targets, and Usage", async () => {
+it("uses a fixed 100dvh frame on the Jobs route and keeps normal document scroll on Overview", async () => {
   history.replaceState({}, "", "/dashboard/jobs");
   const { container } = renderApp();
   await settle();
@@ -965,7 +957,7 @@ it("shows the update banner on every view, shares one 300 s poll without dependi
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
   const nav = screen.getByRole("navigation", { name: "Views" });
-  for (const label of ["Overview", "Insights", "Targets", "Usage"]) {
+  for (const label of ["Overview"]) {
     fireEvent.click(within(nav).getByRole("link", { name: label }));
     await settle();
     expect(screen.getByRole("region", { name: "Update available" })).toHaveTextContent(expectedText);
