@@ -8,7 +8,7 @@ The config keys are optional: ``name`` (executable name for the record), ``recor
 ``sleep_s`` (seconds to sleep after printing), ``stderr_lines`` (stderr lines to print),
 ``ask_question`` (run ``refract ask`` with this question), ``update_steps`` (one or more
 JSON payloads piped as UTF-8 bytes to ``refract update-steps``), ``ready_file`` (path to write
-when ready), ``block_forever`` (sleep until terminated), ``models_lines`` / ``models_stderr_lines`` /
+when ready), ``models_lines`` / ``models_stderr_lines`` /
 ``models_exit_code`` / ``models_sleep_s`` / ``models_crlf`` / ``models_count_file`` (for ``agy models``),
 and ``exit_code``.
 """
@@ -108,10 +108,6 @@ if config.get("ask_question"):
     ).stdout.strip()
     sys.stdout.buffer.write(answer.encode("utf-8") + b"\n")
     sys.stdout.buffer.flush()
-
-if config.get("block_forever"):
-    while True:
-        time.sleep(0.2)
 
 if config.get("sleep_s"):
     time.sleep(config["sleep_s"])

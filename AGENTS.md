@@ -12,7 +12,7 @@ Refract is a monorepo with two shipped parts:
 ```bash
 # Server: run from server/
 uv sync --all-extras
-uv run pytest
+uv run pytest -n auto -q
 
 # Plugin contract tests: run from the repository root
 plugin/tests/run.sh

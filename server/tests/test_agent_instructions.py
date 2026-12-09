@@ -171,6 +171,7 @@ def test_steps_instruction_meets_size_and_content_contract() -> None:
     assert "refract update-steps" in STEPS_INSTRUCTION
     assert "shell command" in STEPS_INSTRUCTION
     assert "built-in" in STEPS_INSTRUCTION
+    assert "Do not call a built-in step, plan, or task tool" in STEPS_INSTRUCTION
     for status in ("pending", "in_progress", "done", "skipped", "failed"):
         assert status in STEPS_INSTRUCTION
     assert "start" in STEPS_INSTRUCTION
