@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from refract.agents import AgentDefinition, AgentRenderError, load_catalog
+from refract.config import inspection
 from refract.config.catalog import Catalog
-from refract.config.inspection import sanitize_config_error
 from refract.config.models import NAME_PATTERN
 from refract.config.reasoning import BACKEND_REASONING_VALUES
 from refract.models import (
@@ -26,6 +26,7 @@ from refract.models import (
 )
 from refract.runner.agy_catalog import (
     AgyCatalog,
+    drop_missing_targets,
     resolve_target_variants,
     review_identity,
     run_with_catalog,
@@ -196,7 +197,7 @@ def _has_pi_reasoning_suffix(model: str) -> bool:
 
 def _validate_reasoning(
     plan: ExecutionPlan, override: str, agy_catalog: AgyCatalog | None,
-) -> Mapping[str, str]:
+) -> tuple[Mapping[str, str], frozenset[str]]:
     agy_pending: list[tuple[str, str, str]] = []
     for target in plan.targets:
         effective = (override or target.reasoning) if target.backend == "agy" else override
@@ -231,13 +232,15 @@ def plan_error(exc: ValueError) -> OrchestrationError:
         return OrchestrationError(
             str(exc), code="agent_unrouted", next_action="Choose another profile, or add the agent to the profile."
         )
+    if isinstance(exc, inspection.ConfigurationLoadError):
+        return OrchestrationError(inspection.sanitize_config_error(exc), code="config_invalid", next_action=inspection.config_error_action(exc))
     code = "unknown_profile" if "Unknown profile" in str(exc) else "config_invalid"
     action = (
         "Call list and choose an available profile."
         if code == "unknown_profile"
         else "Fix the project configuration in .refract/config.toml."
     )
-    return OrchestrationError(sanitize_config_error(exc), code=code, next_action=action)
+    return OrchestrationError(inspection.sanitize_config_error(exc), code=code, next_action=action)
 
 
 class Admission:
@@ -310,7 +313,9 @@ class Admission:
                 if from_job:
                     plan = self._pin_target(plan, selected_profile, target, after, next_target)
                 override = reasoning if from_job else (reasoning or plan.selection.reasoning)
-                model_overrides = _validate_reasoning(plan, override, agy_catalog)
+                model_overrides, missing = _validate_reasoning(plan, override, agy_catalog)
+                if missing:
+                    plan = drop_missing_targets(plan, missing)
                 if override != plan.selection.reasoning or model_overrides:
                     plan = replace(
                         plan,

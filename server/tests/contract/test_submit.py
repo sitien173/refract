@@ -21,6 +21,28 @@ from tests.launchers import install_launcher
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["global", "project"])
+async def test_submit_and_list_report_invalid_config_source(daemon: ContractDaemon, scope: str) -> None:
+    config_path = daemon.home / "config.toml" if scope == "global" else daemon.repo / ".refract" / "config.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    if scope == "global":
+        with config_path.open("a", encoding="utf-8") as handle:
+            handle.write('\n[example]\nsecret = "do-not-expose"\n')
+    else:
+        config_path.write_text('[example]\nsecret = "do-not-expose"\n', encoding="utf-8")
+    async with daemon.mcp_session() as session:
+        listed = await call_tool_json(session, "list", {"path": str(daemon.repo)})
+        submitted = await call_tool_json(
+            session, "submit", {"path": str(daemon.repo), "agent": "adviser", "prompt": "test"},
+        )
+    for result in (listed, submitted):
+        assert result["code"] == "config_invalid"
+        assert config_path.as_posix() in result["next_action"]
+        assert "[example]" in result["message"] or "[example]" in result["next_action"]
+        assert "do-not-expose" not in str(result)
+
+
+@pytest.mark.asyncio
 async def test_submit_and_wait_succeeds(daemon: ContractDaemon) -> None:
     """Submitting a job and waiting on it reaches succeeded with output."""
     async with daemon.mcp_session() as session:
@@ -525,7 +547,9 @@ async def test_submit_rejects_invalid_reasoning_agy_and_pi_suffix_before_creatin
     pi_record = tmp_path / "pi-plain-argv.json"
     agy_record = tmp_path / "agy-plain-argv.json"
     _install_recording_cli(daemon, "pi", pi_record)
-    _install_recording_cli(daemon, "agy", agy_record, models_lines=_CONTRACT_AGY_CATALOG)
+    _install_recording_cli(
+        daemon, "agy", agy_record, models_lines=(*_CONTRACT_AGY_CATALOG, "fake-agy-low\tFake Agy (Low)"),
+    )
     write_config(
         daemon.home,
         port=daemon.port,
@@ -605,7 +629,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
             assert "claude-primary" in profile_bad["message"]
             assert "low, medium, high, xhigh, max" in profile_bad["message"]
 
-            # Agy model without a catalog variant (from submit or profile) is rejected with target, model, and catalog levels.
+            # A listed agy model without the requested level is rejected for submit and profile reasoning.
             for args in (
                 {"profile": "nonstream", "reasoning": "high"},
                 {"profile": "agy-override-prof"},

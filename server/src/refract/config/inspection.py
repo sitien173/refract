@@ -8,6 +8,7 @@ configuration value, prompt, or secret reaches health records or MCP errors.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -332,6 +333,16 @@ def sanitize_config_error(error: object) -> str:
     if isinstance(error, ConfigurationLoadError):
         return str(error)
     return "Invalid configuration"
+
+
+def config_error_action(error: ConfigurationLoadError) -> str:
+    sections = [
+        str(issue.loc[0]) for issue in error.issues
+        if issue.code == "extra_forbidden" and len(issue.loc) == 1
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", str(issue.loc[0]))
+    ]
+    detail = f" Remove or correct {', '.join(f'[{section}]' for section in sections)}." if sections else ""
+    return f"Fix the configuration in {error.path.as_posix()}.{detail}"
 
 
 __all__ = [

@@ -35,7 +35,7 @@ from refract.models import (
     JobView,
     OrchestrationError,
 )
-from refract.runner.submission import validate_review_of
+from refract.runner.submission import plan_error, validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
 from refract.store.attempts import TOKEN_KEYS, parse_steps
@@ -380,12 +380,9 @@ async def list_jobs(
     project = await run_sync(runtime.resolve_project, path)
     active, recent, _more_recent = await run_db(runtime.database.job_overview, project.id)
     try:
-        catalog = await run_sync(runtime.catalog_for_project_cached, project.id)
+        catalog = await run_sync(runtime.catalogs.for_root, Path(project.root))
     except ValueError as exc:
-        raise OrchestrationError(
-            "Project configuration is unavailable.", code="config_invalid",
-            next_action="Fix the configuration in .refract/config.toml.",
-        ) from exc
+        raise plan_error(exc) from exc
     return _render_payload(profiles_payload({
         "active": [
             {**_summary(runtime.database.job_view(record), project.root), "steps": steps_summary(record.get("steps"))}

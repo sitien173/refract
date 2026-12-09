@@ -1610,7 +1610,7 @@ async def test_list_recovery_string_names_config_toml(tmp_path, monkeypatch) -> 
         assert response.is_error
         payload = json.loads(response.content[0].text)
         assert payload["code"] == "config_invalid"
-        assert payload["next_action"] == "Fix the configuration in .refract/config.toml."
+        assert payload["next_action"] == f"Fix the configuration in {(root / '.refract' / 'config.toml').as_posix()}."
 
 
 

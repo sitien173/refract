@@ -261,10 +261,6 @@ class Runtime:
     def catalog_for_project(self, project_id: str) -> DaemonConfig:
         return self._project_catalog(project_id, self.catalogs.for_root)
 
-    def catalog_for_project_cached(self, project_id: str) -> DaemonConfig:
-        """Resolve project configuration without attempting a global reload."""
-        return self._project_catalog(project_id, self.catalogs.for_root_cached)
-
     def _project_catalog(self, project_id: str, load: Any) -> DaemonConfig:
         project = self.database.project(project_id)
         if project is None:
