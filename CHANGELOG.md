@@ -13,6 +13,7 @@
 - Added `plugin/skills/writing-plans/references/plan-checks.md` with an `Interfaces` field for signatures that phases share, a self-review of the draft plan, and a scan for conflicts between tasks. The phase prompt carries the `Interfaces` field.
 - Changed `using-refract` to require a reproduced bug and a root cause with evidence before a fix, and to stop and ask the user after 3 failed fixes.
 - Changed every plugin skill description to say only when to use the skill.
+- Added `server/tests/test_live_plugin_skills.py`, a `live` test that runs `claude -p` with the plugin of the checkout and checks that a request loads the expected skill before other tools. It runs only with `-m live`.
 
 ## 4.1.5 - 2026-12-09
 
