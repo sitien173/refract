@@ -280,7 +280,8 @@ class Admission:
     def _admit(
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
-        review_of: Sequence[str] = (), reasoning: str = "", agy_catalog: AgyCatalog | None = None,
+        review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "",
+        agy_catalog: AgyCatalog | None = None,
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
             raise OrchestrationError(
@@ -307,7 +308,7 @@ class Admission:
                 if review_ids:
                     plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:
-                    plan = self._pin_target(plan, selected_profile, target, after)
+                    plan = self._pin_target(plan, selected_profile, target, after, next_target)
                 override = reasoning if from_job else (reasoning or plan.selection.reasoning)
                 model_overrides = _validate_reasoning(plan, override, agy_catalog)
                 if override != plan.selection.reasoning or model_overrides:
@@ -363,6 +364,7 @@ class Admission:
             session=job.session, profile=job.profile,
             fresh=bool(record.get("fresh", 0)) if fresh is None else fresh,
             from_job=job_id, target=target.strip(), after=job.target_id,
+            next_target=job.result.next_target or "",
             review_of=review_of, reasoning=resolved_reasoning,
         )
 
@@ -425,11 +427,13 @@ class Admission:
             excluded_targets=excluded_ids,
         )
 
-    def _pin_target(self, plan: ExecutionPlan, selected_profile: str, target: str, after: str) -> ExecutionPlan:
+    def _pin_target(
+        self, plan: ExecutionPlan, selected_profile: str, target: str, after: str, next_target: str = "",
+    ) -> ExecutionPlan:
         names = ", ".join(candidate.id for candidate in plan.targets)
-        target_id = target
+        ids = [candidate.id for candidate in plan.targets]
+        target_id = target or (next_target if next_target in ids else "")
         if not target_id:
-            ids = [candidate.id for candidate in plan.targets]
             following = plan.targets[ids.index(after) + 1:] if after in ids else plan.targets
             if not following:
                 raise OrchestrationError(

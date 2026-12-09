@@ -18,7 +18,7 @@ from refract.config import (
     TargetSelection,
     validate_target_args,
 )
-from refract.config.models import NAME_PATTERN
+from refract.config.models import DEFAULT_STRATEGY, NAME_PATTERN, ROUTE_STRATEGIES
 from refract.models import LEGACY_AGENT_NAMES
 
 
@@ -51,6 +51,7 @@ def _selection_data(selection: TargetSelection) -> dict[str, Any]:
         "targets": list(selection.targets),
         "timeout_s": selection.timeout_s,
         "reasoning": selection.reasoning,
+        "strategy": selection.strategy,
     }
 
 
@@ -65,6 +66,7 @@ def _parse_selection(value: Any) -> TargetSelection:
     target_ids = tuple(raw_targets)
     timeout_s = value.get("timeout_s", 0)
     reasoning = value.get("reasoning", "")
+    strategy = value.get("strategy", DEFAULT_STRATEGY)
     if (
         not target_ids
         or len(set(target_ids)) != len(target_ids)
@@ -72,9 +74,11 @@ def _parse_selection(value: Any) -> TargetSelection:
         or not isinstance(timeout_s, int)
         or timeout_s < 0
         or not isinstance(reasoning, str)
+        or not isinstance(strategy, str)
+        or strategy not in ROUTE_STRATEGIES
     ):
         raise ValueError("Execution plan has an invalid target selection")
-    return TargetSelection(target_ids, timeout_s, reasoning)
+    return TargetSelection(target_ids, timeout_s, reasoning, strategy)
 
 
 def _parse_retry(raw: Any) -> RetryPolicy:

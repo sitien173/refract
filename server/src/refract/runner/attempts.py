@@ -27,6 +27,7 @@ from refract.runner.instructions import agent_instructions, agy_session_dir, rem
 from refract.runner.invocation import Invocation
 from refract.runner.planning import ExecutionPlan, target_execution_key
 from refract.runner.replay import Attempt, next_step, replay_safe
+from refract.runner.routing import QuotaReader, Router
 from refract.runner.targets import TargetPool
 from refract.runner.tokens import TokenCounters
 from refract.runner.tokens import attempt_tokens as tokens_of
@@ -107,12 +108,13 @@ class _Finished:
 class TargetExecutor(Invocation, TargetPool):
     def __init__(
         self, config: DaemonConfig, database: Database, drivers: DriverRegistry,
-        *, ask_registry: Any = None,
+        *, ask_registry: Any = None, quota_reader: QuotaReader | None = None,
         environment_resolver: Callable[[ProjectView, str], tuple[dict[str, str], str]] | None = None,
     ) -> None:
         super().__init__(config, database, drivers)
         self.ask_registry = ask_registry
         self.environment_resolver = environment_resolver
+        self.router = Router(quota_reader)
 
     async def execute(
         self, *, job_id: str, project: ProjectView, agent: str, session: str, plan: ExecutionPlan, prompt: str,
@@ -120,12 +122,10 @@ class TargetExecutor(Invocation, TargetPool):
     ) -> TargetExecutionResult:
         if not plan.selection.targets:
             return self._unavailable()
-        if cancel_event.is_set():
+        sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, session, agent)
+        order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event)
+        if order is None:
             return TargetExecutionResult(_CANCELLED, "", outcome=self._outcome(_CANCELLED, None, None))
-        order = plan.selection.targets
-        sticky = await run_db(self.database.sticky_target, project.id, session, agent)
-        if sticky in order:
-            order = (sticky, *(target_id for target_id in order if target_id != sticky))
         job = _Job(job_id, project, agent, session, plan, prompt, cwd, cancel_event, fresh, order,
                    time.monotonic(), fresh_used=fresh)
         while True:

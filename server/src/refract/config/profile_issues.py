@@ -52,6 +52,7 @@ def declarations(
                     tuple(selection.targets),
                     selection.timeout_s,
                     selection.reasoning,
+                    selection.strategy,
                 )
                 for agent, selection in profile.agents().items()
                 if (profile_id, agent) not in issues

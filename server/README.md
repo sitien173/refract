@@ -59,6 +59,7 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 | `breaker_max_cooldown_s` | `900` | Cooldown ceiling |
 | `ask_timeout_s` | `300` | How long `refract ask` waits for an answer |
 | `mcp_auth` | `false` | Require `Authorization: Bearer <token>` on `/mcp` using `~/.refract/mcp_token` |
+| `quota_threshold_percent` | `95` | Quota percent used, from 1 to 100, at which a provider's targets move to the end of a job's route order |
 
 ### `[logging]` and `[notifications]`
 
@@ -120,13 +121,14 @@ An unknown `retry.codes` value fails config loading with `config_invalid` at the
 
 ### `[profiles.*]`
 
-A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets`, `timeout_s`, and `reasoning`. `timeout_s` limits each attempt in seconds; `0` means no limit. `reasoning` sets a default reasoning override for that agent in this profile.
+A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets`, `timeout_s`, `reasoning`, and `strategy`. `timeout_s` limits each attempt in seconds; `0` means no limit. `reasoning` sets a default reasoning override for that agent in this profile. `strategy` sets how the daemon orders the targets at job start. It is `"quota-first"` (default) or `"round-robin"`.
 
 ```toml
 [profiles.base]
 worker-implement = "codex-high-code"
 code-review = ["pi-high-review", "claude-opus-code"]
 adviser = { targets = ["agy-gemini-consult"], timeout_s = 1800, reasoning = "high" }
+general = { targets = ["codex-high-code", "claude-opus-code"], strategy = "round-robin" }
 
 [profiles.claude_impl]
 extends = "base"
@@ -134,6 +136,15 @@ worker-implement = "claude-opus-code"
 ```
 
 `extends` inherits one parent profile. An agent that no profile in the chain maps fails with `agent_unrouted`.
+
+#### Route strategy
+
+The daemon computes the route order once, when a job starts. Each routed job writes one `routing.order` log event. The event has `job_id`, `profile`, `agent`, `strategy`, `order`, and `moved`. Each `moved` entry has `target`, `provider`, and `used_percent`. The execution plan stores `selection.strategy`. A job attempts the targets in the routed order. Moving a target to the end records no attempt row.
+
+- `quota-first` (default): the order is the configured order with the sticky target first for every job. Then the targets of gated providers move to the end, in order.
+- `round-robin`: each new job starts on the next target of the entry list. The daemon keeps one in-memory counter for each profile and route agent. The counter resets at daemon restart. A job with `fresh=false` that has a sticky target in the list starts on it and does not advance the counter. Then the same quota gate applies.
+
+The quota gate uses `[daemon]` `quota_threshold_percent`. A provider is gated when its reading has status `ok`, is not stale, and has a window with `used_percent` at or above `quota_threshold_percent`. A window whose `resets_at` is in the past does not count. The providers are `claude`, `codex`, and `antigravity` for `agy` targets. A `pi` target and a target with `env` are never gated. A failed, disabled, or stale reading gates nothing. At job start the daemon probes a provider only when its cached reading is older than 120 seconds. A probe can delay a job start by up to 5 seconds, or 20 seconds for `agy`. `REFRACT_QUOTA_PROBE=0` turns the gate off.
 
 A profile with an error does not stop the daemon. The loader reports each error as a profile issue and removes only the broken part:
 
@@ -261,7 +272,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 - Each write uses a revision check, a lock, a `.bak` backup, and an atomic replace. Comments in the TOML file stay. A write that makes the config invalid returns `config_invalid` and changes nothing. A file that changed during the call returns `revision_conflict`.
 - With `scope=project`, `target` accepts only `env` for a global target. `profile` and `agent` write the project file or the project agent file. These are the only writes that go into the project checkout: `<repo>/.refract/config.toml` with its `config.toml.bak` and `config.toml.lock` files, and `<repo>/.refract/agents/*.md`. A project path that a symbolic link sends outside `<repo>/.refract` returns `invalid_request` and writes nothing. The agent write lock lives under `~/.refract/locks`.
-- A null value removes an optional key. `profile` `agents` accepts a target id, a list of target ids, or `{targets, timeout_s, reasoning}`, and `profile` responses include `reasoning` on each entry and route. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
+- A null value removes an optional key. `profile` `agents` accepts a target id, a list of target ids, or `{targets, timeout_s, reasoning, strategy}`, and `profile` responses include `reasoning` and `strategy` on each entry and route. `edit` on an agent keeps each field that the call does not pass. For `profile` and `agent`, an explicit null for `extends`, `rules`, or `fallback` removes the value.
 - `delete` returns `in_use` while a profile selects the target, a profile extends or defaults to the profile, or a profile key or another agent's `fallback` names the agent. `add` on an existing id returns `already_exists`. A missing id returns `not_found`.
 - `target` masks `env` values as `"***"` while keeping keys. On `edit`, passing `"***"` keeps the value stored in that file; `"***"` on `add` or for a key missing from the written file returns `invalid_request`. Keep credentials in the CLI login where possible. Never put a credential in `args`, agent text, or rule text.
 - `agent` accepts the agent text as `body`, or as `body_path`. `body_path` must be an absolute path to a regular, non-symlink UTF-8 file of at most 24,000 bytes inside the temporary directory of the daemon. Pass one of the two.
@@ -271,7 +282,7 @@ The `target`, `profile`, and `agent` tools read and change the config and the ag
 
 ### Recovery and Routing
 
-- `submit(from_job=X)` runs a finished job again. The source job must be terminal and not pruned. Without `target`, the new job uses the target after the source job's last attempt; with none left, the error is `targets_unavailable`. `target`, `fresh`, and `reasoning` are the only other parameters. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`. With `from_job`, an empty `reasoning` copies the source job's override; a non-empty value replaces it and is validated again against the resolved or pinned target.
+- `submit(from_job=X)` runs a finished job again. The source job must be terminal and not pruned. Without `target`, the new job pins the source job's stored `next_target` when that target is still in the profile. Otherwise it uses the target after the source job's last attempt in profile order; with none left, the error is `targets_unavailable`. `next_target` comes from the route order that the daemon computed at job start. `target`, `fresh`, and `reasoning` are the only other parameters. `fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`. With `from_job`, an empty `reasoning` copies the source job's override; a non-empty value replaces it and is validated again against the resolved or pinned target.
 - `submit(review_of=[...])` excludes each review target whose `backend` and `model` match any attempt, including failed attempts, of a listed job. For `agy`, Refract compares base model names with the trailing reasoning level suffix removed, so a review excludes every level variant of an attempted `agy` model. Other backends compare `(backend, model)` exactly; an empty `model` matches only another empty `model` on the same backend, and reasoning level does not matter. An empty list equals an omitted `review_of`. A non-empty list holds 1 to 16 distinct non-empty job IDs, or admission returns `invalid_request`. Passing `review_of` with `from_job` also returns `invalid_request`. A listed job may belong to any project, such as a wave worktree of the same repository. An unknown job returns `unknown_job`. A non-terminal listed job returns `invalid_state`. A listed job with no attempts excludes nothing. When every review target is excluded, admission returns `agent_unrouted` naming `review_of` and the excluded targets. `submit(from_job=X)` on a review job applies the stored `review_of` exclusion again against the current profile, and pinning an excluded `target` returns `invalid_request`.
 - When an attempt is `replay_safe`, the server recovers inside the same job and records one `attempts` row per step. A failure that matches `retry.codes` or `retry.patterns` retries on the same target. `context_overflow` opens one fresh session. A `transient` or `target_fatal` failure falls back to the next eligible target. The `attempts.reason` values are `initial`, `retry`, `fresh_session`, and `fallback`.
 - An attempt is `replay_safe` only when the target streams events, no `tool.started` event occurred, and the worker asked no question. A failed attempt that is not `replay_safe` is not recovered, so the job ends with `failure_kind`, plus `next_target` when one remains. Inspect the checkout before calling `submit(from_job=...)`.
@@ -310,7 +321,7 @@ Read endpoints for the dashboard include:
 
 `GET /dashboard/api/quotas` reads live provider quotas from local CLI logins and returns HTTP 200 with `probing` and `providers` in the order `claude`, `codex`, `antigravity`. Pass `?refresh=1` to bypass the 120-second cache; each provider is still probed at most once every 10 seconds, and other `refresh` values are ignored. The route accepts loopback clients only.
 
-Probes run only when the route is requested, with no background polling. Each provider's reading (including errors) is cached in memory for 120 seconds behind a per-provider lock (with a 10-second minimum interval for `?refresh=1`). A failed probe after a good reading keeps the last good windows with `stale: true` and their `fetched_at`. Refract reads Claude and Codex credential files only during a probe, keeps no copy, never refreshes tokens, never writes credential files, and never reads the macOS Keychain. For Antigravity, Refract does not read credential files itself; it runs `agy usage --json`, which uses its own login and writes its own log file.
+Probes run when the route is requested and when a job starts and a cached reading is older than 120 seconds, with no background polling. Routing reads these readings to decide which provider is gated; see [Route strategy](#route-strategy). Each provider's reading (including errors) is cached in memory for 120 seconds behind a per-provider lock (with a 10-second minimum interval for `?refresh=1`). A failed probe after a good reading keeps the last good windows with `stale: true` and their `fetched_at`. Refract reads Claude and Codex credential files only during a probe, keeps no copy, never refreshes tokens, never writes credential files, and never reads the macOS Keychain. For Antigravity, Refract does not read credential files itself; it runs `agy usage --json`, which uses its own login and writes its own log file.
 
 | Provider | Login source | Probe method |
 | --- | --- | --- |
@@ -320,7 +331,7 @@ Probes run only when the route is requested, with no background polling. Each pr
 
 The Claude and Codex HTTP endpoints are private provider endpoints, not public APIs, and providers may change or block them without notice; `agy usage --json` output may also change across `agy` releases. HTTP probes refuse redirects and send `User-Agent: refract/<version>`.
 
-Set `REFRACT_QUOTA_PROBE=0` to turn off all quota probes. When disabled, the route reads no credential files, runs no CLI probes, and returns `probing: false` with status `disabled` for every provider.
+Set `REFRACT_QUOTA_PROBE=0` to turn off all quota probes. When disabled, the route reads no credential files, runs no CLI probes, and returns `probing: false` with status `disabled` for every provider. The quota gate in routing then gates nothing.
 
 ## Stats
 

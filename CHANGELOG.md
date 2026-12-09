@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added profile entry route strategies. `strategy = "quota-first"` (default) keeps the configured order with the sticky target first and moves the targets of a quota-gated provider to the end. `strategy = "round-robin"` starts each new job on the next target of the entry, with one in-memory counter for each profile and route agent that resets at daemon restart. The daemon computes the route order once, when a job starts, and stores `selection.strategy` in the execution plan. Moving a target to the end records no attempt row.
+- Added `[daemon] quota_threshold_percent` (1 to 100, default `95`). A provider is gated when a fresh `ok` quota reading has a window at or above it. `pi` targets and targets with `env` are never gated, and `REFRACT_QUOTA_PROBE=0` turns the gate off. At job start the daemon probes a provider only when its cached reading is older than 120 seconds.
+- Changed the `profile` MCP config tool to accept and return `{targets, timeout_s, reasoning, strategy}`.
+- Added the `routing.order` log event, written once for each routed job with `job_id`, `profile`, `agent`, `strategy`, `order`, and `moved` (`target`, `provider`, `used_percent`).
+- Changed `submit(from_job=X)` without `target` to pin the source job's stored `next_target`, which now follows route order, when that target is still in the profile. Otherwise it keeps the previous behavior and uses the next target in profile order after the source job's last attempt.
 - Changed the worker progress-steps instruction to say that `refract update-steps` runs as a shell command and that a built-in step, plan, or task tool does not report to Refract. An `agy` worker called its built-in `update_steps` tool instead, so the job showed no steps.
 - Changed the worker progress-steps instruction and `plugin/shared/worker-contract.md` to tell workers not to call a built-in step, plan, or task tool. An `agy` worker called its built-in `update_steps` tool and also ran `refract update-steps`, so it sent each step update twice.
 - Changed `plugin/shared/worker-contract.md` to tell workers not to repeat a passing check and not to add loops or checks that the prompt does not list. A worker ran a passing test file 5 times in a loop, which made the job take longer.

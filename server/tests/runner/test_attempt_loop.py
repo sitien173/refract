@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from dataclasses import replace
+
 import pytest
 
-from refract.config import RetryPolicy
+from refract.config import RetryPolicy, TargetSelection
+from refract.runner import routing
 from tests.runner.support import (
     FATAL,
     OK,
@@ -18,6 +23,13 @@ from tests.runner.support import (
 )
 
 RETRY = RetryPolicy(2, ("rate_limit",), ())
+_REAL_READ_PROVIDER = routing.read_provider
+_AGENTS = ("worker-implement", "code-review", "adviser", "general")
+_FULL = {
+    "id": "codex", "label": "Codex", "status": "ok", "stale": False, "fetched_at": None, "hint": "",
+    "windows": [{"id": "5h", "label": "5h", "used_percent": 99, "window_minutes": 300, "resets_at": None}],
+}
+_DISABLED = {"id": "x", "label": "X", "status": "disabled", "stale": False, "fetched_at": None, "hint": "", "windows": []}
 
 
 async def _run(tmp_path, drivers, targets, **kwargs):
@@ -721,3 +733,153 @@ async def test_from_job_copies_legacy_plan_without_selection_reasoning_and_allow
         assert [row.get("reasoning") for row in runtime.database.job_attempts(cleared_job.id)] == ["low"]
     finally:
         await runtime.close()
+
+
+def _gate_codex(monkeypatch) -> None:
+    """Give the Router a full `codex` reading and no reading for any other provider."""
+    monkeypatch.setattr(
+        routing, "read_provider", lambda _reader, provider: _FULL if provider == "codex" else _DISABLED,
+    )
+
+
+def _prepare(strategy: str = "quota-first", *, sticky: bool = False):
+    def prepare(runtime, project) -> None:
+        selection = TargetSelection(tuple(tgt.id for tgt in runtime.config.targets), strategy=strategy)
+        runtime.catalogs.current = replace(
+            runtime.catalogs.current, profiles={"balanced": {name: selection for name in _AGENTS}},
+        )
+        if sticky:
+            _make_b_sticky(runtime, project)
+
+    return prepare
+
+
+def _attempts(runtime, job) -> list[tuple[str, str]]:
+    return [(row["reason"], row["target"]) for row in runtime.database.job_attempts(job.id)]
+
+
+@pytest.mark.asyncio
+async def test_a_gated_provider_starts_the_job_on_the_next_target(tmp_path, monkeypatch) -> None:
+    _gate_codex(monkeypatch)
+    runtime, job, rows = await _run(
+        tmp_path, ScriptedDrivers(OK), (target("a", backend="codex"), target("b")),
+    )
+    try:
+        assert job.state == "succeeded"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_fallback_follows_the_gated_routing_order(tmp_path, monkeypatch) -> None:
+    _gate_codex(monkeypatch)
+    targets = (target("a", backend="codex"), target("b"), target("c"))
+    runtime, job, rows = await _run(tmp_path, ScriptedDrivers(TRANSIENT, OK), targets)
+    try:
+        assert job.state == "succeeded"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b"), ("fallback", "c")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_next_target_follows_the_gated_routing_order(tmp_path, monkeypatch) -> None:
+    _gate_codex(monkeypatch)
+    targets = (target("a", backend="codex"), target("b"), target("c"))
+    drivers = ScriptedDrivers(Step(TRANSIENT, tool=True))
+    runtime, job, rows = await _run(tmp_path, drivers, targets)
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b")]
+        assert job.result.next_target == "c"
+        assert runtime.live_routing(job)["retry"]["next_target"] == "c"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_rotates_the_start_and_the_fallback_across_jobs_and_a_config_refresh(tmp_path) -> None:
+    drivers = ScriptedDrivers(TRANSIENT, OK, TRANSIENT, OK)
+    runtime, first, _rows = await _run(
+        tmp_path, drivers, (target("a"), target("b"), target("c")), prepare=_prepare("round-robin"),
+    )
+    try:
+        assert _attempts(runtime, first) == [("initial", "a"), ("fallback", "b")]
+        runtime.target_executor.refresh_configuration(runtime.catalogs.current)
+        second = await runtime.wait((await runtime.submit(first.project_id, "implement", "again", fresh=True)).job_id, 10)
+        assert _attempts(runtime, second) == [("initial", "b"), ("fallback", "c")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_job_with_a_sticky_target_falls_back_in_sticky_first_order(tmp_path) -> None:
+    runtime, job, rows = await _run(
+        tmp_path, ScriptedDrivers(TRANSIENT, OK), (target("a"), target("b"), target("c")),
+        prepare=_prepare("round-robin", sticky=True), session="s",
+    )
+    try:
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b"), ("fallback", "a")]
+        assert job.state == "succeeded"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_gates_with_its_quota_monitor(tmp_path, monkeypatch) -> None:
+    from refract.quotas import QuotaMonitor
+
+    monkeypatch.setattr(routing, "read_provider", _REAL_READ_PROVIDER)
+    monkeypatch.setattr(
+        QuotaMonitor, "read", lambda _self, provider, *, force=False: _FULL if provider == "codex" else _DISABLED,
+    )
+    runtime, _job, rows = await _run(
+        tmp_path, ScriptedDrivers(OK), (target("a", backend="codex"), target("b")),
+    )
+    try:
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_quota_is_read_returns_the_cancelled_result_before_any_attempt(
+    tmp_path, monkeypatch,
+) -> None:
+    from refract.config import TargetConfig
+    from refract.runner.attempts import TargetExecutor
+    from refract.runner.planning import resolve_execution_plan
+    from refract.scheduling.cancel import CancelEvent
+    from refract.store.database import Database
+    from tests.orchestration_helpers import FakeDrivers, config, repository
+
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_read(_reader, _provider):
+        started.set()
+        release.wait(5)
+        return _DISABLED
+
+    monkeypatch.setattr(routing, "read_provider", blocking_read)
+    targets = (TargetConfig(id="a", backend="codex"), TargetConfig(id="b", backend="claude"))
+    catalog = config(tmp_path / "home", targets)
+    database = Database(catalog.database_path)
+    executor = TargetExecutor(catalog, database, FakeDrivers(), quota_reader=lambda _provider: _DISABLED)
+    project = database.upsert_project(project_id="p1", root=repository(tmp_path).as_posix())
+    plan = resolve_execution_plan("implement", catalog, "balanced")
+    cancel_event = CancelEvent()
+    job = asyncio.create_task(executor.execute(
+        job_id="j1", project=project, agent="worker-implement", session="s", plan=plan, prompt="x",
+        cwd=tmp_path, cancel_event=cancel_event,
+    ))
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "the quota read never started"
+        cancel_event.set()
+        result = await asyncio.wait_for(job, 2)
+        assert result.result.outcome == "CANCELLED"
+        assert database.job_attempts("j1") == []
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
+        database.close()
