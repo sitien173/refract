@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["src/**", "scripts/**", "e2e/**", "playwright.config.ts", "vite.config.ts", "!**/node_modules", "!**/coverage", "!**/dist"]
+    "includes": ["src/**", "scripts/**", "e2e/**", "playwright.config.ts", "vite.config.ts", "vite.miniapp.config.ts", "!**/node_modules", "!**/coverage", "!**/dist"]
   },
   "formatter": {
     "enabled": true,

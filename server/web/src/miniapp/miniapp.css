@@ -1,0 +1,63 @@
+@import "tailwindcss" source(none);
+@import "../styles/globals.css";
+
+@source ".";
+@source "../../miniapp/index.html";
+@source "../components/AttemptsPanel.tsx";
+@source "../components/DailyChart.tsx";
+@source "../components/Markdown.tsx";
+@source "../components/QuotaStrip.tsx";
+@source "../components/StepsChecklist.tsx";
+@source "../components/ui/button.tsx";
+@source "../components/ui/progress.tsx";
+@source "../lib/jobs.ts";
+@source "../views/UsageView.tsx";
+
+/* Map Telegram WebApp theme CSS custom properties onto the shared design tokens with safe fallbacks. */
+:root {
+  --color-background: var(--tg-theme-secondary-bg-color, var(--tg-theme-bg-color, #f5f5f7));
+  --color-foreground: var(--tg-theme-text-color, #1d1d1f);
+  --color-card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+  --color-card-foreground: var(--tg-theme-text-color, #1d1d1f);
+  --color-popover: var(--tg-theme-bg-color, #ffffff);
+  --color-popover-foreground: var(--tg-theme-text-color, #1d1d1f);
+  --color-muted: var(--tg-theme-secondary-bg-color, #ececf0);
+  --color-muted-foreground: var(--tg-theme-hint-color, var(--tg-theme-subtitle-text-color, #6e6e73));
+  --color-secondary: var(--tg-theme-secondary-bg-color, #e8e8ed);
+  --color-secondary-foreground: var(--tg-theme-text-color, #1d1d1f);
+  --color-accent: var(--tg-theme-secondary-bg-color, #f0f0f3);
+  --color-accent-foreground: var(--tg-theme-text-color, #1d1d1f);
+  --color-primary: var(--tg-theme-button-color, var(--tg-theme-link-color, #0071e3));
+  --color-primary-hover: var(--tg-theme-button-color, #0077ed);
+  --color-primary-foreground: var(--tg-theme-button-text-color, #ffffff);
+  --color-destructive: var(--tg-theme-destructive-text-color, #d70015);
+  --color-border: var(--tg-theme-section-separator-color, color-mix(in srgb, var(--tg-theme-hint-color, #6e6e73) 25%, transparent));
+  --color-input: var(--tg-theme-section-separator-color, color-mix(in srgb, var(--tg-theme-hint-color, #6e6e73) 35%, transparent));
+  --color-ring: var(--tg-theme-link-color, var(--tg-theme-button-color, #0071e3));
+  --color-error-surface: color-mix(in srgb, var(--color-destructive) 12%, var(--color-card));
+  --color-error-foreground: var(--color-destructive);
+  --color-warning-surface: color-mix(in srgb, var(--color-warning) 14%, var(--color-card));
+  --color-warning-foreground: var(--color-warning);
+}
+
+:root[data-tg-color-scheme="dark"] {
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.28), 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+
+body {
+  min-height: var(--tg-viewport-stable-height, 100dvh);
+  background: var(--color-background);
+  color: var(--color-foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.miniapp-header,
+.miniapp-tabbar {
+  background: var(--tg-theme-header-bg-color, var(--tg-theme-bg-color, var(--color-card)));
+}
+
+.miniapp-tabbar {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

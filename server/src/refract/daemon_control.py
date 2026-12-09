@@ -56,6 +56,22 @@ def read_daemon_file() -> tuple[str, str, int, int | None] | None:
     return token, host, port, pid
 
 
+def read_daemon_endpoint() -> Endpoint | None:
+    """Read only `host` and `port` from daemon.json without reading `token`."""
+    try:
+        data = json.loads((refract_home() / DAEMON_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    host, port = data.get("host"), data.get("port")
+    if not (isinstance(host, str) and host):
+        return None
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+        return None
+    return host, port
+
+
 def netloc(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 

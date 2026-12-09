@@ -5,11 +5,13 @@ import {
   getJob,
   getJobOutput,
   getJobs,
+  getLive,
   getOverview,
   getQuotas,
   getStats,
   getTargets,
   getUpdate,
+  LiveSchema,
   OverviewSchema,
   ProviderQuotaSchema,
   postJobAction,
@@ -856,5 +858,85 @@ describe("update API", () => {
       status: 503,
       code: "unavailable",
     });
+  });
+});
+
+const sampleLive = {
+  generated_at: "2026-12-08T10:00:05+00:00",
+  counts: { running: 2, queued: 1 },
+  jobs: [
+    {
+      id: "job-live-1",
+      state: "running",
+      agent: "worker-implement",
+      profile: "base",
+      target: "codex-main",
+      model: "gpt-5",
+      project_root: "/repo/app",
+      started_at: "2026-12-08T09:51:00+00:00",
+      updated_at: "2026-12-08T10:00:04+00:00",
+      steps: [
+        { title: "Read files", status: "done" },
+        { title: "Write tests", status: "in_progress" },
+      ],
+      events_committed: 12,
+      pending_question: true,
+      latest: [
+        { seq: 10, ts: 1796724001000, kind: "assistant", text: "Running vitest" },
+        { seq: 11, ts: "2026-12-08T10:00:02Z", kind: "tool_use", text: "edit api.ts" },
+        { seq: 12, ts: null, kind: "notice", text: "Waiting for answer" },
+      ],
+    },
+    {
+      id: "job-live-2",
+      state: "running",
+      agent: null,
+      profile: null,
+      target: null,
+      model: null,
+      project_root: null,
+      started_at: null,
+      updated_at: "2026-12-08T10:00:00+00:00",
+      steps: null,
+      events_committed: 0,
+      pending_question: false,
+      latest: [],
+    },
+  ],
+};
+
+describe("live API", () => {
+  it("loads /dashboard/api/live with no-store cache, AbortSignal, and parses running jobs and latest events", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(response(200, { ...sampleLive, extra_field: "ignored" }));
+
+    const result = await getLive(fetcher as typeof fetch, controller.signal);
+
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/live", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(result).toEqual(sampleLive);
+  });
+
+  it("supports the options object with custom fetcher and signal", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn().mockResolvedValue(response(200, sampleLive));
+
+    const result = await getLive({ fetcher: fetcher as typeof fetch, signal: controller.signal });
+
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/live", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(result).toEqual(sampleLive);
+  });
+
+  it("validates LiveSchema and rejects malformed payloads or HTTP errors", async () => {
+    expect(LiveSchema.safeParse(sampleLive).success).toBe(true);
+    expect(LiveSchema.safeParse({ ...sampleLive, jobs: [{ ...sampleLive.jobs[0], pending_question: "yes" }] }).success).toBe(false);
+    expect(LiveSchema.safeParse({ ...sampleLive, jobs: [{ ...sampleLive.jobs[0], latest: [{ seq: "1", ts: null, kind: "a", text: "b" }] }] }).success).toBe(false);
+
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(503, { error: "Refract daemon is unavailable.", code: "daemon_unavailable" }))
+      .mockResolvedValueOnce(response(200, { generated_at: "2026-12-08T10:00:05Z" }));
+
+    await expect(getLive(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 503, code: "daemon_unavailable" });
+    await expect(getLive(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 200, code: "invalid_response" });
   });
 });
