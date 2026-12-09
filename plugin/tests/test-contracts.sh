@@ -324,6 +324,7 @@ grep -qF '(references/waves.md)' "$coordinator_skill"
 grep -qF 'During a wave, you may still edit main-checkout `.handover.md`' "$coordinator_skill"
 grep -qF 'waves.md#waiting' skills/coordinating-work/references/tool-contract.md
 grep -qF 'excludes main-checkout `.handover.md`' skills/coordinating-work/references/review.md
+grep -qF '`<plugin-root>/shared/worker-contract.md`' skills/coordinating-work/references/review.md
 grep -qF 'Before the phase lands on the plan branch' skills/coordinating-work/references/git-anchors.md
 
 if grep -R -E '\bcodex\b|\bagy\b|backend-write|frontend-write|review-read|backend-read|frontend-read|Cross-Validation' "${public_workflow_files[@]}"; then
@@ -493,6 +494,7 @@ grep -qF '`<records-root>/docs/plans/<slug>/phase-<NN>/journal.md`' "$implemente
 grep -qF 'Edit code only in `<code-root>`' "$implementer"
 grep -qF 'Write phase records only under `<records-root>`.' shared/worker-contract.md
 grep -qF 'cannot write under `<records-root>`, return `BLOCKED`' shared/worker-contract.md
+grep -qF 'Do not repeat a passing check, and do not add loops or checks that the' shared/worker-contract.md
 grep -qF 'repository-relative paths from both `<code-root>` and `<records-root>`' shared/erp.md
 grep -qF 'refract/<slug>/phase-<NN>' "$waves"
 grep -qF 'git check-ignore -q "$LOCATION"' "$waves"

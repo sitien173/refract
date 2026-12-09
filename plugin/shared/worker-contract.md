@@ -25,6 +25,8 @@ For each task in order:
 ## After all tasks
 
 1. Run each fresh verification command from the phase `Done When` once.
+   Do not repeat a passing check, and do not add loops or checks that the
+   prompt does not list.
 2. Create `<plan-dir>/phase-<NN>/journal.md` from `journal-template.md` when it
    is missing, and fill its META.
 3. Append the `# EXTERNAL RESPONSE` block from `erp.md` under

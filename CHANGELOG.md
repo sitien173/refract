@@ -4,6 +4,8 @@
 
 - Changed the worker progress-steps instruction to say that `refract update-steps` runs as a shell command and that a built-in step, plan, or task tool does not report to Refract. An `agy` worker called its built-in `update_steps` tool instead, so the job showed no steps.
 - Changed the worker progress-steps instruction and `plugin/shared/worker-contract.md` to tell workers not to call a built-in step, plan, or task tool. An `agy` worker called its built-in `update_steps` tool and also ran `refract update-steps`, so it sent each step update twice.
+- Changed `plugin/shared/worker-contract.md` to tell workers not to repeat a passing check and not to add loops or checks that the prompt does not list. A worker ran a passing test file 5 times in a loop, which made the job take longer.
+- Changed the `FIX:` job prompt in `plugin/skills/coordinating-work/references/review.md` to include the absolute path of `worker-contract.md`. `FIX:` workers did not get the contract before.
 - Updated the architecture and data flow diagrams in `docs/diagrams` and the README features list for 4.1.5: config files and tools, worker steps, the quota monitor, `refract tui`, `review_of`, reasoning overrides, and replay-safe retry and fallback.
 
 ## 4.1.5 - 2026-12-09
