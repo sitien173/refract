@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, Response
 from starlette.routing import Route
 
+from refract import updater
 from refract.api.http.actions import action_routes
 from refract.api.http.ask import ask_routes
 from refract.api.http.common import (
@@ -322,6 +323,21 @@ async def _quotas(state: DashboardState, request: Request) -> Response:
     })
 
 
+def _update(state: DashboardState, request: Request) -> Response:
+    runtime = api_runtime(state)
+    if isinstance(runtime, Response):
+        return runtime
+    latest = (
+        None
+        if updater.update_check_disabled()
+        else updater.read_update_status(runtime.config.home)
+    )
+    return api_json_response({
+        "update_available": latest is not None,
+        "latest_version": latest,
+    })
+
+
 def _api_fallback(request: Request) -> Response:
     return api_error(
         "Not found",
@@ -391,6 +407,7 @@ def _api_routes(state: DashboardState) -> list[Route]:
         loopback_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),
         loopback_route("/dashboard/api/jobs/{job_id}", bound(_job_detail), methods=["GET"]),
         loopback_route("/dashboard/api/targets", bound(_targets), methods=["GET"]),
+        loopback_route("/dashboard/api/update", bound(_update), methods=["GET"]),
         loopback_route("/dashboard/api", _api_fallback, methods=all_methods),
         loopback_route("/dashboard/api/{rest:path}", _api_fallback, methods=all_methods),
     ]

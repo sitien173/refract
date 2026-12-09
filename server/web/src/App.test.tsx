@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   getQuotas: vi.fn(),
   getStats: vi.fn(),
   getTargets: vi.fn(),
+  getUpdate: vi.fn(),
   postJobAction: vi.fn(),
   submitFromJob: vi.fn(),
 }));
@@ -134,6 +135,7 @@ beforeEach(() => {
   api.getQuotas.mockResolvedValue(sampleQuotas);
   api.getStats.mockImplementation((days: StatsDays) => Promise.resolve(sampleStats(days)));
   api.getTargets.mockResolvedValue(sampleTargets());
+  api.getUpdate.mockResolvedValue({ update_available: false, latest_version: null });
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
   api.submitFromJob.mockResolvedValue({ job_id: "new-job", state: "queued", from_job: "old" });
 });
@@ -943,4 +945,43 @@ it("uses a fixed 100dvh frame on the Jobs route and keeps normal document scroll
     expect(otherShell).not.toHaveClass("overflow-y-auto");
     expect(otherShell).not.toHaveClass("overflow-hidden");
   }
+});
+
+it("shows the update banner on every view, shares one 300 s poll without depending on overview, and persists dismissal across views", async () => {
+  mockMotion({ transitions: false });
+  api.getUpdate.mockResolvedValue({ update_available: true, latest_version: "4.2.0" });
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  const expectedText = "Refract 4.2.0 is available. Run: refract update";
+  expect(api.getUpdate).toHaveBeenCalledTimes(1);
+  expect(api.getOverview).not.toHaveBeenCalled();
+  const updateRegion = screen.getByRole("region", { name: "Update available" });
+  expect(updateRegion.tagName).toBe("SECTION");
+  expect(updateRegion).toHaveTextContent(expectedText);
+  expect(updateRegion).toHaveClass("shrink-0");
+  expect(screen.getAllByRole("banner").every((el) => el !== updateRegion && !el.contains(updateRegion))).toBe(true);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+  const nav = screen.getByRole("navigation", { name: "Views" });
+  for (const label of ["Overview", "Insights", "Targets", "Usage"]) {
+    fireEvent.click(within(nav).getByRole("link", { name: label }));
+    await settle();
+    expect(screen.getByRole("region", { name: "Update available" })).toHaveTextContent(expectedText);
+  }
+  expect(api.getUpdate).toHaveBeenCalledTimes(1);
+
+  await settle(299_999);
+  expect(api.getUpdate).toHaveBeenCalledTimes(1);
+
+  await settle(1);
+  expect(api.getUpdate).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByRole("button", { name: "Close update notice" }));
+  expect(screen.queryByRole("region", { name: "Update available" })).not.toBeInTheDocument();
+
+  fireEvent.click(within(nav).getByRole("link", { name: "Jobs" }));
+  await settle();
+  expect(screen.queryByRole("region", { name: "Update available" })).not.toBeInTheDocument();
 });

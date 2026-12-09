@@ -1,4 +1,4 @@
-"""Desktop notification delivery for terminal jobs."""
+"""Desktop notification delivery for terminal jobs and available updates."""
 
 from __future__ import annotations
 
@@ -17,4 +17,13 @@ def send_job_notification(job: JobView, project_name: str) -> bool:
     return bool(notification.send(block=True))
 
 
-__all__ = ["send_job_notification"]
+def send_update_notification(version: str) -> bool:
+    """Send a desktop notification when a newer Refract release is available."""
+    notification = Notify()
+    notification.application_name = "Refract"
+    notification.title = "Refract update available"
+    notification.message = f"Refract {version} is available. Run: refract update"
+    return bool(notification.send(block=True))
+
+
+__all__ = ["send_job_notification", "send_update_notification"]
