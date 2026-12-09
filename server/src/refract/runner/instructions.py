@@ -25,6 +25,7 @@ STEPS_INSTRUCTION = (
     "\n"
     'Report live step progress by piping `{"steps":[{"title":"...","status":"..."}]}` as UTF-8 JSON '
     "to `refract update-steps`.\n"
+    "Run it as a shell command. A built-in step, plan, or task tool does not report to Refract.\n"
     "Send the full ordered list of 1 to 12 short step titles at the start, on each step change, "
     "and with all steps `done` before the final reply.\n"
     "Valid statuses are `pending`, `in_progress`, `done`, `skipped`, and `failed`.\n"
