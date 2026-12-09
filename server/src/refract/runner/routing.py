@@ -129,6 +129,9 @@ class Router:
         targets = plan.selection.targets
         reader = self._reader
         providers = gateable_targets(plan) if len(targets) > 1 and reader is not None else {}
+        if len(providers) == len(targets) and len(set(providers.values())) == 1:
+            # One provider for every target: a gate would move the whole list and keep its order, so skip the probe.
+            providers = {}
         readings = await self._read_all(reader, set(providers.values()), cancel_event) if reader else {}
         if readings is None:
             return None

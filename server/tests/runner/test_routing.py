@@ -275,8 +275,8 @@ async def test_a_new_router_starts_its_counters_at_zero() -> None:
 async def test_a_reader_that_raises_keeps_the_configured_order_and_logs_one_warning(caplog) -> None:
     caplog.set_level(logging.DEBUG, logger="refract")
     reader = FakeReader(raises=True)
-    plan = _plan(("a", "claude"), ("b", "claude"))
-    assert await _route(routing.Router(reader), plan) == ("a", "b")
+    plan = _plan(("a", "claude"), ("p", "pi"))
+    assert await _route(routing.Router(reader), plan) == ("a", "p")
     warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert "abc123" not in caplog.text
@@ -307,6 +307,13 @@ async def test_router_reads_each_provider_once_and_skips_pi_and_environment_targ
     plan = _plan(("a", "claude"), ("b", "claude"), ("c", "codex"), ("p", "pi"), ("e", "agy"), environment=("e",))
     await _route(routing.Router(reader), plan)
     assert reader.providers == ["claude", "codex"]
+
+
+@pytest.mark.asyncio
+async def test_router_reads_no_provider_when_every_target_shares_one_provider() -> None:
+    reader = FakeReader({"claude": FULL})
+    assert await _route(routing.Router(reader), _plan(("a", "claude"), ("b", "claude"))) == ("a", "b")
+    assert reader.calls == []
 
 
 @pytest.mark.asyncio
@@ -351,7 +358,7 @@ async def test_a_cancel_during_the_reads_returns_none_and_leaves_the_counter() -
 
     cancel_event = CancelEvent()
     router = routing.Router(Slow())
-    plan = _plan(("a", "claude"), ("b", "claude"), strategy="round-robin")
+    plan = _plan(("a", "claude"), ("p", "pi"), strategy="round-robin")
     job = asyncio.create_task(_route(router, plan, cancel_event=cancel_event))
     assert await asyncio.to_thread(started.wait, 2), "the reader never started"
     cancel_event.set()
