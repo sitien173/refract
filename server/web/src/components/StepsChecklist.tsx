@@ -1,9 +1,9 @@
-import { Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, type LucideIcon } from "lucide-react";
-import { useId } from "react";
+import { ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, type LucideIcon } from "lucide-react";
 import type { Step, StepStatus } from "../api";
 
 export type StepsChecklistProps = {
   steps: readonly Step[] | null | undefined;
+  onToggle?: () => void;
 };
 
 type StatusConfig = {
@@ -55,27 +55,32 @@ function keyedSteps(steps: readonly Step[]): { key: string; step: Step }[] {
   });
 }
 
-export function StepsChecklist({ steps }: StepsChecklistProps) {
-  const headingId = useId();
+export function StepsChecklist({ steps, onToggle }: StepsChecklistProps) {
   if (!steps || steps.length === 0) return null;
+  const doneCount = steps.filter((step) => step.status === "done").length;
 
   return (
-    <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2 rounded-md bg-muted/50 p-3 text-sm [overflow-anchor:none]">
-      <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
-        Steps
-      </h3>
-      <ol aria-labelledby={headingId} className="flex flex-col gap-1.5">
-        {keyedSteps(steps).map(({ key, step }) => {
-          const { icon: Icon, label, iconClass, titleClass } = STATUS_CONFIG[step.status];
-          return (
-            <li key={key} data-status={step.status} className="flex items-start gap-2">
-              <Icon aria-hidden="true" className={iconClass} />
-              <span className="sr-only">{label}: </span>
-              <span className={titleClass}>{step.title}</span>
-            </li>
-          );
-        })}
-      </ol>
+    <section aria-label="Steps" className="min-w-0 rounded-md bg-muted/50 text-sm [overflow-anchor:none]">
+      <details className="group/steps" onToggle={onToggle}>
+        <summary className="flex cursor-pointer select-none items-center gap-1.5 list-none px-3 py-2 text-xs font-medium text-muted-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/steps:rotate-90" />
+          <span>
+            Steps {doneCount}/{steps.length}
+          </span>
+        </summary>
+        <ol className="flex flex-col gap-1.5 px-3 pb-3">
+          {keyedSteps(steps).map(({ key, step }) => {
+            const { icon: Icon, label, iconClass, titleClass } = STATUS_CONFIG[step.status];
+            return (
+              <li key={key} data-status={step.status} className="flex items-start gap-2">
+                <Icon aria-hidden="true" className={iconClass} />
+                <span className="sr-only">{label}: </span>
+                <span className={titleClass}>{step.title}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </details>
     </section>
   );
 }

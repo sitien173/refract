@@ -90,6 +90,11 @@ class Database:
     def active_job_counts(self) -> dict[str, int]:
         return jobs.active_counts(self._connection)
 
+    def live_jobs(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Running jobs with parsed latest-attempt steps, ordered by start time then id."""
+        rows = jobs.live(self._connection, limit=limit)
+        return [{**row, "steps": attempts.parse_steps(row["steps"])} for row in rows]
+
     def job_record(self, job_id: str) -> dict[str, Any] | None:
         return jobs.record(self._connection, job_id)
 
@@ -266,17 +271,31 @@ class Database:
         )
 
     def job_summaries(
-        self, *, state: str | None = None, project_id: str | None = None, agent: str | None = None,
+        self, *, state: str | None = None, project_id: str | None = None,
+        project_ids: Sequence[str] | None = None, agent: str | None = None,
         target: str | None = None, q: str | None = None, cursor: str | None = None, limit: int = 100,
     ) -> tuple[list[dict[str, Any]], str | None]:
         rows, next_cursor = jobs.summaries(
-            self._connection, state=state, project_id=project_id, agent=agent, target=target, q=q,
-            cursor=cursor, limit=limit,
+            self._connection, state=state, project_id=project_id, project_ids=project_ids,
+            agent=agent, target=target, q=q, cursor=cursor, limit=limit,
         )
         return rows, next_cursor
 
     def job_filter_options(self) -> dict[str, Any]:
         return jobs.filter_options(self._connection)
+
+    def active_overview_jobs(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for row in jobs.active_overview(self._connection):
+            raw_timeout = self._plan_selection(row["plan_json"]).get("timeout_s")
+            timeout_s = raw_timeout if type(raw_timeout) is int and raw_timeout > 0 else 0
+            row.pop("plan_json", None)
+            row["timeout_s"] = timeout_s
+            rows.append(row)
+        return rows
+
+    def recent_failures(self, since: str, *, limit: int = 10) -> tuple[int, list[dict[str, Any]]]:
+        return jobs.recent_failures(self._connection, since, limit=limit)
 
     def job_detail(self, job_id: str) -> dict[str, Any] | None:
         row = jobs.detail(self._connection, job_id)
@@ -295,12 +314,14 @@ class Database:
         selection = self._plan_selection(row["plan_json"])
         timeout_s, targets = selection.get("timeout_s"), selection.get("targets")
         reasoning = selection.get("reasoning")
+        attempt_list = [attempts.serialize(item) for item in attempts.for_job(self._connection, job_id)]
         return {
             **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
             "steps": attempts.parse_steps(row["steps"]),
             "timeout_s": timeout_s if type(timeout_s) is int else None,
             "target_count": len(targets) if isinstance(targets, list) else None,
             "reasoning": reasoning if isinstance(reasoning, str) else "",
+            "attempts": attempt_list,
         }
 
     @staticmethod
@@ -330,6 +351,12 @@ class Database:
         """Committed events after line `after`, the last seq, whether more are committed, and whether the file exists."""
         events, last, more = self._transcripts.read(self._connection, job_id, after, limit)
         return events, last, more, self.stream_path(job_id).exists()
+
+    def tail_stream(
+        self, job_id: str, limit: int = 3, *, committed: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return up to the last `limit` committed events for `job_id`, oldest first."""
+        return self._transcripts.tail(self._connection, job_id, limit, committed=committed)
 
     # Sessions
 

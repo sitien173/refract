@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
@@ -81,8 +82,26 @@ def agent_instructions(
         return DriverResult("REQUEST_FATAL", "", "", f"{exc} file={agent.path.as_posix()}", "agent_invalid")
 
 
+_AGY_SESSIONS = "agy-sessions"
+
+
+def agy_session_dir(home: Path, project_id: str, session: str, agent: str, target_key: str) -> Path:
+    """Return the run folder that one agy worker session keeps across jobs.
+
+    Agy stores the first `--add-dir` of a conversation as its default command folder and keeps it on resume,
+    so this folder must outlive the attempt.
+    """
+    key = f"{project_id}\x00{session}\x00{agent}\x00{target_key}"
+    return home / _AGY_SESSIONS / hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+
+
 def remove_run_dir(run_dir: Path) -> None:
-    """Delete one attempt's run folder, then its job folder when empty. A file held open on Windows stays."""
+    """Delete one attempt's run folder, then its job folder when empty. A file held open on Windows stays.
+
+    An agy session folder stays for the next job of the session.
+    """
+    if run_dir.parent.name == _AGY_SESSIONS:
+        return
     shutil.rmtree(run_dir, ignore_errors=True)
     try:
         run_dir.parent.rmdir()

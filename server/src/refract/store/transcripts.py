@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import threading
+from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -15,6 +16,8 @@ from refract.store.pool import tx
 
 _MAX_CURSORS_PER_JOB = 8
 _LOCK_STRIPES = 16
+_TAIL_CHUNK = 8192
+_MAX_TAIL_SKIP = 64
 
 
 class Transcripts:
@@ -111,15 +114,120 @@ class Transcripts:
                         self._remember(job_id, last, offset, epoch)
                     return events, last, True
                 offset += len(line)
-                try:
-                    payload = json.loads(line.decode("utf-8", errors="replace"))
-                except ValueError:
-                    payload = None
-                events.append({**(payload if isinstance(payload, dict) else {"kind": "invalid", "data": {}}), "seq": seq})
+                events.append(self._parse_line(line, seq))
                 last = seq
             if cache and last > after:
                 self._remember(job_id, last, offset, epoch)
         return events, last, False
+
+    def tail(
+        self,
+        conn: sqlite3.Connection,
+        job_id: str,
+        limit: int = 3,
+        *,
+        committed: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return up to the last `limit` committed events for `job_id`, oldest first."""
+        if limit <= 0:
+            return []
+        if committed is None:
+            row = conn.execute("SELECT events_committed FROM jobs WHERE id=?", (job_id,)).fetchone()
+            committed = int(row["events_committed"]) if row else 0
+        if committed <= 0:
+            return []
+        cached = self._offsets[self._stripe(job_id)].get(job_id)
+        end_offset: int | None = None
+        try:
+            with self.stream_path(job_id).open("rb") as handle:
+                raw = (
+                    self._tail_from_offset(handle, cached[1], cached[0], committed, limit)
+                    if cached is not None
+                    else None
+                )
+                if raw is None:
+                    raw, end_offset = self._tail_scan(handle, committed, limit)
+        except OSError:
+            return []
+        if end_offset is not None:
+            self._remember_offset(job_id, committed, end_offset)
+        return [self._parse_line(line, seq) for seq, line in raw]
+
+    def _remember_offset(self, job_id: str, committed: int, end_offset: int) -> None:
+        stripe = self._stripe(job_id)
+        with self._lock_for(job_id):
+            offsets = self._offsets[stripe]
+            existing = offsets.get(job_id)
+            if existing is None or existing[0] < committed:
+                offsets[job_id] = (committed, end_offset)
+
+    @staticmethod
+    def _parse_line(line: bytes, seq: int) -> dict[str, Any]:
+        try:
+            payload = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            payload = None
+        return {**(payload if isinstance(payload, dict) else {"kind": "invalid", "data": {}}), "seq": seq}
+
+    @staticmethod
+    def _tail_from_offset(
+        handle: BinaryIO, end_offset: int, cached_count: int, committed: int, limit: int
+    ) -> list[tuple[int, bytes]] | None:
+        if end_offset <= 0:
+            return None
+        skip = cached_count - committed
+        if skip < 0 or skip > _MAX_TAIL_SKIP:
+            return None
+        handle.seek(0, os.SEEK_END)
+        if end_offset > handle.tell():
+            return None
+        handle.seek(end_offset - 1)
+        if handle.read(1) != b"\n":
+            return None
+        need = min(limit, committed) + skip
+        pos = end_offset
+        newlines = 0
+        chunks: list[bytes] = []
+        while pos > 0 and newlines <= need:
+            step = min(_TAIL_CHUNK, pos)
+            pos -= step
+            handle.seek(pos)
+            chunk = handle.read(step)
+            if len(chunk) != step:
+                return None
+            chunks.append(chunk)
+            newlines += chunk.count(b"\n")
+        buf = b"".join(reversed(chunks))
+        if not buf.endswith(b"\n"):
+            return None
+        lines = buf[:-1].split(b"\n")
+        if pos == 0:
+            if len(lines) != cached_count:
+                return None
+        elif len(lines) <= need:
+            return None
+        window = lines[-need:]
+        selected = window[:-skip] if skip else window
+        first_seq = committed - len(selected) + 1
+        return [(first_seq + index, line) for index, line in enumerate(selected)]
+
+    @staticmethod
+    def _tail_scan(handle: BinaryIO, committed: int, limit: int) -> tuple[list[tuple[int, bytes]], int | None]:
+        handle.seek(0)
+        ring: deque[tuple[int, bytes]] = deque(maxlen=limit)
+        read_lines = 0
+        offset = 0
+        last_line = b""
+        for seq in range(1, committed + 1):
+            line = handle.readline()
+            if not line:
+                break
+            read_lines = seq
+            offset += len(line)
+            last_line = line
+            ring.append((seq, line))
+        end_offset = offset if read_lines == committed and last_line.endswith(b"\n") else None
+        return list(ring), end_offset
 
     def _seek(self, handle: BinaryIO, job_id: str, after: int, cache: bool, epoch: int) -> int | None:
         """Position `handle` at the start of line `after + 1` and return its offset; None when the file has fewer lines."""

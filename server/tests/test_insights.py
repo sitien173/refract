@@ -316,3 +316,60 @@ def test_stats_query_uses_stats_index_and_handles_zero_and_multiple_attempts(met
     assert multi["model"] is None
     assert multi["duration_ms"] == 600
     assert (multi["tok_input"], multi["tok_output"], multi["tok_cache_read"], multi["tok_cache_write"]) == (60, 6, 3, 1)
+
+
+def test_stats_tokens_total_equals_sum_of_by_backend_entries(metrics_db):
+    _add_jobs(
+        metrics_db._connection,
+        [
+            ("claude-cache", "2026-01-02T00:30:00+00:00", "review", "a", "claude",
+             "unpriced", "succeeded", None, 0, 150, 30, 20, 30, 1, 0, ""),
+            ("pi-cache", "2026-01-02T00:30:00+00:00", "review", "a", "pi",
+             "unpriced", "succeeded", None, 0, 105, 15, 10, 5, 1, 0, ""),
+            ("agy-cache", "2026-01-02T00:30:00+00:00", "review", "a", "agy",
+             "unpriced", "succeeded", None, 0, 50, 10, 10, 5, 1, 0, ""),
+        ],
+    )
+    result = get_stats(metrics_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))
+    tokens = result["tokens"]
+    assert "total" in tokens
+    by_backend = tokens["by_backend"]
+    total = tokens["total"]
+    expected_keys = {"input", "uncached_input", "output", "cache_read", "cache_write", "jobs", "cache_hit_ratio"}
+    assert set(total.keys()) == expected_keys
+    for key in ("input", "uncached_input", "output", "cache_read", "cache_write", "jobs"):
+        assert total[key] == sum(entry[key] for entry in by_backend.values())
+    assert total["cache_hit_ratio"] == pytest.approx(
+        total["cache_read"] / (total["uncached_input"] + total["cache_read"])
+    )
+
+
+def test_stats_tokens_total_zero_when_empty_or_no_tokens(metrics_db):
+    empty = get_stats(metrics_db, 1, 0, now=datetime(2026, 3, 1, tzinfo=UTC))
+    assert "total" in empty["tokens"]
+    assert empty["tokens"]["total"] == {
+        "input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "jobs": 0,
+        "cache_hit_ratio": 0.0,
+    }
+
+    metrics_db._connection.execute("DELETE FROM jobs")
+    _add_job(
+        metrics_db._connection,
+        ("no-tokens", "2026-01-02T00:00:00+00:00", "review", "a", "claude",
+         "m", "succeeded", None, 0, None, None, None, None, 1, 0, ""),
+    )
+    zero_tokens = get_stats(metrics_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))
+    assert zero_tokens["tokens"]["total"] == {
+        "input": 0,
+        "uncached_input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "jobs": 1,
+        "cache_hit_ratio": 0.0,
+    }

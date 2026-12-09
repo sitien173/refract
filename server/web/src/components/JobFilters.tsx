@@ -3,15 +3,53 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { JobPage } from "../api";
+import { pathFolderName } from "../lib/jobs";
 
 const FIELD_LABEL = "text-[0.8125rem] font-medium text-muted-foreground";
 
 type FilterItem = { value: string; label: string };
+type RepoChoice = { value: string | null; label: string; indented?: boolean };
 type JobFiltersProps = {
   filters: Record<string, string>;
   options: JobPage["options"];
   onChange: (key: string, value: string) => void;
 };
+
+function buildRepoChoices(options: JobPage["options"], filters: Record<string, string>): RepoChoice[] {
+  const choices: RepoChoice[] = [{ value: null, label: "All repositories" }];
+  const seenValues = new Set<string>();
+
+  if (options.repos != null) {
+    for (const repo of options.repos) {
+      const repoValue = `repo:${repo.root}`;
+      choices.push({ value: repoValue, label: repo.root });
+      seenValues.add(repoValue);
+      for (const worktree of repo.worktrees) {
+        const wtValue = `project:${worktree.project_id}`;
+        const baseLabel = worktree.branch.trim() || pathFolderName(worktree.root);
+        const label = worktree.removed ? `${baseLabel} (Removed)` : baseLabel;
+        choices.push({ value: wtValue, label, indented: true });
+        seenValues.add(wtValue);
+      }
+    }
+  } else {
+    for (const project of options.projects) {
+      const value = `project:${project.id}`;
+      choices.push({ value, label: project.root });
+      seenValues.add(value);
+    }
+  }
+
+  if (filters.repo) {
+    const active = `repo:${filters.repo}`;
+    if (!seenValues.has(active)) choices.push({ value: active, label: filters.repo });
+  } else if (filters.project) {
+    const active = `project:${filters.project}`;
+    if (!seenValues.has(active)) choices.push({ value: active, label: filters.project });
+  }
+
+  return choices;
+}
 
 export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
   const [query, setQuery] = useState(filters.q ?? "");
@@ -39,15 +77,36 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
     );
   };
 
+  const repoChoices = buildRepoChoices(options, filters);
+  const selectedRepoValue = filters.repo ? `repo:${filters.repo}` : filters.project ? `project:${filters.project}` : null;
+
+  const handleRepoChange = (value: string | null) => {
+    if (value === null) {
+      if (filters.repo) onChange("repo", "");
+      if (filters.project) onChange("project", "");
+      return;
+    }
+    if (value.startsWith("repo:")) {
+      onChange("project", "");
+      onChange("repo", value.slice("repo:".length));
+      return;
+    }
+    if (value.startsWith("project:")) {
+      onChange("repo", "");
+      onChange("project", value.slice("project:".length));
+    }
+  };
+
   const same = (values: string[]) => values.map((value) => ({ value, label: value }));
 
   return (
     <div className="flex flex-wrap items-end gap-3">
       <label className="flex flex-col gap-1" htmlFor="job-search">
-        <span className={FIELD_LABEL}>Search jobs</span>
+        <span className={FIELD_LABEL}>Search</span>
         <Input
           id="job-search"
-          aria-label="Search jobs"
+          aria-label="Search"
+          placeholder="Search ID, project, state, agent, target"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -57,11 +116,21 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
       </label>
       <Button onClick={() => onChange("q", query)}>Search</Button>
       {renderFilter("state", "State", same(options.states))}
-      {renderFilter(
-        "project",
-        "Project",
-        options.projects.map((p) => ({ value: p.id, label: p.root })),
-      )}
+      <div className="flex flex-col gap-1">
+        <span className={FIELD_LABEL}>Repository</span>
+        <Select items={repoChoices} value={selectedRepoValue} onValueChange={handleRepoChange}>
+          <SelectTrigger aria-label="Filter by repository">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {repoChoices.map((item) => (
+              <SelectItem key={item.value === null ? "none" : item.value} value={item.value} className={item.indented ? "pl-6" : undefined}>
+                {item.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
       {renderFilter("agent", "Agent", same(options.agents))}
       {renderFilter("target", "Target", same(options.targets))}
     </div>

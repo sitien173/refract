@@ -17,7 +17,6 @@ from starlette.testclient import TestClient
 from refract import cli, daemon_control
 from refract.api.mcp import app as server_app
 from refract.config import ConfigurationLoadError, load_config
-from refract.tui.screens.config import RESTART_DAEMON_KEYS, SECTION_KEYS, restart_required
 
 _V2026_VERSION = "2026-07-28"
 
@@ -75,14 +74,6 @@ def test_mcp_auth_rejects_non_boolean_values(
     assert issue.code == "bool_type"
     assert issue.loc == ("daemon", "mcp_auth")
     assert "true or false" in issue.msg
-
-
-def test_tui_daemon_section_includes_mcp_auth_and_marks_restart_required() -> None:
-    assert "mcp_auth" in SECTION_KEYS["daemon"]
-    assert "mcp_auth" in RESTART_DAEMON_KEYS
-    before = _config_text(daemon_extra="mcp_auth = false").encode("utf-8")
-    after = _config_text(daemon_extra="mcp_auth = true").encode("utf-8")
-    assert restart_required(before, after) is True
 
 
 @pytest.mark.asyncio

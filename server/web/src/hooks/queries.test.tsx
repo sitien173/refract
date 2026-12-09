@@ -1,8 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DashboardApiError, type JobDetail } from "../api";
+import { DashboardApiError, type JobDetail, type Overview, type Quotas, type StatsDays, type StatsResponse, type TargetsResponse } from "../api";
+import { deferred } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useJobDetail } from "./queries";
+import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -31,12 +32,36 @@ const sampleDetail = (id: string, state = "running"): JobDetail => ({
   pending_question: null,
 });
 
+const sampleQuotas: Quotas = {
+  probing: true,
+  providers: [
+    {
+      id: "claude",
+      label: "Claude",
+      status: "ok",
+      stale: false,
+      fetched_at: "2026-12-08T10:00:00+00:00",
+      hint: null,
+      windows: [
+        {
+          id: "five_hour",
+          label: "5h",
+          used_percent: 22,
+          window_minutes: 300,
+          resets_at: "2026-12-08T12:10:00+00:00",
+        },
+      ],
+    },
+  ],
+};
+
 describe("queries hook", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -134,5 +159,359 @@ describe("queries hook", () => {
     });
 
     expect(onNotFound).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches quotas under key ['quotas'] and refetches every 120 s without calling fetch", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const queryClient = createTestQueryClient();
+    const load = vi.fn().mockResolvedValue(sampleQuotas);
+
+    const { result } = renderHook(() => useQuotas({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(result.current.data).toEqual(sampleQuotas);
+    expect(queryClient.getQueryData(["quotas"])).toEqual(sampleQuotas);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(119_999);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight ['quotas'] fetch so its older result cannot overwrite a forced refresh", async () => {
+    const queryClient = createTestQueryClient();
+    const olderQuotas: Quotas = { ...sampleQuotas, providers: [{ ...sampleQuotas.providers[0], fetched_at: "2026-12-08T10:00:00+00:00" }] };
+    const refreshedQuotas: Quotas = { ...sampleQuotas, providers: [{ ...sampleQuotas.providers[0], fetched_at: "2026-12-08T10:05:00+00:00" }] };
+    const background = deferred<Quotas>();
+    const backgroundFetch = queryClient.query({ queryKey: ["quotas"], queryFn: () => background.promise }).catch(() => undefined);
+    const load = vi.fn().mockResolvedValue(refreshedQuotas);
+
+    const { result } = renderHook(() => useRefreshQuotas({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+    await act(async () => {
+      background.resolve(olderQuotas);
+      await backgroundFetch;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(queryClient.getQueryData(["quotas"])).toEqual(refreshedQuotas);
+  });
+
+  it("refreshes quotas with refresh=1 and writes the result into the ['quotas'] cache", async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(["quotas"], sampleQuotas);
+
+    const refreshedQuotas: Quotas = {
+      probing: true,
+      providers: [
+        {
+          ...sampleQuotas.providers[0],
+          fetched_at: "2026-12-08T10:05:00+00:00",
+          windows: [{ ...sampleQuotas.providers[0].windows[0], used_percent: 40 }],
+        },
+      ],
+    };
+
+    const pending = deferred<Quotas>();
+    const load = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new DashboardApiError("Probe failed", 503, "http_error"));
+
+    const { result } = renderHook(() => useRefreshQuotas({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    act(() => {
+      result.current.mutate();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith({ refresh: true });
+    expect(result.current.isPending).toBe(true);
+
+    await act(async () => {
+      pending.resolve(refreshedQuotas);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(queryClient.getQueryData(["quotas"])).toEqual(refreshedQuotas);
+
+    act(() => {
+      result.current.mutate();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.error).toBeInstanceOf(DashboardApiError);
+    expect(queryClient.getQueryData(["quotas"])).toEqual(refreshedQuotas);
+  });
+
+  it("fetches targets, polls every 15 s only while enabled, and keeps last good data on refresh error", async () => {
+    const queryClient = createTestQueryClient();
+    const targetsData: TargetsResponse = {
+      targets: [
+        {
+          id: "t1",
+          model: "m1",
+          backend: "claude",
+          max_concurrency: 2,
+          active: 0,
+          healthy: true,
+          circuit_open_until: "",
+          breaker_state: "closed",
+          cooldown_s: 0,
+          probing: false,
+        },
+      ],
+      config: {
+        attempted_at: "",
+        successful_at: "",
+        source_path: "/etc/refract.toml",
+        modification_time: "",
+        revision: "r1",
+        valid: true,
+        latest_error: "",
+        last_known_good_revision: "r1",
+      },
+    };
+    let fail = false;
+    const load = vi.fn().mockImplementation(() => {
+      if (fail) return Promise.reject(new DashboardApiError("Targets offline", 500, "http_error"));
+      return Promise.resolve(targetsData);
+    });
+
+    const hook = renderHook(({ enabled }: { enabled: boolean }) => useTargets({ load, enabled }), {
+      initialProps: { enabled: false },
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(load).not.toHaveBeenCalled();
+
+    hook.rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.data).toEqual(targetsData);
+    expect(hook.result.current.error).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_999);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    fail = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.data).toEqual(targetsData);
+    expect(hook.result.current.error).toBeInstanceOf(DashboardApiError);
+
+    // Turning enabled back off stops polling immediately
+    hook.rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches stats with the negated browser timezone offset, refetches on reopen, and does not poll", async () => {
+    const queryClient = createTestQueryClient();
+    const statsFor = (days: StatsDays): StatsResponse => ({
+      days,
+      work_delegated: { by_agent: {}, by_state: {}, breakdown: [], worker_hours: 0, success_rate: 0, daily: {} },
+      failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
+      tokens: {
+        total: { input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 0, cache_hit_ratio: 0 },
+        by_backend: {},
+        by_model: {},
+        by_target: {},
+      },
+    });
+    const load = vi.fn().mockImplementation((days: StatsDays) => Promise.resolve(statsFor(days)));
+    const tzSpy = vi.spyOn(Date.prototype, "getTimezoneOffset");
+
+    try {
+      // UTC-5 (getTimezoneOffset() === 300) -> server expects tz_offset_minutes = -300
+      tzSpy.mockReturnValue(300);
+      const hook = renderHook(({ days, enabled }: { days: StatsDays; enabled: boolean }) => useStats(days, { load, enabled }), {
+        initialProps: { days: 7 as StatsDays, enabled: false },
+        wrapper: createQueryWrapper(queryClient),
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(load).not.toHaveBeenCalled();
+
+      hook.rerender({ days: 7, enabled: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenLastCalledWith(7, -300, expect.any(AbortSignal));
+      expect(hook.result.current.data).toEqual(statsFor(7));
+
+      // Stats should not poll on an interval
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+
+      // Reopening the view with the same window and timezone refetches stats
+      hook.rerender({ days: 7, enabled: false });
+      hook.rerender({ days: 7, enabled: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(load).toHaveBeenLastCalledWith(7, -300, expect.any(AbortSignal));
+
+      // Also verify UTC+7 (-420 -> +420) and UTC (0 -> +0, not -0)
+      tzSpy.mockReturnValue(-420);
+      hook.rerender({ days: 7, enabled: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(load).toHaveBeenLastCalledWith(7, 420, expect.any(AbortSignal));
+
+      tzSpy.mockReturnValue(0);
+      hook.rerender({ days: 1, enabled: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(Object.is(load.mock.calls[3][1], 0)).toBe(true);
+    } finally {
+      tzSpy.mockRestore();
+    }
+  });
+
+  it("keeps the previous window data visible while a slower stats refetch runs", async () => {
+    const queryClient = createTestQueryClient();
+    const makeStats = (days: StatsDays, workerHours: number): StatsResponse => ({
+      days,
+      work_delegated: { by_agent: {}, by_state: { succeeded: days }, breakdown: [], worker_hours: workerHours, success_rate: 1, daily: {} },
+      failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
+      tokens: {
+        total: { input: 100, uncached_input: 100, output: 10, cache_read: 0, cache_write: 0, jobs: 1, cache_hit_ratio: 0 },
+        by_backend: {},
+        by_model: {},
+        by_target: {},
+      },
+    });
+    const slow365 = deferred<StatsResponse>();
+    const load = vi.fn().mockImplementation((days: StatsDays) => (days === 365 ? slow365.promise : Promise.resolve(makeStats(days, 1.5))));
+
+    const hook = renderHook(({ days }: { days: StatsDays }) => useStats(days, { load, enabled: true }), {
+      initialProps: { days: 7 as StatsDays },
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hook.result.current.data?.days).toBe(7);
+
+    // Switching to 365 days keeps the 7-day data visible while the 365-day request is pending
+    hook.rerender({ days: 365 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hook.result.current.data?.days).toBe(7);
+    expect(hook.result.current.isLoading).toBe(false);
+    expect(hook.result.current.isFetching).toBe(true);
+
+    await act(async () => {
+      slow365.resolve(makeStats(365, 9.25));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hook.result.current.data?.days).toBe(365);
+    expect(hook.result.current.data?.work_delegated.worker_hours).toBe(9.25);
+  });
+
+  it("fetches overview, polls every 30 s only while enabled, and keeps last good data on refresh error", async () => {
+    const queryClient = createTestQueryClient();
+    const overviewData: Overview = {
+      now: "2026-12-08T10:00:00Z",
+      counts: { running: 1, queued: 0 },
+      active: [],
+      recent_failures: { since: "2026-12-07T10:00:00Z", count: 0, jobs: [] },
+    };
+    let fail = false;
+    const load = vi.fn().mockImplementation(() => {
+      if (fail) return Promise.reject(new DashboardApiError("Overview offline", 500, "http_error"));
+      return Promise.resolve(overviewData);
+    });
+
+    const hook = renderHook(({ enabled }: { enabled: boolean }) => useOverview({ load, enabled }), {
+      initialProps: { enabled: false },
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(load).not.toHaveBeenCalled();
+
+    hook.rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.data).toEqual(overviewData);
+    expect(hook.result.current.error).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_999);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    fail = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.data).toEqual(overviewData);
+    expect(hook.result.current.error).toBeInstanceOf(DashboardApiError);
+
+    hook.rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

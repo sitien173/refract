@@ -119,6 +119,7 @@ def main() -> None:
         for key in ("REFRACT_ASK_URL", "REFRACT_ASK_TOKEN", "REFRACT_ASK_TIMEOUT_S"):
             environment.pop(key, None)
         environment["REFRACT_HOME"] = str(home)
+        environment["REFRACT_QUOTA_PROBE"] = "0"
         environment["DO_NOT_TRACK"] = "1"
         environment["PATH"] = f"{bin_dir}{os.pathsep}{environment.get('PATH', '')}"
         child = subprocess.Popen(

@@ -20,6 +20,7 @@ from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from refract.api.http.common import DashboardState
+from refract.api.http.repos import RepoRefresher
 from refract.api.http.routes import register_dashboard_routes
 from refract.api.mcp.responses import _error_boundary
 from refract.api.mcp.tools import tool_definitions
@@ -27,7 +28,7 @@ from refract.config import DaemonConfig, load_config, refract_home
 from refract.logging_setup import configure as configure_logging
 from refract.logging_setup import get_logger
 from refract.runtime import Runtime
-from refract.store.pool import run_sync
+from refract.store.pool import run_db, run_sync
 
 log = get_logger("server")
 
@@ -262,7 +263,21 @@ def create_application(
                     mcp_token=mcp_token,
                 )
                 state.shutdown_token = token
-                yield
+                refresher: RepoRefresher | None = None
+                runtime = state.runtime
+                if runtime is not None:
+                    async def _project_roots() -> list[str]:
+                        return [project.root for project in await run_db(runtime.database.projects)]
+
+                    refresher = RepoRefresher(state.repos, _project_roots)
+                    state.repo_refresher = refresher
+                    refresher.start()
+                try:
+                    yield
+                finally:
+                    state.repo_refresher = None
+                    if refresher is not None:
+                        await refresher.stop()
         finally:
             app.state.runtime = None
             state.shutdown_token = ""

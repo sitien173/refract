@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getJob } from "../api";
 import { useJobDetail } from "../hooks/queries";
@@ -81,13 +81,23 @@ describe("StepsChecklist", () => {
     expect(screen.queryByRole("list")).toBeNull();
   });
 
-  it("renders all 5 statuses with 5 different icons and accessible labels", () => {
+  it("starts collapsed with a Steps done/total summary and renders all 5 statuses with 5 different icons when expanded", () => {
     render(<StepsChecklist steps={ALL_STATUS_STEPS} />);
 
     const region = screen.getByRole("region", { name: "Steps" });
-    expect(within(region).getByRole("heading", { name: "Steps" })).toBeInTheDocument();
+    const details = region.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details).not.toHaveAttribute("open");
 
-    const list = within(region).getByRole("list", { name: "Steps" });
+    const summary = details?.querySelector("summary");
+    expect(summary).not.toBeNull();
+    expect(summary).toHaveTextContent("Steps 1/5");
+
+    if (summary) fireEvent.click(summary);
+    if (details) details.open = true;
+
+    const list = within(region).getByRole("list");
+    expect(list).not.toHaveAttribute("aria-label");
     const items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(5);
 
@@ -135,6 +145,8 @@ describe("StepsChecklist", () => {
           ]}
         />,
       );
+      const region = screen.getByRole("region", { name: "Steps" });
+      expect(region.querySelector("summary")).toHaveTextContent("Steps 1/2");
       const items = screen.getAllByRole("listitem");
       expect(items).toHaveLength(2);
       expect(errorSpy).not.toHaveBeenCalled();
@@ -143,7 +155,7 @@ describe("StepsChecklist", () => {
     }
   });
 
-  it("updates live after a server steps event", async () => {
+  it("updates the summary count and steps live after a server steps event", async () => {
     vi.useFakeTimers();
     let currentSteps: { title: string; status: string }[] | null = null;
     const fetcher: typeof fetch = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ ...SAMPLE_JOB_DETAIL, steps: currentSteps })));
@@ -166,7 +178,13 @@ describe("StepsChecklist", () => {
     act(() => source?.emit({ job_id: "job-1", kind: "steps" }));
     await settle();
 
-    const list = screen.getByRole("list", { name: "Steps" });
+    const region = screen.getByRole("region", { name: "Steps" });
+    const details = region.querySelector("details");
+    expect(details).not.toHaveAttribute("open");
+    expect(details?.querySelector("summary")).toHaveTextContent("Steps 1/2");
+
+    const list = within(region).getByRole("list");
+    expect(list).not.toHaveAttribute("aria-label");
     let items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(2);
     expect(items[0]).toHaveTextContent("Done: Write tests");
@@ -179,7 +197,8 @@ describe("StepsChecklist", () => {
     act(() => source?.emit({ job_id: "job-1", kind: "steps" }));
     await settle();
 
-    items = within(screen.getByRole("list", { name: "Steps" })).getAllByRole("listitem");
+    expect(details?.querySelector("summary")).toHaveTextContent("Steps 2/2");
+    items = within(within(region).getByRole("list")).getAllByRole("listitem");
     expect(items[1]).toHaveTextContent("Done: Build checklist");
     expect(items[1]).not.toHaveTextContent("In progress");
   });

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
@@ -413,6 +415,15 @@ async def test_stats_api_returns_valid_body() -> None:
         status, body, _ = await api_request(app, "/dashboard/api/stats?days=7", method="GET")
         assert status == 200
         assert body["days"] == 7
+        assert body["tokens"]["total"] == {
+            "input": 0,
+            "uncached_input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "jobs": 0,
+            "cache_hit_ratio": 0.0,
+        }
     finally:
         connection.close()
 
@@ -507,6 +518,19 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     assert body["options"] == {
         "states": ["succeeded"],
         "projects": [{"id": "proj-1", "root": "/path/to/project"}],
+        "repos": [
+            {
+                "root": "/path/to/project",
+                "worktrees": [
+                    {
+                        "project_id": "proj-1",
+                        "root": "/path/to/project",
+                        "branch": "",
+                        "removed": False,
+                    }
+                ],
+            }
+        ],
         "agents": ["agent-alpha"],
         "targets": ["target-1"],
     }
@@ -514,10 +538,14 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     assert len(body["jobs"]) == 1
     job = body["jobs"][0]
     expected_keys = {
-        "id", "state", "project_id", "project_root", "agent", "profile",
-        "target", "session", "from_job", "failure_kind", "created_at", "updated_at"
+        "id", "state", "project_id", "project_root", "repo_root", "branch", "removed",
+        "agent", "profile", "target", "session", "from_job", "failure_kind",
+        "created_at", "updated_at",
     }
     assert set(job.keys()) == expected_keys
+    assert job["repo_root"] is None
+    assert job["branch"] is None
+    assert job["removed"] is None
     assert job["id"] == "job-alpha"
     assert job["state"] == "succeeded"
     assert job["project_id"] == "proj-1"
@@ -723,6 +751,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
         "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
         "reasoning",
+        "attempts",
     }
     assert set(body.keys()) == expected_keys
     assert body["id"] == "job-detail-test"
@@ -1366,3 +1395,1449 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
         "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
         "duration_ms", "tokens", "attempts", "steps",
     }
+
+
+def _quota_entry(
+    provider: str,
+    *,
+    status: str = "ok",
+    stale: bool = False,
+    fetched_at: str | None = "2026-12-08T10:00:00+00:00",
+    hint: str | None = None,
+    windows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    labels = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+    return {
+        "id": provider,
+        "label": labels[provider],
+        "status": status,
+        "stale": stale,
+        "fetched_at": fetched_at,
+        "hint": hint,
+        "windows": [] if windows is None else windows,
+    }
+
+
+class _FakeQuotaMonitor:
+    def __init__(
+        self,
+        *,
+        probing: bool = True,
+        entries: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
+        self._probing = probing
+        self._entries = entries or {}
+        self.read_calls: list[str] = []
+        self.force_calls: list[tuple[str, bool]] = []
+
+    def probing_enabled(self) -> bool:
+        return self._probing
+
+    def read(self, provider: str, *, force: bool = False) -> dict[str, Any]:
+        self.read_calls.append(provider)
+        self.force_calls.append((provider, force))
+        if provider in self._entries:
+            return self._entries[provider]
+        return _quota_entry(provider)
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_returns_providers_in_order_and_contract_shape() -> None:
+    monitor = _FakeQuotaMonitor(
+        probing=True,
+        entries={
+            "claude": _quota_entry(
+                "claude",
+                windows=[
+                    {
+                        "id": "five_hour",
+                        "label": "5h",
+                        "used_percent": 22.0,
+                        "window_minutes": 300,
+                        "resets_at": "2026-12-08T12:10:00+00:00",
+                    }
+                ],
+            ),
+            "codex": _quota_entry(
+                "codex",
+                status="no_login",
+                fetched_at=None,
+                hint="Run `codex` once",
+            ),
+            "antigravity": _quota_entry(
+                "antigravity",
+                status="unavailable",
+                fetched_at=None,
+                hint="Start Antigravity",
+            ),
+        },
+    )
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert headers.get("cache-control") == "no-store"
+    assert set(body.keys()) == {"probing", "providers"}
+    assert body["probing"] is True
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert body["providers"][0]["label"] == "Claude"
+    assert body["providers"][0]["windows"] == [
+        {
+            "id": "five_hour",
+            "label": "5h",
+            "used_percent": 22.0,
+            "window_minutes": 300,
+            "resets_at": "2026-12-08T12:10:00+00:00",
+        }
+    ]
+    assert body["providers"][1]["status"] == "no_login"
+    assert body["providers"][2]["status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_reports_probing_false_when_disabled() -> None:
+    monitor = _FakeQuotaMonitor(
+        probing=False,
+        entries={
+            provider: _quota_entry(
+                provider,
+                status="disabled",
+                fetched_at=None,
+                hint="Quota probes are off",
+            )
+            for provider in ("claude", "codex", "antigravity")
+        },
+    )
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert headers.get("cache-control") == "no-store"
+    assert body["probing"] is False
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert all(entry["status"] == "disabled" for entry in body["providers"])
+    assert all(entry["hint"] == "Quota probes are off" for entry in body["providers"])
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_returns_200_when_every_provider_reports_error() -> None:
+    monitor = _FakeQuotaMonitor(
+        probing=True,
+        entries={
+            provider: _quota_entry(
+                provider,
+                status="error",
+                fetched_at=None,
+                hint="HTTP 503",
+            )
+            for provider in ("claude", "codex", "antigravity")
+        },
+    )
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, _ = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert body["probing"] is True
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert all(entry["status"] == "error" for entry in body["providers"])
+    assert all(entry["hint"] == "HTTP 503" for entry in body["providers"])
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_rejects_non_loopback_foreign_host_wrong_method_and_inactive_runtime() -> None:
+    monitor = _FakeQuotaMonitor(probing=True)
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/quotas", method="GET", client_host="192.0.2.10"
+    )
+    assert status == 403
+    assert body["code"] == "forbidden"
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/quotas", method="GET", headers=(("Host", "example.com"),)
+    )
+    assert status == 403
+    assert body["code"] == "forbidden"
+
+    status, body, _ = await api_request(app, "/dashboard/api/quotas", method="POST")
+    assert status == 404
+    assert body["code"] == "not_found"
+    assert monitor.read_calls == []
+
+    inactive_app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(inactive_app, "/dashboard/api/quotas", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_runs_provider_reads_in_parallel_without_blocking_event_loop() -> None:
+    loop_thread = threading.get_ident()
+    all_started = threading.Barrier(3, timeout=5.0)
+    release = threading.Event()
+    worker_threads: dict[str, int] = {}
+
+    class BlockingQuotas:
+        def probing_enabled(self) -> bool:
+            return True
+
+        def read(self, provider: str, *, force: bool = False) -> dict[str, Any]:
+            worker_threads[provider] = threading.get_ident()
+            all_started.wait()
+            assert release.wait(timeout=5.0)
+            return _quota_entry(provider)
+
+    app = Starlette(
+        routes=register_dashboard_routes(
+            DashboardState(runtime=SimpleNamespace(quotas=BlockingQuotas()))
+        )
+    )
+    request_task = asyncio.create_task(api_request(app, "/dashboard/api/quotas", method="GET"))
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while len(worker_threads) < 3 and not request_task.done():
+        assert asyncio.get_running_loop().time() < deadline
+        await asyncio.sleep(0.01)
+    release.set()
+    status, body, _ = await request_task
+    assert status == 200
+    assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+    assert set(worker_threads) == {"claude", "codex", "antigravity"}
+    assert loop_thread not in worker_threads.values()
+
+
+@pytest.mark.asyncio
+async def test_runtime_owns_quota_monitor_and_serves_disabled_quotas(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    from refract.quotas import QuotaMonitor
+    from refract.runtime import Runtime
+    from tests.orchestration_helpers import config as make_config
+
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "0")
+    runtime = Runtime(make_config(tmp_path / "home"))
+    try:
+        assert isinstance(getattr(runtime, "quotas", None), QuotaMonitor)
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+        status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
+        assert status == 200
+        assert headers.get("cache-control") == "no-store"
+        assert body["probing"] is False
+        assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
+        assert all(entry["status"] == "disabled" for entry in body["providers"])
+        assert all(entry["hint"] == "Quota probes are off" for entry in body["providers"])
+
+        status, body, _ = await api_request(app, "/dashboard/api/quotas?refresh=1", method="GET")
+        assert status == 200
+        assert body["probing"] is False
+        assert all(entry["status"] == "disabled" for entry in body["providers"])
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_get_quotas_refresh_query_param_sets_force_only_when_1() -> None:
+    monitor = _FakeQuotaMonitor(probing=True)
+    app = Starlette(
+        routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(quotas=monitor)))
+    )
+
+    status, _, _ = await api_request(app, "/dashboard/api/quotas", method="GET")
+    assert status == 200
+    assert monitor.force_calls == [("claude", False), ("codex", False), ("antigravity", False)]
+
+    monitor.force_calls.clear()
+    status, _, _ = await api_request(app, "/dashboard/api/quotas?refresh=1", method="GET")
+    assert status == 200
+    assert monitor.force_calls == [("claude", True), ("codex", True), ("antigravity", True)]
+
+    for query in ("refresh=0", "refresh=true", "refresh=2", "refresh="):
+        monitor.force_calls.clear()
+        status, _, _ = await api_request(app, f"/dashboard/api/quotas?{query}", method="GET")
+        assert status == 200
+        assert monitor.force_calls == [("claude", False), ("codex", False), ("antigravity", False)]
+
+
+def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypatch: Any) -> None:
+    from tests.e2e import serve_seeded
+
+    captured: dict[str, Any] = {}
+
+    class FakeChild:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+    def fake_popen(cmd: list[str], *, cwd: Any = None, env: dict[str, str] | None = None) -> FakeChild:
+        captured["cmd"] = cmd
+        captured["quota_probe"] = None if env is None else env.get("REFRACT_QUOTA_PROBE")
+        return FakeChild()
+
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "1")
+    monkeypatch.setattr(serve_seeded, "seed", lambda _home: None)
+    monkeypatch.setattr(serve_seeded, "install_launcher", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.signal, "signal", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.subprocess, "Popen", fake_popen)
+
+    serve_seeded.main()
+
+    assert captured["cmd"][:2] == ["refract", "serve"]
+    assert captured["quota_probe"] == "0"
+
+
+def _live_app(db: Any, pending: dict[str, Any] | None = None) -> Starlette:
+    pending_map = pending or {}
+
+    class FakeAskRegistry:
+        def get_pending(self, job_id: str) -> Any:
+            return pending_map.get(job_id)
+
+    runtime = SimpleNamespace(database=db, ask_registry=FakeAskRegistry())
+    return Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+
+@pytest.mark.asyncio
+async def test_get_live_empty_non_running_and_runtime_inactive(tmp_path: Any) -> None:
+    from datetime import datetime
+
+    from refract.store.database import Database
+
+    inactive_app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(inactive_app, "/dashboard/api/live", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        app = _live_app(db)
+        status, body, headers = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert headers.get("cache-control") == "no-store"
+        assert set(body.keys()) == {"generated_at", "counts", "jobs"}
+        parsed_ts = datetime.fromisoformat(body["generated_at"])
+        assert parsed_ts.utcoffset() is not None
+        assert parsed_ts.utcoffset().total_seconds() == 0
+        assert body["counts"] == {"queued": 0, "running": 0}
+        assert body["jobs"] == []
+
+        project = db.upsert_project(project_id="proj-1", root="/proj")
+        db.create_job(
+            job_id="job-queued", project_id=project.id, agent="consult", profile="balanced",
+            prompt="q", plan_json="{}", session="s",
+        )
+        db.create_job(
+            job_id="job-done", project_id=project.id, agent="consult", profile="balanced",
+            prompt="d", plan_json="{}", session="s",
+        )
+        db.start_job("job-done")
+        db.finish_job("job-done", "succeeded", text="ok", target="t1")
+
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert body["counts"] == {"queued": 1, "running": 0}
+        assert body["jobs"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_running_jobs_steps_output_and_ordering(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/repo/one")
+        p2 = db.upsert_project(project_id="p2", root="/repo/two")
+
+        for job_id, pid, agent, started in (
+            ("job-late", p2.id, "reviewer", "2026-12-08T10:02:00+00:00"),
+            ("job-tie-b", p1.id, "implementer", "2026-12-08T10:01:00+00:00"),
+            ("job-tie-a", p1.id, "consult", "2026-12-08T10:01:00+00:00"),
+        ):
+            db.create_job(
+                job_id=job_id, project_id=pid, agent=agent, profile="balanced",
+                prompt="work", plan_json='{"secret":"hidden"}', session="s",
+            )
+            db.start_job(job_id)
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET started_at=?, updated_at=?, pgid=4321 WHERE id=?",
+                    (started, started, job_id),
+                )
+
+        # Two attempts on job-tie-a: /live must expose the latest attempt's target, model, and steps.
+        first_attempt = db.begin_attempt("job-tie-a", "old-target", "initial")
+        assert first_attempt is not None
+        db.update_attempt_steps(first_attempt, [{"title": "Old step", "status": "failed"}])
+        db.finish_attempt(
+            first_attempt, "failed", failure_kind="transient", replay_safe=True, model="old-model"
+        )
+        second_attempt = db.begin_attempt("job-tie-a", "target-main", "fallback")
+        assert second_attempt is not None
+        steps = [
+            {"title": "Read files", "status": "done"},
+            {"title": "Run tests", "status": "in_progress"},
+        ]
+        db.update_attempt_steps(second_attempt, steps)
+        with db._connection:
+            db._connection.execute("UPDATE attempts SET model=? WHERE id=?", ("gpt-5", second_attempt))
+
+        db.append_stream("job-tie-a", [
+            {"kind": "text", "ts": 1001, "data": "e1"},
+            {"kind": "text", "ts": 1002, "data": "e2"},
+            {"kind": "text", "ts": 1003, "data": "plain string"},
+            {"kind": "tool", "data": {"name": "bash", "ok": True}},
+            {"kind": "status", "ts": 1005, "data": [1, 2]},
+        ])
+        with db.stream_path("job-tie-a").open("ab") as handle:
+            handle.write(b'{"kind": "text", "data": "uncommitted')
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert body["counts"] == {"queued": 0, "running": 3}
+        assert [row["id"] for row in body["jobs"]] == ["job-tie-a", "job-tie-b", "job-late"]
+        assert_no_forbidden_keys(body)
+
+        first = body["jobs"][0]
+        assert set(first.keys()) == {
+            "id", "state", "agent", "profile", "target", "model", "project_root",
+            "started_at", "updated_at", "steps", "pending_question", "events_committed", "latest",
+        }
+        assert first["state"] == "running"
+        assert first["agent"] == "consult"
+        assert first["profile"] == "balanced"
+        assert first["target"] == "target-main"
+        assert first["model"] == "gpt-5"
+        assert first["project_root"] == "/repo/one"
+        assert first["started_at"] == "2026-12-08T10:01:00+00:00"
+        assert first["updated_at"] == "2026-12-08T10:01:00+00:00"
+        assert first["steps"] == steps
+        assert first["pending_question"] is False
+        assert first["events_committed"] == 5
+        assert first["latest"] == [
+            {"seq": 3, "ts": 1003, "kind": "text", "text": "plain string"},
+            {"seq": 4, "ts": None, "kind": "tool", "text": '{"name":"bash","ok":true}'},
+            {"seq": 5, "ts": 1005, "kind": "status", "text": "[1,2]"},
+        ]
+
+        second = body["jobs"][1]
+        assert second["target"] == ""
+        assert second["model"] is None
+        assert second["steps"] is None
+        assert second["events_committed"] == 0
+        assert second["latest"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_marks_pending_question(tmp_path: Any) -> None:
+    from refract.scheduling.asks import PendingQuestion
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for job_id in ("job-asking", "job-quiet"):
+            db.create_job(
+                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+            db.start_job(job_id)
+
+        app = _live_app(db, pending={"job-asking": PendingQuestion(question_id="q-1", text="Continue?")})
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        by_id = {row["id"]: row for row in body["jobs"]}
+        assert by_id["job-asking"]["state"] == "running"
+        assert by_id["job-asking"]["pending_question"] is True
+        assert by_id["job-quiet"]["state"] == "running"
+        assert by_id["job-quiet"]["pending_question"] is False
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_caps_at_50_jobs_while_counts_report_all(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for index in range(51):
+            job_id = f"job-{index:02d}"
+            db.create_job(
+                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+            db.start_job(job_id)
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET started_at=? WHERE id=?",
+                    (f"2026-12-08T10:00:{index:02d}+00:00", job_id),
+                )
+        for index in range(2):
+            db.create_job(
+                job_id=f"queued-{index}", project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        assert body["counts"] == {"queued": 2, "running": 51}
+        assert len(body["jobs"]) == 50
+        assert [row["id"] for row in body["jobs"]] == [f"job-{index:02d}" for index in range(50)]
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_missing_or_unreadable_transcript_returns_empty_latest(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        for job_id, count in (("job-missing", 4), ("job-unreadable", 2)):
+            db.create_job(
+                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                prompt="p", plan_json="{}", session="s",
+            )
+            db.start_job(job_id)
+            _commit_lines(db, job_id, count)
+        db.stream_path("job-unreadable").mkdir(parents=True)
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        by_id = {row["id"]: row for row in body["jobs"]}
+        assert by_id["job-missing"]["events_committed"] == 4
+        assert by_id["job-missing"]["latest"] == []
+        assert by_id["job-unreadable"]["events_committed"] == 2
+        assert by_id["job-unreadable"]["latest"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_truncates_event_text_to_200_chars(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/p1")
+        db.create_job(
+            job_id="job-long", project_id=project.id, agent="consult", profile="balanced",
+            prompt="p", plan_json="{}", session="s",
+        )
+        db.start_job("job-long")
+        long_str = "a" * 250
+        long_dict = {"message": "b" * 250}
+        db.append_stream("job-long", [
+            {"kind": "text", "ts": 1, "data": long_str},
+            {"kind": "json", "ts": 2, "data": long_dict},
+        ])
+
+        app = _live_app(db)
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="GET")
+        assert status == 200
+        latest = body["jobs"][0]["latest"]
+        assert len(latest) == 2
+        assert latest[0]["text"] == long_str[:200]
+        assert len(latest[0]["text"]) == 200
+        expected_json = json.dumps(long_dict, ensure_ascii=False, separators=(",", ":"))
+        assert latest[1]["text"] == expected_json[:200]
+        assert len(latest[1]["text"]) == 200
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_live_rejects_non_loopback_and_non_get(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        app = _live_app(db)
+        status, body, _ = await api_request(
+            app, "/dashboard/api/live", method="GET", client_host="192.0.2.10"
+        )
+        assert status == 403
+        assert body["code"] == "forbidden"
+
+        status, body, _ = await api_request(
+            app, "/dashboard/api/live", method="GET", headers=(("Host", "example.com"),)
+        )
+        assert status == 403
+        assert body["code"] == "forbidden"
+
+        status, body, _ = await api_request(app, "/dashboard/api/live", method="POST")
+        assert status == 404
+        assert body["code"] == "not_found"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_contract_active_order_counts_deadlines_steps_and_questions(tmp_path: Any) -> None:
+    from datetime import datetime, timedelta
+
+    from refract.scheduling.asks import PendingQuestion
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/repo/one")
+        p2 = db.upsert_project(project_id="p2", root="/repo/two")
+
+        t1 = "2026-12-08T08:00:00+00:00"
+        t2 = "2026-12-08T08:05:00+00:00"
+        t3 = "2026-12-08T08:10:00+00:00"
+
+        # Queued job with timeout_s > 0 but no attempt -> deadline_at must be None.
+        db.create_job(
+            job_id="job-a-queued",
+            project_id=p1.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="queued prompt",
+            plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 600}, "targets": []}),
+            session="s1",
+        )
+        # Running job with 2 attempts; deadline_at must use attempt 2 started_at, not job started_at.
+        db.create_job(
+            job_id="job-b-running",
+            project_id=p2.id,
+            agent="code-review",
+            profile="strict",
+            prompt="running prompt",
+            plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 300}, "targets": []}),
+            session="s2",
+        )
+        # Running job sharing created_at with job-b-running (tie-break by id) and timeout_s == 0.
+        db.create_job(
+            job_id="job-c-zero-timeout",
+            project_id=p1.id,
+            agent="adviser",
+            profile="base",
+            prompt="zero timeout prompt",
+            plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 0}, "targets": []}),
+            session="s3",
+        )
+        # Running job without selection in plan_json -> timeout_s defaults to 0, deadline_at None.
+        db.create_job(
+            job_id="job-d-no-plan",
+            project_id=p1.id,
+            agent="general",
+            profile="base",
+            prompt="no plan prompt",
+            plan_json="{}",
+            session="s4",
+        )
+        # Terminal jobs must not appear in active or counts.
+        db.create_job(
+            job_id="job-done",
+            project_id=p1.id,
+            agent="general",
+            profile="base",
+            prompt="done",
+            plan_json="{}",
+            session="s5",
+        )
+
+        with db._connection:
+            db._connection.execute(
+                "UPDATE jobs SET created_at=? WHERE id='job-a-queued'",
+                (t1,),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='running', created_at=?, started_at=? WHERE id='job-b-running'",
+                (t2, "2026-12-08T08:06:00+00:00"),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='running', created_at=?, started_at=? WHERE id='job-c-zero-timeout'",
+                (t2, "2026-12-08T08:07:00+00:00"),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='running', created_at=?, started_at=? WHERE id='job-d-no-plan'",
+                (t3, "2026-12-08T08:11:00+00:00"),
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='succeeded', finished_at=?, updated_at=? WHERE id='job-done'",
+                (t3, t3),
+            )
+            # Insert attempts for job-b-running out of seq order to ensure latest seq wins.
+            steps_json = json.dumps([
+                {"title": "Read code", "status": "done"},
+                {"title": "Run tests", "status": "in_progress"},
+                {"title": "Write report", "status": "pending"},
+            ])
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at, steps)"
+                " VALUES ('job-b-running', 2, 'fallback', 't2', 'codex', 'running', ?, ?)",
+                ("2026-12-08T08:09:00+00:00", steps_json),
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at)"
+                " VALUES ('job-b-running', 1, 'initial', 't1', 'claude', 'failed', ?)",
+                ("2026-12-08T08:06:00+00:00",),
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at)"
+                " VALUES ('job-c-zero-timeout', 1, 'initial', 't1', 'claude', 'running', ?)",
+                ("2026-12-08T08:07:00+00:00",),
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, state, started_at)"
+                " VALUES ('job-d-no-plan', 1, 'initial', 't1', 'claude', 'running', ?)",
+                ("2026-12-08T08:11:00+00:00",),
+            )
+
+        class FakeAskRegistry:
+            def get_pending(self, job_id: str) -> Any:
+                if job_id == "job-b-running":
+                    return PendingQuestion(question_id="q-9", text="Keep going?")
+                return None
+
+        runtime = SimpleNamespace(database=db, ask_registry=FakeAskRegistry())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, body, headers = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        assert headers.get("cache-control") == "no-store"
+        assert set(body.keys()) == {"now", "counts", "active", "recent_failures"}
+
+        now_dt = datetime.fromisoformat(body["now"])
+        since_dt = datetime.fromisoformat(body["recent_failures"]["since"])
+        assert now_dt.utcoffset() == timedelta(0)
+        assert since_dt.utcoffset() == timedelta(0)
+        assert now_dt - since_dt == timedelta(hours=24)
+
+        assert body["counts"] == {"running": 3, "queued": 1}
+        assert [item["id"] for item in body["active"]] == [
+            "job-a-queued",
+            "job-b-running",
+            "job-c-zero-timeout",
+            "job-d-no-plan",
+        ]
+
+        expected_active_keys = {
+            "id", "state", "agent", "profile", "target", "project_root",
+            "created_at", "started_at", "attempt_seq", "attempt_started_at",
+            "timeout_s", "deadline_at", "steps", "pending_question",
+        }
+        for item in body["active"]:
+            assert set(item.keys()) == expected_active_keys
+
+        by_id = {item["id"]: item for item in body["active"]}
+        assert by_id["job-a-queued"] == {
+            "id": "job-a-queued",
+            "state": "queued",
+            "agent": "worker-implement",
+            "profile": "base",
+            "target": "",
+            "project_root": "/repo/one",
+            "created_at": t1,
+            "started_at": None,
+            "attempt_seq": None,
+            "attempt_started_at": None,
+            "timeout_s": 600,
+            "deadline_at": None,
+            "steps": None,
+            "pending_question": None,
+        }
+        assert by_id["job-b-running"] == {
+            "id": "job-b-running",
+            "state": "running",
+            "agent": "code-review",
+            "profile": "strict",
+            "target": "t2",
+            "project_root": "/repo/two",
+            "created_at": t2,
+            "started_at": "2026-12-08T08:06:00+00:00",
+            "attempt_seq": 2,
+            "attempt_started_at": "2026-12-08T08:09:00+00:00",
+            "timeout_s": 300,
+            "deadline_at": "2026-12-08T08:14:00+00:00",
+            "steps": {"done": 1, "total": 3, "current": "Run tests"},
+            "pending_question": {"question_id": "q-9", "text": "Keep going?"},
+        }
+        assert by_id["job-c-zero-timeout"]["timeout_s"] == 0
+        assert by_id["job-c-zero-timeout"]["deadline_at"] is None
+        assert by_id["job-c-zero-timeout"]["steps"] is None
+        assert by_id["job-c-zero-timeout"]["pending_question"] is None
+        assert by_id["job-d-no-plan"]["timeout_s"] == 0
+        assert by_id["job-d-no-plan"]["deadline_at"] is None
+
+        assert body["recent_failures"]["count"] == 0
+        assert body["recent_failures"]["jobs"] == []
+        assert_no_forbidden_keys(body)
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: Any) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        now = datetime.now(UTC)
+
+        # 12 failed jobs inside the last 24 hours (newest is idx=0, oldest inside is idx=11).
+        for idx in range(12):
+            job_id = f"fail-in-{idx:02d}"
+            finished = (now - timedelta(minutes=10 + idx * 30)).isoformat()
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=f"s-{idx}",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state='failed', failure_kind='transient', finished_at=?, updated_at=? WHERE id=?",
+                    (finished, finished, job_id),
+                )
+                db._connection.execute(
+                    "INSERT INTO attempts(job_id, seq, reason, target, state, failure_kind, started_at, finished_at)"
+                    " VALUES (?, 1, 'initial', ?, 'failed', 'transient', ?, ?)",
+                    (job_id, f"tgt-{idx:02d}", finished, finished),
+                )
+
+        # 2 failed jobs outside the 24-hour window.
+        for idx, hours in enumerate((25, 48)):
+            job_id = f"fail-out-{idx}"
+            finished = (now - timedelta(hours=hours)).isoformat()
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=f"so-{idx}",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state='failed', failure_kind='target_fatal', finished_at=?, updated_at=?"
+                    " WHERE id=?",
+                    (finished, finished, job_id),
+                )
+                db._connection.execute(
+                    "INSERT INTO attempts(job_id, seq, reason, target, state, failure_kind, started_at, finished_at)"
+                    " VALUES (?, 1, 'initial', 'tgt-old', 'failed', 'target_fatal', ?, ?)",
+                    (job_id, finished, finished),
+                )
+
+        # Recent non-failed terminal jobs must not be counted.
+        for job_id, state in (("ok-recent", "succeeded"), ("cancel-recent", "cancelled")):
+            finished = (now - timedelta(minutes=5)).isoformat()
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="code-review",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state=?, finished_at=?, updated_at=? WHERE id=?",
+                    (state, finished, finished, job_id),
+                )
+
+        class EmptyAskRegistry:
+            def get_pending(self, job_id: str) -> Any:
+                return None
+
+        runtime = SimpleNamespace(database=db, ask_registry=EmptyAskRegistry())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, body, _ = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        failures = body["recent_failures"]
+        assert failures["count"] == 12
+        assert len(failures["jobs"]) == 10
+        assert [item["id"] for item in failures["jobs"]] == [f"fail-in-{idx:02d}" for idx in range(10)]
+        for item in failures["jobs"]:
+            assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at"}
+        assert failures["jobs"][0]["agent"] == "worker-implement"
+        assert failures["jobs"][0]["target"] == "tgt-00"
+        assert failures["jobs"][0]["failure_kind"] == "transient"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_rejects_non_loopback_and_returns_503_when_inactive(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    app_inactive = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(app_inactive, "/dashboard/api/overview", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        runtime = SimpleNamespace(database=db, ask_registry=SimpleNamespace(get_pending=lambda _jid: None))
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, _, _ = await api_request(
+            app, "/dashboard/api/overview", method="GET", client_host="192.0.2.10"
+        )
+        assert status == 403
+
+        status, _, _ = await api_request(
+            app, "/dashboard/api/overview", method="GET", headers=(("Host", "example.com"),)
+        )
+        assert status == 403
+
+        status, body, _ = await api_request(app, "/dashboard/api/overview", method="POST")
+        assert status == 404
+        assert body["code"] == "not_found"
+    finally:
+        db.close()
+
+
+def test_overview_queries_use_existing_indexes_and_exact_24h_boundary(tmp_path: Any) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from refract.api.http.overview import get_overview
+    from refract.store.database import Database
+    from refract.store.jobs import (
+        _ACTIVE_OVERVIEW_SQL,
+        _RECENT_FAILURES_COUNT_SQL,
+        _RECENT_FAILURES_SQL,
+    )
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        conn = db._connection
+        since = "2026-12-07T12:00:00+00:00"
+        active_plan = [row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_ACTIVE_OVERVIEW_SQL}")]
+        assert any("jobs_state_idx" in step for step in active_plan), active_plan
+        count_plan = [
+            row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_RECENT_FAILURES_COUNT_SQL}", (since,))
+        ]
+        assert any("jobs_state_finished_idx" in step for step in count_plan), count_plan
+        rows_plan = [
+            row["detail"] for row in conn.execute(f"EXPLAIN QUERY PLAN {_RECENT_FAILURES_SQL}", (since, 10))
+        ]
+        assert any("jobs_state_finished_idx" in step for step in rows_plan), rows_plan
+
+        project = db.upsert_project(project_id="p1", root="/repo")
+        now = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC)
+        boundary = now - timedelta(hours=24)
+        for job_id, finished in (
+            ("at-boundary", boundary.isoformat()),
+            ("before-boundary", (boundary - timedelta(microseconds=1)).isoformat()),
+        ):
+            db.create_job(
+                job_id=job_id,
+                project_id=project.id,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session=job_id,
+            )
+            with conn:
+                conn.execute(
+                    "UPDATE jobs SET state='failed', failure_kind='transient', finished_at=?, updated_at=? WHERE id=?",
+                    (finished, finished, job_id),
+                )
+
+        result = get_overview(db, None, now=now)
+        assert result["now"] == now.isoformat()
+        assert result["recent_failures"]["since"] == boundary.isoformat()
+        assert result["recent_failures"]["count"] == 1
+        assert [item["id"] for item in result["recent_failures"]["jobs"]] == ["at-boundary"]
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_types(tmp_path: Any) -> None:
+    from refract.api.mcp import tools
+    from refract.store.database import Database
+
+    class Asks:
+        def get_pending(self, job_id: str) -> None:
+            return None
+
+        async def pending(self, job_id: str) -> None:
+            return None
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        db.create_job(
+            job_id="job-multi-attempt",
+            project_id=project.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="do work",
+            plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 600}}),
+            session="s1",
+        )
+        db.create_job(
+            job_id="job-no-attempt",
+            project_id=project.id,
+            agent="adviser",
+            profile="base",
+            prompt="queued",
+            plan_json="{}",
+            session="s2",
+        )
+        with db._connection:
+            db._connection.execute("UPDATE jobs SET state='succeeded' WHERE id='job-multi-attempt'")
+            # Insert seq 2 before seq 1 to verify ordering by seq ascending.
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, failure_kind,"
+                " replay_safe, started_at, finished_at, duration_ms, tok_context_used, tok_context_window,"
+                " tok_input, tok_output, tok_cache_read, tok_cache_write)"
+                " VALUES ('job-multi-attempt', 2, 'fallback', 't2', 'codex', 'gpt-5', 'succeeded', NULL,"
+                " 0, '2026-12-08T08:05:00+00:00', '2026-12-08T08:06:00+00:00', 60000,"
+                " 1200, 200000, 800, 400, 250, 50)"
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state, failure_kind,"
+                " replay_safe, started_at, finished_at, duration_ms)"
+                " VALUES ('job-multi-attempt', 1, 'initial', 't1', 'claude', NULL, 'failed', 'transient',"
+                " 1, '2026-12-08T08:00:00+00:00', '2026-12-08T08:01:00+00:00', 1500)"
+            )
+
+        runtime = SimpleNamespace(database=db, ask_registry=Asks())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, detail, _ = await api_request(app, "/dashboard/api/jobs/job-multi-attempt", method="GET")
+        assert status == 200
+        assert "attempts" in detail
+
+        job_view = db.job("job-multi-attempt")
+        assert job_view is not None
+        mcp_payload = json.loads(await tools._job_response(runtime, job_view, attempts=True))
+        assert detail["attempts"] == mcp_payload["attempts"]
+        assert [item["seq"] for item in detail["attempts"]] == [1, 2]
+        assert type(detail["attempts"][0]["replay_safe"]) is bool
+        assert detail["attempts"][0]["replay_safe"] is True
+        assert type(detail["attempts"][1]["replay_safe"]) is bool
+        assert detail["attempts"][1]["replay_safe"] is False
+
+        expected_token_keys = ["context_used", "context_window", "input", "output", "cache_read", "cache_write"]
+        assert list(detail["attempts"][0]["tokens"].keys()) == expected_token_keys
+        assert detail["attempts"][0]["tokens"] == dict.fromkeys(expected_token_keys)
+        assert list(detail["attempts"][1]["tokens"].keys()) == expected_token_keys
+        assert detail["attempts"][1]["tokens"] == {
+            "context_used": 1200,
+            "context_window": 200000,
+            "input": 800,
+            "output": 400,
+            "cache_read": 250,
+            "cache_write": 50,
+        }
+        assert_no_forbidden_keys(detail)
+
+        status_empty, detail_empty, _ = await api_request(app, "/dashboard/api/jobs/job-no-attempt", method="GET")
+        assert status_empty == 200
+        empty_view = db.job("job-no-attempt")
+        assert empty_view is not None
+        mcp_empty = json.loads(await tools._job_response(runtime, empty_view, attempts=True))
+        assert detail_empty["attempts"] == mcp_empty["attempts"] == []
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_repo_metadata_options_filter_and_pagination(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import subprocess
+    from urllib.parse import quote
+
+    from refract.api.http.repos import REMOVED_WORKTREES_GROUP
+    from refract.store.database import Database
+
+    repo_a = tmp_path / "repo-a"
+    wt_a = repo_a / ".claude" / "worktrees" / "wt-ui"
+    gone_a = repo_a / ".claude" / "worktrees" / "wt-gone"
+    repo_b = tmp_path / "repo-b"
+    orphan = tmp_path / "orphan-gone"
+    repo_a.mkdir()
+    wt_a.mkdir(parents=True)
+    repo_b.mkdir()
+
+    norm_a = repo_a.resolve().as_posix()
+    norm_wt_a = wt_a.resolve().as_posix()
+    norm_gone_a = gone_a.resolve().as_posix()
+    norm_b = repo_b.resolve().as_posix()
+    norm_orphan = orphan.resolve().as_posix()
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p_a_main = db.upsert_project(project_id="p-a-main", root=norm_a)
+        p_a_wt = db.upsert_project(project_id="p-a-wt", root=norm_wt_a)
+        p_a_gone = db.upsert_project(project_id="p-a-gone", root=norm_gone_a)
+        p_b = db.upsert_project(project_id="p-b", root=norm_b)
+        p_orphan = db.upsert_project(project_id="p-orphan", root=norm_orphan)
+
+        specs = [
+            ("job-a1", p_a_main.id, "2026-12-08T10:00:01+00:00"),
+            ("job-b1", p_b.id, "2026-12-08T10:00:02+00:00"),
+            ("job-a2", p_a_wt.id, "2026-12-08T10:00:03+00:00"),
+            ("job-o1", p_orphan.id, "2026-12-08T10:00:04+00:00"),
+            ("job-a3", p_a_gone.id, "2026-12-08T10:00:05+00:00"),
+            ("job-b2", p_b.id, "2026-12-08T10:00:06+00:00"),
+        ]
+        for job_id, pid, created_at in specs:
+            db.create_job(
+                job_id=job_id,
+                project_id=pid,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session="s",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET created_at=? WHERE id=?",
+                    (created_at, job_id),
+                )
+
+        def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            cwd = argv[2]
+            if cwd == norm_a:
+                stdout = (
+                    f"worktree {norm_a}\nHEAD 111\nbranch refs/heads/main\n\n"
+                    f"worktree {norm_wt_a}\nHEAD 222\nbranch refs/heads/feat/ui\n"
+                )
+            elif cwd == norm_b:
+                stdout = f"worktree {norm_b}\nHEAD 333\nbranch refs/heads/dev\n"
+            else:
+                stdout = ""
+            return subprocess.CompletedProcess(args=argv, returncode=0 if stdout else 128, stdout=stdout, stderr="")
+
+        state = DashboardState(runtime=SimpleNamespace(database=db))
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        state.repos.refresh([norm_a, norm_wt_a, norm_gone_a, norm_b, norm_orphan])
+
+        def fail_git(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("git must never run during a request")
+
+        monkeypatch.setattr(subprocess, "run", fail_git)
+        app = Starlette(routes=register_dashboard_routes(state))
+
+        status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        assert status == 200
+        by_id = {j["id"]: j for j in body["jobs"]}
+        assert (by_id["job-a1"]["repo_root"], by_id["job-a1"]["branch"], by_id["job-a1"]["removed"]) == (
+            norm_a, "main", False
+        )
+        assert (by_id["job-a2"]["repo_root"], by_id["job-a2"]["branch"], by_id["job-a2"]["removed"]) == (
+            norm_a, "feat/ui", False
+        )
+        assert (by_id["job-a3"]["repo_root"], by_id["job-a3"]["branch"], by_id["job-a3"]["removed"]) == (
+            norm_a, "", True
+        )
+        assert (by_id["job-b1"]["repo_root"], by_id["job-b1"]["branch"], by_id["job-b1"]["removed"]) == (
+            norm_b, "dev", False
+        )
+        assert (by_id["job-o1"]["repo_root"], by_id["job-o1"]["branch"], by_id["job-o1"]["removed"]) == (
+            REMOVED_WORKTREES_GROUP, "", True
+        )
+
+        # options.projects keeps its exact shape.
+        assert all(set(item.keys()) == {"id", "root"} for item in body["options"]["projects"])
+        # options.repos groups worktrees (main first, active next, removed last) and puts sentinel repo last.
+        assert body["options"]["repos"] == [
+            {
+                "root": norm_a,
+                "worktrees": [
+                    {"project_id": p_a_main.id, "root": norm_a, "branch": "main", "removed": False},
+                    {"project_id": p_a_wt.id, "root": norm_wt_a, "branch": "feat/ui", "removed": False},
+                    {"project_id": p_a_gone.id, "root": norm_gone_a, "branch": "", "removed": True},
+                ],
+            },
+            {
+                "root": norm_b,
+                "worktrees": [
+                    {"project_id": p_b.id, "root": norm_b, "branch": "dev", "removed": False},
+                ],
+            },
+            {
+                "root": REMOVED_WORKTREES_GROUP,
+                "worktrees": [
+                    {"project_id": p_orphan.id, "root": norm_orphan, "branch": "", "removed": True},
+                ],
+            },
+        ]
+
+        # Filter by repo and paginate across 2 pages (3 Repo A jobs with limit=2).
+        q_repo_a = quote(norm_a, safe="")
+        status, page1, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2", method="GET"
+        )
+        assert status == 200
+        assert [j["id"] for j in page1["jobs"]] == ["job-a3", "job-a2"]
+        assert page1["next_cursor"] is not None
+
+        q_cursor = quote(page1["next_cursor"], safe="")
+        status, page2, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2&cursor={q_cursor}", method="GET"
+        )
+        assert status == 200
+        assert [j["id"] for j in page2["jobs"]] == ["job-a1"]
+        assert page2["next_cursor"] is None
+
+        # Filter by sentinel removed-worktrees group.
+        q_removed = quote(REMOVED_WORKTREES_GROUP, safe="")
+        status, removed_page, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_removed}", method="GET"
+        )
+        assert status == 200
+        assert [j["id"] for j in removed_page["jobs"]] == ["job-o1"]
+
+        # Unknown repo returns an empty page.
+        status, empty_page, _ = await api_request(
+            app, "/dashboard/api/jobs?repo=%2Fno%2Fsuch%2Frepo", method="GET"
+        )
+        assert status == 200
+        assert empty_page["jobs"] == []
+        assert empty_page["next_cursor"] is None
+        assert len(empty_page["options"]["repos"]) == 3
+
+        # Unknown repo still validates cursor.
+        status, bad_cursor, _ = await api_request(
+            app, "/dashboard/api/jobs?repo=%2Fno%2Fsuch%2Frepo&cursor=not-valid", method="GET"
+        )
+        assert status == 400
+        assert bad_cursor["code"] == "invalid_request"
+
+        # Combining repo and project returns 400 invalid_request.
+        status, conflict, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&project={p_a_main.id}", method="GET"
+        )
+        assert status == 400
+        assert conflict["code"] == "invalid_request"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_q_matches_all_seven_fields_case_insensitive_escaped_and_max_length(
+    tmp_path: Any,
+) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/alpha_root/service")
+        p2 = db.upsert_project(project_id="p2", root="/beta/other")
+
+        db.create_job(
+            job_id="job-id-uniq",
+            project_id=p1.id,
+            agent="agent-one",
+            profile="prof-fast",
+            prompt="p1",
+            plan_json="{}",
+            session="sess-one",
+        )
+        db.create_job(
+            job_id="job-other",
+            project_id=p2.id,
+            agent="agent-two",
+            profile="prof-slow",
+            prompt="p2",
+            plan_json="{}",
+            session="sess-two",
+        )
+        with db._connection:
+            db._connection.execute("UPDATE jobs SET state='failed' WHERE id='job-id-uniq'")
+            db._connection.execute("UPDATE jobs SET state='succeeded' WHERE id='job-other'")
+        _attempt(db, "job-id-uniq", "tgt-primary")
+        _attempt(db, "job-other", "tgt-backup")
+
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+
+        # Matches job-id-uniq across all 7 fields (case-insensitively).
+        for term in (
+            "ID-UNIQ",
+            "ALPHA_ROOT",
+            "FAILED",
+            "AGENT-ONE",
+            "PROF-FAST",
+            "TGT-PRIMARY",
+            "SESS-ONE",
+        ):
+            status, body, _ = await api_request(app, f"/dashboard/api/jobs?q={term}", method="GET")
+            assert status == 200, term
+            assert [j["id"] for j in body["jobs"]] == ["job-id-uniq"], term
+
+        # Underscore in q is escaped, not treated as a wildcard.
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?q=alphaXroot", method="GET")
+        assert status == 200
+        assert body["jobs"] == []
+
+        # Combining q with another filter preserves AND precedence over the OR search group.
+        status, body, _ = await api_request(
+            app, "/dashboard/api/jobs?state=succeeded&q=AGENT-ONE", method="GET"
+        )
+        assert status == 200
+        assert body["jobs"] == []
+
+        # Maximum q length is 200 characters; 201 returns 400 invalid_request.
+        status, body, _ = await api_request(app, f"/dashboard/api/jobs?q={'a' * 200}", method="GET")
+        assert status == 200
+        assert body["jobs"] == []
+
+        status, body, _ = await api_request(app, f"/dashboard/api/jobs?q={'a' * 201}", method="GET")
+        assert status == 400
+        assert body["code"] == "invalid_request"
+    finally:
+        db.close()
+
+
+def test_store_job_summaries_project_ids_empty_and_q_length_validation(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p1 = db.upsert_project(project_id="p1", root="/r1")
+        p2 = db.upsert_project(project_id="p2", root="/r2")
+        p3 = db.upsert_project(project_id="p3", root="/r3")
+        for idx, pid in enumerate((p1.id, p2.id, p3.id)):
+            db.create_job(
+                job_id=f"j-{idx}",
+                project_id=pid,
+                agent="worker-implement",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session="s",
+            )
+
+        rows, next_cursor = db.job_summaries(project_ids=[])
+        assert rows == []
+        assert next_cursor is None
+
+        rows, _ = db.job_summaries(project_ids=[p1.id, p3.id])
+        assert {r["id"] for r in rows} == {"j-0", "j-2"}
+
+        with pytest.raises(ValueError, match="200"):
+            db.job_summaries(q="x" * 201)
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_request_path_makes_no_filesystem_calls(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    import subprocess
+    from pathlib import Path
+    from urllib.parse import quote
+
+    from refract.store.database import Database
+
+    repo = tmp_path / "repo"
+    wt = repo / ".claude" / "worktrees" / "wt1"
+    wt.mkdir(parents=True)
+    norm_repo = repo.resolve().as_posix()
+    norm_wt = wt.resolve().as_posix()
+    raw_repo = f"{norm_repo}/."
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p_main = db.upsert_project(project_id="p-main", root=raw_repo)
+        p_wt = db.upsert_project(project_id="p-wt", root=norm_wt)
+        db.create_job(
+            job_id="j-main",
+            project_id=p_main.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="p",
+            plan_json="{}",
+            session="s",
+        )
+        db.create_job(
+            job_id="j-wt",
+            project_id=p_wt.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="p",
+            plan_json="{}",
+            session="s",
+        )
+
+        porcelain = (
+            f"worktree {norm_repo}\nHEAD 111\nbranch refs/heads/main\n\n"
+            f"worktree {norm_wt}\nHEAD 222\nbranch refs/heads/feat/no-fs\n"
+        )
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda argv, **kwargs: subprocess.CompletedProcess(
+                args=argv, returncode=0, stdout=porcelain, stderr=""
+            ),
+        )
+
+        state = DashboardState(runtime=SimpleNamespace(database=db))
+        state.repos.refresh([raw_repo, norm_wt])
+
+        def fail_fs(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Request path must not call Path.resolve or Path.exists")
+
+        app = Starlette(routes=register_dashboard_routes(state))
+        q_repo = quote(norm_repo, safe="")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "resolve", fail_fs)
+            mp.setattr(Path, "exists", fail_fs)
+            mp.setattr(subprocess, "run", fail_fs)
+            status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+            filtered_status, filtered, _ = await api_request(
+                app, f"/dashboard/api/jobs?repo={q_repo}", method="GET"
+            )
+
+        assert status == 200
+        by_id = {j["id"]: j for j in body["jobs"]}
+        assert by_id["j-main"]["repo_root"] == norm_repo
+        assert by_id["j-main"]["branch"] == "main"
+        assert by_id["j-wt"]["repo_root"] == norm_repo
+        assert by_id["j-wt"]["branch"] == "feat/no-fs"
+
+        assert filtered_status == 200
+        assert {j["id"] for j in filtered["jobs"]} == {"j-main", "j-wt"}
+    finally:
+        db.close()

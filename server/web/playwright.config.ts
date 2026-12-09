@@ -8,6 +8,8 @@ const baseURL = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: "./e2e",
   timeout: 30_000,
+  // All specs share one seeded daemon with max_jobs=2 and single-concurrency targets; serialize to prevent slot and SSE contention.
+  workers: 1,
   reporter: [["html", { outputFolder: "playwright-report", open: "never" }]],
   use: {
     ...devices["Desktop Chrome"],

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Self
@@ -363,3 +365,119 @@ def test_catalog_uses_shutil_which_prepare_command_and_shell_false(
     assert seen["popen_argv"] == ["pwsh", "-File", "C:\\bin\\agy.ps1", "models"]
     assert seen["shell"] is False
     assert seen["timeout"] == agy_catalog.CATALOG_TIMEOUT_S
+
+
+def test_run_agy_command_returns_none_when_agy_missing_on_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: None)
+    assert agy_catalog.run_agy_command(("usage", "--json"), timeout_s=20.0) is None
+
+
+def test_run_agy_command_passes_args_prepare_command_shell_false_and_devnull(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, object] = {}
+
+    class FakeProcess:
+        pid = 88888
+        returncode = 3
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            seen["timeout"] = timeout
+            return b'{"status":"SUCCESS"}', b"warn\n"
+
+    def fake_prepare(command: list[str]) -> list[str]:
+        seen["prepare_in"] = list(command)
+        return ["pwsh", "-File", "C:\\bin\\agy.ps1", *command[1:]]
+
+    def fake_popen(argv: list[str], **kwargs: object) -> FakeProcess:
+        seen["popen_argv"] = list(argv)
+        seen["stdin"] = kwargs.get("stdin")
+        seen["stdout"] = kwargs.get("stdout")
+        seen["stderr"] = kwargs.get("stderr")
+        seen["shell"] = kwargs.get("shell")
+        return FakeProcess()
+
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *_a, **_k: "C:\\bin\\agy.cmd" if name == "agy" else None
+    )
+    monkeypatch.setattr(agy_catalog, "prepare_command", fake_prepare)
+    monkeypatch.setattr(agy_catalog.subprocess, "Popen", fake_popen)
+
+    result = agy_catalog.run_agy_command(("usage", "--json"), timeout_s=20.0)
+    assert result == (3, '{"status":"SUCCESS"}', "warn\n")
+    assert seen["prepare_in"] == ["C:\\bin\\agy.cmd", "usage", "--json"]
+    assert seen["popen_argv"] == ["pwsh", "-File", "C:\\bin\\agy.ps1", "usage", "--json"]
+    assert seen["stdin"] == subprocess.DEVNULL
+    assert seen["stdout"] == subprocess.PIPE
+    assert seen["stderr"] == subprocess.PIPE
+    assert seen["shell"] is False
+    assert seen["timeout"] == 20.0
+
+
+def test_run_agy_command_kills_process_tree_and_reraises_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    killed_pids: list[int] = []
+    communicate_timeouts: list[float | None] = []
+
+    class HangingProcess:
+        pid = 77777
+        returncode = -9
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            communicate_timeouts.append(timeout)
+            if len(communicate_timeouts) == 1:
+                raise subprocess.TimeoutExpired(["agy", "usage", "--json"], 20.0)
+            return b"", b""
+
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *_a, **_k: "/usr/bin/agy" if name == "agy" else None
+    )
+    monkeypatch.setattr(agy_catalog, "prepare_command", lambda command: command)
+    monkeypatch.setattr(agy_catalog.subprocess, "Popen", lambda *_a, **_k: HangingProcess())
+    monkeypatch.setattr(agy_catalog, "kill_process_tree", killed_pids.append)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        agy_catalog.run_agy_command(("usage", "--json"), timeout_s=20.0)
+    assert killed_pids == [77777]
+    assert communicate_timeouts == [20.0, 5]
+
+
+def test_run_agy_command_runs_fake_agy_cli_end_to_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    record_path = tmp_path / "record.json"
+    stub_cli(
+        monkeypatch,
+        tmp_path,
+        "agy",
+        lines=['{"status":"SUCCESS"}'],
+        stderr_lines=["notice"],
+        exit_code=0,
+        record=record_path,
+    )
+
+    result = agy_catalog.run_agy_command(("usage", "--json"), timeout_s=5.0)
+    assert result is not None
+    returncode, stdout, stderr = result
+    assert returncode == 0
+    assert stdout.strip() == '{"status":"SUCCESS"}'
+    assert stderr.strip() == "notice"
+
+    recorded = json.loads(record_path.read_text(encoding="utf-8"))
+    assert recorded["argv"] == ["agy", "usage", "--json"]
+    assert recorded["stdin"] == ""

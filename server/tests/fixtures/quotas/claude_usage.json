@@ -1,0 +1,28 @@
+{
+  "five_hour": {
+    "utilization": 22.0,
+    "resets_at": "2026-05-09T19:10:00.814908+00:00"
+  },
+  "seven_day": {
+    "utilization": 43.0,
+    "resets_at": "2026-05-13T05:00:00.814930+00:00"
+  },
+  "seven_day_oauth_apps": null,
+  "seven_day_opus": null,
+  "seven_day_sonnet": null,
+  "seven_day_cowork": null,
+  "seven_day_omelette": {
+    "utilization": 85.0,
+    "resets_at": "2026-05-13T05:00:00.814944+00:00"
+  },
+  "tangelo": null,
+  "iguana_necktie": null,
+  "omelette_promotional": null,
+  "extra_usage": {
+    "is_enabled": false,
+    "monthly_limit": null,
+    "used_credits": null,
+    "utilization": null,
+    "currency": null
+  }
+}

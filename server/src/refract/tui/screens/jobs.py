@@ -13,7 +13,12 @@ from textual.timer import Timer
 from textual.widgets import DataTable, Input, RichLog, Static
 
 from refract.tui.client import ApiError, DaemonUnavailable
-from refract.tui.screens import PromptScreen
+from refract.tui.screens.actions import (
+    NO_PENDING_QUESTION,
+    SELECT_JOB_FIRST,
+    open_answer_prompt,
+    run_job_action,
+)
 
 FILTER_KEYS = ("state", "project", "agent", "target")
 POLL_S = 1.0
@@ -121,6 +126,9 @@ class JobsPane(Vertical):
         self.loaded = True
         self.notice("")
         self.jobs = jobs
+        remember = getattr(self.app, "remember_jobs", None)
+        if callable(remember):
+            remember(jobs)
         table = self.query_one("#jobs-table", DataTable)
         table.clear()
         for job in jobs:
@@ -221,48 +229,34 @@ class JobsPane(Vertical):
 
     def action_cancel_job(self) -> None:
         if self.current_id is None:
-            self.message("Select a job first.")
+            self.message(SELECT_JOB_FIRST)
             return
         self._act("cancel", self.current_id)
 
     def action_retry_job(self) -> None:
         if self.current_id is None:
-            self.message("Select a job first.")
+            self.message(SELECT_JOB_FIRST)
             return
         self._act("retry", self.current_id)
 
     def action_answer_job(self) -> None:
         question = (self.detail or {}).get("pending_question")
         if self.current_id is None or not question:
-            self.message("This job has no pending question.")
+            self.message(NO_PENDING_QUESTION)
             return
-        job_id, question_id = self.current_id, str(question.get("question_id"))
-
-        def submit_answer(text: str | None) -> None:
-            if text:
-                self._act("answer", job_id, question_id, text)
-
-        self.app.push_screen(PromptScreen(f"Answer: {question.get('text')}"), submit_answer)
+        job_id = self.current_id
+        open_answer_prompt(
+            self.app,
+            question,
+            lambda question_id, text: self._act("answer", job_id, question_id, text),
+        )
 
     @work(thread=True, group="job-actions")
     def _act(self, action: str, job_id: str, question_id: str = "", text: str = "") -> None:
-        try:
-            if action == "cancel":
-                reply = self.client.cancel(job_id)
-                done = f"Cancel sent for job {job_id}. State: {reply.get('state', 'unknown')}."
-            elif action == "retry":
-                reply = self.client.retry(job_id)
-                done = f"Retried job {job_id} as job {reply.get('job_id')}."
-            else:
-                self.client.answer(job_id, question_id, text)
-                done = f"Answer sent for job {job_id}."
-        except DaemonUnavailable:
+        done = run_job_action(self.client, action, job_id, question_id, text)
+        if done is None:
             self.app.call_from_thread(self.disconnected)
             return
-        except ApiError as exc:
-            done = exc.describe()
-            if exc.code == "invalid_state":
-                done += " Refetching the job."
         self.app.call_from_thread(self._acted, done)
 
     def _acted(self, text: str) -> None:
