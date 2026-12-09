@@ -15,13 +15,19 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError
 
-from refract.logging_setup import get_logger
+from refract.logging_setup import get_logger, redact_text
 from refract.models import ERROR_CODES
 
 log = get_logger("server")
 MAX_RESPONSE_BYTES = 9_000
 # render_result leaves this room for envelope fields that the transport can add after rendering.
 ENVELOPE_MARGIN_BYTES = 512
+# A wait response carries at most this much job error text, so the error cannot crowd out the rest of the payload.
+MAX_ERROR_CHARS = 2_000
+MAX_ERROR_JSON_BYTES = 3_000
+# Redact this much stored error text before the cut. A cut ahead of the redaction could leave a partial secret at the end.
+_REDACT_WINDOW_CHARS = 64 * 1024
+ERROR_CUT_MARKER = "... [error text cut]"
 _INVALID_TOOL_ARGUMENTS = "Tool arguments are invalid."
 _INVALID_TOOL_ARGUMENTS_ACTION = "Correct the arguments using the tool schema and call the tool again."
 _ERROR_FIELDS = frozenset({"code", "message", "next_action"})
@@ -58,6 +64,25 @@ class RefractError(ToolError):
 
 def _json(payload: Any) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def cap_error_text(text: str) -> str:
+    """Redact job error text, then cut it to the character and JSON byte caps and end a cut text with the marker."""
+    redacted = redact_text(text[:_REDACT_WINDOW_CHARS])
+    if (
+        len(text) <= _REDACT_WINDOW_CHARS
+        and len(redacted) <= MAX_ERROR_CHARS
+        and len(_json(redacted).encode("utf-8")) <= MAX_ERROR_JSON_BYTES
+    ):
+        return redacted
+    low, high = 0, MAX_ERROR_CHARS - len(ERROR_CUT_MARKER)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(_json(redacted[:middle] + ERROR_CUT_MARKER).encode("utf-8")) <= MAX_ERROR_JSON_BYTES:
+            low = middle
+        else:
+            high = middle - 1
+    return redacted[:low] + ERROR_CUT_MARKER
 
 
 def _result_envelope_json(text: str, *, is_error: bool = False) -> str:
@@ -352,15 +377,43 @@ def _prefix(data: bytes, size: int) -> str:
     return data[:size].decode("utf-8", errors="ignore")
 
 
+def _fit_error(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """`payload` with `error` cut, ending in the marker, until the payload fits; None when it cannot fit."""
+    error = payload.get("error")
+    if not isinstance(error, str):
+        return None
+    base = error.removesuffix(ERROR_CUT_MARKER)
+
+    def fitted(size: int) -> dict[str, Any]:
+        return {**payload, "error": base[:size] + ERROR_CUT_MARKER}
+
+    def fits(size: int) -> bool:
+        return _fits_response(_json(fitted(size)), margin=ENVELOPE_MARGIN_BYTES)
+
+    if not fits(0):
+        return None
+    low, high = 0, len(base)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    return fitted(low)
+
+
 def render_result(payload: dict[str, Any], full: str, results_dir: Path, job_id: str) -> str:
     """Render `payload` whose `result` is `full`; truncate to fit and add `result_path` when it does not.
 
-    `response_too_large` only when the metadata alone, with an empty result, exceeds the byte limit.
+    A payload `error` is cut before `response_too_large` is raised, so the error never causes that code. It is
+    raised only when the metadata alone, with an empty result and the marker as `error`, exceeds the byte limit.
     """
     text = _json(payload)
     if _fits_response(text, margin=ENVELOPE_MARGIN_BYTES):
         return text
     payload = {**payload, "result": "", "truncated": True, "result_path": str(results_dir / f"{job_id}.md")}
+    if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
+        payload = _fit_error(payload) or payload
     if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
         raise RefractError(
             "response_too_large",

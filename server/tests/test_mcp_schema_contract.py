@@ -1,16 +1,28 @@
+import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_args
 
 import pytest
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from refract.api.mcp import tools
 from refract.api.mcp.app import INSTRUCTIONS, create_mcp
-from refract.api.mcp.responses import _raw_argument_error
+from refract.api.mcp.responses import (
+    ENVELOPE_MARGIN_BYTES,
+    ERROR_CUT_MARKER,
+    MAX_RESPONSE_BYTES,
+    RefractError,
+    _raw_argument_error,
+    cap_error_text,
+    envelope_bytes,
+)
 from refract.models import ERROR_CODES, FAILURE_KINDS
 from refract.runner.drivers import DriverResult
-from tests.orchestration_helpers import FakeDrivers, repository
+from refract.store.database import Database
+from tests.orchestration_helpers import BlockingDrivers, FakeDrivers, repository
 from tests.test_server import _connected_client
 
 
@@ -70,7 +82,7 @@ ATTEMPT_KEYS = {
 WAIT_JOB_KEYS = JOB_KEYS | {"route_agent"}
 WAIT_KEYS = {
     "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
-    "duration_ms", "tokens", "attempts", "steps",
+    "duration_ms", "tokens", "attempts", "steps", "error",
 }
 TOKEN_KEYS = {"context_used", "context_window", "input", "output", "cache_read", "cache_write"}
 ERROR_KEYS = {"code", "message", "next_action", "retry_after_s"}
@@ -101,14 +113,15 @@ async def _call(client, name: str, arguments: dict) -> dict:
 
 
 class TextDrivers(FakeDrivers):
-    def __init__(self, text: str = "done", outcome: str = "SUCCESS") -> None:
+    def __init__(self, text: str = "done", outcome: str = "SUCCESS", error: str = "backend said no") -> None:
         super().__init__()
         self.text = text
         self.outcome = outcome
+        self.error = error
 
     async def execute(self, **kwargs) -> DriverResult:
         if self.outcome != "SUCCESS":
-            return DriverResult(self.outcome, "", "", "backend said no", "backend_failure")
+            return DriverResult(self.outcome, "", "", self.error, "backend_failure")
         return DriverResult("SUCCESS", "session-1", self.text, "", "", model="model-1")
 
 
@@ -183,6 +196,7 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         assert waited["truncated"] is False
         assert waited["result_path"] is None
         assert waited["failure_kind"] is None
+        assert waited["error"] is None
         assert waited["pending_question"] is None
         assert waited["steps"] is None
         assert waited["model"] == "model-1"
@@ -229,6 +243,7 @@ async def test_failed_job_reports_transient_kind_and_submit_from_job_returns_new
         failed = await _call(client, "wait", {"job_ids": [source["id"]], "timeout_s": 10})
         assert failed["job"]["state"] == "failed"
         assert failed["failure_kind"] == "transient"
+        assert failed["error"] == "backend said no"
         assert failed["next_target"] is None
         runtime.drivers = TextDrivers()
         retried = await _call(client, "submit", {"path": str(root), "from_job": source["id"], "target": "primary"})
@@ -258,3 +273,151 @@ async def test_cancel_and_answer_return_job_or_compact_error(tmp_path, monkeypat
         assert answered["error"]["code"] == "invalid_state"
         missing = await _call(client, "wait", {"job_ids": ["missing"], "timeout_s": 0})
         assert missing["error"]["code"] == "unknown_job"
+
+
+MODEL_REJECTED = "The 'gpt-x' model is not supported when using Codex with a ChatGPT account."
+
+
+@pytest.mark.asyncio
+async def test_wait_returns_stored_error_for_target_fatal_job(tmp_path, monkeypatch):
+    root = repository(tmp_path)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        runtime.drivers = TextDrivers(outcome="TARGET_FATAL", error=MODEL_REJECTED)
+        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        failed = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
+        assert failed["job"]["state"] == "failed"
+        assert failed["failure_kind"] == "target_fatal"
+        assert failed["result"] == ""
+        assert failed["error"] == MODEL_REJECTED
+
+
+@pytest.mark.asyncio
+async def test_wait_error_is_null_for_a_job_that_is_not_terminal(tmp_path, monkeypatch):
+    root = repository(tmp_path)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        runtime.drivers = BlockingDrivers()
+        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "block"}))["job"]
+        await asyncio.wait_for(runtime.drivers.started.wait(), timeout=10)
+        running = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
+        assert running["job"]["state"] == "running"
+        assert running["error"] is None
+        await _call(client, "cancel", {"job_id": job["id"]})
+        cancelled = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
+        stored = runtime.database.job(job["id"])
+        assert cancelled["job"]["state"] == "cancelled"
+        assert stored is not None
+        assert stored.result.error
+        assert cancelled["error"] == stored.result.error
+
+
+@pytest.mark.asyncio
+async def test_wait_error_redacts_secrets(tmp_path, monkeypatch):
+    root = repository(tmp_path)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        runtime.drivers = TextDrivers(outcome="TARGET_FATAL", error="login failed, api_key=sk-live-secret-value")
+        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        failed = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
+        assert "sk-live-secret-value" not in failed["error"]
+        assert failed["error"].startswith("login failed, api_key=")
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["e", '"', "\u00e9", "\u4e2d", "\x01"],
+    ids=["ascii", "quote", "two-byte", "three-byte", "control"],
+)
+@pytest.mark.asyncio
+async def test_wait_error_longer_than_the_cap_is_cut_inside_the_response_limit(tmp_path, monkeypatch, unit):
+    root = repository(tmp_path)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        runtime.drivers = TextDrivers(outcome="TARGET_FATAL", error=unit * 100_000)
+        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        response = await client.call_tool("wait", {"job_ids": [job["id"]], "timeout_s": 10})
+        assert not response.is_error
+        text = response.content[0].text
+        assert envelope_bytes(text) < MAX_RESPONSE_BYTES - ENVELOPE_MARGIN_BYTES
+        error = json.loads(text)["error"]
+        assert 0 < len(error) <= 2000
+        assert error.endswith(ERROR_CUT_MARKER)
+        assert error.startswith(unit * 10)
+
+
+def test_cap_error_text_keeps_a_short_error_whole():
+    assert cap_error_text("backend said no") == "backend said no"
+    assert cap_error_text("e" * 2000) == "e" * 2000
+
+
+def test_cap_error_text_cuts_at_the_character_cap_and_marks_the_cut():
+    capped = cap_error_text("e" * 2001)
+    assert len(capped) == 2000
+    assert capped.endswith(ERROR_CUT_MARKER)
+    assert capped.startswith("e" * 100)
+
+
+class _NoQuestions:
+    @staticmethod
+    async def pending(job_id: str) -> None:
+        return None
+
+
+async def _stored_job_response(
+    tmp_path: Path, *, state: str = "failed", error: str = "", attempt_count: int = 1,
+) -> dict:
+    """The wait payload of a job stored in `state` with `attempt_count` closed attempts."""
+    database = Database(tmp_path / "refract.db")
+    try:
+        database.upsert_project(project_id="p", root="/p")
+        database.create_job(
+            job_id="j", project_id="p", agent="consult", profile="b", prompt="x", plan_json="{}", session="s",
+        )
+        database.start_job("j")
+        for number in range(attempt_count):
+            attempt_id = database.begin_attempt("j", "primary", "initial" if number == 0 else "retry")
+            assert attempt_id is not None
+            if number < attempt_count - 1:
+                database.finish_attempt(attempt_id, "failed", failure_kind="transient", replay_safe=True, model="m")
+        database.finish_job("j", state, error=error, failure_kind="target_fatal", target="primary", model="m")
+        job = database.job("j")
+        assert job is not None
+        runtime = SimpleNamespace(database=database, ask_registry=_NoQuestions())
+        text = await tools._job_response(runtime, job, attempts=True)
+    finally:
+        database.close()
+    assert envelope_bytes(text) < MAX_RESPONSE_BYTES
+    return json.loads(text)
+
+
+@pytest.mark.parametrize(
+    ("unit", "attempt_count"),
+    [('"', 6), ("e", 16), ("e", 17)],
+    ids=["quote-heavy-6-attempts", "ascii-16-attempts", "ascii-17-attempts"],
+)
+@pytest.mark.asyncio
+async def test_wait_error_shrinks_to_fit_a_response_with_many_attempts(tmp_path, unit, attempt_count):
+    payload = await _stored_job_response(tmp_path, error=unit * 100_000, attempt_count=attempt_count)
+    assert len(payload["attempts"]) == attempt_count
+    assert payload["error"]
+    assert len(payload["error"]) <= 2000
+    assert payload["error"].endswith(ERROR_CUT_MARKER)
+    assert payload["result"] == ""
+
+
+@pytest.mark.asyncio
+async def test_wait_still_returns_response_too_large_when_the_attempts_alone_do_not_fit(tmp_path):
+    with pytest.raises(RefractError) as raised:
+        await _stored_job_response(tmp_path, error="e" * 100_000, attempt_count=18)
+    assert raised.value.code == "response_too_large"
+
+
+@pytest.mark.asyncio
+async def test_wait_returns_stored_error_for_an_interrupted_job(tmp_path):
+    payload = await _stored_job_response(tmp_path, state="interrupted", error="daemon stopped")
+    assert payload["job"]["state"] == "interrupted"
+    assert payload["error"] == "daemon stopped"
+
+
+def test_cap_error_text_redacts_a_secret_that_starts_beyond_twice_the_cap():
+    # 8 whole tokens fill 3992 characters, so a 4000-character slice would end in the unredacted prefix "sk-aaaaa".
+    capped = cap_error_text(("sk-" + "a" * 495 + " ") * 9)
+    assert "sk-a" not in capped
+    assert not capped.endswith(ERROR_CUT_MARKER)

@@ -1413,7 +1413,7 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
     assert "target_count" not in json.dumps(payload)
     assert set(payload) == {
         "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
-        "duration_ms", "tokens", "attempts", "steps",
+        "duration_ms", "tokens", "attempts", "steps", "error",
     }
 
 

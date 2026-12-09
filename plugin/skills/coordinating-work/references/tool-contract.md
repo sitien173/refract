@@ -7,7 +7,7 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 | Tool | Parameters | Returns |
 |---|---|---|
 | `submit` | `path`, `agent`, `prompt`, `profile=""`, `session=""`, `fresh=null`, `from_job=""`, `target=""`, `review_of=()`, `reasoning=""` | `{job}` |
-| `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}` |
+| `wait` | `job_ids`, `timeout_s=3600` | `{job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}` |
 | `cancel` | `job_id` | `{job, cancel_status}` |
 | `answer` | `job_id`, `answer` | `{job}` |
 | `list` | `path` | `{active, recent, agents, profiles}` (`active` rows carry `steps`) |
@@ -15,7 +15,7 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
 - `job`: `id, project, agent, profile, target_id, session, state, from_job, reasoning, created_at, updated_at`. `project` is the Git root path. `reasoning` is the requested override or empty.
-- `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`. `steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.
+- `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `error`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`. `steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.
 - `attempts`: one entry per attempt with `seq, reason, target, backend, model, reasoning, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, `fallback`, or `resume`; `reasoning` is the attempt's effective level.
 - `submit` with `from_job` takes only `path`, `target`, `fresh`, and `reasoning`. `submit(reasoning=...)` overrides the profile and target reasoning level for every attempt and returns `invalid_request` if any route target does not support it. `submit(review_of=[...])` removes each target whose backend and model match an attempt of a listed job, and returns `agent_unrouted` when no independent target remains. `cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.
 - `tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.
@@ -53,6 +53,7 @@ Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the sam
 - When `wait` returns early with `pending_question` (`{question_id, text}`), call `answer(job_id, answer)` (max 8192 characters). For large context, write it to a file and tell the worker to read the path. `answer` without a pending question, after the question expired, or on a terminal job returns `invalid_state`.
 - A result that exceeds the byte limit is truncated. The response then carries `truncated: true` and `result_path`; when `truncated` is true, read the full text from `result_path`.
 - `failure_kind` is null on success, else one of `cancelled`, `circuit_open`, `context_overflow`, `request_fatal`, `target_fatal`, `transient`.
+- `error` holds the worker or server error text of a failed, cancelled, or interrupted job, redacted and cut to at most 2000 characters. A cut error ends in `... [error text cut]`. It is null for a succeeded or nonterminal job and when no error text is stored.
 
 Responses stay below 30,000 characters and 9,000 UTF-8 bytes. If a mutation response overflows, report the actual outcome and keep the job ID. Never blindly resubmit.
 

@@ -82,7 +82,7 @@ assert [row[0] for row in tool_rows] == [
 ], tool_rows
 assert [row[1:] for row in tool_rows] == [
     ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`, `review_of=()`, `reasoning=\"\"`", "`{job}`"),
-    ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, next_target, model, duration_ms, tokens, attempts, steps}`"),
+    ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}`"),
     ("`job_id`", "`{job, cancel_status}`"),
     ("`job_id`, `answer`", "`{job}`"),
     ("`path`", "`{active, recent, agents, profiles}` (`active` rows carry `steps`)"),
@@ -90,7 +90,7 @@ assert [row[1:] for row in tool_rows] == [
 for detail in (
     "Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters.",
     "`job`: `id, project, agent, profile, target_id, session, state, from_job, reasoning, created_at, updated_at`.",
-    "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`.",
+    "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `error`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`.",
     "`steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.",
     "`cancel_status` is `terminated` (queued), `requested` (running), or `already_terminal`, which `cancel` never changes.",
     "`tokens`: `context_used, context_window, input, output, cache_read, cache_write`, each an integer or null.",
@@ -104,6 +104,7 @@ for detail in (
     "`answer` without a pending question, after the question expired, or on a terminal job returns `invalid_state`.",
     "A result that exceeds the byte limit is truncated. The response then carries `truncated: true` and `result_path`; when `truncated` is true, read the full text from `result_path`.",
     "`failure_kind` is null on success, else one of `cancelled`, `circuit_open`, `context_overflow`, `request_fatal`, `target_fatal`, `transient`.",
+    "`error` holds the worker or server error text of a failed, cancelled, or interrupted job, redacted and cut to at most 2000 characters. A cut error ends in `... [error text cut]`. It is null for a succeeded or nonterminal job and when no error text is stored.",
     "`submit(from_job=X)` copies a `succeeded`, `failed`, `cancelled`, or `interrupted` job and never changes it.",
     "It keeps the source job's `session`; `fresh` copies the source job unless set.",
     "`fresh` defaults to null. Without `from_job`, null means false. With `from_job`, omitting `fresh` copies the source job's value, and an explicit `fresh=false` overrides a source job that used `fresh=true`.",

@@ -25,6 +25,7 @@ from refract.api.mcp.responses import (
     _internal_error,
     _render_payload,
     _request_id,
+    cap_error_text,
     render_result,
 )
 from refract.logging_setup import get_logger, log_context
@@ -61,7 +62,7 @@ _SUBMIT_DESCRIPTION = (
     "{job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, "
     "unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
 )
-_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,next_target,model,duration_ms,tokens,attempts,steps}. result is text; when truncated is true the full text is at result_path. steps is the latest attempt's step list or null. Errors: unknown_job, invalid_request, response_too_large."
+_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,error,next_target,model,duration_ms,tokens,attempts,steps}. result is text; when truncated is true the full text is at result_path. error is the worker or server error text of a failed, cancelled, or interrupted job, cut to at most 2000 characters, else null. steps is the latest attempt's step list or null. Errors: unknown_job, invalid_request, response_too_large."
 _LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each active row includes steps ({done,total,current} or null). Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
 _ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
@@ -171,6 +172,7 @@ async def _job_payload(runtime: Runtime, job: JobView) -> dict[str, Any]:
 async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = False) -> str:
     """The flat `wait` payload, truncated to the byte limit with the full text in `result_path`."""
     full = job.result.text if job.state in TERMINAL_STATES else ""
+    failed = job.state in TERMINAL_STATES and job.state != "succeeded" and bool(job.result.error)
     pending = await runtime.ask_registry.pending(job.id)
     job_payload = await _job_payload(runtime, job)
     job_payload["route_agent"] = job.route_agent or job.agent
@@ -183,6 +185,7 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
         "result_path": None,
         "pending_question": {"question_id": pending.question_id, "text": pending.text} if pending is not None else None,
         "failure_kind": job.result.failure_kind,
+        "error": cap_error_text(job.result.error) if failed else None,
         "next_target": job.result.next_target,
         "model": job.result.model,
         "duration_ms": job.result.duration_ms,
