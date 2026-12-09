@@ -88,6 +88,22 @@ _ENTRY_CASES = {
         'x = { targets = ["t1"], reasoning = 5 }', "x", "string_type",
         ("profiles", "a", "x", "reasoning"),
     ),
+    "bad-strategy-unknown": (
+        'x = { targets = ["t1"], strategy = "random" }', "x", "invalid_strategy",
+        ("profiles", "a", "x", "strategy"),
+    ),
+    "bad-strategy-empty": (
+        'x = { targets = ["t1"], strategy = "" }', "x", "invalid_strategy",
+        ("profiles", "a", "x", "strategy"),
+    ),
+    "bad-strategy-case": (
+        'x = { targets = ["t1"], strategy = "ROUND-ROBIN" }', "x", "invalid_strategy",
+        ("profiles", "a", "x", "strategy"),
+    ),
+    "bad-strategy-type": (
+        'x = { targets = ["t1"], strategy = 5 }', "x", "string_type",
+        ("profiles", "a", "x", "strategy"),
+    ),
     "bad-shape": ("x = 5", "x", "model_type", ("profiles", "a", "x")),
 }
 
@@ -149,6 +165,50 @@ def test_non_string_reasoning_entry_reports_reasoning_message(
     assert issue.code == "string_type"
     assert issue.loc == ("profiles", "a", "code-review", "reasoning")
     assert issue.msg == "Profile agent reasoning must be a string"
+    assert config.profiles["a"] == {"adviser": TargetSelection(("t1",), 0)}
+
+
+@pytest.mark.parametrize(
+    "raw_strategy",
+    ['"random"', '""', '"ROUND-ROBIN"', '" round-robin "'],
+    ids=["unknown", "empty", "uppercase", "whitespace"],
+)
+def test_invalid_strategy_entry_produces_fixed_message_and_keeps_other_entries(
+    tmp_path, raw_strategy: str
+) -> None:
+    config = _load(
+        tmp_path,
+        f'[profiles.a]\nadviser = "t1"\n'
+        f'code-review = {{ targets = ["t1"], strategy = {raw_strategy} }}\n',
+    )
+
+    assert list(config.profile_issues) == [("a", "code-review")]
+    issue = config.profile_issues[("a", "code-review")]
+    assert issue.code == "invalid_strategy"
+    assert issue.loc == ("profiles", "a", "code-review", "strategy")
+    assert issue.msg == "Profile agent has invalid strategy"
+    assert "quota-first" in issue.hint
+    assert "round-robin" in issue.hint
+    raw_value = raw_strategy.strip('"')
+    if raw_value:
+        assert raw_value not in issue.msg
+    assert config.profiles["a"] == {"adviser": TargetSelection(("t1",), 0)}
+
+
+@pytest.mark.parametrize("raw_strategy", ["5", "true"], ids=["int", "bool"])
+def test_non_string_strategy_entry_reports_strategy_message(
+    tmp_path, raw_strategy: str
+) -> None:
+    config = _load(
+        tmp_path,
+        f'[profiles.a]\nadviser = "t1"\n'
+        f'code-review = {{ targets = ["t1"], strategy = {raw_strategy} }}\n',
+    )
+
+    issue = config.profile_issues[("a", "code-review")]
+    assert issue.code == "string_type"
+    assert issue.loc == ("profiles", "a", "code-review", "strategy")
+    assert issue.msg == "Profile agent strategy must be a string"
     assert config.profiles["a"] == {"adviser": TargetSelection(("t1",), 0)}
 
 
@@ -303,6 +363,7 @@ _WRITE_CASES = {
     "entry-duplicate-target": '[profiles.a]\nadviser = ["t1", "t1"]\n',
     "entry-bad-timeout": '[profiles.a]\nadviser = { targets = ["t1"], timeout_s = -1 }\n',
     "entry-bad-reasoning": '[profiles.a]\nadviser = { targets = ["t1"], reasoning = "turbo" }\n',
+    "entry-bad-strategy": '[profiles.a]\nadviser = { targets = ["t1"], strategy = "random" }\n',
     "entry-bad-shape": "[profiles.a]\nadviser = 5\n",
     "profile-cycle": '[profiles.a]\nextends = "c"\n\n[profiles.c]\nextends = "a"\n',
     "profile-unknown-parent": '[profiles.a]\nextends = "nope"\n',

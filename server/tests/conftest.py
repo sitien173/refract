@@ -42,6 +42,24 @@ def _isolate_quota_probes(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_router_quota_read(monkeypatch):
+    """Give the job Router a disabled quota entry so no job gates on a real or faked provider reading.
+
+    This patches the Router's own seam, not `QuotaMonitor.read`, which `test_quotas.py` and
+    `test_dashboard_api.py` exercise. Routing tests override it with fake readings.
+    """
+    from refract.runner import routing
+
+    def disabled_read(_reader, provider):
+        return {
+            "id": provider, "label": provider, "status": "disabled", "stale": False, "fetched_at": None,
+            "hint": "Quota probes are off", "windows": [],
+        }
+
+    monkeypatch.setattr(routing, "read_provider", disabled_read)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_updater_and_notifications(monkeypatch):
     """Block release checks and desktop notifications and clear update env overrides."""
     from refract import notifications, updater

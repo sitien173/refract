@@ -207,6 +207,7 @@ async def test_profile_list_and_get_show_entries_routes_and_issues(daemon: Contr
         "targets": ["claude-primary", "claude-secondary"],
         "timeout_s": 30,
         "reasoning": "",
+        "strategy": "quota-first",
     }
     assert got["profile"]["routes"] == got["profile"]["entries"]
     assert (got["profile"]["extends"], got["profile"]["issues"]) == (None, [])
@@ -232,8 +233,18 @@ async def test_profile_add_edit_and_delete(daemon: ContractDaemon) -> None:
 
     profile = added["profile"]
     assert profile["extends"] == "contract"
-    assert profile["entries"]["frontend"] == {"targets": ["codex-primary"], "timeout_s": 0, "reasoning": ""}
-    assert profile["entries"]["general"] == {"targets": ["claude-secondary"], "timeout_s": 5, "reasoning": ""}
+    assert profile["entries"]["frontend"] == {
+        "targets": ["codex-primary"],
+        "timeout_s": 0,
+        "reasoning": "",
+        "strategy": "quota-first",
+    }
+    assert profile["entries"]["general"] == {
+        "targets": ["claude-secondary"],
+        "timeout_s": 5,
+        "reasoning": "",
+        "strategy": "quota-first",
+    }
     assert set(profile["routes"]) == {"adviser", "worker-implement", "code-review", "general", "frontend"}
     assert duplicate["code"] == "already_exists"
     assert edited["profile"]["entries"]["frontend"]["targets"] == ["codex-primary", "claude-primary"]
@@ -318,8 +329,8 @@ async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon:
     async with daemon.mcp_session() as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
         profile_tool = tools["profile"]
-        assert "{targets, timeout_s, reasoning}" in (profile_tool.description or "")
-        assert "{targets, timeout_s, reasoning}" in profile_tool.input_schema["properties"]["agents"]["description"]
+        assert "{targets, timeout_s, reasoning, strategy}" in (profile_tool.description or "")
+        assert "{targets, timeout_s, reasoning, strategy}" in profile_tool.input_schema["properties"]["agents"]["description"]
 
         edited = await _call(
             daemon,
@@ -365,7 +376,12 @@ async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon:
         )
         after_clear = tomllib.loads(_global_bytes(daemon).decode("utf-8"))
 
-    expected_high = {"targets": ["claude-primary"], "timeout_s": 0, "reasoning": "high"}
+    expected_high = {
+        "targets": ["claude-primary"],
+        "timeout_s": 0,
+        "reasoning": "high",
+        "strategy": "quota-first",
+    }
     assert edited["profile"]["entries"]["code-review"] == expected_high
     assert got["profile"]["entries"]["code-review"] == expected_high
     assert got["profile"]["routes"]["code-review"] == expected_high
@@ -376,14 +392,107 @@ async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon:
     assert "loc=profiles.contract.code-review.reasoning" in bad_value["message"]
     assert after_bad_value == after_child
     assert bad_type["code"] == "invalid_request"
-    assert "{targets, timeout_s, reasoning}" in bad_type["message"]
+    assert "{targets, timeout_s, reasoning, strategy}" in bad_type["message"]
     assert after_bad_type == after_child
     assert cleared["profile"]["entries"]["code-review"] == {
         "targets": ["claude-primary"],
         "timeout_s": 0,
         "reasoning": "",
+        "strategy": "quota-first",
     }
     assert "reasoning" not in after_clear["profiles"]["contract"]["code-review"]
+
+
+@pytest.mark.asyncio
+async def test_profile_strategy_writes_reads_and_rejects_invalid_values(daemon: ContractDaemon) -> None:
+    async with daemon.mcp_session() as session:
+        edited = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "strategy": "round-robin"}},
+        )
+        got = await _call(daemon, session, "profile", action="get", id="contract")
+        after_rr = _global_bytes(daemon)
+        on_disk = tomllib.loads(after_rr.decode("utf-8"))
+
+        child = await _call(daemon, session, "profile", action="add", id="child-strategy", extends="contract")
+        await _call(daemon, session, "profile", action="delete", id="child-strategy")
+
+        after_child = _global_bytes(daemon)
+        bad_value = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "strategy": "random"}},
+        )
+        after_bad_value = _global_bytes(daemon)
+        empty_value = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "strategy": ""}},
+        )
+        after_empty_value = _global_bytes(daemon)
+        bad_type = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "strategy": 123}},
+        )
+        after_bad_type = _global_bytes(daemon)
+        cleared = await _call(
+            daemon,
+            session,
+            "profile",
+            action="edit",
+            id="contract",
+            agents={"code-review": {"targets": ["claude-primary"], "strategy": None}},
+        )
+        after_clear = tomllib.loads(_global_bytes(daemon).decode("utf-8"))
+
+    expected_rr = {
+        "targets": ["claude-primary"],
+        "timeout_s": 0,
+        "reasoning": "",
+        "strategy": "round-robin",
+    }
+    assert edited["profile"]["entries"]["code-review"] == expected_rr
+    assert edited["profile"]["routes"]["code-review"] == expected_rr
+    assert got["profile"]["entries"]["code-review"] == expected_rr
+    assert got["profile"]["routes"]["code-review"] == expected_rr
+    assert 'strategy = "round-robin"' in after_rr.decode("utf-8")
+    assert on_disk["profiles"]["contract"]["code-review"] == {
+        "targets": ["claude-primary"],
+        "strategy": "round-robin",
+    }
+    assert child["profile"]["routes"]["code-review"] == expected_rr
+    assert bad_value["code"] == "config_invalid"
+    assert "loc=profiles.contract.code-review.strategy" in bad_value["message"]
+    assert after_bad_value == after_child
+    assert empty_value["code"] == "config_invalid"
+    assert "loc=profiles.contract.code-review.strategy" in empty_value["message"]
+    assert after_empty_value == after_child
+    assert bad_type["code"] == "invalid_request"
+    assert "{targets, timeout_s, reasoning, strategy}" in bad_type["message"]
+    assert after_bad_type == after_child
+    expected_default = {
+        "targets": ["claude-primary"],
+        "timeout_s": 0,
+        "reasoning": "",
+        "strategy": "quota-first",
+    }
+    assert cleared["profile"]["entries"]["code-review"] == expected_default
+    assert cleared["profile"]["routes"]["code-review"] == expected_default
+    assert "strategy" not in after_clear["profiles"]["contract"]["code-review"]
 
 
 # agent

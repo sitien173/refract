@@ -257,6 +257,23 @@ async def test_retry_with_unknown_target_lists_profile_targets(tmp_path) -> None
 
 
 @pytest.mark.asyncio
+async def test_retry_pins_the_routed_next_target_before_profile_order(tmp_path) -> None:
+    runtime, project, drivers = await _runtime(tmp_path, _Drivers({"b": "fail"}))
+    try:
+        _set_sticky(runtime, project, "b")
+        source = await _run(runtime, project)
+        assert source.state == "failed"
+        assert source.target_id == "b"
+        assert source.result.next_target == "a"
+        retried = await runtime.submit_from_job(source.id)
+        job = await runtime.wait(retried.job_id, 5)
+        assert job.target_id == "a"
+        assert drivers.executed == ["b", "a"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_retry_without_a_following_healthy_target_is_unavailable(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path, _Drivers({"b": "fail"}))
     try:
@@ -264,6 +281,8 @@ async def test_retry_without_a_following_healthy_target_is_unavailable(tmp_path)
         source = await _run(runtime, project)
         assert source.state == "failed"
         assert source.target_id == "b"
+        runtime.database._connection.execute("UPDATE jobs SET next_target='' WHERE id=?", (source.id,))
+        runtime.database._connection.commit()
         with pytest.raises(OrchestrationError) as raised:
             await runtime.submit_from_job(source.id)
         assert raised.value.code == "targets_unavailable"

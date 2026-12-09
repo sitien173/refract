@@ -10,6 +10,7 @@ from datetime import UTC
 import pytest
 
 from refract.config import load_config
+from refract.runner.drivers import DriverResult
 from refract.runner.planning import (
     execution_plan_data,
     resolve_execution_plan,
@@ -1254,4 +1255,89 @@ async def test_submit_cancelled_mid_call_commits_and_enqueues_job(tmp_path, monk
         assert completed.state == "succeeded"
     finally:
         release.set()
+        await runtime.close()
+
+
+class _ToolThenFailDrivers(FakeDrivers):
+    """Fail the listed targets after a tool ran, so the attempt is not replay safe."""
+
+    async def execute(self, *, target, on_event=None, **kwargs) -> DriverResult:
+        if self.outcomes.get(target.id) != "fail":
+            return await super().execute(target=target, **kwargs)
+        if on_event:
+            await on_event({"kind": "tool.started", "tool_name": "bash"})
+        return DriverResult("TARGET_FATAL", "", "", "boom", "target_fatal")
+
+
+_ROUND_ROBIN_CONFIG = """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "a"
+backend = "codex"
+
+[[targets]]
+id = "b"
+backend = "claude"
+
+[profiles.balanced]
+adviser = { targets = ["a", "b"], strategy = "round-robin" }
+"""
+
+
+async def _round_robin_failed_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "0")
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(_ROUND_ROBIN_CONFIG, encoding="utf-8")
+    runtime = Runtime(load_config(config_path))
+    root = tmp_path / "project"
+    root.mkdir()
+    project = register_project(runtime, str(root))
+    runtime.drivers = _ToolThenFailDrivers({"b": "fail"})
+    await runtime.start()
+    first = await runtime.wait((await runtime.submit(project.id, "consult", "one", session="s1")).job_id, 5)
+    second = await runtime.wait((await runtime.submit(project.id, "consult", "two", session="s2")).job_id, 5)
+    assert (first.target_id, second.target_id, second.state) == ("a", "b", "failed")
+    return runtime, second
+
+
+@pytest.mark.asyncio
+async def test_retry_without_target_pins_the_stored_routed_next_target(tmp_path, monkeypatch) -> None:
+    runtime, failed = await _round_robin_failed_job(tmp_path, monkeypatch)
+    try:
+        assert failed.result.next_target == "a"
+        retried = await runtime.submit_from_job(failed.id)
+        stored_plan = json.loads(runtime.database.job_record(retried.job_id)["plan_json"])
+        assert stored_plan["selection"]["targets"] == ["a"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_without_target_ignores_a_stored_next_target_missing_from_the_plan(tmp_path, monkeypatch) -> None:
+    runtime, failed = await _round_robin_failed_job(tmp_path, monkeypatch)
+    try:
+        runtime.database._connection.execute("UPDATE jobs SET next_target='gone' WHERE id=?", (failed.id,))
+        runtime.database._connection.commit()
+        with pytest.raises(OrchestrationError, match="No target follows the job's target in profile order.") as raised:
+            await runtime.submit_from_job(failed.id)
+        assert raised.value.code == "targets_unavailable"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_without_target_keeps_the_availability_check_for_the_stored_next_target(tmp_path, monkeypatch) -> None:
+    runtime, failed = await _round_robin_failed_job(tmp_path, monkeypatch)
+    try:
+        plan = resolve_execution_plan("consult", runtime.catalog, "balanced")
+        runtime.database.record_target_failure(target_execution_key(plan.targets[0]), immediate=True, base_cooldown_s=60)
+        jobs_before = len(runtime.database.jobs(failed.project_id))
+        with pytest.raises(OrchestrationError) as raised:
+            await runtime.submit_from_job(failed.id)
+        assert raised.value.code == "targets_unavailable"
+        assert len(runtime.database.jobs(failed.project_id)) == jobs_before
+    finally:
         await runtime.close()
