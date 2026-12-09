@@ -1,6 +1,6 @@
 ---
 name: executing-plans
-description: "Use when the user asks to run, continue, or resume a plan or its next phase, even without naming the plan. Runs one wave of a folder-layout plan under docs/plans/ through implement and review, emits a phase report per phase, then stops. Without a plan, use `writing-plans` first."
+description: "Use when the user asks to run, continue, or resume a plan or its next phase, even without naming the plan. Without a plan, use `writing-plans` first."
 compatibility: Requires git. Executors external and hybrid also require a running Refract server.
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: reporting-issues
-description: "Use when the user asks to report a Refract bug, improvement, or feature request, or at a natural stop after you noted a problem in Refract itself: plugin skills, commands, hook, server, refract CLI, MCP tools, dashboard, or docs. Never for the user's own project. Drafts an issue for sitien173/refract and posts it only after the user approves the exact text."
+description: "Use when the user asks to report a Refract bug, improvement, or feature request, or at a natural stop after you noted a problem in Refract itself: plugin skills, commands, hook, server, refract CLI, MCP tools, dashboard, or docs. Never for the user's own project."
 ---
 
 # Reporting Issues

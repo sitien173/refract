@@ -1,6 +1,6 @@
 ---
 name: setting-up-refract
-description: Install the Refract daemon, scan local worker CLIs, and write config.toml targets and profiles.
+description: "Use when the user asks to install or set up Refract, its daemon, its worker CLIs, or its config.toml targets and profiles."
 disable-model-invocation: true
 ---
 

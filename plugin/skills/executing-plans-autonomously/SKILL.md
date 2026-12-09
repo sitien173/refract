@@ -1,6 +1,6 @@
 ---
 name: executing-plans-autonomously
-description: "Use when the user asks to execute an entire plan autonomously, through every phase, final audit, and consolidation, without pausing for permission. Makes engineering and deferral decisions itself and logs them to .handover.md."
+description: "Use when the user asks to execute an entire plan autonomously, through every phase, final audit, and consolidation, without pausing for permission."
 compatibility: Requires git. Executors external and hybrid also require a running Refract server.
 ---
 
