@@ -148,10 +148,6 @@ class Catalog:
         with self.lock:
             return self.project_catalog(root, self.reload_locked())
 
-    def for_root_cached(self, root: Path) -> DaemonConfig:
-        """The project's catalog without attempting a global reload."""
-        return self.project_catalog(root, self.current)
-
     def resolve_target_environment(self, project: ProjectView, target_id: str) -> tuple[dict[str, str], str]:
         """Resolve a marked target against the current project catalog off-loop."""
         with self.lock:

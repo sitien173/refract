@@ -9,7 +9,8 @@ from datetime import UTC
 
 import pytest
 
-from refract.config import load_config
+from refract.config import TargetConfig, load_config
+from refract.runner.agy_catalog import load_catalog, reset_cache
 from refract.runner.drivers import DriverResult
 from refract.runner.planning import (
     execution_plan_data,
@@ -18,8 +19,9 @@ from refract.runner.planning import (
 )
 from refract.runtime import OrchestrationError, Runtime
 from refract.store.database import Database
-from tests.orchestration_helpers import FakeDrivers, git, register_project
+from tests.orchestration_helpers import FakeDrivers, git, register_project, repository
 from tests.orchestration_helpers import config as make_config
+from tests.runner.support import OK, ScriptedDrivers
 
 
 def test_runtime_rejects_removed_marked_target_without_echoing_identifier(tmp_path) -> None:
@@ -685,7 +687,7 @@ async def test_project_override_runtime_activation_and_plan_preservation(tmp_pat
     )
 
     # Runtime activation: project catalog immediately reflects the override
-    proj_catalog = runtime.catalog_for_project_cached(project.id)
+    proj_catalog = runtime.catalog_for_project(project.id)
     assert proj_catalog.profiles["balanced"]["adviser"].timeout_s == 99
 
     # Submit job 2 under updated override
@@ -1083,6 +1085,51 @@ async def test_job_submission_succeeds_without_runtime_mutations(tmp_path) -> No
     finally:
         await runtime.close()
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["stale", "mixed", "only", "level", "pinned"])
+async def test_missing_agy_model_admission(tmp_path, case) -> None:
+    missing = "other-high\tOther (High)\n"
+    present = "neon-high\tGemini 4 Neon (High)\n"
+    outputs = iter([missing, present] if case == "stale" else [present if case == "level" else missing])
+    reset_cache(runner=lambda _: next(outputs))
+    if case == "stale":
+        load_catalog()
+    agy = TargetConfig(id="agy-neon", backend="agy", model="Gemini 4 Neon", reasoning="high")
+    codex = TargetConfig(id="codex", backend="codex", model="other")
+    runtime = Runtime(make_config(tmp_path / "home", (agy,) if case == "only" else (agy, codex)))
+    runtime.drivers = ScriptedDrivers(OK)
+    await runtime.start()
+    try:
+        project = register_project(runtime, str(repository(tmp_path)))
+        if case in {"only", "level", "pinned"}:
+            with pytest.raises(OrchestrationError) as caught:
+                runtime.admission.admit(
+                    "job", project.id, "worker-implement", "prompt",
+                    reasoning="xhigh" if case == "level" else "",
+                    from_job="old" if case == "pinned" else "",
+                    target="agy-neon" if case == "pinned" else "",
+                )
+            error = caught.value
+            assert error.code == ("invalid_request" if case == "level" else "targets_unavailable")
+            assert "agy-neon" in str(error) and "Gemini 4 Neon" in str(error)
+            if case != "level":
+                assert error.retry_after_s == 60
+            else:
+                assert "catalog levels: high" in str(error)
+        else:
+            runtime.admission.admit("job", project.id, "worker-implement", "prompt")
+            plan = json.loads(runtime.database.job_record("job")["plan_json"])
+            assert [target["id"] for target in plan["targets"]] == (
+                ["agy-neon", "codex"] if case == "stale" else ["codex"]
+            )
+            assert plan["selection"]["targets"] == (
+                ["agy-neon", "codex"] if case == "stale" else ["codex"]
+            )
+    finally:
+        reset_cache()
+        await runtime.close()
 
 
 def _admission_runtime(tmp_path):

@@ -34,7 +34,7 @@ log = get_logger("server")
 
 INSTRUCTIONS = """
 
-Standard cycle: list(path) -> active and recent jobs (active rows carry a steps summary), agents, profiles; submit(path, agent, prompt) -> job.id; wait(job_ids) -> result, steps, and attempts. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready; timeout_s=0 reads a job at once. Read result; when truncated is true, read the full text at result_path.
+Standard cycle: list(path) -> active and recent jobs (active rows carry a steps summary), agents, profiles; submit(path, agent, prompt) -> job.id; wait(job_ids) -> result, error, steps, and attempts. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready; timeout_s=0 reads a job at once. Read result; when truncated is true, read the full text at result_path. A failed, cancelled, or interrupted job has its error text in error, at most 2000 characters.
 
 Rules:
 - A nonterminal wait and dropped connections are normal; wait again on the same job_ids.

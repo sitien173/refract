@@ -7,12 +7,13 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from refract.config.reasoning import BACKEND_REASONING_VALUES
 from refract.logging_setup import get_logger
 from refract.models import OrchestrationError
+from refract.runner.planning import ExecutionPlan
 from refract.runner.processes import kill_process_tree, prepare_command, process_group_kwargs
 
 log = get_logger("agy_catalog")
@@ -324,27 +325,36 @@ def load_catalog_or_unavailable() -> AgyCatalog:
 
 def run_with_catalog[T](call: Callable[[AgyCatalog | None], T]) -> T:
     """Invoke `call` and, on `NeedsAgyCatalog`, load the catalog outside the caller's lock and retry once."""
-    catalog: AgyCatalog | None = None
-    while True:
-        try:
-            return call(catalog)
-        except NeedsAgyCatalog:
-            catalog = load_catalog_or_unavailable()
+    try:
+        return call(None)
+    except NeedsAgyCatalog:
+        return call(load_catalog_or_unavailable())
 
 
 def resolve_target_variants(
     agy_targets: Sequence[tuple[str, str, str]], catalog: AgyCatalog | None
-) -> Mapping[str, str]:
+) -> tuple[Mapping[str, str], frozenset[str]]:
     """Resolve `(target_id, model, level)` entries against a cached or provided agy catalog."""
     if not agy_targets:
-        return MappingProxyType({})
+        return MappingProxyType({}), frozenset()
     resolved = catalog if catalog is not None else get_cached_catalog()
     if resolved is None:
         raise NeedsAgyCatalog
     overrides: dict[str, str] = {}
+    missing: set[str] = set()
     for target_id, model, level in agy_targets:
         match = resolved.resolve(model, level)
         if match.variant is None:
+            if not match.available_levels:
+                clear_cache()
+                if catalog is None:
+                    raise NeedsAgyCatalog
+                missing.add(target_id)
+                log.warning(
+                    "Agy catalog has no entry for target %s model %s", target_id, model,
+                    extra={"event": "agy_catalog.model_missing", "target_id": target_id, "model": model},
+                )
+                continue
             levels = ", ".join(match.available_levels) or "none"
             raise OrchestrationError(
                 f"Agy target {target_id!r} model {model!r} has no variant for reasoning {level!r}; "
@@ -353,7 +363,25 @@ def resolve_target_variants(
                 next_action="Pick one of the catalog reasoning levels or choose another profile.",
             )
         overrides[target_id] = match.variant
-    return MappingProxyType(overrides)
+    return MappingProxyType(overrides), frozenset(missing)
+
+
+def drop_missing_targets(plan: ExecutionPlan, missing: frozenset[str]) -> ExecutionPlan:
+    remaining = tuple(candidate for candidate in plan.targets if candidate.id not in missing)
+    if not remaining:
+        names = ", ".join(f"{candidate.id!r} model {candidate.model!r}" for candidate in plan.targets)
+        raise OrchestrationError(
+            f"The agy model catalog has no entry for these models: {names}.",
+            code="targets_unavailable", retry_after_s=60,
+            next_action="Check that `agy models` lists the model, then retry after "
+            "retry_after_s, or choose another profile.",
+        )
+    return replace(
+        plan,
+        selection=replace(plan.selection, targets=tuple(candidate.id for candidate in remaining)),
+        targets=remaining,
+        environment_targets=tuple(value for value in plan.environment_targets if value not in missing),
+    )
 
 
 def clear_cache_on_error(backend: str, outcome: str, error: str) -> bool:

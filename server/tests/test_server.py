@@ -565,7 +565,7 @@ async def test_submit_from_job_cancel_overflow_reports_applied_root_ids(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_failed_driver_diagnostic_is_private_but_remains_in_operator_record(tmp_path, monkeypatch) -> None:
+async def test_failed_driver_diagnostic_is_capped_in_wait_and_whole_in_operator_record(tmp_path, monkeypatch) -> None:
     from refract.runner.drivers import DriverResult
 
     marker = "provider-secret-model-backend-detail-" + "private-diagnostic-" * 700
@@ -596,7 +596,9 @@ async def test_failed_driver_diagnostic_is_private_but_remains_in_operator_recor
         payload = json.loads(response.content[0].text)
         assert payload["failure_kind"] == "target_fatal"
         assert marker not in response.content[0].text
-        assert "provider-secret-model-backend-detail" not in response.content[0].text
+        assert len(payload["error"]) == 2000
+        assert payload["error"].startswith("provider-secret-model-backend-detail-")
+        assert payload["error"].endswith("... [error text cut]")
         envelope = json.dumps(response.model_dump(by_alias=True, mode="json", exclude_none=True), separators=(",", ":"))
         assert len(envelope) < 30000
         assert len(envelope.encode("utf-8")) < 9000
@@ -1610,7 +1612,7 @@ async def test_list_recovery_string_names_config_toml(tmp_path, monkeypatch) -> 
         assert response.is_error
         payload = json.loads(response.content[0].text)
         assert payload["code"] == "config_invalid"
-        assert payload["next_action"] == "Fix the configuration in .refract/config.toml."
+        assert payload["next_action"] == f"Fix the configuration in {(root / '.refract' / 'config.toml').as_posix()}."
 
 
 
