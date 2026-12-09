@@ -169,6 +169,8 @@ def test_steps_instruction_meets_size_and_content_contract() -> None:
     assert '{"steps":[{"title":"...","status":"..."}]}' in STEPS_INSTRUCTION
     assert "UTF-8 JSON" in STEPS_INSTRUCTION
     assert "refract update-steps" in STEPS_INSTRUCTION
+    assert "shell command" in STEPS_INSTRUCTION
+    assert "built-in" in STEPS_INSTRUCTION
     for status in ("pending", "in_progress", "done", "skipped", "failed"):
         assert status in STEPS_INSTRUCTION
     assert "start" in STEPS_INSTRUCTION

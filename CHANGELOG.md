@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed the worker progress-steps instruction to say that `refract update-steps` runs as a shell command and that a built-in step, plan, or task tool does not report to Refract. An `agy` worker called its built-in `update_steps` tool instead, so the job showed no steps.
 - Updated the architecture and data flow diagrams in `docs/diagrams` and the README features list for 4.1.5: config files and tools, worker steps, the quota monitor, `refract tui`, `review_of`, reasoning overrides, and replay-safe retry and fallback.
 
 ## 4.1.5 - 2026-12-09
