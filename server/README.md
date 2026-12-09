@@ -34,7 +34,7 @@ uv run refract --help
 | `refract install -p <host> [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through each host's own CLI, except `agy-ide`, which Refract installs by copying files itself. `-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`, as a comma list or repeated. `--scope` is `user`, `project`, or `local`: `claude` accepts all three, `pi` and `agy-ide` accept `user` and `project`, `codex` and `agy` accept `user` only. `agy-ide` copies to `~/.gemini/config/plugins/refract/` for `user` and to `<cwd>/.agents/plugins/refract/` for `project`, and, for a remote `--source` or none, it shallow-clones the repository to a temporary directory, which needs `git` on PATH. `--dry-run` prints the host commands, or for `agy-ide` the file operations, without running them. `--source` is a plugin path or URL; the default is the GitHub repository. Exits 0 when every host succeeded or was already installed, 1 when a host failed, a named host is not on PATH or, for `agy-ide`, not found, `-p all` found no host, another install holds the lock, or the lock file cannot be opened, and 2 for a usage error or unsupported scope. |
 | `refract uninstall -p <host> [--scope S] [--dry-run]` | Remove the plugin through each host's own CLI. For `agy-ide`, it deletes the copied directory only when Refract's ownership marker in it names that same path, and refuses an unmarked directory or a link. Takes the same `-p`, `--scope`, and `--dry-run` options and returns the same exit codes. |
 | `refract stats [--days N] [--json]` | Show local usage stats. `--days` is `1`, `7`, `30`, or `365`; the default is `7`. `--json` prints the API response unchanged. Needs a running daemon. |
-| `refract telegram` | Run the read-only Telegram mini app gateway on `127.0.0.1:<port>` and the bot alert worker. Needs `REFRACT_TELEGRAM_BOT_TOKEN` and `[telegram]` in the global config (`~/.refract/config.toml`, or `$REFRACT_HOME/config.toml` when `REFRACT_HOME` is set). See [Telegram mini app](#telegram-mini-app). |
+| `refract telegram` | Run the read-only Telegram mini app gateway on `<host>:<port>` (default `127.0.0.1:8766`) and the bot alert worker. Needs `REFRACT_TELEGRAM_BOT_TOKEN` and `[telegram]` in the global config (`~/.refract/config.toml`, or `$REFRACT_HOME/config.toml` when `REFRACT_HOME` is set). See [Telegram mini app](#telegram-mini-app). |
 
 > [!WARNING]
 > MCP authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` to require a bearer token on `/mcp`. `refract serve` refuses a non-loopback host and has no override flag. `/mcp` rejects a request with a non-loopback Host or Origin.
@@ -74,7 +74,8 @@ Optional table for `refract telegram`. It is allowed only in the global config f
 | --- | --- | --- |
 | `user_id` | required | Positive integer Telegram user ID allowed to open the mini app and receive alerts |
 | `public_url` | required | Public HTTPS URL of your tunnel; must start with `https://`, with no userinfo, `?`, or `#` (trailing slashes are removed) |
-| `port` | `8766` | Loopback port on `127.0.0.1` for the gateway (`1` to `65535`) |
+| `port` | `8766` | TCP port the gateway binds (`1` to `65535`) |
+| `host` | `"127.0.0.1"` | IPv4 or IPv6 address the gateway binds, such as `127.0.0.1`, `0.0.0.0`, `::`, or `::1`. Hostnames such as `localhost` are rejected. `::` also accepts IPv4 clients on Linux and macOS but only IPv6 clients on Windows, so use `0.0.0.0` for IPv4 on Windows. Read the Security section before you set a non-loopback value |
 
 ### `[[targets]]`
 
@@ -420,16 +421,18 @@ Refract does not set up or manage the HTTPS tunnel. Run your own tunnel in front
    user_id = 123456789
    public_url = "https://example.com"
    port = 8766
+   host = "127.0.0.1"
    ```
 
 5. Export `REFRACT_TELEGRAM_BOT_TOKEN` only in the shell that runs `refract telegram`. Start `refract serve` from a shell without `REFRACT_TELEGRAM_BOT_TOKEN` so workers do not inherit it.
-6. Run your own HTTPS tunnel to `127.0.0.1:<port>` (for example Cloudflare Tunnel, ngrok, or Tailscale Funnel) and set its HTTPS URL as `public_url`. The tunnel must keep the public `Host` header (including any non-default HTTPS port) and forward both `/miniapp/` and `/dashboard/api/` to the gateway. A rewritten `Host` header gets HTTP 403, and a tunnel that forwards only `/miniapp/` loads the page with no data.
-7. Run `refract telegram`. It has no host option and binds `127.0.0.1:<port>`. At startup it calls `setChatMenuButton` to link the mini app (and continues with a warning if that call fails), then starts the alert worker and HTTP gateway. It exits with code 1 when `REFRACT_TELEGRAM_BOT_TOKEN` is missing or empty, the config fails to load, `[telegram]` is missing, or the port is already in use.
+6. Run your own HTTPS tunnel to `<host>:<port>`, which is `127.0.0.1:<port>` by default (for example Cloudflare Tunnel, ngrok, or Tailscale Funnel) and set its HTTPS URL as `public_url`. The tunnel must keep the public `Host` header (including any non-default HTTPS port) and forward both `/miniapp/` and `/dashboard/api/` to the gateway. A rewritten `Host` header gets HTTP 403, and a tunnel that forwards only `/miniapp/` loads the page with no data.
+7. Run `refract telegram`. It has no `--host` option. It binds the `[telegram] host` address (default `127.0.0.1`) on `port`. At startup it calls `setChatMenuButton` to link the mini app (and continues with a warning if that call fails), then starts the alert worker and HTTP gateway. It exits with code 1 when `REFRACT_TELEGRAM_BOT_TOKEN` is missing or empty, the config fails to load, `[telegram]` is missing, or the port is already in use.
 
 ### Security
 
 - The Refract daemon stays loopback-only and keeps its existing CSRF and origin checks.
-- The gateway binds `127.0.0.1:<port>`. For each request, it runs the `Host` check first, then on `/dashboard/api/*` the rate-limit and API authentication checks, and then the `GET`-only method check.
+- The gateway binds `[telegram] host` (default `127.0.0.1`) on `port`. For each request, it runs the `Host` check first, then on `/dashboard/api/*` the rate-limit and API authentication checks, and then the `GET`-only method check.
+- A non-loopback `host`, such as `0.0.0.0`, lets other machines reach the gateway directly. `refract telegram` then logs the warning event `telegram.cli.non_loopback_host`. The same `Host`, rate-limit, `X-Telegram-Init-Data`, and `GET`-only checks apply. `/miniapp/` static files need no `X-Telegram-Init-Data`. Keep the default `127.0.0.1` unless your reverse proxy or tunnel runs on another machine or in a container.
 - Every request must send a single `Host` header that matches `public_url` (otherwise HTTP 403).
 - API routes share a global rate limit of 120 requests per 60 seconds across all clients (HTTP 429 when exceeded).
 - Every API request must send a single `X-Telegram-Init-Data` header with a valid HMAC-SHA256 signature no older than 3600 seconds and no more than 60 seconds in the future (otherwise HTTP 401), from the configured `user_id` (otherwise HTTP 403).

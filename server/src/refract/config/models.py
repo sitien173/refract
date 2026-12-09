@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,7 @@ from refract.config.reasoning import ALL_REASONING_VALUES
 from refract.logging_setup import is_log_file_disabled
 
 DEFAULT_PORT = 8765
+DEFAULT_TELEGRAM_HOST = "127.0.0.1"
 DEFAULT_TELEGRAM_PORT = 8766
 DEFAULT_ASK_TIMEOUT_S = 300
 DEFAULT_QUOTA_THRESHOLD_PERCENT = 95
@@ -111,6 +113,7 @@ class TelegramConfig:
     user_id: int
     public_url: str
     port: int = DEFAULT_TELEGRAM_PORT
+    host: str = DEFAULT_TELEGRAM_HOST
 
 
 @dataclass(slots=True, frozen=True)
@@ -386,6 +389,7 @@ class TelegramFile(_Model):
     user_id: PositiveInt
     public_url: str
     port: Annotated[int, Field(ge=1, le=65535)] = DEFAULT_TELEGRAM_PORT
+    host: str = DEFAULT_TELEGRAM_HOST
 
     @field_validator("public_url")
     @classmethod
@@ -407,6 +411,14 @@ class TelegramFile(_Model):
         ):
             raise PydanticCustomError("telegram_public_url", "must start with https://")
         return url.rstrip("/")
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, value: str) -> str:
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError as exc:
+            raise PydanticCustomError("telegram_host", "must be an IPv4 or IPv6 address") from exc
 
 
 def _check_schema_version(value: Any) -> Any:

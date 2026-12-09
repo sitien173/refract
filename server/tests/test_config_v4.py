@@ -266,11 +266,12 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
     assert "telegram" in raw
-    assert set(raw["telegram"]) == {"user_id", "public_url", "port"}
+    assert set(raw["telegram"]) == {"user_id", "public_url", "port", "host"}
     assert config.telegram is not None
     assert config.telegram.user_id == 123456789
     assert config.telegram.public_url == "https://example.com"
     assert config.telegram.port == 8766
+    assert config.telegram.host == "127.0.0.1"
     assert "telemetry" not in raw
     assert not hasattr(config, "telemetry")
     assert not hasattr(config, "ignored_keys")
@@ -979,6 +980,7 @@ def _telegram_section(
     user_id: str | None = "123456789",
     public_url: str | None = '"https://example.com"',
     port: str | None = None,
+    host: str | None = None,
     extra: str = "",
 ) -> str:
     lines = ["[telegram]"]
@@ -988,6 +990,8 @@ def _telegram_section(
         lines.append(f"public_url = {public_url}")
     if port is not None:
         lines.append(f"port = {port}")
+    if host is not None:
+        lines.append(f"host = {host}")
     if extra:
         lines.append(extra)
     return "\n".join(lines) + "\n"
@@ -1009,6 +1013,7 @@ def test_telegram_table_loads_fields_and_exports_frozen_config(tmp_path) -> None
                 user_id="42",
                 public_url='"https://mini.example.com/"',
                 port="9001",
+                host='"0.0.0.0"',
             )
         ),
     )
@@ -1021,6 +1026,7 @@ def test_telegram_table_loads_fields_and_exports_frozen_config(tmp_path) -> None
         user_id=42,
         public_url="https://mini.example.com",
         port=9001,
+        host="0.0.0.0",
     )
     assert config.telegram is not None
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -1103,6 +1109,51 @@ def test_telegram_port_rejects_invalid_values(tmp_path, port: str) -> None:
     with pytest.raises(ValueError) as caught:
         _load_global(tmp_path, _global(sections=_telegram_section(port=port)))
     assert [loc for _, loc in _issues(caught)] == [("telegram", "port")]
+
+
+@pytest.mark.parametrize(
+    ("host_toml", "expected_host"),
+    [
+        (None, "127.0.0.1"),
+        ('"127.0.0.1"', "127.0.0.1"),
+        ('"0.0.0.0"', "0.0.0.0"),
+        ('"::"', "::"),
+        ('"::1"', "::1"),
+        ('"192.168.1.10"', "192.168.1.10"),
+        ('"0:0::0"', "::"),
+        ('"0:0:0:0:0:0:0:1"', "::1"),
+    ],
+    ids=[
+        "default",
+        "loopback",
+        "any-ipv4",
+        "any-ipv6",
+        "loopback-ipv6",
+        "private-ipv4",
+        "ipv6-normalized",
+        "ipv6-loopback-normalized",
+    ],
+)
+def test_telegram_host_defaults_accepts_ip_literals_and_normalizes(
+    tmp_path, host_toml: str | None, expected_host: str
+) -> None:
+    config = _load_global(tmp_path, _global(sections=_telegram_section(host=host_toml)))
+    assert config.telegram is not None
+    assert config.telegram.host == expected_host
+
+
+@pytest.mark.parametrize(
+    "host",
+    ['"localhost"', '""', '" "', '"999.1.1.1"', '"0.0.0.0 "', "123", "true"],
+    ids=["hostname", "empty", "whitespace", "bad-octet", "trailing-space", "integer", "boolean"],
+)
+def test_telegram_host_rejects_invalid_values(tmp_path, host: str) -> None:
+    with pytest.raises(ValueError) as caught:
+        _load_global(tmp_path, _global(sections=_telegram_section(host=host)))
+    issues = _issues(caught)
+    assert [loc for _, loc in issues] == [("telegram", "host")]
+    if host.startswith('"'):
+        assert [code for code, _ in issues] == ["telegram_host"]
 
 
 @pytest.mark.parametrize(

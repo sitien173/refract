@@ -354,6 +354,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
                 user_id=parsed.telegram.user_id,
                 public_url=parsed.telegram.public_url,
                 port=parsed.telegram.port,
+                host=parsed.telegram.host,
             )
             if parsed.telegram is not None
             else None

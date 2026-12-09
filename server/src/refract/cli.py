@@ -440,8 +440,9 @@ def _install(args: argparse.Namespace) -> int:
     )
 
 
-def _bind_loopback_socket(host: str, port: int) -> socket.socket | None:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def _bind_gateway_socket(host: str, port: int) -> socket.socket:
+    family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
     try:
         # Do not set SO_REUSEADDR on Windows: it allows binding an in-use port.
         if sys.platform != "win32":
@@ -450,7 +451,7 @@ def _bind_loopback_socket(host: str, port: int) -> socket.socket | None:
         sock.listen(128)
     except OSError:
         sock.close()
-        return None
+        raise
     return sock
 
 
@@ -472,17 +473,23 @@ def _telegram() -> int:
         return 1
 
     telegram_config = config.telegram
-    host = "127.0.0.1"
+    host = telegram_config.host
     port = telegram_config.port
-    bound_socket = _bind_loopback_socket(host, port)
-    if bound_socket is None:
-        sys.stderr.write(
-            f"Cannot start Telegram gateway: port {port} on {host} is already in use.\n"
-        )
+    try:
+        bound_socket = _bind_gateway_socket(host, port)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        sys.stderr.write(f"Cannot start Telegram gateway: cannot bind {host}:{port}: {reason}.\n")
         return 1
 
     try:
         configure_logging(config.logging)
+        if not _is_loopback_bind(host):
+            log.warning(
+                "Telegram gateway host %s accepts connections from other machines",
+                host,
+                extra={"event": "telegram.cli.non_loopback_host", "host": host},
+            )
 
         import uvicorn
 

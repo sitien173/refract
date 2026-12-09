@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import socket
@@ -57,6 +58,23 @@ def _write_config(home: Path, text: str) -> Path:
 def _free_loopback_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _ipv6_loopback_available() -> bool:
+    if not socket.has_ipv6:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+            sock.bind(("::1", 0))
+    except OSError:
+        return False
+    return True
+
+
+def _free_ipv6_loopback_port() -> int:
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+        sock.bind(("::1", 0))
         return int(sock.getsockname()[1])
 
 
@@ -186,6 +204,39 @@ def test_telegram_port_in_use_exits_one_without_telegram_call(
     captured = capsys.readouterr()
     assert code == 1
     assert str(occupied_port) in captured.err
+    if sys.platform != "win32":
+        assert "already in use" in captured.err
+    assert TEST_TOKEN not in captured.err
+
+
+def test_telegram_bind_failure_other_than_in_use_reports_the_reason(
+    cli_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    port = _free_loopback_port()
+    _write_config(cli_home, BASE_CONFIG + TELEGRAM_SECTION.format(port=port))
+    monkeypatch.setenv("REFRACT_TELEGRAM_BOT_TOKEN", TEST_TOKEN)
+    _forbid_telegram_and_uvicorn(monkeypatch)
+
+    class UnassignableSocket:
+        def setsockopt(self, *args: Any) -> None:
+            pass
+
+        def bind(self, address: tuple[str, int]) -> None:
+            raise OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: UnassignableSocket())
+
+    code = _run_cli(["telegram"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Cannot assign requested address" in captured.err
+    assert "already in use" not in captured.err
     assert TEST_TOKEN not in captured.err
 
 
@@ -551,3 +602,81 @@ def test_telegram_prebound_socket_serves_real_uvicorn_and_releases_port(
     assert result == [0]
     assert len(passed_sockets) == 1
     assert passed_sockets[0].fileno() == -1
+
+
+def test_telegram_configured_non_loopback_host_binds_it_and_logs_warning(
+    cli_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    port = _free_loopback_port()
+    _write_config(
+        cli_home,
+        BASE_CONFIG + TELEGRAM_SECTION.format(port=port) + 'host = "0.0.0.0"\n',
+    )
+    monkeypatch.setenv("REFRACT_TELEGRAM_BOT_TOKEN", TEST_TOKEN)
+    monkeypatch.setattr(cli, "configure_logging", lambda _cfg: None)
+    monkeypatch.setattr(logging.getLogger("refract"), "propagate", True)
+    recorded = _install_fake_runtime(monkeypatch)
+
+    with caplog.at_level(logging.DEBUG, logger="refract"):
+        code = _run_cli(["telegram"])
+
+    assert code == 0
+    _uv_app, uv_host, uv_port, _uv_kwargs = recorded["uvicorn_configs"][0]
+    assert uv_host == "0.0.0.0"
+    assert uv_port == port
+    assert recorded["server_socket_addresses"] == [[("0.0.0.0", port)]]
+    warnings = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "telegram.cli.non_loopback_host"
+    ]
+    assert warnings
+    assert warnings[0].levelno == logging.WARNING
+    assert getattr(warnings[0], "host", None) == "0.0.0.0"
+
+
+def test_telegram_default_loopback_host_logs_no_non_loopback_warning(
+    cli_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    port = _free_loopback_port()
+    _write_config(cli_home, BASE_CONFIG + TELEGRAM_SECTION.format(port=port))
+    monkeypatch.setenv("REFRACT_TELEGRAM_BOT_TOKEN", TEST_TOKEN)
+    monkeypatch.setattr(cli, "configure_logging", lambda _cfg: None)
+    monkeypatch.setattr(logging.getLogger("refract"), "propagate", True)
+    _install_fake_runtime(monkeypatch)
+
+    with caplog.at_level(logging.DEBUG, logger="refract"):
+        code = _run_cli(["telegram"])
+
+    assert code == 0
+    assert not any(
+        getattr(record, "event", None) == "telegram.cli.non_loopback_host"
+        for record in caplog.records
+    )
+
+
+@pytest.mark.skipif(not _ipv6_loopback_available(), reason="IPv6 loopback is not available")
+def test_telegram_ipv6_loopback_host_binds_an_ipv6_socket(
+    cli_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = _free_ipv6_loopback_port()
+    _write_config(
+        cli_home,
+        BASE_CONFIG + TELEGRAM_SECTION.format(port=port) + 'host = "::1"\n',
+    )
+    monkeypatch.setenv("REFRACT_TELEGRAM_BOT_TOKEN", TEST_TOKEN)
+    recorded = _install_fake_runtime(monkeypatch)
+
+    code = _run_cli(["telegram"])
+
+    assert code == 0
+    _uv_app, uv_host, uv_port, _uv_kwargs = recorded["uvicorn_configs"][0]
+    assert (uv_host, uv_port) == ("::1", port)
+    addresses = recorded["server_socket_addresses"]
+    assert len(addresses) == 1
+    assert addresses[0][0][:2] == ("::1", port)
