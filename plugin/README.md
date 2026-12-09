@@ -212,7 +212,11 @@ A fork URL installs through `refract install --source <url>`. Update forks manua
 
 `refract update --check` runs at most once per 24 hours, skips if another check holds the lock, writes the result to `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints nothing.
 
-The SessionStart hook reads the cached check result and tells you and the model when an update is available. It makes no network call. When the cache is missing or older than 24 hours, it starts a detached `refract update --check` in the background. Set `REFRACT_NO_UPDATE_CHECK=1` to turn off the notice and the background check.
+The SessionStart hook reads the cached check result and tells you and the model when an update is available. It makes no network call. When the cache is missing or older than 24 hours, it starts a detached `refract update --check` in the background.
+
+While `refract serve` runs, the daemon checks for a newer stable release 15 seconds after start and every hour after that, throttled to at most one automatic release check per 24 hours, shared through `${REFRACT_HOME:-~/.refract}/update-check.json` across the daemon, the SessionStart hook, and `refract update --check`. When a newer stable release is cached, the dashboard shows a closable update banner with `Refract <version> is available. Run: refract update`. When `[notifications].enabled = true`, the daemon attempts one desktop notification for each newer version it detects: it records the claimed version in `${REFRACT_HOME:-~/.refract}/update-notified.json` before attempting delivery and does not retry a failed delivery.
+
+Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to turn off the SessionStart notice and background check, the daemon hourly check, the dashboard banner, and the update desktop notification.
 
 ## Executors and Rigor
 

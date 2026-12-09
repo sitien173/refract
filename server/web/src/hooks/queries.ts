@@ -7,6 +7,7 @@ import {
   getQuotas,
   getStats,
   getTargets,
+  getUpdate,
   isTerminalJobState,
   type JobDetail,
   type Overview,
@@ -14,6 +15,7 @@ import {
   type StatsDays,
   type StatsResponse,
   type TargetsResponse,
+  type UpdateStatus,
 } from "../api";
 
 /** Fallback refetch interval; the server event stream triggers the real refreshes. */
@@ -21,6 +23,7 @@ export const FALLBACK_POLL_MS = 30_000;
 /** Targets poll interval; no SSE signal exists for target health or config reloads. */
 export const TARGETS_POLL_MS = 15_000;
 export const QUOTAS_POLL_MS = 120_000;
+export const UPDATE_POLL_MS = 300_000;
 const ERROR_POLL_MS = 5000;
 
 export function useJobDetail(
@@ -65,6 +68,16 @@ export function useQuotas(options?: { load?: (signal?: AbortSignal) => Promise<Q
     queryKey: ["quotas"],
     queryFn: ({ signal }) => load(signal),
     refetchInterval: QUOTAS_POLL_MS,
+  });
+}
+
+export function useUpdate(options?: { load?: (signal?: AbortSignal) => Promise<UpdateStatus> }) {
+  const load = options?.load ?? getUpdate;
+
+  return useQuery({
+    queryKey: ["update"],
+    queryFn: ({ signal }) => load(signal),
+    refetchInterval: UPDATE_POLL_MS,
   });
 }
 

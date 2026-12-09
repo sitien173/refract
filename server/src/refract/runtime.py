@@ -36,6 +36,7 @@ from refract.scheduling.asks import AskRegistry, answer_job
 from refract.scheduling.cancellation import Canceller, CancelStatus
 from refract.scheduling.hub import Hub
 from refract.scheduling.scheduler import ProjectScheduler
+from refract.scheduling.updates import UpdateNotifier
 from refract.scheduling.waiting import WaitResult, wait_jobs
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on, run_sync
@@ -75,6 +76,10 @@ class Runtime:
         self.admission = Admission(self.database, self.catalogs, self.target_executor, self._lock, lambda: self._closing)
         self.canceller = Canceller(self.database, self.scheduler, self.hub, self.ask_registry, self._notify_job)
         self.retention = retention.RetentionSweep(self.database, lambda: self.prune_retained_transcripts())
+        self.update_notifier = UpdateNotifier(
+            self.config.home,
+            lambda: self.catalogs.current.notifications.enabled,
+        )
         self.quotas = QuotaMonitor()
         log.debug("Runtime initialized", extra={"event": "runtime.initialized", "database": config.database_path.as_posix(), "max_jobs": config.max_jobs})
 
@@ -124,6 +129,7 @@ class Runtime:
             await self.drivers.supports_structured_streaming(target)
         await self.scheduler.start()
         self.retention.start()
+        self.update_notifier.start()
         for job_id, _project_id in await run_db(self.database.queued_jobs):
             await self._enqueue_record(job_id)
         log.info("Scheduler started", extra={"event": "scheduler.started", "workers": self.scheduler.workers, "interrupted_jobs": interrupted, "queued_jobs": self.scheduler.queued_jobs})
@@ -132,6 +138,7 @@ class Runtime:
         self._closing = True
         self.hub.wake()
         await self.retention.stop()
+        await self.update_notifier.stop()
         await self.scheduler.close()
         await self.canceller.drain()
         await run_sync(self.database.close)

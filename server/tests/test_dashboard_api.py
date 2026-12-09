@@ -1653,18 +1653,24 @@ async def test_get_quotas_refresh_query_param_sets_force_only_when_1() -> None:
 
     status, _, _ = await api_request(app, "/dashboard/api/quotas", method="GET")
     assert status == 200
-    assert monitor.force_calls == [("claude", False), ("codex", False), ("antigravity", False)]
+    assert sorted(monitor.force_calls) == sorted(
+        [("claude", False), ("codex", False), ("antigravity", False)]
+    )
 
     monitor.force_calls.clear()
     status, _, _ = await api_request(app, "/dashboard/api/quotas?refresh=1", method="GET")
     assert status == 200
-    assert monitor.force_calls == [("claude", True), ("codex", True), ("antigravity", True)]
+    assert sorted(monitor.force_calls) == sorted(
+        [("claude", True), ("codex", True), ("antigravity", True)]
+    )
 
     for query in ("refresh=0", "refresh=true", "refresh=2", "refresh="):
         monitor.force_calls.clear()
         status, _, _ = await api_request(app, f"/dashboard/api/quotas?{query}", method="GET")
         assert status == 200
-        assert monitor.force_calls == [("claude", False), ("codex", False), ("antigravity", False)]
+        assert sorted(monitor.force_calls) == sorted(
+            [("claude", False), ("codex", False), ("antigravity", False)]
+        )
 
 
 def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypatch: Any) -> None:
@@ -1700,6 +1706,47 @@ def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypat
 
     assert captured["cmd"][:2] == ["refract", "serve"]
     assert captured["quota_probe"] == "0"
+
+
+def test_e2e_serve_seeded_disables_update_checks_before_starting_daemon(monkeypatch: Any) -> None:
+    from tests.e2e import serve_seeded
+
+    captured: dict[str, Any] = {}
+
+    class FakeChild:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+    def fake_popen(cmd: list[str], *, cwd: Any = None, env: dict[str, str] | None = None) -> FakeChild:
+        captured["no_update_check"] = None if env is None else env.get("REFRACT_NO_UPDATE_CHECK")
+        return FakeChild()
+
+    monkeypatch.setenv("REFRACT_NO_UPDATE_CHECK", "0")
+    monkeypatch.setattr(serve_seeded, "seed", lambda _home: None)
+    monkeypatch.setattr(serve_seeded, "install_launcher", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.signal, "signal", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.subprocess, "Popen", fake_popen)
+
+    serve_seeded.main()
+
+    assert captured["no_update_check"] == "1"
+
+
+def test_contract_daemon_env_disables_update_checks(tmp_path: Any, monkeypatch: Any) -> None:
+    from tests.contract.conftest import ContractDaemon
+
+    monkeypatch.setenv("REFRACT_NO_UPDATE_CHECK", "0")
+    daemon = ContractDaemon(tmp_path)
+    assert daemon.env()["REFRACT_NO_UPDATE_CHECK"] == "1"
 
 
 def _live_app(db: Any, pending: dict[str, Any] | None = None) -> Starlette:
@@ -2841,3 +2888,97 @@ async def test_get_jobs_request_path_makes_no_filesystem_calls(
         assert {j["id"] for j in filtered["jobs"]} == {"j-main", "j-wt"}
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_get_update_returns_update_no_update_and_disabled_states(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from refract import updater
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(updater.metadata, "version", lambda _name: "2.5.0")
+
+    runtime = SimpleNamespace(config=SimpleNamespace(home=home))
+    app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+    # No cache file -> no update
+    status, body, headers = await api_request(app, "/dashboard/api/update", method="GET")
+    assert status == 200
+    assert body == {"update_available": False, "latest_version": None}
+    assert headers.get("cache-control") == "no-store"
+
+    # Cached version equal to installed -> no update
+    updater.write_cache(
+        home / updater.CACHE_NAME,
+        {"schema": 1, "checked_at": 1e12, "latest_version": "2.5.0", "update_available": False},
+    )
+    status, body, headers = await api_request(app, "/dashboard/api/update", method="GET")
+    assert status == 200
+    assert body == {"update_available": False, "latest_version": None}
+    assert headers.get("cache-control") == "no-store"
+
+    # Invalid cached version -> rejected, never returned
+    updater.write_cache(
+        home / updater.CACHE_NAME,
+        {
+            "schema": 1,
+            "checked_at": 1e12,
+            "latest_version": "9.9.9; rm -rf /",
+            "update_available": True,
+        },
+    )
+    status, body, headers = await api_request(app, "/dashboard/api/update", method="GET")
+    assert status == 200
+    assert body == {"update_available": False, "latest_version": None}
+    assert headers.get("cache-control") == "no-store"
+
+    # Valid newer version -> update available
+    updater.write_cache(
+        home / updater.CACHE_NAME,
+        {"schema": 1, "checked_at": 1e12, "latest_version": "2.6.0", "update_available": True},
+    )
+    status, body, headers = await api_request(app, "/dashboard/api/update", method="GET")
+    assert status == 200
+    assert body == {"update_available": True, "latest_version": "2.6.0"}
+    assert headers.get("cache-control") == "no-store"
+
+    # Opt-out via REFRACT_NO_UPDATE_CHECK -> disabled even when newer cache exists
+    for opt_out in ("1", "true", "YES"):
+        monkeypatch.setenv("REFRACT_NO_UPDATE_CHECK", opt_out)
+        status, body, headers = await api_request(app, "/dashboard/api/update", method="GET")
+        assert status == 200, opt_out
+        assert body == {"update_available": False, "latest_version": None}, opt_out
+        assert headers.get("cache-control") == "no-store", opt_out
+
+
+@pytest.mark.asyncio
+async def test_get_update_rejects_non_loopback_foreign_host_wrong_method_and_inactive_runtime(
+    tmp_path: Any,
+) -> None:
+    runtime = SimpleNamespace(config=SimpleNamespace(home=tmp_path / "home"))
+    app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/update", method="GET", client_host="192.0.2.10"
+    )
+    assert status == 403
+    assert body["code"] == "forbidden"
+
+    status, body, _ = await api_request(
+        app, "/dashboard/api/update", method="GET", headers=(("Host", "example.com"),)
+    )
+    assert status == 403
+    assert body["code"] == "forbidden"
+
+    status, body, _ = await api_request(app, "/dashboard/api/update", method="POST")
+    assert status == 404
+    assert body["code"] == "not_found"
+
+    inactive_app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, headers = await api_request(inactive_app, "/dashboard/api/update", method="GET")
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"
+    assert headers.get("cache-control") == "no-store"

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock
+from urllib.request import Request
 
 import pytest
+from notifypy import Notify as RealNotify
 
+from refract import notifications, updater
 from refract.models import JobResult, JobView
-from refract.notifications import send_job_notification
+from refract.notifications import send_job_notification, send_update_notification
 
 
 def _make_job(
@@ -99,3 +103,69 @@ def test_send_job_notification_converts_result_to_bool(
 
     job = _make_job()
     assert send_job_notification(job, "proj") is expected
+
+
+def test_send_update_notification_sets_fields_and_constructs_fresh_notify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[FakeNotify] = []
+
+    class FakeNotify:
+        def __init__(self) -> None:
+            self.application_name = ""
+            self.title = ""
+            self.message = ""
+            self.send_calls: list[bool] = []
+            created.append(self)
+
+        def send(self, *, block: bool = True) -> bool:
+            self.send_calls.append(block)
+            return True
+
+    monkeypatch.setattr("refract.notifications.Notify", FakeNotify)
+
+    assert send_update_notification("4.2.0") is True
+    assert send_update_notification("4.3.0") is True
+    assert len(created) == 2
+    assert created[0].application_name == "Refract"
+    assert created[0].title == "Refract update available"
+    assert created[0].message == "Refract 4.2.0 is available. Run: refract update"
+    assert created[0].send_calls == [True]
+    assert created[1].message == "Refract 4.3.0 is available. Run: refract update"
+
+
+@pytest.mark.parametrize(
+    ("raw_return", "expected"),
+    [
+        (True, True),
+        (False, False),
+        (1, True),
+        (0, False),
+        (None, False),
+        ("ok", True),
+    ],
+    ids=["true", "false", "one", "zero", "none", "str"],
+)
+def test_send_update_notification_converts_result_to_bool(
+    monkeypatch: pytest.MonkeyPatch, raw_return: object, expected: bool
+) -> None:
+    class FakeNotify:
+        def __init__(self) -> None:
+            self.application_name = ""
+            self.title = ""
+            self.message = ""
+
+        def send(self, *, block: bool = True) -> object:
+            return raw_return
+
+    monkeypatch.setattr("refract.notifications.Notify", FakeNotify)
+    assert send_update_notification("4.2.0") is expected
+
+
+def test_conftest_isolates_updater_notifications_and_opt_out_env() -> None:
+    assert os.environ.get("REFRACT_NO_UPDATE_CHECK") is None
+    assert notifications.Notify is not RealNotify
+    assert send_update_notification("4.2.0") is True
+    assert updater._open_release.__module__ != "refract.updater"
+    with pytest.raises(AssertionError):
+        updater._open_release(Request(updater.RELEASE_URL), 1.0)
