@@ -14,6 +14,9 @@ from pathlib import Path
 if "--version" in sys.argv or "--help" in sys.argv:
     raise SystemExit(1 if os.environ.get("FAKE_CLI_NAME") == "agy" else 0)
 
+# A test run that dies before cancel or recovery leaves a block-mode worker behind, so it ends itself.
+BLOCK_MAX_S = 120.0
+
 if "--print" in sys.argv:
     prompt = sys.argv[sys.argv.index("--print") + 1]
 else:
@@ -109,8 +112,10 @@ mode = _extract_mode(prompt)
 
 if mode == "block":
     emit_stream({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Waiting for cancellation"}})
-    while True:
+    deadline = time.monotonic() + BLOCK_MAX_S
+    while time.monotonic() < deadline:
         time.sleep(0.2)
+    _fail("block mode reached its time limit")
 
 if mode == "context_overflow":
     _fail("context_length_exceeded")
