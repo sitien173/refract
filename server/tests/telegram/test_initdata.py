@@ -127,6 +127,18 @@ def test_auth_date_respects_custom_max_age() -> None:
         validate_init_data(signed, TEST_TOKEN, max_age_s=60, now=BASE_AUTH_DATE + 61)
 
 
+def test_auth_date_within_clock_skew_passes() -> None:
+    signed = _sign_fields(_valid_fields(user_id=42, auth_date=BASE_AUTH_DATE + 60))
+    assert validate_init_data(signed, TEST_TOKEN, now=BASE_AUTH_DATE) == 42
+
+
+def test_auth_date_beyond_clock_skew_fails() -> None:
+    signed = _sign_fields(_valid_fields(user_id=42, auth_date=BASE_AUTH_DATE + 61))
+
+    with pytest.raises(InitDataError):
+        validate_init_data(signed, TEST_TOKEN, now=BASE_AUTH_DATE)
+
+
 @pytest.mark.parametrize(
     "auth_date_value",
     [None, "", "not-a-number", "12.5", "1_700_000_000"],

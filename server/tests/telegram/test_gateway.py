@@ -1267,10 +1267,10 @@ def _make_static_dir(tmp_path: Path) -> Path:
         "<!doctype html><html><body>miniapp-shell</body></html>",
         encoding="utf-8",
     )
-    (assets_dir / "app.js").write_text("console.log('miniapp');\n", encoding="utf-8")
+    (assets_dir / "app.js").write_bytes(b"console.log('miniapp');\n")
     nested = assets_dir / "chunks"
     nested.mkdir()
-    (nested / "chunk.css").write_text("body { margin: 0; }\n", encoding="utf-8")
+    (nested / "chunk.css").write_bytes(b"body { margin: 0; }\n")
     (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
     return static_dir
 

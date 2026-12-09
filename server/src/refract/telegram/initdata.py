@@ -9,6 +9,7 @@ import time
 import urllib.parse
 
 DEFAULT_MAX_AGE_S = 3600
+MAX_CLOCK_SKEW_S = 60
 _WEBAPP_DATA_KEY = b"WebAppData"
 
 
@@ -50,6 +51,8 @@ def _check_auth_date(fields: dict[str, str], *, max_age_s: int, now: float) -> N
     auth_date = int(raw_auth_date)
     if now - auth_date > max_age_s:
         raise InitDataError("initData has expired")
+    if auth_date - now > MAX_CLOCK_SKEW_S:
+        raise InitDataError("initData auth_date is in the future")
 
 
 def _extract_user_id(fields: dict[str, str]) -> int:
@@ -92,6 +95,7 @@ def validate_init_data(
 
 __all__ = [
     "DEFAULT_MAX_AGE_S",
+    "MAX_CLOCK_SKEW_S",
     "InitDataError",
     "validate_init_data",
 ]
