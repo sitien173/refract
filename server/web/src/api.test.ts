@@ -9,6 +9,7 @@ import {
   getQuotas,
   getStats,
   getTargets,
+  getUpdate,
   OverviewSchema,
   ProviderQuotaSchema,
   postJobAction,
@@ -17,6 +18,7 @@ import {
   STATS_DAYS,
   StatsResponseSchema,
   submitFromJob,
+  UpdateStatusSchema,
 } from "./api";
 
 function response(status: number, body: unknown, json = vi.fn().mockResolvedValue(body)) {
@@ -799,5 +801,60 @@ describe("overview API", () => {
 
     await expect(getOverview(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 503, code: "unavailable" });
     await expect(getOverview(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 200, code: "invalid_response" });
+  });
+});
+
+describe("update API", () => {
+  it("loads /dashboard/api/update with no-store cache and AbortSignal for update and no-update responses", async () => {
+    const controller = new AbortController();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, { update_available: true, latest_version: "4.2.0", extra: "ignored" }))
+      .mockResolvedValueOnce(response(200, { update_available: false, latest_version: null }));
+
+    const available = await getUpdate(fetcher as typeof fetch, controller.signal);
+    expect(fetcher).toHaveBeenNthCalledWith(1, "/dashboard/api/update", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(available).toEqual({ update_available: true, latest_version: "4.2.0" });
+
+    const none = await getUpdate(fetcher as typeof fetch, controller.signal);
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/dashboard/api/update", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(none).toEqual({ update_available: false, latest_version: null });
+  });
+
+  it("validates version strings strictly as 1-9 digit X.Y.Z tuples or null", () => {
+    for (const valid of [
+      { update_available: false, latest_version: null },
+      { update_available: true, latest_version: "0.0.0" },
+      { update_available: true, latest_version: "4.2.0" },
+      { update_available: true, latest_version: "999999999.10.2" },
+    ]) {
+      expect(UpdateStatusSchema.safeParse(valid).success).toBe(true);
+    }
+
+    for (const badVersion of ["v4.2.0", "4.2", "4.2.0.1", "4.2.0-rc1", "4.2.0\n", "1234567890.0.0", "", " 4.2.0 ", "<script>alert(1)</script>"]) {
+      expect(UpdateStatusSchema.safeParse({ update_available: true, latest_version: badVersion }).success).toBe(false);
+    }
+
+    expect(UpdateStatusSchema.safeParse({ update_available: "true", latest_version: "4.2.0" }).success).toBe(false);
+    expect(UpdateStatusSchema.safeParse({ update_available: true, latest_version: 42 }).success).toBe(false);
+    expect(UpdateStatusSchema.safeParse({ update_available: true }).success).toBe(false);
+  });
+
+  it("rejects invalid version strings and HTTP errors with DashboardApiError", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, { update_available: true, latest_version: "v4.2.0" }))
+      .mockResolvedValueOnce(response(503, { error: "Daemon starting", code: "unavailable" }));
+
+    await expect(getUpdate(fetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 200,
+      code: "invalid_response",
+    });
+    await expect(getUpdate(fetcher as typeof fetch)).rejects.toMatchObject({
+      name: "DashboardApiError",
+      status: 503,
+      code: "unavailable",
+    });
   });
 });

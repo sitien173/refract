@@ -207,6 +207,7 @@ class ContractDaemon:
             environment.pop(key, None)
         environment["REFRACT_HOME"] = str(self.home)
         environment["DO_NOT_TRACK"] = "1"
+        environment["REFRACT_NO_UPDATE_CHECK"] = "1"
         environment["E2E_STATE_DIR"] = str(self.state_dir)
         environment["E2E_READY_DIR"] = str(self.ready_dir)
         environment["PATH"] = f"{self.bin_dir}{os.pathsep}{environment.get('PATH', '')}"

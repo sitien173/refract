@@ -39,3 +39,25 @@ def _isolate_quota_probes(monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("REFRACT_QUOTA_PROBE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_updater_and_notifications(monkeypatch):
+    """Block release checks and desktop notifications and clear update env overrides."""
+    from refract import notifications, updater
+
+    def reject_release_network(*_args, **_kwargs):
+        raise AssertionError("Unexpected update release network access is forbidden in tests")
+
+    class _FakeNotify:
+        def __init__(self, *_args, **_kwargs) -> None:
+            self.application_name = ""
+            self.title = ""
+            self.message = ""
+
+        def send(self, *_args, **_kwargs) -> bool:
+            return True
+
+    monkeypatch.setattr(updater, "_open_release", reject_release_network)
+    monkeypatch.setattr(notifications, "Notify", _FakeNotify)
+    monkeypatch.delenv("REFRACT_NO_UPDATE_CHECK", raising=False)

@@ -392,3 +392,62 @@ describe("formatProgressRows 40-column rule, clipping, cleanup, and 4-row limit"
     );
   });
 });
+
+describe("formatProgressRows elapsed time", () => {
+  it("shows elapsed after the count for coordinator and worker rows", () => {
+    const rows = formatProgressRows({
+      coordinator: {
+        title: "Phase 2",
+        steps: [
+          { title: "Build", status: "done" },
+          { title: "Test", status: "in_progress" },
+        ],
+        elapsedMs: 65_400,
+      },
+      workers: [
+        { agent: "impl", target_id: "t1", steps: { done: 1, total: 4, current: "Code" }, elapsedMs: 42_000 },
+        { agent: "review", target_id: "t2", steps: null, elapsedMs: 3_725_000 },
+        { agent: "queued", target_id: "", steps: null, elapsedMs: -5_000 },
+      ],
+      width: 80,
+    });
+
+    assert.equal(rows.length, 4);
+    assert.match(rows[0], /\b1\/2 1m 05s Test$/);
+    assert.match(rows[1], /\b1\/4 42s Code$/);
+    assert.equal(rows[2], "review (t2) 1h 02m running");
+    assert.equal(rows[3], "queued 0s running");
+    for (const row of rows) {
+      assertAllWidth1Bmp(row);
+    }
+  });
+
+  it("omits elapsed when elapsedMs is missing or not finite", () => {
+    const rows = formatProgressRows({
+      coordinator: { title: "Plan", steps: [{ title: "Go", status: "done" }], elapsedMs: Number.NaN },
+      workers: [{ agent: "impl", target_id: "", steps: null }],
+      width: 80,
+    });
+
+    assert.match(rows[0], /\b1\/1 done$/);
+    assert.equal(rows[1], "impl running");
+  });
+
+  it("keeps rows with elapsed within the width", () => {
+    const rows = formatProgressRows({
+      coordinator: {
+        title: "A".repeat(80),
+        steps: [{ title: "B".repeat(80), status: "in_progress" }],
+        elapsedMs: 3_600_000,
+      },
+      workers: [{ agent: "worker", target_id: "target", steps: { done: 0, total: 2, current: "C".repeat(80) }, elapsedMs: 5_000 }],
+      width: 40,
+    });
+
+    for (const row of rows) {
+      assert.ok(row.length <= 40, `row length ${row.length} > 40: ${row}`);
+    }
+    assert.match(rows[0], /0\/1 1h 00m/);
+    assert.match(rows[1], /0\/2 5s/);
+  });
+});

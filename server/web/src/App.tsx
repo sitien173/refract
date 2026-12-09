@@ -3,8 +3,9 @@ import { flushSync } from "react-dom";
 import type { DashboardApiError, StatsDays } from "./api";
 import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { ViewNav } from "./components/ViewNav";
-import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./hooks/queries";
+import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets, useUpdate } from "./hooks/queries";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
@@ -58,6 +59,7 @@ export function App() {
   const isConsole = route.view === "console";
 
   const quotasQuery = useQuotas();
+  const updateQuery = useUpdate();
   const refreshQuotasMutation = useRefreshQuotas();
   const refreshFailedAt = refreshQuotasMutation.error ? refreshQuotasMutation.submittedAt : 0;
   const activeRefreshError = refreshQuotasMutation.error && refreshFailedAt >= quotasQuery.dataUpdatedAt ? refreshQuotasMutation.error : null;
@@ -167,6 +169,7 @@ export function App() {
         onNavigate={navigateView}
         trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} />}
       />
+      <UpdateBanner update={updateQuery.data ?? null} />
       {route.view === "overview" ? (
         <OverviewView
           overview={overviewQuery.data ?? null}

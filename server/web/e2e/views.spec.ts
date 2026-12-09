@@ -616,3 +616,60 @@ test("Overview, Insights, and Targets keep normal document scroll", async ({ pag
     expect(metrics.scrollY).toBeGreaterThan(0);
   }
 });
+
+test("update banner shows across views without scrolling the console frame and stays closed for the same version after reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route("**/dashboard/api/update", async (route) => {
+    await route.fulfill({ json: { update_available: true, latest_version: "9.9.9" } });
+  });
+
+  await page.goto("/dashboard/");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+
+  const updateBanner = page.getByRole("region", { name: "Update available" });
+  await expect(updateBanner).toBeVisible();
+  await expect(updateBanner).toContainText("Refract 9.9.9 is available. Run: refract update");
+  await expect(page.getByRole("banner")).toHaveCount(1);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Jobs" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/jobs$/);
+  await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
+  await expect(updateBanner).toBeVisible();
+
+  const frameMetrics = await page.evaluate(() => {
+    const shell = document.querySelector("#root > div") as HTMLElement | null;
+    return {
+      docScrollHeight: document.scrollingElement?.scrollHeight ?? 0,
+      innerHeight: window.innerHeight,
+      shellScrollHeight: shell?.scrollHeight ?? 0,
+      shellClientHeight: shell?.clientHeight ?? 0,
+    };
+  });
+  expect(frameMetrics.docScrollHeight).toBeLessThanOrEqual(frameMetrics.innerHeight);
+  expect(frameMetrics.shellScrollHeight).toBeLessThanOrEqual(frameMetrics.shellClientHeight);
+
+  await updateBanner.getByRole("button", { name: "Close update notice" }).click();
+  await expect(updateBanner).toHaveCount(0);
+
+  const reloadUpdate = page.waitForResponse((response) => new URL(response.url()).pathname === "/dashboard/api/update" && response.status() === 200);
+  await page.reload();
+  const reloadResponse = await reloadUpdate;
+  await reloadResponse.finished();
+  await expect(page.getByRole("navigation", { name: "Views" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
+  await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
+  await page.waitForFunction(() =>
+    performance.getEntriesByType("resource").some((entry) => {
+      const resource = entry as PerformanceResourceTiming;
+      return new URL(resource.name).pathname === "/dashboard/api/update" && resource.responseEnd > 0;
+    }),
+  );
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+  await expect(updateBanner).toHaveCount(0);
+});

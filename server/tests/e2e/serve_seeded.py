@@ -120,6 +120,7 @@ def main() -> None:
             environment.pop(key, None)
         environment["REFRACT_HOME"] = str(home)
         environment["REFRACT_QUOTA_PROBE"] = "0"
+        environment["REFRACT_NO_UPDATE_CHECK"] = "1"
         environment["DO_NOT_TRACK"] = "1"
         environment["PATH"] = f"{bin_dir}{os.pathsep}{environment.get('PATH', '')}"
         child = subprocess.Popen(

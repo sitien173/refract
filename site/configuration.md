@@ -28,7 +28,7 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 
 ## `[logging]` and `[notifications]`
 
-`[logging]` accepts `level`, `file`, `max_bytes`, and `backup_count`. `file` defaults to `refract.log` under the state directory; set it to `false` to log to stderr. `[notifications].enabled = true` sends a desktop notification when a job finishes.
+`[logging]` accepts `level`, `file`, `max_bytes`, and `backup_count`. `file` defaults to `refract.log` under the state directory; set it to `false` to log to stderr. `[notifications].enabled = true` sends a desktop notification when a job finishes. While `refract serve` runs, the daemon also checks for a newer stable Refract release 15 seconds after start and every hour after that, throttled to at most one automatic release check per 24 hours, shared through `${REFRACT_HOME:-~/.refract}/update-check.json`. When `[notifications].enabled = true`, the daemon attempts one desktop notification for each newer version it detects with title `Refract update available` and message `Refract <version> is available. Run: refract update`. It records the claimed version in `${REFRACT_HOME:-~/.refract}/update-notified.json` before attempting delivery, so a daemon restart does not repeat the notice and the daemon does not retry a failed delivery; that file is not written when `[notifications].enabled = false`. Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to stop the daemon check, the dashboard banner, and the update desktop notification.
 
 ## `[[targets]]`
 
@@ -162,6 +162,6 @@ On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 i
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
 | `REFRACT_DISABLE` | Plugin ignores Refract for the session |
-| `REFRACT_NO_UPDATE_CHECK` | Plugin skips the update notice and background check |
+| `REFRACT_NO_UPDATE_CHECK` | Set to `1`, `true`, or `yes` in any letter case to stop the plugin update notice and background check, the daemon hourly update check, the dashboard update banner, and the update desktop notification |
 
 Source: [server/README.md](https://github.com/sitien173/refract/blob/main/server/README.md)

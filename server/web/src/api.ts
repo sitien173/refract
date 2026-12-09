@@ -294,6 +294,14 @@ export const QuotasSchema = z.object({
 });
 export type Quotas = z.infer<typeof QuotasSchema>;
 
+export const UPDATE_VERSION_RE = /^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$/;
+
+export const UpdateStatusSchema = z.object({
+  update_available: z.boolean(),
+  latest_version: z.string().regex(UPDATE_VERSION_RE).nullable(),
+});
+export type UpdateStatus = z.infer<typeof UpdateStatusSchema>;
+
 /** Job states after which a job never changes again (mirrors TERMINAL_STATES on the server). */
 export const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "interrupted"]);
 
@@ -452,4 +460,9 @@ export function getQuotas(
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   const refresh = Boolean(fetcherOrSignal && typeof fetcherOrSignal === "object" && "refresh" in fetcherOrSignal && fetcherOrSignal.refresh);
   return request(QuotasSchema, `${base}/quotas${refresh ? "?refresh=1" : ""}`, { signal }, fetcher);
+}
+
+export function getUpdate(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<UpdateStatus> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(UpdateStatusSchema, `${base}/update`, { signal }, fetcher);
 }
