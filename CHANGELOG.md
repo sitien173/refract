@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the architecture and data flow diagrams in `docs/diagrams` and the README features list for 4.1.5: config files and tools, worker steps, the quota monitor, `refract tui`, `review_of`, reasoning overrides, and replay-safe retry and fallback.
+
 ## 4.1.5 - 2026-12-09
 
 - Added a per-job and per-profile `reasoning` override: `submit(reasoning=...)` and profile agent entries (`{targets, timeout_s, reasoning}`, inherited via `extends`) override `target.reasoning` with precedence `submit` > profile entry > `target.reasoning`, stored in `selection.reasoning` without changing `target_execution_key`. `submit(from_job=...)` now accepts `target`, `fresh`, and `reasoning` (empty copies the source override; non-empty replaces and revalidates it).

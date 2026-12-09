@@ -21,9 +21,13 @@ Refract has two parts:
 
 ![Refract system architecture](docs/diagrams/refract_system_architecture.svg)
 
+The Coordinator calls the daemon over MCP. The dashboard and `refract tui` call its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and the target executor to worker CLIs. Workers send questions and progress steps back through the HTTP API.
+
 ### Data flow
 
 ![Refract data flow](docs/diagrams/refract_data_flow_diagram.svg)
+
+Each job moves through six steps: submit, route, queue, run, settle, and collect. When a failed attempt is replay-safe, the daemon retries it or falls back to the next target inside the same job.
 
 ### Features
 
@@ -31,11 +35,13 @@ Refract has two parts:
 - **Four worker backends.** Route jobs to Codex, Claude Code, Pi, or Antigravity CLIs.
 - **Agents and rules.** Define worker roles in `~/.refract/agents` and shared instructions in `~/.refract/rules`. Refract adds them to every backend run.
 - **Profiles with fallback.** Map each agent to an ordered list of targets. A circuit breaker skips unhealthy targets.
-- **Independent review.** Profiles can send review to a different target from implementation.
+- **Independent review.** Profiles can send review to a different target from implementation. `submit(review_of=...)` excludes the backend and model that wrote the code.
+- **Reasoning overrides.** Set the reasoning level on a target, on a profile agent entry, or on one job with `submit(reasoning=...)`.
 - **Parallel waves.** Plan phases can declare dependencies. Independent phases run in separate Git worktrees.
 - **Durable jobs.** Jobs, sessions, and results persist in a local SQLite store. Jobs running during a restart are marked `interrupted` and can be retried.
-- **Worker questions.** A worker can ask the Coordinator a question mid-job with `refract ask`.
-- **Live dashboard.** Watch transcripts, cancel, retry, and answer jobs at `http://127.0.0.1:8765/dashboard/`.
+- **Worker questions and steps.** A worker can ask the Coordinator a question mid-job with `refract ask` and post a live progress checklist with `refract update-steps`.
+- **Live dashboard.** Overview, Jobs, Insights, Targets, and Usage views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, cancel, retry, and answer jobs.
+- **Provider quotas.** The Usage view shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
 
 ### Requirements
 
