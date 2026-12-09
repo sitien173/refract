@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.6 - 2026-12-09
+
 - Added `error` to the `wait` response. It holds the stored worker or server error text of a failed, cancelled, or interrupted job, such as a codex model that the ChatGPT plan does not allow, so an MCP-only coordinator can see why a job failed. The text is redacted and cut to at most 2000 characters, a cut error ends in a `... [error text cut]` marker, `wait` shrinks it further when the rest of the response needs the room, and `error` is `null` for a succeeded or nonterminal job. Per-attempt errors are not included.
 - Fixed submit when an agy target model is absent from the `agy models` catalog. Submit reads a fresh catalog once, then drops the missing target from the route and logs `agy_catalog.model_missing` so other route targets can run. When no target remains, submit returns `targets_unavailable` with `retry_after_s` 60 instead of `invalid_request` with "catalog levels: none". A listed model without the requested level still returns `invalid_request`.
 - Fixed the `config_invalid` `next_action` from submit and list to name the config file with the problem and any unsupported top-level section. List now returns `config_invalid` for an invalid global config instead of `profiles.issues: []`.
