@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from dataclasses import replace
+
 import pytest
 
-from refract.config import RetryPolicy
+from refract.config import RetryPolicy, TargetSelection
+from refract.runner import routing
+from refract.runner.drivers import DriverResult
+from refract.runner.planning import target_execution_key
+from refract.runner.replay import RESUME_PROMPT
 from tests.runner.support import (
     FATAL,
     OK,
@@ -18,6 +26,13 @@ from tests.runner.support import (
 )
 
 RETRY = RetryPolicy(2, ("rate_limit",), ())
+_REAL_READ_PROVIDER = routing.read_provider
+_AGENTS = ("worker-implement", "code-review", "adviser", "general")
+_FULL = {
+    "id": "codex", "label": "Codex", "status": "ok", "stale": False, "fetched_at": None, "hint": "",
+    "windows": [{"id": "5h", "label": "5h", "used_percent": 99, "window_minutes": 300, "resets_at": None}],
+}
+_DISABLED = {"id": "x", "label": "X", "status": "disabled", "stale": False, "fetched_at": None, "hint": "", "windows": []}
 
 
 async def _run(tmp_path, drivers, targets, **kwargs):
@@ -719,5 +734,391 @@ async def test_from_job_copies_legacy_plan_without_selection_reasoning_and_allow
         cleared_job = await runtime.wait(cleared.job_id, 10)
         assert cleared_job.reasoning == ""
         assert [row.get("reasoning") for row in runtime.database.job_attempts(cleared_job.id)] == ["low"]
+    finally:
+        await runtime.close()
+
+
+def _gate_codex(monkeypatch) -> None:
+    """Give the Router a full `codex` reading and no reading for any other provider."""
+    monkeypatch.setattr(
+        routing, "read_provider", lambda _reader, provider: _FULL if provider == "codex" else _DISABLED,
+    )
+
+
+def _prepare(strategy: str = "quota-first", *, sticky: bool = False):
+    def prepare(runtime, project) -> None:
+        selection = TargetSelection(tuple(tgt.id for tgt in runtime.config.targets), strategy=strategy)
+        runtime.catalogs.current = replace(
+            runtime.catalogs.current, profiles={"balanced": {name: selection for name in _AGENTS}},
+        )
+        if sticky:
+            _make_b_sticky(runtime, project)
+
+    return prepare
+
+
+def _attempts(runtime, job) -> list[tuple[str, str]]:
+    return [(row["reason"], row["target"]) for row in runtime.database.job_attempts(job.id)]
+
+
+@pytest.mark.asyncio
+async def test_a_gated_provider_starts_the_job_on_the_next_target(tmp_path, monkeypatch) -> None:
+    _gate_codex(monkeypatch)
+    runtime, job, rows = await _run(
+        tmp_path, ScriptedDrivers(OK), (target("a", backend="codex"), target("b")),
+    )
+    try:
+        assert job.state == "succeeded"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_fallback_follows_the_gated_routing_order(tmp_path, monkeypatch) -> None:
+    _gate_codex(monkeypatch)
+    targets = (target("a", backend="codex"), target("b"), target("c"))
+    runtime, job, rows = await _run(tmp_path, ScriptedDrivers(TRANSIENT, OK), targets)
+    try:
+        assert job.state == "succeeded"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b"), ("fallback", "c")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_next_target_follows_the_gated_routing_order(tmp_path, monkeypatch) -> None:
+    _gate_codex(monkeypatch)
+    targets = (target("a", backend="codex"), target("b"), target("c"))
+    drivers = ScriptedDrivers(Step(TRANSIENT, tool=True))
+    runtime, job, rows = await _run(tmp_path, drivers, targets)
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b")]
+        assert job.result.next_target == "c"
+        assert runtime.live_routing(job)["retry"]["next_target"] == "c"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_rotates_the_start_and_the_fallback_across_jobs_and_a_config_refresh(tmp_path) -> None:
+    drivers = ScriptedDrivers(TRANSIENT, OK, TRANSIENT, OK)
+    runtime, first, _rows = await _run(
+        tmp_path, drivers, (target("a"), target("b"), target("c")), prepare=_prepare("round-robin"),
+    )
+    try:
+        assert _attempts(runtime, first) == [("initial", "a"), ("fallback", "b")]
+        runtime.target_executor.refresh_configuration(runtime.catalogs.current)
+        second = await runtime.wait((await runtime.submit(first.project_id, "implement", "again", fresh=True)).job_id, 10)
+        assert _attempts(runtime, second) == [("initial", "b"), ("fallback", "c")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_round_robin_job_with_a_sticky_target_falls_back_in_sticky_first_order(tmp_path) -> None:
+    runtime, job, rows = await _run(
+        tmp_path, ScriptedDrivers(TRANSIENT, OK), (target("a"), target("b"), target("c")),
+        prepare=_prepare("round-robin", sticky=True), session="s",
+    )
+    try:
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b"), ("fallback", "a")]
+        assert job.state == "succeeded"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_gates_with_its_quota_monitor(tmp_path, monkeypatch) -> None:
+    from refract.quotas import QuotaMonitor
+
+    monkeypatch.setattr(routing, "read_provider", _REAL_READ_PROVIDER)
+    monkeypatch.setattr(
+        QuotaMonitor, "read", lambda _self, provider, *, force=False: _FULL if provider == "codex" else _DISABLED,
+    )
+    runtime, _job, rows = await _run(
+        tmp_path, ScriptedDrivers(OK), (target("a", backend="codex"), target("b")),
+    )
+    try:
+        assert [(r[0], r[1]) for r in rows] == [("initial", "b")]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_quota_is_read_returns_the_cancelled_result_before_any_attempt(
+    tmp_path, monkeypatch,
+) -> None:
+    from refract.config import TargetConfig
+    from refract.runner.attempts import TargetExecutor
+    from refract.runner.planning import resolve_execution_plan
+    from refract.scheduling.cancel import CancelEvent
+    from refract.store.database import Database
+    from tests.orchestration_helpers import FakeDrivers, config, repository
+
+    started, release = threading.Event(), threading.Event()
+
+    def blocking_read(_reader, _provider):
+        started.set()
+        release.wait(5)
+        return _DISABLED
+
+    monkeypatch.setattr(routing, "read_provider", blocking_read)
+    targets = (TargetConfig(id="a", backend="codex"), TargetConfig(id="b", backend="claude"))
+    catalog = config(tmp_path / "home", targets)
+    database = Database(catalog.database_path)
+    executor = TargetExecutor(catalog, database, FakeDrivers(), quota_reader=lambda _provider: _DISABLED)
+    project = database.upsert_project(project_id="p1", root=repository(tmp_path).as_posix())
+    plan = resolve_execution_plan("implement", catalog, "balanced")
+    cancel_event = CancelEvent()
+    job = asyncio.create_task(executor.execute(
+        job_id="j1", project=project, agent="worker-implement", session="s", plan=plan, prompt="x",
+        cwd=tmp_path, cancel_event=cancel_event,
+    ))
+    try:
+        assert await asyncio.to_thread(started.wait, 2), "the quota read never started"
+        cancel_event.set()
+        result = await asyncio.wait_for(job, 2)
+        assert result.result.outcome == "CANCELLED"
+        assert database.job_attempts("j1") == []
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
+        database.close()
+
+
+RESUMABLE = DriverResult("RETRYABLE", "sid-1", "", "temporary", "rate_limit")
+_TOOL_THEN_FAIL = Step(RESUMABLE, tool=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["claude", "codex", "pi", "agy"])
+async def test_resume_runs_one_attempt_on_the_same_target_with_the_failed_session_and_the_fixed_prompt(
+    tmp_path, backend: str,
+) -> None:
+    drivers = ScriptedDrivers(_TOOL_THEN_FAIL, OK)
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a", backend=backend), target("b", backend=backend)))
+    try:
+        assert job.state == "succeeded"
+        assert drivers.calls[1] == ("a", "sid-1")
+        assert drivers.prompts[0] != RESUME_PROMPT
+        assert drivers.prompts[1] == RESUME_PROMPT
+        assert len(drivers.calls) == 2
+        assert [(r[0], r[1], r[2]) for r in rows] == [("initial", "a", "failed"), ("resume", "a", "succeeded")]
+        assert runtime.database.job_record(job.id)["prompt"] == drivers.prompts[0]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_in_resume", [True, False], ids=["tool-in-resume", "no-tool-in-resume"])
+async def test_a_failed_resume_ends_the_job_without_a_third_attempt_or_a_fallback(
+    tmp_path, tool_in_resume: bool,
+) -> None:
+    drivers = ScriptedDrivers(_TOOL_THEN_FAIL, Step(RESUMABLE, tool=tool_in_resume), OK)
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a", retry=RETRY), target("b")))
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "a"), ("resume", "a")]
+        assert [call[0] for call in drivers.calls] == ["a", "a"]
+        assert job.result.next_target == "b"
+        assert runtime.live_routing(job)["retry"]["next_target"] == "b"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_gated_provider_stops_the_resume_and_reports_the_next_target(tmp_path, monkeypatch) -> None:
+    drivers = ScriptedDrivers(_TOOL_THEN_FAIL, OK)
+    monkeypatch.setattr(
+        routing, "read_provider", lambda _reader, provider: _FULL if provider == "codex" and drivers.calls else _DISABLED,
+    )
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a", backend="codex"), target("b")))
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "a")]
+        assert len(drivers.calls) == 1
+        assert job.result.next_target == "b"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_admission_before_the_resume_ends_the_job_without_a_fallback(tmp_path) -> None:
+    class OpensCircuit(ScriptedDrivers):
+        async def execute(self, *, target, **kwargs):
+            result = await super().execute(target=target, **kwargs)
+            with self.runtime.database._connection:
+                self.runtime.database._connection.execute(
+                    "INSERT INTO target_health(target_id, circuit_open_until, cooldown_s) "
+                    "VALUES (?, '2999-01-01T00:00:00+00:00', 60) "
+                    "ON CONFLICT(target_id) DO UPDATE SET circuit_open_until = excluded.circuit_open_until",
+                    (target_execution_key(target),),
+                )
+            return result
+
+    drivers = OpensCircuit(_TOOL_THEN_FAIL, OK)
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a"), target("b")))
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "a")]
+        assert [call[0] for call in drivers.calls] == ["a"]
+        assert job.result.next_target == "b"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_the_quota_is_read_before_the_resume_ends_the_job_cancelled(
+    tmp_path, monkeypatch,
+) -> None:
+    started, release = threading.Event(), threading.Event()
+
+    class Recording(ScriptedDrivers):
+        job_id = ""
+
+        async def execute(self, *, env=None, **kwargs):
+            self.job_id = (env or {})["REFRACT_JOB_ID"]
+            return await super().execute(env=env, **kwargs)
+
+    drivers = Recording(_TOOL_THEN_FAIL, OK)
+
+    def blocking_read(_reader, provider):
+        if provider == "codex" and drivers.calls:
+            started.set()
+            release.wait(5)
+        return _DISABLED
+
+    monkeypatch.setattr(routing, "read_provider", blocking_read)
+    running = asyncio.create_task(_run(tmp_path, drivers, (target("a", backend="codex"), target("b"))))
+    try:
+        assert await asyncio.to_thread(started.wait, 5), "the resume quota read never started"
+        await drivers.runtime.cancel_job(drivers.job_id)
+        runtime, job, rows = await asyncio.wait_for(running, 5)
+    finally:
+        release.set()
+    try:
+        assert job.state == "cancelled"
+        assert len(drivers.calls) == 1
+        assert [r[0] for r in rows] == ["initial"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["empty-session-id", "no-streaming", "timeout", "idle-timeout"])
+async def test_no_resume_without_a_session_id_streaming_or_after_a_timeout(tmp_path, case: str) -> None:
+    failure = {
+        "empty-session-id": TRANSIENT,
+        "no-streaming": RESUMABLE,
+        "timeout": DriverResult("RETRYABLE", "sid-1", "", "timed out", "timeout"),
+        "idle-timeout": DriverResult("RETRYABLE", "sid-1", "", "no output", "idle_timeout"),
+    }[case]
+    drivers = ScriptedDrivers(Step(failure, tool=True), OK, probe_fails=("a",) if case == "no-streaming" else ())
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a"), target("b")))
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "a")]
+        assert len(drivers.calls) == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_job_stores_the_resumed_session_when_the_driver_returns_no_session_id(tmp_path) -> None:
+    drivers = ScriptedDrivers(_TOOL_THEN_FAIL, DriverResult("SUCCESS", "", "done", "", ""))
+    tgt = target("a")
+    runtime, job, rows = await _run(tmp_path, drivers, (tgt,), fresh=True, session="s")
+    try:
+        assert job.state == "succeeded"
+        assert [r[0] for r in rows] == ["initial", "resume"]
+        assert runtime.database.session(job.project_id, "s", "worker-implement", target_execution_key(tgt)) == "sid-1"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_job_with_a_failed_resume_stores_no_session(tmp_path) -> None:
+    drivers = ScriptedDrivers(_TOOL_THEN_FAIL, Step(RESUMABLE, tool=True))
+    tgt = target("a")
+    runtime, job, rows = await _run(tmp_path, drivers, (tgt,), fresh=True, session="s")
+    try:
+        assert job.state == "failed"
+        assert [r[0] for r in rows] == ["initial", "resume"]
+        assert runtime.database.session(job.project_id, "s", "worker-implement", target_execution_key(tgt)) == ""
+    finally:
+        await runtime.close()
+
+
+def _resume_after_retry(*, resume_tool: bool = True, resume: DriverResult = OK):
+    """`initial` fails replay safe, `retry` runs a tool and fails with a session ID, then the `resume` runs."""
+    return ScriptedDrivers(TRANSIENT, _TOOL_THEN_FAIL, Step(resume, tool=resume_tool), OK), (target("a", retry=RETRY),)
+
+
+def _resume_after_fallback(*, resume_tool: bool = True, resume: DriverResult = OK):
+    """`initial` on a fails replay safe, `fallback` on b runs a tool and fails with a session ID, then the `resume` runs."""
+    return ScriptedDrivers(TRANSIENT, _TOOL_THEN_FAIL, Step(resume, tool=resume_tool), OK), (target("a"), target("b"))
+
+
+@pytest.mark.asyncio
+async def test_a_tool_failure_in_a_retry_resumes_on_the_same_target_with_that_session(tmp_path) -> None:
+    drivers, targets = _resume_after_retry()
+    runtime, job, rows = await _run(tmp_path, drivers, targets)
+    try:
+        assert job.state == "succeeded"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "a"), ("retry", "a"), ("resume", "a")]
+        assert drivers.calls[2] == ("a", "sid-1")
+        assert drivers.prompts[2] == RESUME_PROMPT
+        assert len(drivers.calls) == 3
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_tool_failure_after_a_fallback_resumes_on_the_fallback_target_with_that_session(tmp_path) -> None:
+    drivers, targets = _resume_after_fallback()
+    runtime, job, rows = await _run(tmp_path, drivers, targets)
+    try:
+        assert job.state == "succeeded"
+        assert [(r[0], r[1]) for r in rows] == [("initial", "a"), ("fallback", "b"), ("resume", "b")]
+        assert drivers.calls[2] == ("b", "sid-1")
+        assert drivers.prompts[2] == RESUME_PROMPT
+        assert len(drivers.calls) == 3
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_in_resume", [True, False], ids=["tool-in-resume", "no-tool-in-resume"])
+@pytest.mark.parametrize("sequence,reasons", [
+    (_resume_after_retry, [("initial", "a"), ("retry", "a"), ("resume", "a")]),
+    (_resume_after_fallback, [("initial", "a"), ("fallback", "b"), ("resume", "b")]),
+], ids=["after-retry", "after-fallback"])
+async def test_a_failed_resume_after_a_retry_or_a_fallback_ends_the_job_with_no_later_attempt(
+    tmp_path, sequence, reasons, tool_in_resume: bool,
+) -> None:
+    drivers, targets = sequence(resume_tool=tool_in_resume, resume=RESUMABLE)
+    runtime, job, rows = await _run(tmp_path, drivers, targets)
+    try:
+        assert job.state == "failed"
+        assert [(r[0], r[1]) for r in rows] == reasons
+        assert len(drivers.calls) == 3
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_an_open_question_of_the_failed_attempt_is_expired_before_the_resumed_call_starts(tmp_path) -> None:
+    drivers = ScriptedDrivers(Step(RESUMABLE, tool=True, ask=True, keep_open=True), OK)
+    runtime, job, _rows = await _run(tmp_path, drivers, (target("a"),))
+    try:
+        # `wait` returns at the open question, so poll until the job reaches a terminal state.
+        async with asyncio.timeout(10):
+            while (job := runtime.database.job(job.id)).state == "running":
+                await asyncio.sleep(0.02)
+        assert job.state == "succeeded"
+        assert _attempts(runtime, job) == [("initial", "a"), ("resume", "a")]
+        assert drivers.question_states == [[], ["expired"]]
     finally:
         await runtime.close()

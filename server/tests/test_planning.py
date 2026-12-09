@@ -18,7 +18,12 @@ def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
     data = execution_plan_data(plan)
     assert data["profile"] == "balanced"
     assert data["agent"] == "worker-implement"
-    assert data["selection"] == {"targets": ["primary"], "timeout_s": 0, "reasoning": ""}
+    assert data["selection"] == {
+        "targets": ["primary"],
+        "timeout_s": 0,
+        "reasoning": "",
+        "strategy": "quota-first",
+    }
     assert "capabilities" not in data["targets"][0]
     assert parse_execution_plan(data) == plan
 
@@ -510,7 +515,12 @@ code-review = "primary"
 
     plan = resolve_execution_plan("worker-implement", catalog, "balanced")
     data = execution_plan_data(plan)
-    assert data["selection"] == {"targets": ["primary"], "timeout_s": 45, "reasoning": "high"}
+    assert data["selection"] == {
+        "targets": ["primary"],
+        "timeout_s": 45,
+        "reasoning": "high",
+        "strategy": "quota-first",
+    }
     restored = parse_execution_plan(data)
     assert restored == plan
     assert restored.selection.reasoning == "high"
@@ -632,4 +642,60 @@ def test_plan_rejects_invalid_model_overrides(tmp_path, bad_overrides) -> None:
     data["model_overrides"] = bad_overrides
 
     with pytest.raises(ValueError, match="model_overrides"):
+        parse_execution_plan(data)
+
+
+def test_plan_selection_strategy_round_trips_and_omitted_key_parses_quota_first(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = { targets = ["primary"], timeout_s = 45, strategy = "round-robin" }
+code-review = "primary"
+""",
+        encoding="utf-8",
+    )
+    catalog = load_config(path)
+    assert catalog.profile_issues == {}
+
+    plan = resolve_execution_plan("worker-implement", catalog, "balanced")
+    data = execution_plan_data(plan)
+    assert data["selection"] == {
+        "targets": ["primary"],
+        "timeout_s": 45,
+        "reasoning": "",
+        "strategy": "round-robin",
+    }
+    restored = parse_execution_plan(data)
+    assert restored == plan
+    assert restored.selection.strategy == "round-robin"
+
+    legacy = execution_plan_data(resolve_execution_plan("code-review", catalog, "balanced"))
+    legacy["selection"].pop("strategy", None)
+    assert parse_execution_plan(legacy).selection.strategy == "quota-first"
+
+    explicit = dict(legacy)
+    explicit["selection"] = {**legacy["selection"], "strategy": "quota-first"}
+    assert parse_execution_plan(explicit).selection.strategy == "quota-first"
+
+
+@pytest.mark.parametrize(
+    "bad_strategy",
+    ["random", "", "ROUND-ROBIN", None, 123, True, ["round-robin"]],
+    ids=["unknown", "empty", "uppercase", "none", "int", "bool", "list"],
+)
+def test_plan_rejects_invalid_selection_strategy(tmp_path, bad_strategy) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["selection"]["strategy"] = bad_strategy
+
+    with pytest.raises(ValueError, match="invalid target selection"):
         parse_execution_plan(data)

@@ -19,7 +19,10 @@ from refract.config.edit import EditError
 from refract.models import ProjectView
 from refract.runtime import Runtime
 
-_SHAPE = "A profile agent must be a target id, a list of target ids, or {targets, timeout_s, reasoning}."
+_SHAPE = (
+    "A profile agent must be a target id, a list of target ids, "
+    "or {targets, timeout_s, reasoning, strategy}."
+)
 
 
 def _selection(selection: TargetSelection) -> dict[str, Any]:
@@ -27,6 +30,7 @@ def _selection(selection: TargetSelection) -> dict[str, Any]:
         "targets": list(selection.targets),
         "timeout_s": selection.timeout_s,
         "reasoning": selection.reasoning,
+        "strategy": selection.strategy,
     }
 
 
@@ -55,27 +59,31 @@ def _item(config: DaemonConfig, profile_id: str) -> dict[str, Any]:
     return {"profile": profile_view(config, profile_id)}
 
 
-def normalize_selection(agent: str, value: Any) -> tuple[list[str], int | None, str | None]:
-    """Turn an agents value into the target ids, optional timeout, and optional reasoning."""
+def normalize_selection(
+    agent: str, value: Any
+) -> tuple[list[str], int | None, str | None, str | None]:
+    """Turn an agents value into the target ids, optional timeout, reasoning, and strategy."""
     if isinstance(value, str):
-        return [value], None, None
+        return [value], None, None, None
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return list(value), None, None
+        return list(value), None, None, None
     if (
         isinstance(value, dict)
         and "targets" in value
-        and set(value) <= {"targets", "timeout_s", "reasoning"}
+        and set(value) <= {"targets", "timeout_s", "reasoning", "strategy"}
     ):
         targets = [value["targets"]] if isinstance(value["targets"], str) else value["targets"]
         timeout = value.get("timeout_s")
         reasoning = value.get("reasoning")
+        strategy = value.get("strategy")
         if (
             isinstance(targets, list)
             and all(isinstance(item, str) for item in targets)
             and (timeout is None or (isinstance(timeout, int) and not isinstance(timeout, bool) and timeout >= 0))
             and (reasoning is None or isinstance(reasoning, str))
+            and (strategy is None or isinstance(strategy, str))
         ):
-            return targets, timeout, reasoning or None
+            return targets, timeout, reasoning or None, strategy
     raise fail("invalid_request", f"agents.{agent}: {_SHAPE}")
 
 
@@ -132,5 +140,5 @@ def _apply(
         if value is None:
             document.set_profile_agent(profile_id, agent, None)
         else:
-            targets, timeout, reasoning = normalize_selection(agent, value)
-            document.set_profile_agent(profile_id, agent, targets, timeout, reasoning)
+            targets, timeout, reasoning, strategy = normalize_selection(agent, value)
+            document.set_profile_agent(profile_id, agent, targets, timeout, reasoning, strategy)

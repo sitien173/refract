@@ -28,6 +28,7 @@ from refract.logging_setup import is_log_file_disabled
 DEFAULT_PORT = 8765
 DEFAULT_TELEGRAM_PORT = 8766
 DEFAULT_ASK_TIMEOUT_S = 300
+DEFAULT_QUOTA_THRESHOLD_PERCENT = 95
 REFRACT_DIR = ".refract"
 CONFIG_FILE = "config.toml"
 SCHEMA_VERSION = 4
@@ -39,6 +40,9 @@ RetryCode = Literal[
 ]
 Backend = Literal["agy", "codex", "pi", "claude"]
 LogLevel = Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
+Strategy = Literal["quota-first", "round-robin"]
+DEFAULT_STRATEGY: Strategy = "quota-first"
+ROUTE_STRATEGIES = frozenset({"quota-first", "round-robin"})
 
 
 # Runtime values built from a validated file. Other modules import these names.
@@ -67,11 +71,12 @@ class TargetConfig:
 
 @dataclass(slots=True, frozen=True)
 class TargetSelection:
-    """Targets, timeout, and reasoning override for one agent inside a profile."""
+    """Targets, timeout, reasoning override, and route strategy for one agent inside a profile."""
 
     targets: tuple[str, ...]
     timeout_s: int = 0
     reasoning: str = ""
+    strategy: str = DEFAULT_STRATEGY
 
 
 @dataclass(slots=True, frozen=True)
@@ -132,6 +137,7 @@ class DaemonConfig:
     breaker_max_cooldown_s: int = 900
     ask_timeout_s: int = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
+    quota_threshold_percent: int = DEFAULT_QUOTA_THRESHOLD_PERCENT
 
     @property
     def database_path(self) -> Path:
@@ -187,6 +193,7 @@ class SelectionFile(_Model):
     targets: Annotated[list[str], Field(min_length=1)]
     timeout_s: Annotated[int, Field(ge=0)] = 0
     reasoning: str = ""
+    strategy: str = DEFAULT_STRATEGY
 
     @model_validator(mode="before")
     @classmethod
@@ -210,6 +217,13 @@ class SelectionFile(_Model):
     def _reasoning(cls, value: str) -> str:
         if value and value not in ALL_REASONING_VALUES:
             raise PydanticCustomError("invalid_reasoning", "invalid reasoning level")
+        return value
+
+    @field_validator("strategy")
+    @classmethod
+    def _strategy(cls, value: str) -> str:
+        if value not in ROUTE_STRATEGIES:
+            raise PydanticCustomError("invalid_strategy", "invalid route strategy")
         return value
 
 
@@ -324,6 +338,7 @@ class DaemonFile(_Model):
     breaker_max_cooldown_s: PositiveInt = 900
     ask_timeout_s: PositiveInt = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
+    quota_threshold_percent: Annotated[int, Field(ge=1, le=100)] = DEFAULT_QUOTA_THRESHOLD_PERCENT
 
     @field_validator("host", "default_profile")
     @classmethod

@@ -260,7 +260,9 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert set(raw["daemon"]) == {
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
         "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
+        "quota_threshold_percent",
     }
+    assert config.quota_threshold_percent == 95
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
     assert "telegram" in raw
@@ -283,10 +285,12 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert any(isinstance(value, list) for value in workflow_values)
     assert any(isinstance(value, dict) and "timeout_s" in value for value in workflow_values)
     assert any(isinstance(value, dict) and "reasoning" in value for value in workflow_values)
+    assert any(isinstance(value, dict) and "strategy" in value for value in workflow_values)
     assert set().union(
         *(set(value) for value in workflow_values if isinstance(value, dict))
     ) == set(SelectionFile.model_fields)
     assert config.profile_issues == {}
+    assert config.profiles["openai"]["worker-implement"].strategy == "round-robin"
     assert any(
         selection.reasoning
         for mapping in config.profiles.values()
@@ -801,6 +805,123 @@ adviser = { targets = ["secondary"], reasoning = "low" }
     assert project.profile_issues == {}
     assert project.profiles["local"]["worker-implement"].reasoning == "high"
     assert project.profiles["local"]["code-review"].reasoning == ""
+
+
+def test_profile_entry_strategy_loads_and_defaults_to_quota_first(tmp_path) -> None:
+    catalog = _load_global(
+        tmp_path,
+        """schema_version = 4
+
+[daemon]
+default_profile = "balanced"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[profiles.balanced]
+worker-implement = "primary"
+code-review = ["primary"]
+adviser = { targets = ["primary"], strategy = "round-robin" }
+general = { targets = "primary", timeout_s = 60, strategy = "quota-first" }
+custom-agent = { targets = ["primary"], timeout_s = 30 }
+""",
+    )
+    assert catalog.profile_issues == {}
+    assert catalog.profiles["balanced"]["worker-implement"].strategy == "quota-first"
+    assert catalog.profiles["balanced"]["code-review"].strategy == "quota-first"
+    assert catalog.profiles["balanced"]["adviser"].strategy == "round-robin"
+    assert catalog.profiles["balanced"]["general"].strategy == "quota-first"
+    assert catalog.profiles["balanced"]["custom-agent"].strategy == "quota-first"
+
+
+def test_extends_inherits_entry_strategy_unless_child_maps_agent_again(tmp_path) -> None:
+    catalog = _load_global(
+        tmp_path,
+        """schema_version = 4
+
+[daemon]
+default_profile = "child"
+
+[[targets]]
+id = "primary"
+backend = "codex"
+
+[[targets]]
+id = "secondary"
+backend = "codex"
+
+[profiles.base]
+worker-implement = { targets = ["primary"], timeout_s = 30, strategy = "round-robin" }
+code-review = { targets = ["primary"], strategy = "round-robin" }
+adviser = { targets = ["primary"], strategy = "round-robin" }
+
+[profiles.child]
+extends = "base"
+code-review = "secondary"
+adviser = { targets = ["secondary"], strategy = "quota-first" }
+""",
+    )
+    assert catalog.profile_issues == {}
+    inherited = catalog.profiles["child"]["worker-implement"]
+    assert inherited.targets == ("primary",)
+    assert inherited.timeout_s == 30
+    assert inherited.strategy == "round-robin"
+    remapped = catalog.profiles["child"]["code-review"]
+    assert remapped.targets == ("secondary",)
+    assert remapped.strategy == "quota-first"
+    overridden = catalog.profiles["child"]["adviser"]
+    assert overridden.targets == ("secondary",)
+    assert overridden.strategy == "quota-first"
+
+    project = _load_project(
+        tmp_path,
+        catalog,
+        '[profiles.local]\nextends = "base"\ncode-review = ["secondary"]\n',
+    )
+    assert project.profile_issues == {}
+    assert project.profiles["local"]["worker-implement"].strategy == "round-robin"
+    assert project.profiles["local"]["code-review"].strategy == "quota-first"
+
+
+def test_daemon_quota_threshold_percent_defaults_and_accepts_bounds(tmp_path) -> None:
+    assert _load_global(tmp_path, _global()).quota_threshold_percent == 95
+    low = _load_global(
+        tmp_path,
+        _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nquota_threshold_percent = 1'),
+    )
+    assert low.quota_threshold_percent == 1
+    high = _load_global(
+        tmp_path,
+        _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nquota_threshold_percent = 100'),
+    )
+    assert high.quota_threshold_percent == 100
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "code"),
+    [
+        ("0", "greater_than_equal"),
+        ("-1", "greater_than_equal"),
+        ("101", "less_than_equal"),
+        ("true", "int_type"),
+        ('"95"', "int_type"),
+        ("95.5", "int_type"),
+    ],
+    ids=["zero", "negative", "above-100", "bool", "string", "float"],
+)
+def test_daemon_quota_threshold_percent_rejects_out_of_range_and_non_int(
+    tmp_path, raw_value: str, code: str
+) -> None:
+    text = _global().replace(
+        'default_profile = "balanced"',
+        f'default_profile = "balanced"\nquota_threshold_percent = {raw_value}',
+    )
+    with pytest.raises(ValueError) as caught:
+        _load_global(tmp_path, text)
+    assert _issues(caught) == [(code, ("daemon", "quota_threshold_percent"))]
+    assert "quota_threshold_percent" in str(caught.value)
+    assert "port" not in str(caught.value)
 
 
 def test_backend_reasoning_values_match_design_table() -> None:

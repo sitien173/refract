@@ -1,9 +1,11 @@
 """The attempt loop: each attempt holds its target resources in its own `AsyncExitStack`.
 
 `execute` walks targets in order. On one target, `_run_target` runs attempts until the first matching row of the
-DESIGN.md attempt table (`replay.next_step`) says to stop, retry, start a fresh session, or fall back to the next
-target. An attempt's semaphore and probe are released before the next attempt starts. The session lock is not
-taken here: `JobRunner` holds it for the whole job, across every attempt and fallback.
+DESIGN.md attempt table (`replay.next_step`) says to stop, retry, start a fresh session, resume, or fall back to the
+next target. A resume runs the failed attempt's own backend conversation once on the same target with `RESUME_PROMPT`,
+after a quota check. No retry, fresh session, resume, or fallback follows it. An attempt's semaphore and probe are
+released before the next attempt starts. The session lock is not taken here: `JobRunner` holds it for the whole job,
+across every attempt and fallback.
 The last attempt stays `running`; the job's terminal commit closes it with the job state.
 """
 
@@ -25,11 +27,12 @@ from refract.runner.agy_catalog import clear_cache_on_error
 from refract.runner.drivers import DriverRegistry, DriverResult
 from refract.runner.instructions import agent_instructions, agy_session_dir, remove_run_dir
 from refract.runner.invocation import Invocation
+from refract.runner.outcomes import attempt_outcome, failure_kind
 from refract.runner.planning import ExecutionPlan, target_execution_key
-from refract.runner.replay import Attempt, next_step, replay_safe
+from refract.runner.replay import RESUME_PROMPT, Attempt, next_step, replay_safe
+from refract.runner.routing import QuotaReader, Router
 from refract.runner.targets import TargetPool
 from refract.runner.tokens import TokenCounters
-from refract.runner.tokens import attempt_tokens as tokens_of
 from refract.scheduling.cancel import CancelEvent
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on, run_sync
@@ -76,6 +79,7 @@ class _Job:
     order: tuple[str, ...]
     started_at: float
     fresh_used: bool = False
+    resume_used: bool = False
     attempts: int = 0
     tried: set[str] = field(default_factory=set)
     last: TargetExecutionResult | None = None
@@ -107,12 +111,13 @@ class _Finished:
 class TargetExecutor(Invocation, TargetPool):
     def __init__(
         self, config: DaemonConfig, database: Database, drivers: DriverRegistry,
-        *, ask_registry: Any = None,
+        *, ask_registry: Any = None, quota_reader: QuotaReader | None = None,
         environment_resolver: Callable[[ProjectView, str], tuple[dict[str, str], str]] | None = None,
     ) -> None:
         super().__init__(config, database, drivers)
         self.ask_registry = ask_registry
         self.environment_resolver = environment_resolver
+        self.router = Router(quota_reader)
 
     async def execute(
         self, *, job_id: str, project: ProjectView, agent: str, session: str, plan: ExecutionPlan, prompt: str,
@@ -120,12 +125,10 @@ class TargetExecutor(Invocation, TargetPool):
     ) -> TargetExecutionResult:
         if not plan.selection.targets:
             return self._unavailable()
-        if cancel_event.is_set():
+        sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, session, agent)
+        order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event)
+        if order is None:
             return TargetExecutionResult(_CANCELLED, "", outcome=self._outcome(_CANCELLED, None, None))
-        order = plan.selection.targets
-        sticky = await run_db(self.database.sticky_target, project.id, session, agent)
-        if sticky in order:
-            order = (sticky, *(target_id for target_id in order if target_id != sticky))
         job = _Job(job_id, project, agent, session, plan, prompt, cwd, cancel_event, fresh, order,
                    time.monotonic(), fresh_used=fresh)
         while True:
@@ -215,18 +218,30 @@ class TargetExecutor(Invocation, TargetPool):
                     finished = await self._attempt(job, segment, session_id, reason, held_probe)
                     result = finished.result
                     attempt = Attempt(result.outcome, self._failure_kind(result), result.error_code, result.error,
-                                      finished.replay_safe)
+                                      finished.replay_safe, result.session_id, finished.streams)
                     remaining = tuple(target_id for target_id in job.order if target_id not in job.tried)
                     eligible = await run_on(self.database.executor, self.eligible_targets, remaining, job.plan)
                     step = next_step(
                         attempt, policy=target.retry, retries_done=retries_done, fresh_used=job.fresh_used,
                         target_remains=bool(eligible), cancelled=job.cancel_event.is_set(),
+                        resume_used=job.resume_used,
                     )
                     last = self._last_result(job, segment, finished, None if step else (eligible or [None])[0])
                     job.last = last
                     if step is None or step == "fallback":
                         await self._record_health(job, segment, finished)
-                if step in {"retry", "fresh_session"}:
+                if step == "resume":
+                    gated = await self.router.resume_gated(
+                        job.id, job.plan, target.id, self.config.quota_threshold_percent, job.cancel_event,
+                    )
+                    if gated is None:
+                        return self._cancelled(_invocation_target(job.plan, target), target_key)
+                    if gated:
+                        step = None
+                        last = self._last_result(job, segment, finished, (eligible or [None])[0])
+                        job.last = last
+                        await self._record_health(job, segment, finished)
+                if step in {"retry", "fresh_session", "resume"}:
                     # Each attempt owns the probe it runs under: take the target's admission again.
                     admitted, held_probe = await run_on(
                         self.database.executor, self.readmit_target, target, job.plan, job.id,
@@ -236,6 +251,7 @@ class TargetExecutor(Invocation, TargetPool):
                         step = next_step(
                             attempt, policy=target.retry, retries_done=target.retry.attempts, fresh_used=True,
                             target_remains=bool(eligible), cancelled=job.cancel_event.is_set(),
+                            resume_used=job.resume_used or step == "resume",
                         )
                         last = self._last_result(job, segment, finished, None if step else (eligible or [None])[0])
                         job.last = last
@@ -253,6 +269,9 @@ class TargetExecutor(Invocation, TargetPool):
                     return None
                 retries_done += step == "retry"
                 job.fresh_used = job.fresh_used or step == "fresh_session"
+                if step == "resume":
+                    session_id = result.session_id
+                    job.resume_used = True
                 reason = step
 
     async def _prepare_session(
@@ -356,7 +375,8 @@ class TargetExecutor(Invocation, TargetPool):
                     run_dir = agy_session_dir(self.config.home, job.project.id, segment.scoped_session, job.agent, segment.session_target_key)
                 try:
                     result, tool_started = await self._run_target_invocation(
-                        job_id=job.id, attempt=number, attempt_tokens=counters, target=run_target, prompt=job.prompt,
+                        job_id=job.id, attempt=number, attempt_tokens=counters, target=run_target,
+                        prompt=RESUME_PROMPT if reason == "resume" else job.prompt,
                         session_id=session_id, cwd=job.cwd, timeout_s=job.plan.selection.timeout_s,
                         cancel_event=job.cancel_event, supports_streaming=streams,
                         env={**segment.bound_env, **(ask_env or {}), "REFRACT_JOB_ID": job.id},
@@ -391,6 +411,9 @@ class TargetExecutor(Invocation, TargetPool):
                 raise primary_exc
         asked = attempt_id is not None and await run_db(self.database.attempt_asked_question, attempt_id)
         result = result or DriverResult("REQUEST_FATAL", "", "", "execution_failed", "execution_error")
+        if reason == "resume" and result.outcome == "SUCCESS" and not result.session_id:
+            # The driver kept the conversation but did not report its ID again; a fresh job stores this one.
+            result = replace(result, session_id=session_id)
         clear_cache_on_error(target.backend, result.outcome, result.error)
         return _Finished(
             result, counters[-1] if counters else None, int((time.monotonic() - started_at) * 1000), attempt_id,
@@ -468,33 +491,6 @@ class TargetExecutor(Invocation, TargetPool):
         except (AttributeError, TypeError):
             pass
 
-    @staticmethod
-    def _failure_kind(result: DriverResult, circuit_open: bool = False) -> str | None:
-        if result.outcome == "SUCCESS":
-            return None
-        if result.outcome == "CANCELLED":
-            return "cancelled"
-        if circuit_open or result.error_code == "circuit_open":
-            return "circuit_open"
-        if result.error_code == "context_overflow":
-            return "context_overflow"
-        if result.error_code == "configuration_error":
-            return "request_fatal"
-        return {"TARGET_FATAL": "target_fatal", "RETRYABLE": "transient"}.get(result.outcome, "request_fatal")
-
-    @staticmethod
-    def _outcome(
-        result: DriverResult, target: TargetConfig | None, duration_ms: int | None, *,
-        replay_safe: bool | None = None, circuit_open: bool = False, attempt_tokens: list[TokenCounters] | None = None,
-    ) -> dict[str, Any]:
-        """The final attempt's fields for the job's terminal commit."""
-        model_name = result.model if result.model is not None else (target.model if target else "")
-        outcome: dict[str, Any] = {
-            "failure_kind": TargetExecutor._failure_kind(result, circuit_open),
-            "model": model_name or "",
-            "duration_ms": duration_ms,
-            "tokens": tokens_of(attempt_tokens[-1] if attempt_tokens else None),
-        }
-        if replay_safe is not None:
-            outcome["replay_safe"] = replay_safe
-        return outcome
+    # The classification lives in `outcomes`; callers keep reaching it through the executor.
+    _failure_kind = staticmethod(failure_kind)
+    _outcome = staticmethod(attempt_outcome)

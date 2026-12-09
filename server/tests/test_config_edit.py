@@ -278,6 +278,104 @@ def test_profile_agent_table_keeps_updates_and_removes_reasoning_in_place() -> N
     assert "# list comment" in document.dumps().decode()
 
 
+@pytest.mark.parametrize(
+    ("agent", "targets", "timeout_s", "reasoning", "strategy", "expected"),
+    [
+        (
+            "adviser",
+            ["a"],
+            None,
+            None,
+            "round-robin",
+            'adviser = {targets = ["a"], strategy = "round-robin"}',
+        ),
+        ("adviser", ["b"], None, None, None, 'adviser = "b"'),
+        (
+            "general",
+            ["a"],
+            None,
+            None,
+            "round-robin",
+            'general = {targets = ["a"], strategy = "round-robin"}',
+        ),
+        (
+            "general",
+            ["a"],
+            30,
+            "low",
+            "round-robin",
+            'general = {targets = ["a"], timeout_s = 30, reasoning = "low", strategy = "round-robin"}',
+        ),
+        (
+            "worker-implement",
+            ["b"],
+            None,
+            None,
+            None,
+            'worker-implement = ["b"] # list comment',
+        ),
+        (
+            "code-review",
+            ["b"],
+            60,
+            None,
+            "round-robin",
+            'code-review = { targets = ["b"], timeout_s = 60, strategy = "round-robin"}',
+        ),
+    ],
+    ids=[
+        "string-becomes-table-with-strategy",
+        "string-none-strategy-stays-string",
+        "list-becomes-table-with-strategy",
+        "list-becomes-table-with-all-keys",
+        "list-none-strategy-stays-list",
+        "table-adds-strategy-in-place",
+    ],
+)
+def test_profile_agent_strategy_sets_and_keeps_toml_shape(
+    agent: str,
+    targets: list[str],
+    timeout_s: int | None,
+    reasoning: str | None,
+    strategy: str | None,
+    expected: str,
+) -> None:
+    document = doc()
+
+    document.set_profile_agent("base", agent, targets, timeout_s, reasoning, strategy)
+
+    text = document.dumps().decode()
+    assert expected in text
+    assert "# keep me" in text
+
+
+def test_profile_agent_table_keeps_updates_and_removes_strategy_in_place() -> None:
+    source = SMALL.replace(
+        'code-review = { targets = ["a"], timeout_s = 60 }',
+        'code-review = { targets = ["a"], timeout_s = 60, strategy = "round-robin" }',
+    )
+    document = doc(source)
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, None, "round-robin")
+    assert document.get_profile("base")["code-review"] == {
+        "targets": ["b"],
+        "timeout_s": 60,
+        "strategy": "round-robin",
+    }
+    assert (
+        'code-review = { targets = ["b"], timeout_s = 60, strategy = "round-robin" }'
+        in document.dumps().decode()
+    )
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, None, "quota-first")
+    assert document.get_profile("base")["code-review"]["strategy"] == "quota-first"
+
+    document.set_profile_agent("base", "code-review", ["b"], 60, None, None)
+    assert document.get_profile("base")["code-review"] == {"targets": ["b"], "timeout_s": 60}
+    assert "strategy" not in document.dumps().decode()
+    assert "# list comment" in document.dumps().decode()
+
+
 def test_quoted_and_dotted_profile_keys_are_listed_and_kept() -> None:
     document = doc()
 

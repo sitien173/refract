@@ -25,7 +25,7 @@ _TARGET_DESCRIPTION = (
 )
 _PROFILE_DESCRIPTION = (
     "List, get, add, edit, or delete the profiles in the global config or, with scope=project, in <repo>/.refract/config.toml. "
-    "agents maps an agent name to a target id, a list of target ids, or {targets, timeout_s, reasoning}; a null value removes the agent "
+    "agents maps an agent name to a target id, a list of target ids, or {targets, timeout_s, reasoning, strategy}; a null value removes the agent "
     "key, and extends=null removes the parent. delete returns in_use while another profile extends the profile or it is the "
     "default. Returns {default,profiles} for list, {profile} for get, add, and edit, and {deleted,scope} for delete; each "
     "profile has id, extends, entries, routes, and issues. Errors: invalid_path, invalid_request, not_found, already_exists, "
@@ -98,7 +98,7 @@ async def profile(
     extends: Annotated[str | None, Field(description="Parent profile id. null removes the parent on edit.")] = None,
     agents: Annotated[
         dict[str, Any] | None,
-        Field(description="Agent name to a target id, a list of target ids, or {targets, timeout_s, reasoning}. null removes the agent key."),
+        Field(description="Agent name to a target id, a list of target ids, or {targets, timeout_s, reasoning, strategy}. null removes the agent key."),
     ] = None,
 ) -> str:
     runtime = _runtime(ctx)

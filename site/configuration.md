@@ -76,7 +76,7 @@ A request fatal failure is not retried and does not count toward the circuit bre
 
 ## `[profiles.*]`
 
-A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets` and `timeout_s`. `timeout_s` limits each attempt in seconds; `0` means no limit.
+A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets`, `timeout_s`, and `strategy`. `timeout_s` limits each attempt in seconds; `0` means no limit. `strategy` is `"quota-first"` (default) or `"round-robin"`. It sets how the daemon orders the targets at job start, and `[daemon]` `quota_threshold_percent` (default `95`) sets the quota percent at which a provider's targets move to the end.
 
 ```toml
 [profiles.base]

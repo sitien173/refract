@@ -1,4 +1,4 @@
-"""Schema v4: one DDL, `open` for a fresh file, v1/v2/v3 migrations, and `.bak` retire for others."""
+"""Schema v5: one DDL, `open` for a fresh file, v1/v2/v3/v4 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from typing import get_args
 from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 4
-ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback")
+SCHEMA_VERSION = 5
+ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
 SIDECARS = ("", "-wal", "-shm")
 
@@ -35,6 +35,31 @@ _STATS_INDEX_DDL = (
     "CREATE INDEX IF NOT EXISTS jobs_state_finished_idx "
     "ON jobs(state, COALESCE(finished_at, updated_at))"
 )
+_ATTEMPTS_DDL = f"""CREATE TABLE attempts (
+    id INTEGER PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    reason TEXT NOT NULL CHECK (reason IN ({_in(ATTEMPT_REASONS)})),
+    target TEXT NOT NULL,
+    backend TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    state TEXT NOT NULL CHECK (state IN ({_STATES})),
+    failure_kind TEXT CHECK (failure_kind IS NULL OR failure_kind IN ({_in(FAILURE_KINDS)})),
+    replay_safe INTEGER NOT NULL DEFAULT 0 CHECK (replay_safe IN (0, 1)),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    duration_ms INTEGER,
+    tok_context_used INTEGER,
+    tok_context_window INTEGER,
+    tok_input INTEGER,
+    tok_output INTEGER,
+    tok_cache_read INTEGER,
+    tok_cache_write INTEGER,
+    steps TEXT,
+    reasoning TEXT NOT NULL DEFAULT '',
+    UNIQUE (job_id, seq)
+)"""
+_ATTEMPTS_INDEX_DDL = "CREATE INDEX attempts_job_idx ON attempts(job_id, seq)"
 DDL = f"""
 BEGIN;
 CREATE TABLE projects (
@@ -66,30 +91,7 @@ CREATE TABLE jobs (
     finished_at TEXT,
     updated_at TEXT NOT NULL
 );
-CREATE TABLE attempts (
-    id INTEGER PRIMARY KEY,
-    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    seq INTEGER NOT NULL CHECK (seq >= 1),
-    reason TEXT NOT NULL CHECK (reason IN ({_in(ATTEMPT_REASONS)})),
-    target TEXT NOT NULL,
-    backend TEXT NOT NULL DEFAULT '',
-    model TEXT,
-    state TEXT NOT NULL CHECK (state IN ({_STATES})),
-    failure_kind TEXT CHECK (failure_kind IS NULL OR failure_kind IN ({_in(FAILURE_KINDS)})),
-    replay_safe INTEGER NOT NULL DEFAULT 0 CHECK (replay_safe IN (0, 1)),
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    duration_ms INTEGER,
-    tok_context_used INTEGER,
-    tok_context_window INTEGER,
-    tok_input INTEGER,
-    tok_output INTEGER,
-    tok_cache_read INTEGER,
-    tok_cache_write INTEGER,
-    steps TEXT,
-    reasoning TEXT NOT NULL DEFAULT '',
-    UNIQUE (job_id, seq)
-);
+{_ATTEMPTS_DDL};
 CREATE TABLE questions (
     id INTEGER PRIMARY KEY,
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -128,26 +130,36 @@ CREATE TABLE target_health (
 CREATE INDEX jobs_state_idx ON jobs(state, created_at);
 {_STATS_INDEX_DDL};
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at);
-CREATE INDEX attempts_job_idx ON attempts(job_id, seq);
+{_ATTEMPTS_INDEX_DDL};
 CREATE INDEX questions_job_idx ON questions(job_id, state);
 PRAGMA user_version={SCHEMA_VERSION};
 COMMIT;
 """
+_ATTEMPT_COLUMNS = (
+    "id, job_id, seq, reason, target, backend, model, state, failure_kind, replay_safe, started_at, finished_at, "
+    "duration_ms, tok_context_used, tok_context_window, tok_input, tok_output, tok_cache_read, tok_cache_write, "
+    "steps, reasoning"
+)
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v4 database; migrate v1/v2/v3 in place or retire any other user_version."""
+    """Make `path` a schema v5 database; migrate v1/v2/v3/v4 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     if version == 1:
         _migrate_v1_to_v2(path)
         _migrate_v2_to_v3(path)
         _migrate_v3_to_v4(path)
+        _migrate_v4_to_v5(path)
     elif version == 2:
         _migrate_v2_to_v3(path)
         _migrate_v3_to_v4(path)
+        _migrate_v4_to_v5(path)
     elif version == 3:
         _migrate_v3_to_v4(path)
+        _migrate_v4_to_v5(path)
+    elif version == 4:
+        _migrate_v4_to_v5(path)
     elif version != SCHEMA_VERSION:
         if version is not None:
             _retire(path, version)
@@ -324,6 +336,40 @@ def _migrate_v3_to_v4(path: Path) -> None:
             ) from exc
     log.info(
         "Migrated database from schema 3 to 4 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v4_to_v5(path: Path) -> None:
+    """Back up a v4 database to `<name>.4.bak*` and rebuild `attempts` so its reason CHECK accepts `resume`.
+
+    SQLite cannot alter a CHECK, so the rows move through a temporary table. The table is not renamed, because a
+    rename rewrites the `questions.attempt_id` foreign key text. Foreign keys stay off for the transaction so the drop
+    does not null the links.
+    """
+    backup, _ = _backup_files(path, 4)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(f"CREATE TEMP TABLE attempts_v4 AS SELECT {_ATTEMPT_COLUMNS} FROM attempts")
+            connection.execute("DROP TABLE attempts")
+            connection.execute(_ATTEMPTS_DDL)
+            connection.execute(
+                f"INSERT INTO attempts({_ATTEMPT_COLUMNS}) SELECT {_ATTEMPT_COLUMNS} FROM attempts_v4"
+            )
+            connection.execute("DROP TABLE attempts_v4")
+            connection.execute(_ATTEMPTS_INDEX_DDL)
+            connection.execute("PRAGMA user_version = 5")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v4 to v5 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 4 to 5 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

@@ -37,6 +37,7 @@ A profile maps agent names such as `worker-implement`, `code-review`,
 `adviser`, and `general` to a target id or an ordered list of ids; later ids
 are fallbacks. `extends` inherits another profile. An agent that no profile in
 the chain maps fails with `agent_unrouted`. `[daemon].default_profile` must name a declared profile.
+An entry can set `strategy` to `"quota-first"` (default) or `"round-robin"`; the daemon computes the route order once, at job start.
 
 ## Full reference
 

@@ -162,6 +162,7 @@ assert "- Review Reasoning: <value | default>" in coordinator
 assert "An agent that the profile does not map returns `agent_unrouted`" in contract
 assert "`attempts`: one entry per attempt with `seq, reason, target, backend, model, reasoning, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`." in contract
 assert "`submit` with `from_job` takes only `path`, `target`, `fresh`, and `reasoning`." in contract
+assert "`reason` is `initial`, `retry`, `fresh_session`, `fallback`, or `resume`" in contract
 assert "| `invalid_request` | Match the schema; pick a listed target or supported reasoning level. |" in contract
 
 agy_description = documents[root / ".antigravity-plugin/plugin.json"]["description"]

@@ -363,6 +363,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         breaker_max_cooldown_s=daemon.breaker_max_cooldown_s,
         ask_timeout_s=daemon.ask_timeout_s,
         mcp_auth=daemon.mcp_auth,
+        quota_threshold_percent=daemon.quota_threshold_percent,
     )
 
 

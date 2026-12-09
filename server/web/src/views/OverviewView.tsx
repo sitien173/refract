@@ -555,7 +555,7 @@ function NeedsAttentionCard({
 const JOB_STATE_ORDER = ["succeeded", "failed"] as const;
 const JOB_STATE_LABELS = { succeeded: "Succeeded", failed: "Failed" };
 const JOB_STATE_COLORS = { succeeded: "var(--color-success)", failed: "var(--color-destructive)" };
-const ATTEMPT_REASON_LABELS = { initial: "Initial", retry: "Retry", fresh_session: "Fresh session", fallback: "Fallback" };
+const ATTEMPT_REASON_LABELS = { initial: "Initial", retry: "Retry", fresh_session: "Fresh session", fallback: "Fallback", resume: "Resume" };
 const TOKEN_CHART_NOTE = "Charts count tokens per attempt. The tables below count per job with the last attempt's model, so the two can differ after a failover.";
 const DAY_SECONDS = 86_400;
 const HOUR_SECONDS = 3_600;

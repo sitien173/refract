@@ -22,6 +22,7 @@ class Step:
     result: DriverResult
     tool: bool = False
     ask: bool = False
+    keep_open: bool = False
 
 
 class ScriptedDrivers(FakeDrivers):
@@ -32,6 +33,9 @@ class ScriptedDrivers(FakeDrivers):
         self.probe_fails = probe_fails
         self.steps = [step if isinstance(step, Step) else Step(step) for step in steps]
         self.calls: list[tuple[str, str]] = []
+        self.prompts: list[str] = []
+        # The question states of the job at the start of each call, in the order of the questions.
+        self.question_states: list[list[str]] = []
         self.database = None
         self.runtime: Runtime | None = None
 
@@ -40,12 +44,16 @@ class ScriptedDrivers(FakeDrivers):
 
     async def execute(self, *, target, session_id, on_event=None, env=None, **kwargs) -> DriverResult:
         self.calls.append((target.id, session_id))
+        self.prompts.append(kwargs.get("prompt", ""))
+        self.question_states.append([row[0] for row in self.database._connection.execute(
+            "SELECT state FROM questions WHERE job_id=? ORDER BY id", ((env or {})["REFRACT_JOB_ID"],))])
         step = self.steps.pop(0) if self.steps else Step(OK)
         if step.tool and on_event:
             await on_event({"kind": "tool.started", "tool_name": "bash"})
         if step.ask:
             question_id = self.database.ask_question((env or {})["REFRACT_JOB_ID"], "Proceed?")
-            self.database.answer_question(question_id, "yes")
+            if not step.keep_open:
+                self.database.answer_question(question_id, "yes")
         return step.result
 
 

@@ -134,3 +134,45 @@ def test_missing_schema_version_message_says_how_to_fix(tmp_path) -> None:
     issue = raised.value.issues[0]
     assert (issue.code, issue.loc) == ("missing", ("schema_version",))
     assert "schema_version = 4" in issue.hint
+
+
+def test_daemon_range_errors_distinguish_port_and_quota_threshold_percent(tmp_path) -> None:
+    high_threshold = tmp_path / "high.toml"
+    high_threshold.write_text(
+        _config().replace('default_profile = "balanced"', 'default_profile = "balanced"\nquota_threshold_percent = 101'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationLoadError) as raised_high:
+        load_config(high_threshold)
+    assert (raised_high.value.issues[0].code, raised_high.value.issues[0].loc) == (
+        "less_than_equal",
+        ("daemon", "quota_threshold_percent"),
+    )
+    assert "quota_threshold_percent" in str(raised_high.value)
+    assert "port" not in str(raised_high.value)
+
+    low_threshold = tmp_path / "low.toml"
+    low_threshold.write_text(
+        _config().replace('default_profile = "balanced"', 'default_profile = "balanced"\nquota_threshold_percent = 0'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationLoadError) as raised_low:
+        load_config(low_threshold)
+    assert (raised_low.value.issues[0].code, raised_low.value.issues[0].loc) == (
+        "greater_than_equal",
+        ("daemon", "quota_threshold_percent"),
+    )
+    assert "quota_threshold_percent" in str(raised_low.value)
+
+    high_port = tmp_path / "port.toml"
+    high_port.write_text(
+        _config().replace('default_profile = "balanced"', 'default_profile = "balanced"\nport = 70000'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationLoadError) as raised_port:
+        load_config(high_port)
+    assert (raised_port.value.issues[0].code, raised_port.value.issues[0].loc) == (
+        "less_than_equal",
+        ("daemon", "port"),
+    )
+    assert str(raised_port.value) == "[daemon].port must not exceed 65535"

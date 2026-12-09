@@ -10,6 +10,7 @@ breaker_base_cooldown_s = 60
 breaker_max_cooldown_s = 900
 ask_timeout_s = 300
 mcp_auth = false
+quota_threshold_percent = 95
 
 [logging]
 level = "INFO"
@@ -327,7 +328,7 @@ code-review = "agy-gemini-hydrogen-high"
 [profiles."openai"]
 extends = "base"
 adviser = ["codex/sol-high", "codex/astra-medium"]
-worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high" }
+worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high", strategy = "round-robin" }
 code-review = ["codex/terra-high"]
 
 [profiles."anthropic"]

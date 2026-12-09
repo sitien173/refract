@@ -59,10 +59,12 @@ class Runtime:
         self._terminal_jobs: set[str] = set()
         self.notifier = notifier or _noop_notifier
         self.catalogs = Catalog(config, self._lock, self._refresh_executor)
+        self.quotas = QuotaMonitor()
         self.target_executor = TargetExecutor(
             config, self.database, DriverRegistry(),
             ask_registry=self.ask_registry,
             environment_resolver=self.catalogs.resolve_target_environment,
+            quota_reader=self.quotas.read,
         )
         self.runner = JobRunner(
             self.database,
@@ -80,7 +82,6 @@ class Runtime:
             self.config.home,
             lambda: self.catalogs.current.notifications.enabled,
         )
-        self.quotas = QuotaMonitor()
         log.debug("Runtime initialized", extra={"event": "runtime.initialized", "database": config.database_path.as_posix(), "max_jobs": config.max_jobs})
 
     def _refresh_executor(self, catalog: DaemonConfig) -> None:

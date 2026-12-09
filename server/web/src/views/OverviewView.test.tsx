@@ -91,7 +91,7 @@ function makeSeries(): StatsSeriesBucket[] {
       success_rate_by_target: { "codex-main": 0.8 },
       mean_attempt_duration_ms_by_target: { "codex-main": 35_000 },
       tokens_by_model: { "gpt-5": { total: 3000, cache_hit_ratio: 0.7 } },
-      attempts_by_reason: { initial: 5, retry: 1 },
+      attempts_by_reason: { initial: 5, retry: 1, resume: 1 },
     }),
   ];
 }
@@ -758,6 +758,7 @@ describe("OverviewView", () => {
     const attempts = within(failover).getByRole("table", { name: "Attempts by reason legend" });
     expect(within(attempts).getByRole("row", { name: /Initial/ })).toBeInTheDocument();
     expect(within(attempts).getByRole("row", { name: /Fallback/ })).toBeInTheDocument();
+    expect(within(attempts).getByRole("row", { name: /Resume/ })).toBeInTheDocument();
   });
 
   it("renders token tables by model, backend, and target and failover saves by kind", () => {

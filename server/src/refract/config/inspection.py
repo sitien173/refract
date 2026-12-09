@@ -50,6 +50,7 @@ _FIXED_MESSAGES = {
     "unknown_target": "Profile agent has invalid targets",
     "duplicate_selection_target": "Profile agent has invalid targets",
     "invalid_reasoning": "Profile agent has invalid reasoning",
+    "invalid_strategy": "Profile agent has invalid strategy",
     "unknown_parent": "Profile extends unknown parent",
     "profile_cycle": "Profile inheritance cycle",
     "project_unknown_target": "Project config cannot add targets",
@@ -63,6 +64,7 @@ _HINTS = {
         "implement -> worker-implement, review -> code-review, consult -> adviser, other -> general."
     ),
     "invalid_reasoning": "Use a supported lowercase reasoning level or leave it empty.",
+    "invalid_strategy": "Use quota-first or round-robin, or omit strategy.",
     "literal_error": "Use one of the supported values.",
     "toml_syntax": "Fix the TOML syntax at the reported line and column.",
     "invalid_utf8": "Save the config file as UTF-8.",
@@ -168,6 +170,8 @@ def _profile_type(loc: Loc) -> str:
         return "timeout_s must be a non-negative integer"
     if loc[-1] == "reasoning":
         return "Profile agent reasoning must be a string"
+    if loc[-1] == "strategy":
+        return "Profile agent strategy must be a string"
     if isinstance(loc[-1], int):
         return "Profile agent targets must contain only strings"
     return "Profile agent has invalid targets"
@@ -185,8 +189,10 @@ def _section_type(loc: Loc, code: str) -> str:
         if code == "greater_than_equal":
             return f"logging.{tail} must be at least {1 if tail == 'max_bytes' else 0}"
         return "Logging retention settings must be integers"
-    if code == "less_than_equal":
+    if code == "less_than_equal" and tail == "port":
         return "[daemon].port must not exceed 65535"
+    if tail == "quota_threshold_percent":
+        return "[daemon].quota_threshold_percent must be an integer from 1 to 100"
     if tail in {"host", "default_profile"}:
         return f"[daemon].{tail} must be a non-empty string"
     if tail == "mcp_auth":
