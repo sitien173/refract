@@ -613,6 +613,7 @@ progress_steps = " ".join(worker_contract.split("## Progress steps", 1)[1].split
 for rule in (
     "refract update-steps",
     '{"steps":[{"title":"...","status":"..."}]}',
+    "Run it as a shell command. Do not call a built-in step, plan, or task tool, because it does not report to Refract.",
     "`pending`, `in_progress`, `done`, `skipped`, and `failed`",
     "Post the full list at the start of every run, because each new attempt starts with no list.",
     "A failed `update-steps` call never changes the work and never causes `BLOCKED`.",

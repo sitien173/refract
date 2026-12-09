@@ -64,7 +64,9 @@ return it with `NEXT: BLOCKED`.
 ## Progress steps
 
 Report live step progress by piping `{"steps":[{"title":"...","status":"..."}]}`
-as UTF-8 JSON on standard input to `refract update-steps`. Valid statuses are
+as UTF-8 JSON on standard input to `refract update-steps`. Run it as a shell
+command. Do not call a built-in step, plan, or task tool, because it does not
+report to Refract. Valid statuses are
 `pending`, `in_progress`, `done`, `skipped`, and `failed`. The command reads
 the same injected `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` environment
 variables; keep their values out of all output.
