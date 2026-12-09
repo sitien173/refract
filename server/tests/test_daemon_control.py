@@ -64,6 +64,55 @@ def test_read_daemon_file_rejects_invalid(home: Path, payload: Any) -> None:
     assert daemon_control.read_daemon_file() is None
 
 
+def test_read_daemon_endpoint_reads_host_and_port_without_token(home: Path) -> None:
+    write_daemon(home, {"host": "127.0.0.1", "port": 8765})
+    assert daemon_control.read_daemon_endpoint() == ("127.0.0.1", 8765)
+
+
+def test_read_daemon_endpoint_never_accesses_token_key(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _TokenForbiddingDict(dict[str, Any]):
+        def __getitem__(self, key: str) -> Any:
+            if key == "token":
+                raise AssertionError("token key must never be accessed")
+            return super().__getitem__(key)
+
+        def get(self, key: str, default: Any = None) -> Any:
+            if key == "token":
+                raise AssertionError("token key must never be accessed")
+            return super().get(key, default)
+
+    write_daemon(home, {"token": "secret", "host": "127.0.0.1", "port": 8765})
+    real_loads = json.loads
+    monkeypatch.setattr(
+        daemon_control.json,
+        "loads",
+        lambda text: _TokenForbiddingDict(real_loads(text)),
+    )
+    assert daemon_control.read_daemon_endpoint() == ("127.0.0.1", 8765)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{not json",
+        [],
+        "null",
+        {"port": 8765},
+        {"host": "", "port": 8765},
+        {"host": "127.0.0.1"},
+        {"host": "127.0.0.1", "port": True},
+        {"host": "127.0.0.1", "port": 0},
+        {"host": "127.0.0.1", "port": 65536},
+        {"host": "127.0.0.1", "port": "8765"},
+    ],
+)
+def test_read_daemon_endpoint_rejects_invalid(home: Path, payload: Any) -> None:
+    write_daemon(home, payload)
+    assert daemon_control.read_daemon_endpoint() is None
+
+
 def fake_open(monkeypatch: pytest.MonkeyPatch, *, raises: Exception | None = None, reply: bytes = b"") -> list[Any]:
     seen: list[Any] = []
 

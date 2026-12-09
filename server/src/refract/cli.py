@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import shutil
+import socket
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -72,6 +73,7 @@ def _parser() -> argparse.ArgumentParser:
     stats = commands.add_parser("stats", help="Show local usage analytics")
     stats.add_argument("--days", type=int, choices=(1, 7, 30, 365), default=7)
     stats.add_argument("--json", action="store_true", help="Print the API response as JSON")
+    commands.add_parser("telegram", help="Run the Telegram mini app gateway and alert worker")
     return parser
 
 
@@ -438,6 +440,107 @@ def _install(args: argparse.Namespace) -> int:
     )
 
 
+def _bind_loopback_socket(host: str, port: int) -> socket.socket | None:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        # Do not set SO_REUSEADDR on Windows: it allows binding an in-use port.
+        if sys.platform != "win32":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen(128)
+    except OSError:
+        sock.close()
+        return None
+    return sock
+
+
+def _telegram() -> int:
+    token = os.environ.get("REFRACT_TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        sys.stderr.write("REFRACT_TELEGRAM_BOT_TOKEN is required to run refract telegram.\n")
+        return 1
+    try:
+        config = load_config()
+    except ValueError as exc:
+        _report_config_error(exc)
+        return 1
+    if config.telegram is None:
+        sys.stderr.write(
+            "Missing [telegram] table in Refract configuration. "
+            "Add [telegram] with user_id and public_url.\n"
+        )
+        return 1
+
+    telegram_config = config.telegram
+    host = "127.0.0.1"
+    port = telegram_config.port
+    bound_socket = _bind_loopback_socket(host, port)
+    if bound_socket is None:
+        sys.stderr.write(
+            f"Cannot start Telegram gateway: port {port} on {host} is already in use.\n"
+        )
+        return 1
+
+    try:
+        configure_logging(config.logging)
+
+        import uvicorn
+
+        from refract import telegram as telegram_pkg
+
+        bot = telegram_pkg.TelegramBotClient(token)
+        menu_url = f"{telegram_config.public_url.rstrip('/')}/miniapp/"
+        try:
+            bot.set_chat_menu_button(telegram_config.user_id, "Refract", menu_url)
+        except telegram_pkg.TelegramBotError as exc:
+            log.warning(
+                "Failed to set Telegram chat menu button (status=%s); continuing",
+                exc.status_code,
+                extra={
+                    "event": "telegram.cli.menu_button_failed",
+                    "status_code": exc.status_code,
+                },
+            )
+
+        application = telegram_pkg.create_gateway_app(telegram_config, token)
+        worker = telegram_pkg.AlertWorker(telegram_config, bot)
+        server = uvicorn.Server(
+            uvicorn.Config(application, host=host, port=port, timeout_graceful_shutdown=5)
+        )
+
+        log.info(
+            "Launching Telegram gateway",
+            extra={"event": "cli.telegram", "host": host, "port": port},
+        )
+        worker.start()
+        try:
+            server.run(sockets=[bound_socket])
+        except KeyboardInterrupt:
+            log.info(
+                "Telegram gateway shutdown requested",
+                extra={"event": "cli.telegram.interrupted"},
+            )
+            return 0
+        except OSError:
+            sys.stderr.write(f"Cannot start Telegram gateway on {host}:{port}.\n")
+            return 1
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            if code != 0:
+                sys.stderr.write(f"Cannot start Telegram gateway on {host}:{port}.\n")
+                return 1
+            return 0
+        finally:
+            worker.stop()
+
+        if not server.started:
+            sys.stderr.write(f"Cannot start Telegram gateway on {host}:{port}.\n")
+            return 1
+        return 0
+    finally:
+        bound_socket.close()
+
+
 def _logging_overrides(args: argparse.Namespace) -> dict[str, str]:
     overrides = {
         "REFRACT_LOG_LEVEL": getattr(args, "log_level", None),
@@ -487,6 +590,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_install(args))
     if args.command == "stats":
         raise SystemExit(_stats(args))
+    if args.command == "telegram":
+        raise SystemExit(_telegram())
     if args.command not in {None, "serve"}:
         raise SystemExit(2)
 

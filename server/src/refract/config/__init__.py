@@ -29,6 +29,7 @@ from refract.config.models import (
     RetryPolicy,
     TargetConfig,
     TargetSelection,
+    TelegramConfig,
 )
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "RetryPolicy",
     "TargetConfig",
     "TargetSelection",
+    "TelegramConfig",
     "bound_error",
     "load_config",
     "load_config_bytes",

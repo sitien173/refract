@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import (
     BaseModel,
@@ -25,6 +26,7 @@ from refract.config.reasoning import ALL_REASONING_VALUES
 from refract.logging_setup import is_log_file_disabled
 
 DEFAULT_PORT = 8765
+DEFAULT_TELEGRAM_PORT = 8766
 DEFAULT_ASK_TIMEOUT_S = 300
 REFRACT_DIR = ".refract"
 CONFIG_FILE = "config.toml"
@@ -98,6 +100,15 @@ class NotificationsConfig:
 
 
 @dataclass(slots=True, frozen=True)
+class TelegramConfig:
+    """Telegram mini app gateway settings."""
+
+    user_id: int
+    public_url: str
+    port: int = DEFAULT_TELEGRAM_PORT
+
+
+@dataclass(slots=True, frozen=True)
 class DaemonConfig:
     home: Path
     host: str = "127.0.0.1"
@@ -115,6 +126,7 @@ class DaemonConfig:
     config_loaded_at: str = ""
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
+    telegram: TelegramConfig | None = None
     breaker_failure_threshold: int = 3
     breaker_base_cooldown_s: int = 60
     breaker_max_cooldown_s: int = 900
@@ -355,6 +367,33 @@ class NotificationsFile(_Model):
     enabled: bool = False
 
 
+class TelegramFile(_Model):
+    user_id: PositiveInt
+    public_url: str
+    port: Annotated[int, Field(ge=1, le=65535)] = DEFAULT_TELEGRAM_PORT
+
+    @field_validator("public_url")
+    @classmethod
+    def _public_url(cls, value: str) -> str:
+        url = value.strip()
+        if not url.startswith("https://") or any(ch.isspace() for ch in url):
+            raise PydanticCustomError("telegram_public_url", "must start with https://")
+        parsed = urlsplit(url)
+        try:
+            _ = parsed.port
+        except ValueError as exc:
+            raise PydanticCustomError("telegram_public_url", "must start with https://") from exc
+        if (
+            not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or "?" in url
+            or "#" in url
+        ):
+            raise PydanticCustomError("telegram_public_url", "must start with https://")
+        return url.rstrip("/")
+
+
 def _check_schema_version(value: Any) -> Any:
     """Reject booleans and floats, which ``Literal[4]`` would accept as ``4``."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -367,6 +406,7 @@ class ConfigFile(_Model):
     daemon: DaemonFile
     logging: LoggingFile = LoggingFile()
     notifications: NotificationsFile = NotificationsFile()
+    telegram: TelegramFile | None = None
     targets: Annotated[list[TargetFile], Field(min_length=1)]
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)]
 
