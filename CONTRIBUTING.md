@@ -223,7 +223,6 @@ already editing nearby code. Do not open changes only to fix them.
 | Biome config | `biome.json` uses the deprecated `recommended` key |
 | Scripts | `scripts/bump_version.py` lacks the exec bit |
 | Hook | `refract-session-start.py` runs at module level, without a `__main__` guard |
-| Skill frontmatter | `setting-up-refract/SKILL.md` has an unquoted `description` |
 | Plugin portability | Plugin tests run only on Ubuntu and use GNU `date +%s%N` and `timeout` |
 
 ## 8. Changing this guide

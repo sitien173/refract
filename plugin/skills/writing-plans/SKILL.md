@@ -1,6 +1,6 @@
 ---
 name: writing-plans
-description: "Use when a confirmed design needs an implementation plan, or the user asks to break agreed work into phases. Produces a resumable phase plan with baseline evidence, exact files, invariants, acceptance criteria, review checks, and verification commands. Without a confirmed design, use brainstorming first."
+description: "Use when a confirmed design needs an implementation plan, or the user asks to break agreed work into phases. Without a confirmed design, use brainstorming first."
 ---
 
 # Writing Plans
@@ -14,9 +14,10 @@ This skill owns plan structure. Load `coordinating-work` first.
 - Do not call `list` or `submit` while authoring.
 - Do not hard-code a default profile, target, model, or provider. Record a
   profile only when the user pins one.
-- Every path, criterion, and command is exact and checkable. Each command must
+- Every path, criterion, and command is exact and checkable. Each `Verification Checks` command must
   exist today and pass at the plan `base`. When one fails, the first phase
   repairs the baseline; otherwise every later evidence gate proves nothing.
+  `Worker Checks` have no plan baseline, because they can name files that the phase creates.
 
 ## Workflow
 
@@ -35,10 +36,10 @@ This skill owns plan structure. Load `coordinating-work` first.
    neither needs an API, schema, or fixture the other creates. Shared files such as
    lockfiles or `CHANGELOG.md` force a dependency. Reject cycles and unknown phase numbers.
 6. **Detail.** Fill the plan header and phase template below. Done when each phase
-   has exact files, preserved invariants, observable criteria, reviewer checks, and commands.
+   has exact files, preserved invariants, observable criteria, reviewer checks, worker checks, and verification checks,
+   and the draft passes [plan-checks.md](references/plan-checks.md).
 7. **Commit.** Specify one Conventional Commit message for the completed plan.
-   This sole branch commit replaces local phase checkpoints after every phase
-   passes.
+   This sole branch commit replaces local phase checkpoints after every phase passes.
 8. **Write.** Create `PLAN.md` and `.handover.md`; checkpoint them under `tracked`.
 9. **Confirm.** Ask the user to approve the plan before execution, then offer
    `executing-plans` (phase-by-phase) or `executing-plans-autonomously` (full run).
@@ -82,6 +83,8 @@ use `docs/plans/<slug>-plan.md`; convert it to folder layout before execution.
 - <observable criterion>
 **Reviewer Checklist:**
 - <risk or requirement to inspect>
+**Worker Checks:**
+- `<exact command for the tests of the phase files, or a build whose output the phase commits>`
 **Verification Checks:**
-- `<exact command>`
+- `<exact command, including the full test suite>`
 ```
