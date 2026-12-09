@@ -1,6 +1,6 @@
 ---
 name: writing-plans
-description: "Use when a confirmed design needs an implementation plan, or the user asks to break agreed work into phases. Produces a resumable phase plan with baseline evidence, exact files, invariants, acceptance criteria, review checks, and verification commands. Without a confirmed design, use brainstorming first."
+description: "Use when a confirmed design needs an implementation plan, or the user asks to break agreed work into phases. Without a confirmed design, use brainstorming first."
 ---
 
 # Writing Plans

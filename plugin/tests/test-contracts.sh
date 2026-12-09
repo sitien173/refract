@@ -660,4 +660,11 @@ if grep -R -F 'phase_base..HEAD' "${workflow_files[@]}"; then
     exit 1
 fi
 
+for skill in skills/*/SKILL.md; do
+    if ! grep -qE '^description: "Use .*"$' "$skill"; then
+        printf '%s description is not a double-quoted Use sentence\n' "$skill" >&2
+        exit 1
+    fi
+done
+
 printf 'contract tests passed\n'

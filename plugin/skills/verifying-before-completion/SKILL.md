@@ -1,6 +1,6 @@
 ---
 name: verifying-before-completion
-description: "Use before saying work is complete, fixed, passing, reviewed, or ready to hand off, including in a final summary, commit message, or PR description. Defines the fresh evidence each claim requires."
+description: "Use before saying work is complete, fixed, passing, reviewed, or ready to hand off, including in a final summary, commit message, or PR description."
 ---
 
 # Verifying Before Completion

@@ -1,6 +1,6 @@
 ---
 name: using-refract
-description: "Use at the start of every conversation, before the first reply, clarifying question, or tool call. Matches the request to the skills that apply and decides the Rigor of the work."
+description: "Use at the start of every conversation, before the first reply, clarifying question, or tool call."
 ---
 
 # Using Refract

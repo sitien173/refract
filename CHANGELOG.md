@@ -8,6 +8,7 @@
 - Changed the `FIX:` job prompt in `plugin/skills/coordinating-work/references/review.md` to include the absolute path of `worker-contract.md`. `FIX:` workers did not get the contract before.
 - Changed the plan workflow to cut full test-suite runs. Plans list `Worker Checks`, the tests for the phase files and any build whose output the phase commits, beside `Verification Checks`. The phase prompt `Done When` lists only `Worker Checks`, `FIX:` jobs run only the tests for their findings plus any build whose output the fix commits, and workers run a build once after the last edit that changes its output. In a new plan, workers no longer run the full suite, so a phase outside a wave without a fix cycle runs it 2 times instead of 3. A `FIX:` batch edits only the allowed paths that its prompt lists, and `Worker Checks` have no plan baseline. Phases of older plans have no `Worker Checks`, so their workers still run `Verification Checks`.
 - Updated the architecture and data flow diagrams in `docs/diagrams` and the README features list for 4.1.5: config files and tools, worker steps, the quota monitor, `refract tui`, `review_of`, reasoning overrides, and replay-safe retry and fallback.
+- Changed every plugin skill description to say only when to use the skill.
 
 ## 4.1.5 - 2026-12-09
 

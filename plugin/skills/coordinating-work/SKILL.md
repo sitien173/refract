@@ -1,6 +1,6 @@
 ---
 name: coordinating-work
-description: "Use for work whose Rigor is reviewed, planned, or full: multi-phase or multi-component changes, risky or design-dependent work, or any request for a plan. Load it before any Plan, Execute, or Review action and when resuming an interrupted plan. Covers Executor and Rigor, Refract setup, routing, job lifecycle, independent review, Git checkpoints, and handover. Skip it for Rigor quick."
+description: "Use for work whose Rigor is reviewed, planned, or full: multi-phase or multi-component changes, risky or design-dependent work, or any request for a plan. Load it before any Plan, Execute, or Review action and when resuming an interrupted plan. Skip it for Rigor quick."
 compatibility: Requires git. Executors external and hybrid also require a running Refract server.
 ---
 
