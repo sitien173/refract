@@ -1,7 +1,8 @@
 import { Button } from "@/components/ui/button";
 import { type Quotas, STATS_DAYS, type StatsDays, type StatsResponse, type TokenTotals } from "../../api";
-import { DailyChart, fillDays, fixed } from "../../components/DailyChart";
-import { ProviderCard } from "../../views/UsageView";
+import { DailyChart, fillDays } from "../../components/DailyChart";
+import { ProviderQuotaCard } from "../../components/ProviderQuotaCard";
+import { fixed } from "../../lib/format";
 import { ErrorBanner } from "../ErrorBanner";
 import { formatMiniAppError } from "../errors";
 
@@ -105,7 +106,7 @@ export function UsageScreen({ days, onDaysChange, stats, statsLoading, statsErro
         {quotas && quotas.providers.length > 0 && (
           <div className="flex flex-col gap-2.5">
             {quotas.providers.map((provider) => (
-              <ProviderCard key={provider.id} provider={provider} now={nowMs} />
+              <ProviderQuotaCard key={provider.id} provider={provider} now={nowMs} />
             ))}
           </div>
         )}

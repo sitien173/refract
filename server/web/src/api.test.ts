@@ -716,6 +716,62 @@ describe("stats API", () => {
     await expect(getStats(7, 0, fetcher as typeof fetch)).rejects.toMatchObject({ status: 400, code: "invalid_request" });
     await expect(getStats(7, 0, fetcher as typeof fetch)).rejects.toMatchObject({ status: 200, code: "invalid_response" });
   });
+
+  it("parses bucket_s and populated series buckets including null cache_hit_ratio", () => {
+    const series = [
+      {
+        start_s: 1767225600,
+        jobs_finished_by_state: { succeeded: 3, failed: 1 },
+        success_rate_by_target: { primary: 0.75 },
+        mean_attempt_duration_ms_by_target: { primary: 12500 },
+        tokens_by_model: {
+          "example-model": { total: 2400, cache_hit_ratio: 0.4 },
+          unassigned: { total: 50, cache_hit_ratio: null },
+        },
+        attempts_by_reason: { initial: 4, fallback: 1 },
+      },
+      {
+        start_s: 1767229200,
+        jobs_finished_by_state: {},
+        success_rate_by_target: {},
+        mean_attempt_duration_ms_by_target: {},
+        tokens_by_model: {},
+        attempts_by_reason: {},
+      },
+    ];
+    const parsed = StatsResponseSchema.safeParse({ ...sampleStats, bucket_s: 3600, series });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toMatchObject({ bucket_s: 3600, series });
+    }
+  });
+
+  it("parses bucket_s with an empty series list and rejects malformed series", () => {
+    const parsedEmpty = StatsResponseSchema.safeParse({ ...sampleStats, bucket_s: 21600, series: [] });
+    expect(parsedEmpty.success).toBe(true);
+    if (parsedEmpty.success) {
+      expect(parsedEmpty.data).toMatchObject({ bucket_s: 21600, series: [] });
+    }
+
+    expect(StatsResponseSchema.safeParse({ ...sampleStats, bucket_s: "3600", series: [] }).success).toBe(false);
+    expect(StatsResponseSchema.safeParse({ ...sampleStats, bucket_s: 3600, series: [{ start_s: "bad" }] }).success).toBe(false);
+    expect(
+      StatsResponseSchema.safeParse({
+        ...sampleStats,
+        bucket_s: 3600,
+        series: [
+          {
+            start_s: 1767225600,
+            jobs_finished_by_state: {},
+            success_rate_by_target: {},
+            mean_attempt_duration_ms_by_target: {},
+            tokens_by_model: { m1: { total: "bad", cache_hit_ratio: null } },
+            attempts_by_reason: {},
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
 });
 
 const sampleOverview = {

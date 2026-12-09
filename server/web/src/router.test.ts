@@ -15,6 +15,33 @@ it("routes /dashboard and /dashboard/ without console filter parameters to the o
   }
 });
 
+it("reads ?days=<1|7|30|365> on the overview route and keeps the overview view", () => {
+  for (const days of [1, 7, 30, 365] as const) {
+    for (const path of [`/dashboard/?days=${days}`, `/dashboard?days=${days}`]) {
+      const url = new URL(`http://localhost${path}`);
+      expect(readRoute(url)).toEqual({ view: "overview", jobId: null, filters: {}, tab: "transcript", days });
+      expect(routeRedirect(url)).toBeNull();
+    }
+  }
+});
+
+it("falls back to 7 days on the overview route for unknown days values", () => {
+  for (const bad of ["", "0", "2", "14", "abc", "30.5", "+30", " 30 ", "-1"]) {
+    const url = new URL(`http://localhost/dashboard/?days=${encodeURIComponent(bad)}`);
+    expect(readRoute(url)).toMatchObject({ view: "overview", days: 7 });
+    expect(routeRedirect(url)).toBeNull();
+  }
+});
+
+it("does not open the console for days alone but still redirects when a console key accompanies days", () => {
+  const alone = new URL("http://localhost/dashboard/?days=30");
+  expect(routeRedirect(alone)).toBeNull();
+  expect(readRoute(alone).view).toBe("overview");
+  const withFilter = new URL("http://localhost/dashboard/?days=30&state=failed");
+  expect(routeRedirect(withFilter)).toBe("/dashboard/jobs?days=30&state=failed");
+  expect(readRoute(withFilter)).toMatchObject({ view: "console", filters: { state: "failed" }, days: 7 });
+});
+
 it("redirects /dashboard/ with any console filter or cursor parameter to /dashboard/jobs keeping all parameters", () => {
   for (const query of ["state=failed", "project=p1", "repo=%2Fwork%2Frefract", "agent=adviser", "target=codex-main", "q=needle", "cursor=abc123", "state=failed&q=err&extra=1"]) {
     const url = new URL(`http://localhost/dashboard/?${query}`);
@@ -58,46 +85,20 @@ it("routes /dashboard/jobs and deep links to the console view without redirectin
   expect(jobPath("job/1")).toBe("/dashboard/jobs/job%2F1");
 });
 
-it("routes /dashboard/targets and /dashboard/targets/ to the targets view", () => {
-  for (const path of ["/dashboard/targets", "/dashboard/targets/"]) {
-    const url = new URL(`http://localhost${path}`);
-    expect(readRoute(url)).toEqual({ view: "targets", jobId: null, filters: {}, tab: "transcript", days: 7 });
-    expect(routeRedirect(url)).toBeNull();
+it("sends the removed /dashboard/insights, /dashboard/targets, and /dashboard/usage paths to the overview view with a redirect to /dashboard/", () => {
+  for (const base of ["/dashboard/insights", "/dashboard/targets", "/dashboard/usage"]) {
+    for (const path of [base, `${base}/`, `${base}?days=30`, `${base}/?days=365&state=failed`]) {
+      const url = new URL(`http://localhost${path}`);
+      expect(readRoute(url)).toEqual({ view: "overview", jobId: null, filters: {}, tab: "transcript", days: 7 });
+      expect(routeRedirect(url)).toBe("/dashboard/");
+    }
   }
 });
 
-it("routes /dashboard/usage and /dashboard/usage/ to the usage view without redirecting", () => {
-  for (const path of ["/dashboard/usage", "/dashboard/usage/", "/dashboard/usage?days=30"]) {
-    const url = new URL(`http://localhost${path}`);
-    expect(readRoute(url)).toEqual({ view: "usage", jobId: null, filters: {}, tab: "transcript", days: 7 });
-    expect(routeRedirect(url)).toBeNull();
-  }
-});
-
-it("routes /dashboard/insights with default 7 days, parses valid windows, and falls back to 7 for unknown days", () => {
-  for (const path of ["/dashboard/insights", "/dashboard/insights/"]) {
-    const url = new URL(`http://localhost${path}`);
-    expect(readRoute(url)).toEqual({
-      view: "insights",
-      jobId: null,
-      filters: {},
-      tab: "transcript",
-      days: 7,
-    });
-    expect(routeRedirect(url)).toBeNull();
-  }
-  for (const days of [1, 7, 30, 365] as const) {
-    expect(readRoute(new URL(`http://localhost/dashboard/insights?days=${days}`))).toMatchObject({ view: "insights", days });
-  }
-  for (const bad of ["", "0", "2", "14", "abc", "30.5", "+30", " 30 "]) {
-    expect(readRoute(new URL(`http://localhost/dashboard/insights?days=${encodeURIComponent(bad)}`))).toMatchObject({ view: "insights", days: 7 });
-  }
-});
-
-it("builds an insights URL with the selected days value", () => {
-  const base = new URL("http://localhost/dashboard/insights");
+it("builds an overview URL with the selected days value", () => {
+  const base = new URL("http://localhost/dashboard/");
   expect(daysUrl(base, 30).search).toBe("?days=30");
-  expect(daysUrl(new URL("http://localhost/dashboard/insights?days=30"), 7).search).toBe("?days=7");
+  expect(daysUrl(new URL("http://localhost/dashboard/?days=30"), 7).search).toBe("?days=7");
   expect(daysUrl(base, 1).search).toBe("?days=1");
   expect(daysUrl(base, 365).search).toBe("?days=365");
 });

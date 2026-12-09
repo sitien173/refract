@@ -4,7 +4,7 @@ import { createEvent, fireEvent, render, screen, within } from "@testing-library
 import { expect, it, vi } from "vitest";
 import { ViewNav } from "./ViewNav";
 
-it("renders a sticky translucent top bar with Overview, Jobs, Insights, Targets, and Usage links and no Board or Card links", () => {
+it("renders a sticky translucent top bar with exactly the Overview and Jobs links and no removed view links", () => {
   render(<ViewNav current="overview" onNavigate={vi.fn()} />);
 
   const header = screen.getByRole("banner");
@@ -12,59 +12,28 @@ it("renders a sticky translucent top bar with Overview, Jobs, Insights, Targets,
 
   const nav = within(header).getByRole("navigation", { name: "Views" });
   const links = within(nav).getAllByRole("link");
-  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Insights", "Targets", "Usage"]);
+  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs"]);
   expect(links[0]).toHaveAttribute("href", "/dashboard/");
   expect(links[1]).toHaveAttribute("href", "/dashboard/jobs");
-  expect(links[2]).toHaveAttribute("href", "/dashboard/insights");
-  expect(links[3]).toHaveAttribute("href", "/dashboard/targets");
-  expect(links[4]).toHaveAttribute("href", "/dashboard/usage");
-  expect(within(nav).queryByRole("link", { name: /board|card/i })).not.toBeInTheDocument();
+  for (const name of ["Insights", "Targets", "Usage", /board|card/i]) {
+    expect(within(nav).queryByRole("link", { name })).not.toBeInTheDocument();
+  }
 });
 
 it("marks only the active view link with aria-current and applies pressable active scale classes", () => {
   const { rerender } = render(<ViewNav current="overview" onNavigate={vi.fn()} />);
   const overview = screen.getByRole("link", { name: "Overview" });
   const jobs = screen.getByRole("link", { name: "Jobs" });
-  const insights = screen.getByRole("link", { name: "Insights" });
-  const targets = screen.getByRole("link", { name: "Targets" });
-  const usage = screen.getByRole("link", { name: "Usage" });
 
   expect(overview).toHaveAttribute("aria-current", "page");
   expect(jobs).not.toHaveAttribute("aria-current");
-  expect(insights).not.toHaveAttribute("aria-current");
-  expect(targets).not.toHaveAttribute("aria-current");
-  expect(usage).not.toHaveAttribute("aria-current");
-  for (const link of [overview, jobs, insights, targets, usage]) {
+  for (const link of [overview, jobs]) {
     expect(link).toHaveClass("active:scale-[0.97]", "motion-reduce:active:scale-100");
   }
 
   rerender(<ViewNav current="console" onNavigate={vi.fn()} />);
   expect(jobs).toHaveAttribute("aria-current", "page");
   expect(overview).not.toHaveAttribute("aria-current");
-  expect(insights).not.toHaveAttribute("aria-current");
-  expect(targets).not.toHaveAttribute("aria-current");
-  expect(usage).not.toHaveAttribute("aria-current");
-
-  rerender(<ViewNav current="insights" onNavigate={vi.fn()} />);
-  expect(insights).toHaveAttribute("aria-current", "page");
-  expect(overview).not.toHaveAttribute("aria-current");
-  expect(jobs).not.toHaveAttribute("aria-current");
-  expect(targets).not.toHaveAttribute("aria-current");
-  expect(usage).not.toHaveAttribute("aria-current");
-
-  rerender(<ViewNav current="targets" onNavigate={vi.fn()} />);
-  expect(targets).toHaveAttribute("aria-current", "page");
-  expect(overview).not.toHaveAttribute("aria-current");
-  expect(jobs).not.toHaveAttribute("aria-current");
-  expect(insights).not.toHaveAttribute("aria-current");
-  expect(usage).not.toHaveAttribute("aria-current");
-
-  rerender(<ViewNav current="usage" onNavigate={vi.fn()} />);
-  expect(usage).toHaveAttribute("aria-current", "page");
-  expect(overview).not.toHaveAttribute("aria-current");
-  expect(jobs).not.toHaveAttribute("aria-current");
-  expect(insights).not.toHaveAttribute("aria-current");
-  expect(targets).not.toHaveAttribute("aria-current");
 });
 
 it("navigates in-app without a full page reload on plain clicks and allows modifier clicks", () => {
@@ -79,20 +48,20 @@ it("navigates in-app without a full page reload on plain clicks and allows modif
         e.preventDefault();
       }}
     >
-      <ViewNav current="console" onNavigate={onNavigate} />
+      <ViewNav current="overview" onNavigate={onNavigate} />
     </div>,
   );
 
-  const targets = screen.getByRole("link", { name: "Targets" });
-  const plainClick = createEvent.click(targets, { button: 0 });
-  fireEvent(targets, plainClick);
+  const jobs = screen.getByRole("link", { name: "Jobs" });
+  const plainClick = createEvent.click(jobs, { button: 0 });
+  fireEvent(jobs, plainClick);
   expect(parentSawDefaultPrevented).toBe(true);
-  expect(onNavigate).toHaveBeenCalledWith("/dashboard/targets");
+  expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs");
 
   onNavigate.mockClear();
   parentSawDefaultPrevented = null;
-  const modifiedClick = createEvent.click(targets, { button: 0, ctrlKey: true });
-  fireEvent(targets, modifiedClick);
+  const modifiedClick = createEvent.click(jobs, { button: 0, ctrlKey: true });
+  fireEvent(jobs, modifiedClick);
   expect(parentSawDefaultPrevented).toBe(false);
   expect(onNavigate).not.toHaveBeenCalled();
 });

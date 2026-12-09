@@ -11,7 +11,7 @@
 @source "../components/ui/button.tsx";
 @source "../components/ui/progress.tsx";
 @source "../lib/jobs.ts";
-@source "../views/UsageView.tsx";
+@source "../components/ProviderQuotaCard.tsx";
 
 /* Map Telegram WebApp theme CSS custom properties onto the shared design tokens with safe fallbacks. */
 :root {

@@ -4,6 +4,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
@@ -415,6 +416,25 @@ async def test_stats_api_returns_valid_body() -> None:
         status, body, _ = await api_request(app, "/dashboard/api/stats?days=7", method="GET")
         assert status == 200
         assert body["days"] == 7
+        assert body["bucket_s"] == 21600
+        series = body["series"]
+        assert len(series) in {28, 29}
+        starts = [entry["start_s"] for entry in series]
+        assert all(isinstance(value, int) for value in starts)
+        assert starts == sorted(starts)
+        assert all(
+            later - earlier == 21600
+            for earlier, later in pairwise(starts)
+        )
+        for entry in series:
+            assert entry == {
+                "start_s": entry["start_s"],
+                "jobs_finished_by_state": {},
+                "success_rate_by_target": {},
+                "mean_attempt_duration_ms_by_target": {},
+                "tokens_by_model": {},
+                "attempts_by_reason": {},
+            }
         assert body["tokens"]["total"] == {
             "input": 0,
             "uncached_input": 0,

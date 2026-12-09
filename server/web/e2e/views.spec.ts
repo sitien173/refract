@@ -19,23 +19,27 @@ test("overview loads seeded data without fetching jobs, opens the filtered conso
 
   const summary = page.getByRole("region", { name: "Status summary" });
   const tiles = summary.getByRole("link");
-  await expect(tiles).toHaveCount(4);
+  await expect(tiles).toHaveCount(3);
   await expect(tiles.nth(0)).toHaveAttribute("data-tone", "neutral");
   await expect(tiles.nth(0)).toContainText("Healthy");
   await expect(tiles.nth(1)).toContainText("Needs you");
   await expect(tiles.nth(2)).toContainText("Running");
-  await expect(tiles.nth(3)).toContainText("Last 7 days");
+  for (const name of ["Success rate", "Jobs finished", "Worker hours", "Cache hit ratio", "Failover saves"]) {
+    await expect(summary.getByRole("region", { name })).toBeVisible();
+  }
 
   await expect(page.getByRole("region", { name: "Now running" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Needs attention" })).toBeVisible();
 
-  const targetsRegion = page.getByRole("region", { name: "Targets" });
-  await expect(targetsRegion.getByRole("heading", { level: 3, name: "claude · 2 targets · 2 healthy" })).toBeVisible();
-  await expect(targetsRegion.getByRole("link", { name: /e2e-next/ })).toHaveAttribute("href", "/dashboard/jobs?target=e2e-next");
+  const targetsRegion = page.getByRole("region", { name: "Targets", exact: true });
+  await expect(targetsRegion.getByRole("region", { name: "Configuration health" })).toContainText("Valid");
+  await expect(targetsRegion.getByRole("table", { name: "Targets" }).getByRole("rowheader")).toHaveText(["e2e", "e2e-next"]);
+  await expect(page.getByRole("region", { name: "Quotas", exact: true }).getByRole("button", { name: "Refresh quotas" })).toBeVisible();
 
-  const usageRegion = page.getByRole("region", { name: "Usage, last 7 days" });
-  await expect(usageRegion.getByRole("group", { name: /^Daily jobs finished/ })).toBeVisible();
-  await expect(usageRegion.getByRole("link", { name: "View insights" })).toHaveAttribute("href", "/dashboard/insights?days=7");
+  for (const name of ["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]) {
+    await expect(page.getByRole("region", { name, exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole("region", { name: "Jobs finished by state" }).getByRole("table", { name: "Jobs finished by state legend" })).toBeVisible();
 
   expect(jobListRequests).toEqual([]);
 
@@ -53,6 +57,66 @@ test("overview loads seeded data without fetching jobs, opens the filtered conso
   await page.goto("/dashboard/unknown-view");
   await expect(page).toHaveURL(/\/dashboard\/$/);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+});
+
+test("overview time range picker writes ?days= and refetches stats, and days alone stays on Overview", async ({ page }) => {
+  await page.goto("/dashboard/");
+  const picker = page.getByRole("group", { name: "Time range" });
+  await expect(picker.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  const workerHours = page.getByRole("region", { name: "Worker hours" });
+  await expect(workerHours).toContainText("Last 7 days");
+
+  const stats30 = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/dashboard/api/stats" && url.searchParams.get("days") === "30" && response.status() === 200;
+  });
+  await picker.getByRole("button", { name: "30 days" }).click();
+  await stats30;
+  await expect(page).toHaveURL(/\/dashboard\/\?days=30$/);
+  await expect(picker.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+  await expect(workerHours).toContainText("Last 30 days");
+
+  await page.goto("/dashboard/?days=365");
+  await expect(page).toHaveURL(/\/dashboard\/\?days=365$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Time range" }).getByRole("button", { name: "365 days" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("region", { name: "Job console" })).toHaveCount(0);
+
+  await page.goto("/dashboard/?days=bogus");
+  await expect(page.getByRole("group", { name: "Time range" }).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("overview keeps a closed row closed after reload and sizes charts at a narrow width and after the row opens again", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/dashboard/");
+  const jobsRow = page.getByRole("region", { name: "Jobs", exact: true });
+  const trigger = jobsRow.getByRole("button", { name: "Jobs", exact: true });
+  const chart = page.getByRole("region", { name: "Jobs finished by state" }).locator('[data-slot="chart"]');
+
+  const expectChartSize = async () => {
+    await expect(chart).toBeVisible();
+    await expect
+      .poll(async () => {
+        const box = await chart.boundingBox();
+        return box !== null && box.width > 0 && box.height > 0;
+      })
+      .toBe(true);
+  };
+
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expectChartSize();
+
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(chart).toBeHidden();
+  await expect(page.getByRole("region", { name: "Status", exact: true }).getByRole("button", { name: "Status", exact: true })).toHaveAttribute("aria-expanded", "true");
+
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expectChartSize();
 });
 
 test("overview surfaces a live pending question under Needs attention and links directly to the job", async ({ page, request }) => {
@@ -94,7 +158,7 @@ test("overview surfaces a live pending question under Needs attention and links 
   }
 });
 
-test("navigates between Jobs and Targets, shows Live status, and skips the job list query on Targets", async ({ page }) => {
+test("Overview Targets row shows configuration health and the 9-column target table, skips the job list query, and the navigation has 2 links", async ({ page }) => {
   const jobListRequests: string[] = [];
   page.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
@@ -103,19 +167,23 @@ test("navigates between Jobs and Targets, shows Live status, and skips the job l
     }
   });
 
-  await page.goto("/dashboard/targets");
-  await expect(page.getByRole("heading", { level: 1, name: "Targets" })).toBeVisible();
+  await page.goto("/dashboard/");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link", { name: "Targets" })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs"]);
+  await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current", "page");
 
-  await expect(page.getByText(/Configuration is valid/)).toBeVisible();
-  await expect(page.getByRole("article")).toHaveCount(0);
-  await expect(page.getByText("2 targets, 2 healthy")).toBeVisible();
+  const row = page.getByRole("region", { name: "Targets", exact: true });
+  const health = row.getByRole("region", { name: "Configuration health" });
+  await expect(health).toContainText("Valid");
+  await expect(health).toContainText("Source:");
+  await expect(row.getByRole("article")).toHaveCount(0);
+  await expect(row.getByText("2 targets, 2 healthy")).toBeVisible();
 
-  const table = page.getByRole("table", { name: "Targets" });
+  const table = row.getByRole("table", { name: "Targets" });
   await expect(table).toBeVisible();
   const headers = table.getByRole("columnheader");
   await expect(headers).toHaveText(["Target", "Backend", "Model", "Health", "Breaker", "Active / Max", "Cooldown (s)", "Open until", "Probing"]);
@@ -142,24 +210,38 @@ test("navigates between Jobs and Targets, shows Live status, and skips the job l
   await expect(page.getByText("consult · e2e-seed-100")).toBeVisible();
   expect(jobListRequests.length).toBeGreaterThan(0);
 
-  await nav.getByRole("link", { name: "Targets" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/targets$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Targets" })).toBeVisible();
-
   await page.goBack();
-  await expect(page).toHaveURL(/\/dashboard\/jobs$/);
-  await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard\/$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 
   await page.goForward();
-  await expect(page).toHaveURL(/\/dashboard\/targets$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Targets" })).toBeVisible();
-
-  await page.getByRole("button", { name: "Back to console" }).click();
   await expect(page).toHaveURL(/\/dashboard\/jobs$/);
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
 });
 
-test("sorts unhealthy and open-breaker targets first and displays invalid config errors", async ({ page }) => {
+test("the old Insights, Targets, and Usage paths open Overview at /dashboard/ with the default range", async ({ page }) => {
+  for (const path of ["/dashboard/insights?days=30", "/dashboard/targets", "/dashboard/usage"]) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/\/dashboard\/$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("group", { name: "Time range" }).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("region", { name: "Targets", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Quotas", exact: true })).toBeVisible();
+  }
+});
+
+test("the Health tile links to the Targets row on the same page", async ({ page }) => {
+  await page.goto("/dashboard/");
+  const healthTile = page.getByRole("region", { name: "Status summary" }).getByRole("link").first();
+  await expect(healthTile).toHaveAttribute("href", "#targets");
+  await healthTile.click();
+  await expect(page).toHaveURL(/\/dashboard\/#targets$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Targets", exact: true })).toBeInViewport();
+});
+
+test("Overview Targets row sorts unhealthy and open-breaker targets first and displays invalid config errors", async ({ page }) => {
   await page.route("**/dashboard/api/targets", async (route) => {
     await route.fulfill({
       json: {
@@ -227,12 +309,12 @@ test("sorts unhealthy and open-breaker targets first and displays invalid config
     });
   });
 
-  await page.goto("/dashboard/targets");
-  const alert = page.getByRole("alert");
-  await expect(alert).toContainText("Configuration error");
+  await page.goto("/dashboard/");
+  const alert = page.getByRole("alert").filter({ hasText: "Configuration error" });
   await expect(alert).toContainText("Broken TOML at line 4");
+  await expect(page.getByRole("region", { name: "Configuration health" })).toContainText("Not valid");
 
-  await expect(page.getByRole("article")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Targets", exact: true }).getByRole("article")).toHaveCount(0);
   await expect(page.getByText("4 targets, 3 healthy")).toBeVisible();
 
   const table = page.getByRole("table", { name: "Targets" });
@@ -273,7 +355,7 @@ test("sorts unhealthy and open-breaker targets first and displays invalid config
   expect(scrollMetrics.scrollWidth).toBeGreaterThan(scrollMetrics.clientWidth);
 });
 
-test("keeps the Targets table header sticky while scrolling inside the table wrapper", async ({ page }) => {
+test("keeps the Overview Targets table header sticky while scrolling inside the table wrapper", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
   await page.route("**/dashboard/api/targets", async (route) => {
     const targets = Array.from({ length: 40 }, (_, index) => ({
@@ -305,8 +387,8 @@ test("keeps the Targets table header sticky while scrolling inside the table wra
     });
   });
 
-  await page.goto("/dashboard/targets");
-  await expect(page.getByRole("heading", { level: 2, name: "Target list" })).toBeVisible();
+  await page.goto("/dashboard/");
+  await expect(page.getByRole("heading", { level: 3, name: "Target list" })).toBeVisible();
   await expect(page.getByText("40 targets, 40 healthy")).toBeVisible();
 
   const table = page.getByRole("table", { name: "Targets" });
@@ -345,7 +427,7 @@ function formatFixed(value: number, digits: number): string {
   return exact.slice(0, digits === 0 ? cut - 1 : cut);
 }
 
-test("insights shows seeded metrics matching /dashboard/api/stats, switches windows with URL updates, and skips job list requests", async ({ page }) => {
+test("overview stats panels match /dashboard/api/stats, switch windows with URL updates, and skip job list requests", async ({ page }) => {
   const jobListRequests: string[] = [];
   page.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
@@ -359,7 +441,7 @@ test("insights shows seeded metrics matching /dashboard/api/stats, switches wind
     return url.pathname === "/dashboard/api/stats" && url.searchParams.get("days") === "7" && response.status() === 200;
   });
 
-  await page.goto("/dashboard/insights");
+  await page.goto("/dashboard/");
   const stats7Response = await stats7Promise;
   const expectedOffset = await page.evaluate(() => -new Date().getTimezoneOffset() || 0);
   expect(new URL(stats7Response.url()).searchParams.get("tz_offset_minutes")).toBe(String(expectedOffset));
@@ -370,20 +452,19 @@ test("insights shows seeded metrics matching /dashboard/api/stats, switches wind
     tokens: { total: { cache_hit_ratio: number } };
   };
 
-  await expect(page.getByRole("heading", { level: 1, name: "Insights" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
-  const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link", { name: "Insights" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  const picker = page.getByRole("group", { name: "Time range" });
+  await expect(picker.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
 
-  const kpiValue = (label: string) => page.locator("dt", { hasText: new RegExp(`^${label}$`) }).locator("xpath=following-sibling::dd");
-  await expect(kpiValue("Success rate")).toHaveText(`${formatFixed(stats7.work_delegated.success_rate * 100, 1)}%`);
-  await expect(kpiValue("Worker hours")).toHaveText(formatFixed(stats7.work_delegated.worker_hours, 2));
-  await expect(kpiValue("Cache hit ratio")).toHaveText(`${formatFixed(stats7.tokens.total.cache_hit_ratio * 100, 1)}%`);
-  await expect(kpiValue("Failover saves")).toHaveText((stats7.failover_saves.skipped_targets + stats7.failover_saves.retries).toLocaleString());
+  const summary = page.getByRole("region", { name: "Status summary" });
+  const statValue = (name: string) => summary.getByRole("region", { name, exact: true });
+  await expect(statValue("Success rate")).toContainText(`${formatFixed(stats7.work_delegated.success_rate * 100, 1)}%`);
+  await expect(statValue("Worker hours")).toContainText(formatFixed(stats7.work_delegated.worker_hours, 2));
+  await expect(statValue("Cache hit ratio")).toContainText(`${formatFixed(stats7.tokens.total.cache_hit_ratio * 100, 1)}%`);
+  await expect(statValue("Failover saves")).toContainText((stats7.failover_saves.skipped_targets + stats7.failover_saves.retries).toLocaleString());
 
-  await expect(page.getByRole("group", { name: /^Daily jobs finished/ })).toBeVisible();
   const breakdownTable = page.getByRole("table", { name: "Jobs by profile, agent, target, and state" });
   const seededJobs = breakdownTable
     .getByRole("row")
@@ -393,51 +474,35 @@ test("insights shows seeded metrics matching /dashboard/api/stats, switches wind
   await expect(seededJobs).toHaveText("101");
 
   for (const tableName of ["Tokens by model", "Tokens by backend", "Tokens by target"]) {
-    await expect(page.getByRole("table", { name: tableName })).toBeVisible();
+    await expect(page.getByRole("table", { name: tableName, exact: true })).toBeVisible();
   }
-  await expect(page.getByRole("table", { name: "Tokens by model" }).getByRole("row", { name: /^e2e / })).toBeVisible();
-
-  const initialAttempts = async () => Number(((await kpiValue("Initial attempts").textContent()) ?? "").replace(/,/g, ""));
-  const initialIn7Days = await initialAttempts();
+  await expect(page.getByRole("table", { name: "Tokens by model", exact: true }).getByRole("row", { name: /^e2e / })).toBeVisible();
 
   // e2e-metric-old is 20 days old: outside 7 days and inside 30 and 365 days.
-  await page.getByRole("button", { name: "30 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/insights\?days=30$/);
-  await expect(page.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
-  await expect(seededJobs).toHaveText("102");
-  await expect.poll(initialAttempts).toBeGreaterThanOrEqual(initialIn7Days + 1);
-
-  await page.getByRole("button", { name: "365 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/insights\?days=365$/);
-  await expect(page.getByRole("button", { name: "365 days" })).toHaveAttribute("aria-pressed", "true");
+  await picker.getByRole("button", { name: "30 days" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/\?days=30$/);
+  await expect(picker.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
   await expect(seededJobs).toHaveText("102");
 
-  await page.getByRole("button", { name: "1 day" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/insights\?days=1$/);
-  await expect(page.getByRole("button", { name: "1 day" })).toHaveAttribute("aria-pressed", "true");
+  await picker.getByRole("button", { name: "365 days" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/\?days=365$/);
+  await expect(picker.getByRole("button", { name: "365 days" })).toHaveAttribute("aria-pressed", "true");
+  await expect(seededJobs).toHaveText("102");
+
+  await picker.getByRole("button", { name: "1 day" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/\?days=1$/);
+  await expect(picker.getByRole("button", { name: "1 day" })).toHaveAttribute("aria-pressed", "true");
   await expect(seededJobs).toHaveText("101");
 
-  await page.getByRole("button", { name: "7 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/insights\?days=7$/);
-  await expect(page.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  await picker.getByRole("button", { name: "7 days" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/\?days=7$/);
+  await expect(picker.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
   await expect(seededJobs).toHaveText("101");
 
   expect(jobListRequests).toEqual([]);
-
-  await nav.getByRole("link", { name: "Targets" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/targets$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Targets" })).toBeVisible();
-
-  await nav.getByRole("link", { name: "Insights" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/insights$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Insights" })).toBeVisible();
-
-  await page.getByRole("button", { name: "Back to console" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/jobs$/);
-  await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
 });
 
-test("insights falls back to 7 days on unknown days query and shows empty-state KPIs when stats are empty", async ({ page }) => {
+test("overview falls back to 7 days on an unknown days query and shows empty-state stat panels when stats are empty", async ({ page }) => {
   const requestedDays: string[] = [];
   await page.route("**/dashboard/api/stats**", async (route) => {
     const url = new URL(route.request().url());
@@ -457,13 +522,13 @@ test("insights falls back to 7 days on unknown days query and shows empty-state 
     });
   });
 
-  await page.goto("/dashboard/insights?days=bogus");
-  await expect(page.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  await page.goto("/dashboard/?days=bogus");
+  await expect(page.getByRole("group", { name: "Time range" }).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
   expect(requestedDays).toContain("7");
 
-  const kpiValue = (label: string) => page.locator("dt", { hasText: new RegExp(`^${label}$`) }).locator("xpath=following-sibling::dd");
-  await expect(kpiValue("Success rate")).toHaveText("No finished jobs");
-  await expect(kpiValue("Cache hit ratio")).toHaveText("No token data");
+  const summary = page.getByRole("region", { name: "Status summary" });
+  await expect(summary.getByRole("region", { name: "Success rate", exact: true })).toContainText("No finished jobs");
+  await expect(summary.getByRole("region", { name: "Cache hit ratio", exact: true })).toContainText("No token data");
   await expect(page.getByText("No token usage in this window.")).toBeVisible();
 });
 
@@ -595,26 +660,20 @@ test("displays a failover chain in Attempts and failure_kind with state badges i
   await expect(rows.nth(2)).toContainText("4.5 s");
 });
 
-test("Overview, Insights, and Targets keep normal document scroll", async ({ page }) => {
+test("Overview keeps normal document scroll", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 300 });
-  for (const [path, heading] of [
-    ["/dashboard/", "Overview"],
-    ["/dashboard/insights", "Insights"],
-    ["/dashboard/targets", "Targets"],
-  ] as const) {
-    await page.goto(path);
-    await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
-    const metrics = await page.evaluate(() => {
-      window.scrollTo(0, 200);
-      return {
-        scrollHeight: document.scrollingElement?.scrollHeight ?? 0,
-        innerHeight: window.innerHeight,
-        scrollY: window.scrollY,
-      };
-    });
-    expect(metrics.scrollHeight).toBeGreaterThan(metrics.innerHeight);
-    expect(metrics.scrollY).toBeGreaterThan(0);
-  }
+  await page.goto("/dashboard/");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+  const metrics = await page.evaluate(() => {
+    window.scrollTo(0, 200);
+    return {
+      scrollHeight: document.scrollingElement?.scrollHeight ?? 0,
+      innerHeight: window.innerHeight,
+      scrollY: window.scrollY,
+    };
+  });
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.innerHeight);
+  expect(metrics.scrollY).toBeGreaterThan(0);
 });
 
 test("update banner shows across views without scrolling the console frame and stays closed for the same version after reload", async ({ page }) => {

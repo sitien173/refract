@@ -172,8 +172,26 @@ export const TokenTotalsSchema = z.object({
 });
 export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
 
+export const StatsSeriesTokenEntrySchema = z.object({
+  total: z.number(),
+  cache_hit_ratio: z.number().nullable(),
+});
+export type StatsSeriesTokenEntry = z.infer<typeof StatsSeriesTokenEntrySchema>;
+
+export const StatsSeriesBucketSchema = z.object({
+  start_s: z.number(),
+  jobs_finished_by_state: z.record(z.string(), z.number()),
+  success_rate_by_target: z.record(z.string(), z.number().nullable()),
+  mean_attempt_duration_ms_by_target: z.record(z.string(), z.number().nullable()),
+  tokens_by_model: z.record(z.string(), StatsSeriesTokenEntrySchema),
+  attempts_by_reason: z.record(z.string(), z.number()),
+});
+export type StatsSeriesBucket = z.infer<typeof StatsSeriesBucketSchema>;
+
 export const StatsResponseSchema = z.object({
   days: z.number(),
+  bucket_s: z.number().optional(),
+  series: z.array(StatsSeriesBucketSchema).optional(),
   work_delegated: z.object({
     by_agent: z.record(z.string(), z.record(z.string(), z.number())),
     by_state: z.record(z.string(), z.number()),

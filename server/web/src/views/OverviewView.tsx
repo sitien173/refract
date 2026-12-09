@@ -1,11 +1,20 @@
-import { useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { Overview, OverviewActiveJob, Quotas, StatsResponse, TargetsResponse, TargetView } from "../api";
-import { DailyChart, fillDays, fixed } from "../components/DailyChart";
+import type { Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, TargetsResponse, TokenTotals } from "../api";
+import { DashboardRow } from "../components/dashboard/DashboardRow";
+import { Panel } from "../components/dashboard/Panel";
+import { StatPanel } from "../components/dashboard/StatPanel";
+import { formatDaysLabel, TimeRangePicker } from "../components/dashboard/TimeRangePicker";
+import { TimeSeriesPanel } from "../components/dashboard/TimeSeriesPanel";
+import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
+import { TargetsTable } from "../components/TargetsTable";
+import { fixed } from "../lib/format";
 import { type JobStateTone, jobStateTone } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
+import { buildChartSeries, type ChartSeriesData, extractCacheHitRatios, extractTokenTotals } from "../lib/series";
 import { jobPath } from "../router";
-import { ProviderCard } from "./UsageView";
 
 export type OverviewViewProps = {
   overview: Overview | null;
@@ -18,9 +27,13 @@ export type OverviewViewProps = {
   stats: StatsResponse | null;
   statsLoading: boolean;
   statsError: string | null;
+  days: StatsDays;
+  onDaysChange: (days: StatsDays) => void;
   quotas?: Quotas | null;
   quotasLoading?: boolean;
   quotasError?: string | null;
+  quotasRefreshing?: boolean;
+  onRefreshQuotas?: () => void;
   onNavigate: (path: string) => void;
   nowMs?: number;
 };
@@ -37,14 +50,8 @@ type TileSpec = {
   tone: TileTone;
 };
 
-type BackendGroup = {
-  backend: string;
-  targets: TargetView[];
-  healthyCount: number;
-  attentionRank: number;
-};
-
 const TICK_MS = 1000;
+const TARGETS_ANCHOR = "#targets";
 const percent = (ratio: number) => `${fixed(ratio * 100, 1)}%`;
 const count = (value: number) => value.toLocaleString();
 
@@ -78,39 +85,6 @@ function handleLinkClick(event: React.MouseEvent<HTMLAnchorElement>, href: strin
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
   event.preventDefault();
   onNavigate(href);
-}
-
-function tileToneClass(tone: TileTone): string {
-  switch (tone) {
-    case "error":
-      return "bg-error-surface text-error-foreground ring-1 ring-destructive/30";
-    case "warning":
-      return "bg-warning-surface text-warning-foreground ring-1 ring-warning/30";
-    default:
-      return "bg-card text-card-foreground";
-  }
-}
-
-function tileBadgeClass(tone: TileTone): string {
-  switch (tone) {
-    case "error":
-      return "bg-destructive/12 text-error-foreground";
-    case "warning":
-      return "bg-warning/15 text-warning-foreground";
-    default:
-      return "bg-muted text-muted-foreground";
-  }
-}
-
-function tileDotClass(tone: TileTone): string {
-  switch (tone) {
-    case "error":
-      return "bg-destructive";
-    case "warning":
-      return "bg-warning";
-    default:
-      return "bg-muted-foreground";
-  }
 }
 
 function stateToneDotClass(tone: JobStateTone): string {
@@ -154,30 +128,6 @@ function formatActiveState(state: string): string {
   }
 }
 
-function targetAttentionRank(target: TargetView): number {
-  if (!target.healthy || target.breaker_state === "open") return 0;
-  if (target.breaker_state !== "closed") return 1;
-  return 2;
-}
-
-function groupTargetsByBackend(targets: readonly TargetView[]): BackendGroup[] {
-  const map = new Map<string, BackendGroup>();
-  for (const target of targets) {
-    let group = map.get(target.backend);
-    if (!group) {
-      group = { backend: target.backend, targets: [], healthyCount: 0, attentionRank: 2 };
-      map.set(target.backend, group);
-    }
-    group.targets.push(target);
-    if (target.healthy) group.healthyCount += 1;
-    group.attentionRank = Math.min(group.attentionRank, targetAttentionRank(target));
-  }
-  for (const group of map.values()) {
-    group.targets.sort((a, b) => targetAttentionRank(a) - targetAttentionRank(b) || a.id.localeCompare(b.id));
-  }
-  return [...map.values()].sort((a, b) => a.attentionRank - b.attentionRank || a.backend.localeCompare(b.backend));
-}
-
 function buildHealthTile(overview: Overview | null, targets: TargetsResponse | null, overviewError: string | null, targetsError: string | null): TileSpec {
   if (!targets && !overview) {
     const err = targetsError ?? overviewError;
@@ -186,7 +136,7 @@ function buildHealthTile(overview: Overview | null, targets: TargetsResponse | n
       label: err ? "Unavailable" : "Loading…",
       value: err ? "!" : "-",
       detail: err ?? "Checking targets and failures",
-      href: "/dashboard/targets",
+      href: TARGETS_ANCHOR,
       tone: err ? "error" : "neutral",
     };
   }
@@ -204,7 +154,7 @@ function buildHealthTile(overview: Overview | null, targets: TargetsResponse | n
       value: count(issueCount),
       unit: issueCount === 1 ? "issue" : "issues",
       detail: `${unhealthyTargets.length} unhealthy · ${recentFailures} failed (24h)`,
-      href: "/dashboard/targets",
+      href: TARGETS_ANCHOR,
       tone: "error",
     };
   }
@@ -229,7 +179,7 @@ function buildHealthTile(overview: Overview | null, targets: TargetsResponse | n
       value: count(unhealthyTargets.length),
       unit: unhealthyTargets.length === 1 ? "target" : "targets",
       detail: `${unhealthyTargets.length} of ${targetList.length} unhealthy · 0 failed (24h)`,
-      href: "/dashboard/targets",
+      href: TARGETS_ANCHOR,
       tone: "error",
     };
   }
@@ -253,7 +203,7 @@ function buildHealthTile(overview: Overview | null, targets: TargetsResponse | n
       label: targetsError ? "Unavailable" : "Checking",
       value: "-",
       detail: `${targetsError ? "Targets unavailable" : "Checking targets"} · 0 failed (24h)`,
-      href: "/dashboard/targets",
+      href: TARGETS_ANCHOR,
       tone: "neutral",
     };
   }
@@ -264,7 +214,7 @@ function buildHealthTile(overview: Overview | null, targets: TargetsResponse | n
     value: "0",
     unit: "issues",
     detail: `${targetList.length}/${targetList.length} targets healthy · 0 failed (24h)`,
-    href: "/dashboard/targets",
+    href: TARGETS_ANCHOR,
     tone: "neutral",
   };
 }
@@ -331,67 +281,6 @@ function buildRunningTile(overview: Overview | null, overviewError: string | nul
   };
 }
 
-function buildUsageTile(stats: StatsResponse | null, statsError: string | null): TileSpec {
-  if (!stats) {
-    return {
-      title: "Last 7 days",
-      label: statsError ? "Unavailable" : "Loading…",
-      value: "-",
-      detail: statsError ?? "Loading 7-day usage",
-      href: "/dashboard/insights?days=7",
-      tone: "neutral",
-    };
-  }
-
-  const totalJobs = Object.values(stats.work_delegated.by_state).reduce((sum, value) => sum + value, 0);
-  const succeeded = stats.work_delegated.by_state.succeeded ?? 0;
-  const failed = stats.work_delegated.by_state.failed ?? 0;
-  const hasFinishedOutcomes = succeeded + failed > 0;
-  const hasTokenData = stats.tokens.total.input + stats.tokens.total.cache_read > 0;
-
-  return {
-    title: "Last 7 days",
-    label: hasFinishedOutcomes ? `${percent(stats.work_delegated.success_rate)} pass` : "No finished jobs",
-    value: count(totalJobs),
-    unit: totalJobs === 1 ? "job" : "jobs",
-    detail: `${fixed(stats.work_delegated.worker_hours, 2)} h · ${hasTokenData ? `${percent(stats.tokens.total.cache_hit_ratio)} cache` : "No token data"}`,
-    href: "/dashboard/insights?days=7",
-    tone: "neutral",
-  };
-}
-
-function SummaryTile({ spec, onNavigate }: { spec: TileSpec; onNavigate: (path: string) => void }) {
-  return (
-    <a
-      href={spec.href}
-      data-tone={spec.tone}
-      onClick={(e) => handleLinkClick(e, spec.href, onNavigate)}
-      className={cn(
-        "flex flex-col justify-between gap-3 rounded-lg p-4 shadow-card select-none hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100",
-        tileToneClass(spec.tone),
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">{spec.title}</span>{" "}
-        <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium", tileBadgeClass(spec.tone))}>
-          {spec.tone !== "neutral" && <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", tileDotClass(spec.tone))} />}
-          <span>{spec.label}</span>
-        </span>
-      </div>
-      <div className="flex items-baseline gap-1.5">
-        <span className="text-3xl font-semibold tracking-tight tabular-nums">{spec.value}</span>
-        {spec.unit && (
-          <>
-            {" "}
-            <span className="text-sm opacity-80">{spec.unit}</span>
-          </>
-        )}
-      </div>
-      <div className={cn("text-xs tabular-nums", spec.tone === "neutral" ? "text-muted-foreground" : "opacity-90")}>{spec.detail}</div>
-    </a>
-  );
-}
-
 function CardError({ error, hasData }: { error: string | null; hasData: boolean }) {
   if (!error) return null;
   return (
@@ -422,9 +311,9 @@ function NowRunningCard({
   return (
     <section aria-labelledby="now-running-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
       <div className="flex items-center justify-between gap-2">
-        <h2 id="now-running-heading" className="text-lg font-semibold tracking-tight">
+        <h3 id="now-running-heading" className="text-lg font-semibold tracking-tight">
           Now running
-        </h2>
+        </h3>
         <a
           href="/dashboard/jobs?state=running"
           onClick={(e) => handleLinkClick(e, "/dashboard/jobs?state=running", onNavigate)}
@@ -566,9 +455,9 @@ function NeedsAttentionCard({
   return (
     <section aria-labelledby="needs-attention-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
       <div className="flex items-center justify-between gap-2">
-        <h2 id="needs-attention-heading" className="text-lg font-semibold tracking-tight">
+        <h3 id="needs-attention-heading" className="text-lg font-semibold tracking-tight">
           Needs attention
-        </h2>
+        </h3>
         {failuresCount > 0 && (
           <a
             href="/dashboard/jobs?state=failed"
@@ -663,219 +552,377 @@ function NeedsAttentionCard({
   );
 }
 
-function TargetsSummaryCard({
-  targets,
-  loading,
-  error,
-  onNavigate,
-}: {
-  targets: TargetsResponse | null;
-  loading: boolean;
+const JOB_STATE_ORDER = ["succeeded", "failed"] as const;
+const JOB_STATE_LABELS = { succeeded: "Succeeded", failed: "Failed" };
+const JOB_STATE_COLORS = { succeeded: "var(--color-success)", failed: "var(--color-destructive)" };
+const ATTEMPT_REASON_LABELS = { initial: "Initial", retry: "Retry", fresh_session: "Fresh session", fallback: "Fallback" };
+const TOKEN_CHART_NOTE = "Charts count tokens per attempt. The tables below count per job with the last attempt's model, so the two can differ after a failover.";
+const DAY_SECONDS = 86_400;
+const HOUR_SECONDS = 3_600;
+
+type StatsCharts = {
+  jobs: ChartSeriesData;
+  successRate: ChartSeriesData;
+  duration: ChartSeriesData;
+  tokens: ChartSeriesData;
+  cacheRatio: ChartSeriesData;
+  attempts: ChartSeriesData;
+};
+
+type StatsPanelState = {
+  rangeLabel: string | null;
   error: string | null;
-  onNavigate: (path: string) => void;
-}) {
-  const hasData = targets !== null;
-  const list = targets?.targets ?? [];
-  const config = targets?.config ?? null;
-  const groups = groupTargetsByBackend(list);
+  loading: boolean;
+};
+
+const percentTick = (ratio: number) => `${Math.round(ratio * 100)}%`;
+
+function buildStatsCharts(stats: StatsResponse | null): StatsCharts | null {
+  if (!stats) return null;
+  const buckets = stats.series ?? [];
+  const bucketS = stats.bucket_s ?? (stats.days <= 1 ? HOUR_SECONDS : DAY_SECONDS);
+  return {
+    jobs: buildChartSeries({
+      buckets,
+      bucketS,
+      extract: (b) => b.jobs_finished_by_state,
+      missing: "zero",
+      order: JOB_STATE_ORDER,
+      labelMap: JOB_STATE_LABELS,
+      colors: JOB_STATE_COLORS,
+    }),
+    successRate: buildChartSeries({ buckets, bucketS, extract: (b) => b.success_rate_by_target, missing: "gap" }),
+    duration: buildChartSeries({ buckets, bucketS, extract: (b) => b.mean_attempt_duration_ms_by_target, missing: "gap" }),
+    tokens: buildChartSeries({ buckets, bucketS, extract: extractTokenTotals, missing: "zero" }),
+    cacheRatio: buildChartSeries({ buckets, bucketS, extract: extractCacheHitRatios, missing: "gap" }),
+    attempts: buildChartSeries({
+      buckets,
+      bucketS,
+      extract: (b) => b.attempts_by_reason,
+      missing: "zero",
+      order: Object.keys(ATTEMPT_REASON_LABELS),
+      labelMap: ATTEMPT_REASON_LABELS,
+    }),
+  };
+}
+
+/** In-page anchors keep the browser's own scroll behavior, so they get no `onNavigate`. */
+function toStatPanelProps(spec: TileSpec, onNavigate: (path: string) => void) {
+  const isAnchor = spec.href.startsWith("#");
+  return {
+    title: spec.title,
+    badge: spec.label,
+    value: spec.value,
+    unit: spec.unit,
+    detail: spec.detail,
+    tone: spec.tone,
+    href: spec.href,
+    onNavigate: isAnchor ? undefined : onNavigate,
+  };
+}
+
+function StatusStatPanels({ stats, panel }: { stats: StatsResponse | null; panel: StatsPanelState }) {
+  const shared = { ...panel, hasData: stats !== null };
+  const work = stats?.work_delegated;
+  const succeeded = work?.by_state.succeeded ?? 0;
+  const failed = work?.by_state.failed ?? 0;
+  const hasFinishedOutcomes = succeeded + failed > 0;
+  const totalJobs = work ? Object.values(work.by_state).reduce((sum, value) => sum + value, 0) : 0;
+  const total = stats?.tokens.total;
+  const hasTokenData = total !== undefined && total.input + total.cache_read > 0;
+  const failoverSaves = stats ? stats.failover_saves.skipped_targets + stats.failover_saves.retries : 0;
 
   return (
-    <section aria-labelledby="targets-summary-heading" className="flex flex-col gap-4 rounded-lg bg-card p-5 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="targets-summary-heading" className="text-lg font-semibold tracking-tight">
-          Targets
-        </h2>
-        <a
-          href="/dashboard/targets"
-          onClick={(e) => handleLinkClick(e, "/dashboard/targets", onNavigate)}
-          className="text-xs font-medium text-primary hover:underline active:scale-[0.97] motion-reduce:active:scale-100"
-        >
-          View all targets
-        </a>
-      </div>
-      <CardError error={error} hasData={hasData} />
-      {loading && !hasData && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Loading targets…
-        </p>
-      )}
-      {hasData && config && !config.valid && (
-        <div className="callout callout-error" role="alert">
-          <p className="font-semibold">Config not valid</p>
-          <p>{config.latest_error || "Configuration is not loaded."}</p>
-        </div>
-      )}
-      {hasData && list.length === 0 && <p className="text-sm text-muted-foreground">No targets configured.</p>}
-      {hasData && list.length > 0 && (
-        <div className="flex flex-col gap-4">
-          {groups.map((group) => {
-            const countText = group.targets.length === 1 ? "1 target" : `${group.targets.length} targets`;
-            return (
-              <div key={group.backend} className="flex flex-col gap-2">
-                <h3 className="text-sm font-semibold tracking-tight text-muted-foreground">
-                  {group.backend} · {countText} · {group.healthyCount} healthy
-                </h3>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {group.targets.map((target) => {
-                    const href = `/dashboard/jobs?target=${encodeURIComponent(target.id)}`;
-                    const rank = targetAttentionRank(target);
-                    const ringClass = rank === 0 ? "bg-error-surface/60 ring-1 ring-destructive/30" : rank === 1 ? "bg-warning-surface/60 ring-1 ring-warning/30" : "bg-muted/45";
-                    const dotClass = rank === 0 ? "bg-destructive" : rank === 1 ? "bg-warning" : "bg-success";
-                    const healthLabel = !target.healthy ? "Unhealthy" : target.breaker_state !== "closed" ? target.breaker_state.replaceAll("_", " ") : "Healthy";
-                    return (
-                      <a
-                        key={target.id}
-                        href={href}
-                        onClick={(e) => handleLinkClick(e, href, onNavigate)}
-                        className={cn(
-                          "flex items-center justify-between gap-3 rounded-md px-3 py-2.5 text-sm hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100",
-                          ringClass,
-                        )}
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", dotClass)} />
-                            <span className="truncate font-medium text-foreground">{target.id}</span>
-                          </div>
-                          <div className="truncate text-xs text-muted-foreground">
-                            {target.model} · {healthLabel}
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-xs font-medium text-muted-foreground tabular-nums">
-                          {target.active}/{target.max_concurrency}
-                        </span>
-                      </a>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
+    <>
+      <StatPanel {...shared} title="Success rate" value={work && hasFinishedOutcomes ? percent(work.success_rate) : "No finished jobs"} muted={!hasFinishedOutcomes} />
+      <StatPanel {...shared} title="Jobs finished" value={count(totalJobs)} detail={`${count(succeeded)} succeeded · ${count(failed)} failed`} />
+      <StatPanel {...shared} title="Worker hours" value={fixed(work?.worker_hours ?? 0, 2)} unit="h" />
+      <StatPanel {...shared} title="Cache hit ratio" value={total && hasTokenData ? percent(total.cache_hit_ratio) : "No token data"} muted={!hasTokenData} />
+      <StatPanel {...shared} title="Failover saves" value={count(failoverSaves)} />
+    </>
   );
 }
 
-function QuotasCard({
+function StatusRow({
+  tiles,
+  stats,
+  panel,
+  children,
+  onNavigate,
+}: {
+  tiles: TileSpec[];
+  stats: StatsResponse | null;
+  panel: StatsPanelState;
+  children: React.ReactNode;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <DashboardRow id="status" title="Status">
+      <div className="flex flex-col gap-4">
+        <section aria-label="Status summary" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {tiles.map((spec) => (
+            <StatPanel key={spec.title} {...toStatPanelProps(spec, onNavigate)} />
+          ))}
+          <StatusStatPanels stats={stats} panel={panel} />
+        </section>
+        {children}
+      </div>
+    </DashboardRow>
+  );
+}
+
+function BreakdownPanel({ stats, panel }: { stats: StatsResponse | null; panel: StatsPanelState }) {
+  const breakdown = stats?.work_delegated.breakdown ?? [];
+  const label = "Jobs by profile, agent, target, and state";
+  return (
+    <Panel title={label} {...panel} hasData={stats !== null}>
+      {breakdown.length === 0 ? (
+        <p className="py-4 text-center text-xs text-muted-foreground">No jobs finished in this window.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table aria-label={label} className="w-full border-collapse text-left text-xs">
+            <thead className="text-muted-foreground">
+              <tr>
+                {["Profile", "Agent", "Target", "State", "Jobs"].map((heading) => (
+                  <th key={heading} scope="col" className="py-1 pr-3 font-medium">
+                    {heading}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {breakdown.map((row) => (
+                <tr key={`${row.profile}/${row.agent}/${row.target}/${row.state}`} className="border-t border-border/60">
+                  <td className="py-1 pr-3">{row.profile}</td>
+                  <td className="py-1 pr-3">{row.agent}</td>
+                  <td className="py-1 pr-3">{row.target}</td>
+                  <td className="py-1 pr-3">{row.state}</td>
+                  <td className="py-1 pr-3 tabular-nums">{count(row.jobs)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function JobsRow({ stats, charts, panel }: { stats: StatsResponse | null; charts: StatsCharts | null; panel: StatsPanelState }) {
+  return (
+    <DashboardRow id="jobs" title="Jobs">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <TimeSeriesPanel title="Jobs finished by state" variant="stacked-bar" data={charts?.jobs ?? null} {...panel} />
+        <TimeSeriesPanel
+          title="Success rate by target"
+          variant="line"
+          data={charts?.successRate ?? null}
+          formatValue={percent}
+          yTickFormatter={percentTick}
+          yDomain={[0, 1]}
+          {...panel}
+        />
+        <TimeSeriesPanel
+          title="Mean attempt duration by target"
+          variant="line"
+          data={charts?.duration ?? null}
+          formatValue={formatDurationCompact}
+          yTickFormatter={formatDurationCompact}
+          {...panel}
+        />
+        <BreakdownPanel stats={stats} panel={panel} />
+      </div>
+    </DashboardRow>
+  );
+}
+
+function TokenTable({ title, rows }: { title: string; rows: Record<string, TokenTotals> }) {
+  return (
+    <div className="overflow-x-auto">
+      <table aria-label={title} className="w-full border-collapse text-left text-xs">
+        <thead className="text-muted-foreground">
+          <tr>
+            {["Name", "Jobs", "Uncached input", "Output", "Cache read", "Cache write", "Cache hit ratio"].map((heading) => (
+              <th key={heading} scope="col" className="py-1 pr-3 font-medium">
+                {heading}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {Object.entries(rows).map(([name, row]) => (
+            <tr key={name} className="border-t border-border/60">
+              <td className="py-1 pr-3">{name}</td>
+              <td className="py-1 pr-3 tabular-nums">{count(row.jobs)}</td>
+              <td className="py-1 pr-3 tabular-nums">{count(row.uncached_input)}</td>
+              <td className="py-1 pr-3 tabular-nums">{count(row.output)}</td>
+              <td className="py-1 pr-3 tabular-nums">{count(row.cache_read)}</td>
+              <td className="py-1 pr-3 tabular-nums">{count(row.cache_write)}</td>
+              <td className="py-1 pr-3 tabular-nums">{percent(row.cache_hit_ratio)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function TokenTablesPanel({ stats, panel }: { stats: StatsResponse | null; panel: StatsPanelState }) {
+  const tokens = stats?.tokens;
+  const empty = tokens !== undefined && Object.keys(tokens.by_model).length === 0 && Object.keys(tokens.by_backend).length === 0 && Object.keys(tokens.by_target).length === 0;
+  return (
+    <Panel
+      title="Tokens by model, backend, and target"
+      description="Tables count tokens per job with the last attempt's model."
+      {...panel}
+      hasData={stats !== null}
+      className="xl:col-span-2"
+    >
+      {tokens &&
+        (empty ? (
+          <p className="py-4 text-center text-xs text-muted-foreground">No token usage in this window.</p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <TokenTable title="Tokens by model" rows={tokens.by_model} />
+            <TokenTable title="Tokens by backend" rows={tokens.by_backend} />
+            <TokenTable title="Tokens by target" rows={tokens.by_target} />
+          </div>
+        ))}
+    </Panel>
+  );
+}
+
+function TokensRow({ stats, charts, panel }: { stats: StatsResponse | null; charts: StatsCharts | null; panel: StatsPanelState }) {
+  return (
+    <DashboardRow id="tokens" title="Tokens">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+        <TimeSeriesPanel title="Tokens by model" description={TOKEN_CHART_NOTE} variant="stacked-area" data={charts?.tokens ?? null} {...panel} />
+        <TimeSeriesPanel
+          title="Cache hit ratio by model"
+          description={TOKEN_CHART_NOTE}
+          variant="line"
+          data={charts?.cacheRatio ?? null}
+          formatValue={percent}
+          yTickFormatter={percentTick}
+          yDomain={[0, 1]}
+          {...panel}
+        />
+        <TokenTablesPanel stats={stats} panel={panel} />
+      </div>
+    </DashboardRow>
+  );
+}
+
+function plural(value: number, singular: string): string {
+  return `${value} ${singular}${value === 1 ? "" : "s"}`;
+}
+
+function FailoverRow({ stats, charts, panel }: { stats: StatsResponse | null; charts: StatsCharts | null; panel: StatsPanelState }) {
+  const shared = { ...panel, hasData: stats !== null };
+  const saves = stats?.failover_saves;
+  const unknown = saves
+    ? [
+        saves.unknown_skipped_targets > 0 && `${plural(saves.unknown_skipped_targets, "job")} (skipped targets)`,
+        saves.unknown_attempts > 0 && `${plural(saves.unknown_attempts, "job")} (attempts)`,
+      ].filter(Boolean)
+    : [];
+  return (
+    <DashboardRow id="failover" title="Failover">
+      <div className="flex flex-col gap-3">
+        <TimeSeriesPanel title="Attempts by reason" variant="stacked-bar" data={charts?.attempts ?? null} {...panel} />
+        <section aria-label="Failover saves by kind" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <StatPanel {...shared} title="Jobs saved by skipping a target" value={count(saves?.skipped_targets ?? 0)} />
+          <StatPanel {...shared} title="Jobs saved by a same-target retry" value={count(saves?.retries ?? 0)} />
+        </section>
+        {unknown.length > 0 && <p className="text-xs text-muted-foreground">Unknown for {unknown.join(" and ")}.</p>}
+      </div>
+    </DashboardRow>
+  );
+}
+
+function TargetsRow({ targets, loading, error }: { targets: TargetsResponse | null; loading: boolean; error: string | null }) {
+  return (
+    <div id="targets" className="scroll-mt-20">
+      <DashboardRow id="targets" title="Targets">
+        <TargetsTable targets={targets} loading={loading} error={error} />
+      </DashboardRow>
+    </div>
+  );
+}
+
+function RefreshQuotasButton({ refreshing, error, onRefresh }: { refreshing: boolean; error: string | null; onRefresh?: () => void }) {
+  const [announcement, setAnnouncement] = useState("");
+  const wasRefreshing = useRef(false);
+  useEffect(() => {
+    if (refreshing) setAnnouncement("Refreshing quotas");
+    else if (wasRefreshing.current) setAnnouncement(error ? "" : "Quotas refreshed");
+    wasRefreshing.current = refreshing;
+  }, [refreshing, error]);
+
+  return (
+    <>
+      <Button
+        variant="outline"
+        size="sm"
+        aria-label="Refresh quotas"
+        aria-disabled={refreshing ? "true" : undefined}
+        className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        onClick={() => {
+          if (!refreshing) onRefresh?.();
+        }}
+      >
+        <RefreshCw className={`size-3.5${refreshing ? " animate-spin motion-reduce:animate-none" : ""}`} aria-hidden="true" />
+        Refresh
+      </Button>
+      <span className="sr-only" aria-live="polite">
+        {announcement}
+      </span>
+    </>
+  );
+}
+
+function QuotasRow({
   quotas,
   loading,
   error,
+  refreshing,
+  onRefresh,
   nowMs,
-  onNavigate,
 }: {
   quotas: Quotas | null;
   loading: boolean;
   error: string | null;
+  refreshing: boolean;
+  onRefresh?: () => void;
   nowMs: number;
-  onNavigate: (path: string) => void;
 }) {
   return (
-    <section aria-labelledby="quotas-heading" className="flex flex-col gap-4 rounded-lg bg-card p-5 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="quotas-heading" className="text-lg font-semibold tracking-tight">
-          Provider quotas
-        </h2>
-        <a
-          href="/dashboard/usage"
-          onClick={(e) => handleLinkClick(e, "/dashboard/usage", onNavigate)}
-          className="text-xs font-medium text-primary hover:underline active:scale-[0.97] motion-reduce:active:scale-100"
+    <div id="quotas" className="scroll-mt-20">
+      <DashboardRow id="quotas" title="Quotas">
+        <Panel
+          title="Provider quotas"
+          action={<RefreshQuotasButton refreshing={refreshing} error={error} onRefresh={onRefresh} />}
+          error={quotas ? null : error}
+          hasData={quotas !== null}
+          loading={loading}
+          loadingText="Loading quotas…"
         >
-          Open Usage
-        </a>
-      </div>
-      {error && !quotas && <p className="callout callout-error text-sm">{error}</p>}
-      {loading && !quotas && <p className="text-sm text-muted-foreground">Loading quotas…</p>}
-      {quotas && quotas.providers.length === 0 && <p className="text-sm text-muted-foreground">No quota providers configured.</p>}
-      {quotas && quotas.providers.length > 0 && (
-        <div className="grid gap-4 md:grid-cols-3">
-          {quotas.providers.map((provider) => (
-            <ProviderCard key={provider.id} provider={provider} now={nowMs} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function UsageCard({
-  stats,
-  loading,
-  error,
-  nowMs,
-  offsetMs,
-  onNavigate,
-}: {
-  stats: StatsResponse | null;
-  loading: boolean;
-  error: string | null;
-  nowMs: number;
-  offsetMs: number;
-  onNavigate: (path: string) => void;
-}) {
-  const hasData = stats !== null;
-  const succeeded = stats?.work_delegated.by_state.succeeded ?? 0;
-  const failed = stats?.work_delegated.by_state.failed ?? 0;
-  const hasFinishedOutcomes = succeeded + failed > 0;
-  const hasTokenData = stats !== null && stats.tokens.total.input + stats.tokens.total.cache_read > 0;
-  const totalTokens = stats ? stats.tokens.total.uncached_input + stats.tokens.total.cache_read + stats.tokens.total.cache_write + stats.tokens.total.output : 0;
-  const failoverSaves = stats ? stats.failover_saves.skipped_targets + stats.failover_saves.retries : 0;
-  const days = stats ? fillDays(stats.work_delegated.daily, 7, nowMs + offsetMs, -new Date().getTimezoneOffset() || 0) : [];
-
-  return (
-    <section aria-labelledby="usage-heading" className="flex flex-col gap-4 rounded-lg bg-card p-5 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="usage-heading" className="text-lg font-semibold tracking-tight">
-          Usage, last 7 days
-        </h2>
-        <a
-          href="/dashboard/insights?days=7"
-          onClick={(e) => handleLinkClick(e, "/dashboard/insights?days=7", onNavigate)}
-          className="text-xs font-medium text-primary hover:underline active:scale-[0.97] motion-reduce:active:scale-100"
-        >
-          View insights
-        </a>
-      </div>
-      <CardError error={error} hasData={hasData} />
-      {loading && !hasData && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Loading usage…
-        </p>
-      )}
-      {stats && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] lg:items-start">
-          <dl aria-label="Last 7 days metrics" className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-0.5 rounded-md bg-muted/45 p-3">
-              <dt className="text-xs text-muted-foreground">Success rate</dt>
-              <dd className={hasFinishedOutcomes ? "text-lg font-semibold tracking-tight tabular-nums" : "text-sm font-medium text-muted-foreground"}>
-                {hasFinishedOutcomes ? percent(stats.work_delegated.success_rate) : "No finished jobs"}
-              </dd>
+          {error && (
+            <div role="status" className="callout callout-warning">
+              Showing last loaded quotas. Refreshing failed: {error}
             </div>
-            <div className="flex flex-col gap-0.5 rounded-md bg-muted/45 p-3">
-              <dt className="text-xs text-muted-foreground">Worker hours</dt>
-              <dd className="text-lg font-semibold tracking-tight tabular-nums">{fixed(stats.work_delegated.worker_hours, 2)}</dd>
+          )}
+          {quotas?.providers.length === 0 && <p className="text-sm text-muted-foreground">No quota providers configured.</p>}
+          {quotas && quotas.providers.length > 0 && (
+            <div className="grid gap-4 md:grid-cols-3">
+              {quotas.providers.map((provider) => (
+                <ProviderQuotaCard key={provider.id} provider={provider} now={nowMs} />
+              ))}
             </div>
-            <div className="flex flex-col gap-0.5 rounded-md bg-muted/45 p-3">
-              <dt className="text-xs text-muted-foreground">Tokens</dt>
-              <dd className="text-lg font-semibold tracking-tight tabular-nums">{count(totalTokens)}</dd>
-            </div>
-            <div className="flex flex-col gap-0.5 rounded-md bg-muted/45 p-3">
-              <dt className="text-xs text-muted-foreground">Cache hit ratio</dt>
-              <dd className={hasTokenData ? "text-lg font-semibold tracking-tight tabular-nums" : "text-sm font-medium text-muted-foreground"}>
-                {hasTokenData ? percent(stats.tokens.total.cache_hit_ratio) : "No token data"}
-              </dd>
-            </div>
-            <div className="col-span-2 flex flex-col gap-0.5 rounded-md bg-muted/45 p-3 sm:col-span-1">
-              <dt className="text-xs text-muted-foreground">Failover saves</dt>
-              <dd className="text-lg font-semibold tracking-tight tabular-nums">{count(failoverSaves)}</dd>
-            </div>
-          </dl>
-          <div className="min-w-0">
-            <DailyChart days={days} windowDays={7} />
-          </div>
-        </div>
-      )}
-    </section>
+          )}
+        </Panel>
+      </DashboardRow>
+    </div>
   );
 }
 
@@ -890,9 +937,13 @@ export function OverviewView({
   stats,
   statsLoading,
   statsError,
+  days,
+  onDaysChange,
   quotas = null,
   quotasLoading = false,
   quotasError = null,
+  quotasRefreshing = false,
+  onRefreshQuotas,
   onNavigate,
   nowMs: overrideNowMs,
 }: OverviewViewProps) {
@@ -908,40 +959,48 @@ export function OverviewView({
     buildHealthTile(overview, targets, overviewError, targetsError),
     buildNeedsYouTile(overview, questionJobs, nearTimeoutJobs, overviewError),
     buildRunningTile(overview, overviewError),
-    buildUsageTile(stats, statsError),
   ];
+
+  const charts = useMemo(() => buildStatsCharts(stats), [stats]);
+  const panel: StatsPanelState = { rangeLabel: stats ? `Last ${formatDaysLabel(stats.days as StatsDays)}` : null, error: statsError, loading: statsLoading };
+  const rangeLoading = stats !== null && stats.days !== days && !statsError;
 
   return (
     <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-6">
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
+        <div className="flex items-center gap-3">
+          {rangeLoading && (
+            <p role="status" aria-label="Stats range" className="text-xs text-muted-foreground">
+              Loading {formatDaysLabel(days)}…
+            </p>
+          )}
+          <TimeRangePicker value={days} onChange={onDaysChange} />
+        </div>
       </header>
 
-      <section aria-label="Status summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {tiles.map((spec) => (
-          <SummaryTile key={spec.title} spec={spec} onNavigate={onNavigate} />
-        ))}
-      </section>
+      <StatusRow tiles={tiles} stats={stats} panel={panel} onNavigate={onNavigate}>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <NowRunningCard overview={overview} loading={overviewLoading} error={overviewError} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+          <NeedsAttentionCard
+            overview={overview}
+            loading={overviewLoading}
+            error={overviewError}
+            questionJobs={questionJobs}
+            nearTimeoutJobs={nearTimeoutJobs}
+            nowMs={nowMs}
+            offsetMs={offsetMs}
+            onNavigate={onNavigate}
+          />
+        </div>
+      </StatusRow>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <NowRunningCard overview={overview} loading={overviewLoading} error={overviewError} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
-        <NeedsAttentionCard
-          overview={overview}
-          loading={overviewLoading}
-          error={overviewError}
-          questionJobs={questionJobs}
-          nearTimeoutJobs={nearTimeoutJobs}
-          nowMs={nowMs}
-          offsetMs={offsetMs}
-          onNavigate={onNavigate}
-        />
-      </div>
+      <JobsRow stats={stats} charts={charts} panel={panel} />
+      <TokensRow stats={stats} charts={charts} panel={panel} />
+      <FailoverRow stats={stats} charts={charts} panel={panel} />
 
-      <TargetsSummaryCard targets={targets} loading={targetsLoading} error={targetsError} onNavigate={onNavigate} />
-
-      {(quotas || quotasLoading || quotasError) && <QuotasCard quotas={quotas} loading={quotasLoading} error={quotasError} nowMs={nowMs} onNavigate={onNavigate} />}
-
-      <UsageCard stats={stats} loading={statsLoading} error={statsError} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+      <TargetsRow targets={targets} loading={targetsLoading} error={targetsError} />
+      <QuotasRow quotas={quotas} loading={quotasLoading} error={quotasError} refreshing={quotasRefreshing} onRefresh={onRefreshQuotas} nowMs={nowMs} />
     </main>
   );
 }
