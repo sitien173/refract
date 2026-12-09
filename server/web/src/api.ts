@@ -172,8 +172,26 @@ export const TokenTotalsSchema = z.object({
 });
 export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
 
+export const StatsSeriesTokenEntrySchema = z.object({
+  total: z.number(),
+  cache_hit_ratio: z.number().nullable(),
+});
+export type StatsSeriesTokenEntry = z.infer<typeof StatsSeriesTokenEntrySchema>;
+
+export const StatsSeriesBucketSchema = z.object({
+  start_s: z.number(),
+  jobs_finished_by_state: z.record(z.string(), z.number()),
+  success_rate_by_target: z.record(z.string(), z.number().nullable()),
+  mean_attempt_duration_ms_by_target: z.record(z.string(), z.number().nullable()),
+  tokens_by_model: z.record(z.string(), StatsSeriesTokenEntrySchema),
+  attempts_by_reason: z.record(z.string(), z.number()),
+});
+export type StatsSeriesBucket = z.infer<typeof StatsSeriesBucketSchema>;
+
 export const StatsResponseSchema = z.object({
   days: z.number(),
+  bucket_s: z.number().optional(),
+  series: z.array(StatsSeriesBucketSchema).optional(),
   work_delegated: z.object({
     by_agent: z.record(z.string(), z.record(z.string(), z.number())),
     by_state: z.record(z.string(), z.number()),
@@ -256,6 +274,41 @@ export const OverviewSchema = z.object({
   }),
 });
 export type Overview = z.infer<typeof OverviewSchema>;
+
+export const LiveEventSchema = z.object({
+  seq: z.number(),
+  ts: z.union([z.number(), z.string()]).nullable(),
+  kind: z.string(),
+  text: z.string(),
+});
+export type LiveEvent = z.infer<typeof LiveEventSchema>;
+
+export const LiveJobSchema = z.object({
+  id: z.string(),
+  state: z.string(),
+  agent: z.string().nullable(),
+  profile: z.string().nullable(),
+  target: z.string().nullable(),
+  model: z.string().nullable(),
+  project_root: z.string().nullable(),
+  started_at: z.string().nullable(),
+  updated_at: z.string(),
+  steps: StepsSchema.nullable(),
+  events_committed: z.number(),
+  pending_question: z.boolean(),
+  latest: z.array(LiveEventSchema),
+});
+export type LiveJob = z.infer<typeof LiveJobSchema>;
+
+export const LiveSchema = z.object({
+  generated_at: z.string(),
+  counts: z.object({
+    running: z.number(),
+    queued: z.number(),
+  }),
+  jobs: z.array(LiveJobSchema),
+});
+export type Live = z.infer<typeof LiveSchema>;
 
 export const JobActionResponseSchema = z.object({
   job_id: z.string(),
@@ -397,6 +450,11 @@ export function getTargets(fetcherOrSignal?: typeof fetch | AbortSignal | { sign
 export function getOverview(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Overview> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(OverviewSchema, `${base}/overview`, { signal }, fetcher);
+}
+
+export function getLive(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Live> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(LiveSchema, `${base}/live`, { signal }, fetcher);
 }
 
 /** `tzOffsetMinutes` is the UTC offset in minutes, east positive; `-new Date().getTimezoneOffset()` in a browser. */

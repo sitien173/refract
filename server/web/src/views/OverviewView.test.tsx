@@ -1,6 +1,7 @@
 import { createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Overview, OverviewActiveJob, StatsResponse, TargetsResponse, TargetView } from "../api";
+import type { Overview, OverviewActiveJob, StatsResponse, StatsSeriesBucket, TargetsResponse, TargetView } from "../api";
+import { dashboardRowStorageKey } from "../components/dashboard/DashboardRow";
 import { OverviewView, type OverviewViewProps } from "./OverviewView";
 
 const SERVER_NOW = "2026-12-08T10:00:00Z";
@@ -62,9 +63,46 @@ function makeTargetsResponse(overrides: Partial<TargetsResponse> = {}): TargetsR
   };
 }
 
+function makeBucket(startS: number, overrides: Partial<StatsSeriesBucket> = {}): StatsSeriesBucket {
+  return {
+    start_s: startS,
+    jobs_finished_by_state: {},
+    success_rate_by_target: {},
+    mean_attempt_duration_ms_by_target: {},
+    tokens_by_model: {},
+    attempts_by_reason: {},
+    ...overrides,
+  };
+}
+
+const SERIES_T0 = Date.UTC(2026, 11, 6, 0, 0, 0) / 1000;
+
+function makeSeries(): StatsSeriesBucket[] {
+  return [
+    makeBucket(SERIES_T0, {
+      jobs_finished_by_state: { succeeded: 4, failed: 1 },
+      success_rate_by_target: { "codex-main": 0.8 },
+      mean_attempt_duration_ms_by_target: { "codex-main": 65_000 },
+      tokens_by_model: { "gpt-5": { total: 2000, cache_hit_ratio: 0.5 } },
+      attempts_by_reason: { initial: 5, fallback: 1 },
+    }),
+    makeBucket(SERIES_T0 + 86_400, {
+      jobs_finished_by_state: { succeeded: 4, failed: 1 },
+      success_rate_by_target: { "codex-main": 0.8 },
+      mean_attempt_duration_ms_by_target: { "codex-main": 35_000 },
+      tokens_by_model: { "gpt-5": { total: 3000, cache_hit_ratio: 0.7 } },
+      attempts_by_reason: { initial: 5, retry: 1, resume: 1 },
+    }),
+  ];
+}
+
+const TOKEN_TOTALS = { input: 10_000, uncached_input: 4_000, output: 1_500, cache_read: 6_000, cache_write: 0, jobs: 10, cache_hit_ratio: 0.6 };
+
 function makeStats(overrides: Partial<StatsResponse> = {}): StatsResponse {
   return {
     days: 7,
+    bucket_s: 86_400,
+    series: makeSeries(),
     work_delegated: {
       by_agent: { "worker-implement": { succeeded: 8, failed: 2 } },
       by_state: { succeeded: 8, failed: 2 },
@@ -84,18 +122,10 @@ function makeStats(overrides: Partial<StatsResponse> = {}): StatsResponse {
       unknown_attempts: 0,
     },
     tokens: {
-      total: {
-        input: 10_000,
-        uncached_input: 4_000,
-        output: 1_500,
-        cache_read: 6_000,
-        cache_write: 0,
-        jobs: 10,
-        cache_hit_ratio: 0.6,
-      },
-      by_backend: {},
-      by_model: {},
-      by_target: {},
+      total: TOKEN_TOTALS,
+      by_backend: { codex: TOKEN_TOTALS },
+      by_model: { "gpt-5": TOKEN_TOTALS },
+      by_target: { "codex-main": TOKEN_TOTALS },
     },
     ...overrides,
   };
@@ -131,6 +161,7 @@ function makeOverview(overrides: Partial<Overview> = {}): Overview {
 
 function renderOverview(overrides: Partial<OverviewViewProps> = {}) {
   const onNavigate = vi.fn();
+  const onDaysChange = vi.fn();
   const props: OverviewViewProps = {
     overview: makeOverview(),
     overviewFetchedAt: CLIENT_5M_AHEAD,
@@ -142,15 +173,17 @@ function renderOverview(overrides: Partial<OverviewViewProps> = {}) {
     stats: makeStats(),
     statsLoading: false,
     statsError: null,
+    days: 7,
+    onDaysChange,
     onNavigate,
     nowMs: CLIENT_5M_AHEAD,
     ...overrides,
   };
-  return { onNavigate, ...render(<OverviewView {...props} />) };
+  return { onNavigate, onDaysChange, ...render(<OverviewView {...props} />) };
 }
 
 describe("OverviewView", () => {
-  it("renders landmarks, heading order, four neutral tiles with counts, active table using server clock offset, targets, and 7-day usage", () => {
+  it("renders landmarks, heading order, status stat panels with counts, active table using server clock offset, targets, and row headings", () => {
     const { onNavigate } = renderOverview();
 
     const main = screen.getByRole("main");
@@ -158,20 +191,23 @@ describe("OverviewView", () => {
     expect(headings[0]).toHaveProperty("tagName", "H1");
     expect(headings[0]).toHaveTextContent("Overview");
     const h2Texts = headings.filter((h) => h.tagName === "H2").map((h) => h.textContent);
-    expect(h2Texts).toEqual(["Now running", "Needs attention", "Targets", "Usage, last 7 days"]);
+    expect(h2Texts).toEqual(["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]);
     const h3Texts = headings.filter((h) => h.tagName === "H3").map((h) => h.textContent);
-    expect(h3Texts).toEqual(["claude · 1 target · 1 healthy", "codex · 1 target · 1 healthy"]);
+    expect(h3Texts).toContain("Now running");
+    expect(h3Texts).toContain("Needs attention");
+    expect(h3Texts).toContain("Target list");
+    expect(h3Texts).toContain("Provider quotas");
 
     const summary = screen.getByRole("region", { name: "Status summary" });
     const tiles = within(summary).getAllByRole("link");
-    expect(tiles).toHaveLength(4);
+    expect(tiles).toHaveLength(3);
 
     // Every tile link has an accessible name including its count, neutral tone when healthy, and pressable classes.
-    const [healthTile, needsYouTile, runningTile, usageTile] = tiles;
+    const [healthTile, needsYouTile, runningTile] = tiles;
     expect(healthTile).toHaveAttribute("data-tone", "neutral");
     expect(healthTile).toHaveAccessibleName(/Health.*Healthy.*0/i);
-    expect(healthTile).toHaveAttribute("href", "/dashboard/targets");
-    expect(healthTile).toHaveClass("active:scale-[0.97]", "motion-reduce:active:scale-100");
+    expect(healthTile).toHaveAttribute("href", "#targets");
+    expect(healthTile).toHaveClass("active:scale-[0.98]", "motion-reduce:active:scale-100");
 
     expect(needsYouTile).toHaveAttribute("data-tone", "neutral");
     expect(needsYouTile).toHaveAccessibleName(/Needs you.*Clear.*0/i);
@@ -181,9 +217,11 @@ describe("OverviewView", () => {
     expect(runningTile).toHaveAccessibleName(/Running.*1.*1 queued/i);
     expect(runningTile).toHaveAttribute("href", "/dashboard/jobs?state=running");
 
-    expect(usageTile).toHaveAttribute("data-tone", "neutral");
-    expect(usageTile).toHaveAccessibleName(/Last 7 days.*80\.0%.*10 jobs/i);
-    expect(usageTile).toHaveAttribute("href", "/dashboard/insights?days=7");
+    expect(within(summary).getByRole("region", { name: "Success rate" })).toHaveTextContent("80.0%");
+    expect(within(summary).getByRole("region", { name: "Jobs finished" })).toHaveTextContent("10");
+    expect(within(summary).getByRole("region", { name: "Worker hours" })).toHaveTextContent("1.50");
+    expect(within(summary).getByRole("region", { name: "Cache hit ratio" })).toHaveTextContent("60.0%");
+    expect(within(summary).getByRole("region", { name: "Failover saves" })).toHaveTextContent("3");
 
     // Now running table uses server clock offset (client is 5m ahead, server deadline is 3m away -> 3m 00s left, NOT near timeout).
     const nowRunning = screen.getByRole("region", { name: "Now running" });
@@ -209,27 +247,18 @@ describe("OverviewView", () => {
     const needsAttention = screen.getByRole("region", { name: "Needs attention" });
     expect(within(needsAttention).getByText("Nothing needs you.")).toBeInTheDocument();
 
-    // Targets summary links each target to /dashboard/jobs?target=<id>.
+    // The Targets row lists each target in the table and has no link to a removed view.
     const targetsSection = screen.getByRole("region", { name: "Targets" });
-    const targetLink = within(targetsSection).getByRole("link", { name: /codex-main/ });
-    expect(targetLink).toHaveAttribute("href", "/dashboard/jobs?target=codex-main");
-    expect(within(targetsSection).getByRole("link", { name: "View all targets" })).toHaveAttribute("href", "/dashboard/targets");
-
-    // Usage section reuses DailyChart and links to Insights.
-    const usageSection = screen.getByRole("region", { name: "Usage, last 7 days" });
-    expect(within(usageSection).getByRole("group", { name: /^Daily jobs finished/ })).toBeInTheDocument();
-    expect(within(usageSection).getByText("80.0%")).toBeInTheDocument();
-    expect(within(usageSection).getByText("60.0%")).toBeInTheDocument();
-    expect(within(usageSection).getByText("3")).toBeInTheDocument(); // failover saves = 2 + 1
-    expect(within(usageSection).getByRole("link", { name: "View insights" })).toHaveAttribute("href", "/dashboard/insights?days=7");
+    expect(
+      within(within(targetsSection).getByRole("table", { name: "Targets" }))
+        .getAllByRole("rowheader")
+        .map((th) => th.textContent),
+    ).toEqual(["claude-main", "codex-main"]);
+    expect(within(targetsSection).queryByRole("link")).not.toBeInTheDocument();
 
     // Clicking links invokes onNavigate in-app; Ctrl+click lets the browser handle navigation.
     fireEvent.click(runningTile);
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs?state=running");
-
-    onNavigate.mockClear();
-    fireEvent.click(targetLink);
-    expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs?target=codex-main");
 
     onNavigate.mockClear();
     let defaultPreventedOnCtrl: boolean | null = null;
@@ -238,8 +267,8 @@ describe("OverviewView", () => {
       e.preventDefault();
     };
     document.addEventListener("click", stopNav, { once: true });
-    const ctrlClick = createEvent.click(usageTile, { button: 0, ctrlKey: true });
-    fireEvent(usageTile, ctrlClick);
+    const ctrlClick = createEvent.click(runningTile, { button: 0, ctrlKey: true });
+    fireEvent(runningTile, ctrlClick);
     expect(defaultPreventedOnCtrl).toBe(false);
     expect(onNavigate).not.toHaveBeenCalled();
 
@@ -247,8 +276,8 @@ describe("OverviewView", () => {
     expect(main.querySelector("[class*='animate-']")).toBeNull();
   });
 
-  it("shows provider quota cards as percent used with an Open Usage link when quotas load", () => {
-    const { onNavigate } = renderOverview({
+  it("shows provider quota cards as percent used in the Quotas row without a link to a removed view", () => {
+    renderOverview({
       quotas: {
         probing: true,
         providers: [
@@ -268,20 +297,85 @@ describe("OverviewView", () => {
       },
     });
 
-    const card = screen.getByRole("region", { name: "Provider quotas" });
+    const row = screen.getByRole("region", { name: "Quotas" });
+    const card = within(row).getByRole("region", { name: "Provider quotas" });
     const codex = within(card).getByRole("article", { name: "Codex quota" });
     expect(within(codex).getByText("0% used")).toBeInTheDocument();
     expect(within(codex).getByText("52% used")).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole("link", { name: "Open Usage" }));
-    expect(onNavigate).toHaveBeenCalledWith("/dashboard/usage");
+    expect(within(row).queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open Usage" })).not.toBeInTheDocument();
   });
 
-  it("shows quota loading and error states and hides the quota card without quota data", () => {
+  it("shows quota loading, initial error, and last-good refresh warning states in the Quotas row", () => {
+    const quotas = { probing: true, providers: [{ id: "codex", label: "Codex", status: "ok" as const, stale: false, fetched_at: null, hint: null, windows: [] }] };
     const { unmount } = renderOverview({ quotasLoading: true });
     expect(within(screen.getByRole("region", { name: "Provider quotas" })).getByText("Loading quotas…")).toBeInTheDocument();
     unmount();
-    renderOverview({ quotasError: "Quotas endpoint failed" });
-    expect(within(screen.getByRole("region", { name: "Provider quotas" })).getByText("Quotas endpoint failed")).toBeInTheDocument();
+
+    const errored = renderOverview({ quotasError: "Quotas endpoint failed" });
+    expect(within(screen.getByRole("region", { name: "Provider quotas" })).getByRole("alert")).toHaveTextContent("Quotas endpoint failed");
+    errored.unmount();
+
+    renderOverview({ quotas, quotasError: "Temporary outage" });
+    const panel = screen.getByRole("region", { name: "Provider quotas" });
+    expect(within(panel).getByRole("status")).toHaveTextContent("Showing last loaded quotas. Refreshing failed: Temporary outage");
+    expect(within(panel).getByRole("article", { name: "Codex quota" })).toBeInTheDocument();
+  });
+
+  it("shows the empty state when no quota providers are configured", () => {
+    renderOverview({ quotas: { probing: true, providers: [] } });
+    expect(within(screen.getByRole("region", { name: "Quotas" })).getByText("No quota providers configured.")).toBeInTheDocument();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("renders a Refresh quotas button that calls onRefreshQuotas, stays focusable while refreshing, and announces the result", () => {
+    const quotas = { probing: true, providers: [{ id: "codex", label: "Codex", status: "ok" as const, stale: false, fetched_at: null, hint: null, windows: [] }] };
+    const onRefreshQuotas = vi.fn();
+    const { rerender } = renderOverview({ quotas, onRefreshQuotas, quotasRefreshing: false });
+    const panelOf = () => screen.getByRole("region", { name: "Provider quotas" });
+    const rerenderWith = (extra: Partial<OverviewViewProps>) =>
+      rerender(
+        <OverviewView
+          overview={makeOverview()}
+          overviewFetchedAt={CLIENT_5M_AHEAD}
+          overviewLoading={false}
+          overviewError={null}
+          targets={makeTargetsResponse()}
+          targetsLoading={false}
+          targetsError={null}
+          stats={makeStats()}
+          statsLoading={false}
+          statsError={null}
+          days={7}
+          onDaysChange={vi.fn()}
+          onNavigate={vi.fn()}
+          nowMs={CLIENT_5M_AHEAD}
+          quotas={quotas}
+          onRefreshQuotas={onRefreshQuotas}
+          {...extra}
+        />,
+      );
+
+    const button = within(panelOf()).getByRole("button", { name: "Refresh quotas" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
+
+    rerenderWith({ quotasRefreshing: true });
+    const pendingButton = within(panelOf()).getByRole("button", { name: "Refresh quotas" });
+    expect(pendingButton).toBeEnabled();
+    expect(pendingButton).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Refreshing quotas")).toHaveAttribute("aria-live", "polite");
+    fireEvent.click(pendingButton);
+    expect(onRefreshQuotas).toHaveBeenCalledTimes(1);
+
+    rerenderWith({ quotasRefreshing: false });
+    expect(within(panelOf()).getByRole("button", { name: "Refresh quotas" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByText("Quotas refreshed")).toHaveAttribute("aria-live", "polite");
+
+    rerenderWith({ quotasRefreshing: true });
+    rerenderWith({ quotasRefreshing: false, quotasError: "Probe failed" });
+    expect(screen.queryByText("Quotas refreshed")).not.toBeInTheDocument();
   });
 
   it("turns the Needs you tile amber for pending questions and near-timeout jobs and links each to /dashboard/jobs/<id>", () => {
@@ -340,16 +434,12 @@ describe("OverviewView", () => {
     const healthTile = within(summary).getAllByRole("link")[0];
     expect(healthTile).toHaveAttribute("data-tone", "error");
     expect(healthTile).toHaveAccessibleName(/Health.*Unhealthy targets.*1/i);
-    expect(healthTile).toHaveAttribute("href", "/dashboard/targets");
+    expect(healthTile).toHaveAttribute("href", "#targets");
 
     const targetsSection = screen.getByRole("region", { name: "Targets" });
-    const groupHeadings = within(targetsSection).getAllByRole("heading", { level: 3 });
-    expect(groupHeadings.map((h) => h.textContent)).toEqual(["codex · 2 targets · 1 healthy", "anthropic · 1 target · 1 healthy"]);
-
-    const codexLinks = within(targetsSection).getAllByRole("link", { name: /codex-/ });
-    expect(codexLinks[0]).toHaveTextContent("codex-bad");
-    expect(codexLinks[0]).toHaveTextContent("Unhealthy");
-    expect(codexLinks[1]).toHaveTextContent("codex-ok");
+    const rowHeaders = within(within(targetsSection).getByRole("table", { name: "Targets" })).getAllByRole("rowheader");
+    expect(rowHeaders.map((th) => th.textContent)).toEqual(["codex-bad", "anthropic-ok", "codex-ok"]);
+    expect(rowHeaders[0].closest("tr")).toHaveAttribute("data-attention", "error");
   });
 
   it("turns the Health tile red and says Config not valid when daemon config is invalid", () => {
@@ -367,11 +457,11 @@ describe("OverviewView", () => {
     const healthTile = within(summary).getAllByRole("link")[0];
     expect(healthTile).toHaveAttribute("data-tone", "error");
     expect(healthTile).toHaveTextContent("Config not valid");
-    expect(healthTile).toHaveAttribute("href", "/dashboard/targets");
+    expect(healthTile).toHaveAttribute("href", "#targets");
 
     const targetsSection = screen.getByRole("region", { name: "Targets" });
-    expect(within(targetsSection).getByText(/Config not valid/)).toBeInTheDocument();
-    expect(within(targetsSection).getByText(/Broken TOML at line 4/)).toBeInTheDocument();
+    expect(within(within(targetsSection).getByRole("region", { name: "Configuration health" })).getByText("Not valid")).toBeInTheDocument();
+    expect(within(targetsSection).getByRole("alert")).toHaveTextContent("Broken TOML at line 4");
   });
 
   it("turns the Health tile red for failures in the last 24 hours and links failures to /dashboard/jobs?state=failed and /dashboard/jobs/<id>", () => {
@@ -429,15 +519,16 @@ describe("OverviewView", () => {
           by_model: {},
           by_target: {},
         },
+        series: [],
       }),
     });
 
     expect(screen.getByText("No jobs are running.")).toBeInTheDocument();
     expect(screen.getByText("Nothing needs you.")).toBeInTheDocument();
     expect(screen.getByText("No targets configured.")).toBeInTheDocument();
-    const usage = screen.getByRole("region", { name: "Usage, last 7 days" });
-    expect(within(usage).getByText("No finished jobs")).toBeInTheDocument();
-    expect(within(usage).getByText("No token data")).toBeInTheDocument();
+    const summary = screen.getByRole("region", { name: "Status summary" });
+    expect(within(within(summary).getByRole("region", { name: "Success rate" })).getByText("No finished jobs")).toBeInTheDocument();
+    expect(within(within(summary).getByRole("region", { name: "Cache hit ratio" })).getByText("No token data")).toBeInTheDocument();
   });
 
   it("renders loading states before initial data arrives", () => {
@@ -453,7 +544,8 @@ describe("OverviewView", () => {
     expect(screen.getByText("Loading active jobs…")).toBeInTheDocument();
     expect(screen.getByText("Loading attention items…")).toBeInTheDocument();
     expect(screen.getByText("Loading targets…")).toBeInTheDocument();
-    expect(screen.getByText("Loading usage…")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByRole("status")).toHaveTextContent("Loading…");
+    expect(within(screen.getByRole("region", { name: "Success rate" })).getByRole("status")).toHaveTextContent("Loading…");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -464,10 +556,12 @@ describe("OverviewView", () => {
     });
 
     const targetsSection = screen.getByRole("region", { name: "Targets" });
-    expect(within(targetsSection).getByRole("alert")).toHaveTextContent("Targets backend unreachable");
+    const targetAlerts = within(targetsSection).getAllByRole("alert");
+    expect(targetAlerts).toHaveLength(2);
+    for (const alert of targetAlerts) expect(alert).toHaveTextContent("Targets backend unreachable");
     // Other cards still display data.
     expect(screen.getByRole("link", { name: /job-run-1/ })).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: /^Daily jobs finished/ })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Jobs finished by state legend" })).toBeInTheDocument();
 
     // Refresh failed after a good load keeps last good data on every card.
     rerender(
@@ -482,6 +576,8 @@ describe("OverviewView", () => {
         stats={makeStats()}
         statsLoading={false}
         statsError="Stats timeout"
+        days={7}
+        onDaysChange={vi.fn()}
         onNavigate={vi.fn()}
         nowMs={CLIENT_5M_AHEAD}
       />,
@@ -495,12 +591,15 @@ describe("OverviewView", () => {
     expect(within(needsAttention).getByRole("alert")).toHaveTextContent("Refresh failed: Overview timeout");
 
     const targetsCard = screen.getByRole("region", { name: "Targets" });
-    expect(within(targetsCard).getByRole("alert")).toHaveTextContent("Refresh failed: Targets timeout");
-    expect(within(targetsCard).getByRole("link", { name: /codex-main/ })).toBeInTheDocument();
+    for (const alert of within(targetsCard).getAllByRole("alert")) expect(alert).toHaveTextContent("Refresh failed: Targets timeout");
+    expect(within(targetsCard).getByRole("rowheader", { name: "codex-main" })).toBeInTheDocument();
 
-    const usageCard = screen.getByRole("region", { name: "Usage, last 7 days" });
-    expect(within(usageCard).getByRole("alert")).toHaveTextContent("Refresh failed: Stats timeout");
-    expect(within(usageCard).getByRole("group", { name: /^Daily jobs finished/ })).toBeInTheDocument();
+    const jobsPanel = screen.getByRole("region", { name: "Jobs finished by state" });
+    expect(within(jobsPanel).getByRole("alert")).toHaveTextContent("Refresh failed: Stats timeout");
+    expect(within(jobsPanel).getByRole("table", { name: "Jobs finished by state legend" })).toBeInTheDocument();
+    const successPanel = within(screen.getByRole("region", { name: "Status summary" })).getByRole("region", { name: "Success rate" });
+    expect(within(successPanel).getByRole("alert")).toHaveTextContent("Refresh failed: Stats timeout");
+    expect(successPanel).toHaveTextContent("80.0%");
   });
 
   it("shows Checking or Unavailable instead of Healthy on the Health tile when targets are missing, while keeping red failure states", () => {
@@ -515,7 +614,7 @@ describe("OverviewView", () => {
     expect(healthTile).toHaveAttribute("data-tone", "neutral");
     expect(healthTile).toHaveAccessibleName(/Health.*Checking/i);
     expect(healthTile).not.toHaveTextContent("Healthy");
-    expect(healthTile).toHaveAttribute("href", "/dashboard/targets");
+    expect(healthTile).toHaveAttribute("href", "#targets");
 
     rerender(
       <OverviewView
@@ -529,6 +628,8 @@ describe("OverviewView", () => {
         stats={makeStats()}
         statsLoading={false}
         statsError={null}
+        days={7}
+        onDaysChange={vi.fn()}
         onNavigate={vi.fn()}
         nowMs={CLIENT_5M_AHEAD}
       />,
@@ -538,7 +639,7 @@ describe("OverviewView", () => {
     expect(healthTile).toHaveAttribute("data-tone", "neutral");
     expect(healthTile).toHaveAccessibleName(/Health.*Unavailable/i);
     expect(healthTile).not.toHaveTextContent("Healthy");
-    expect(healthTile).toHaveAttribute("href", "/dashboard/targets");
+    expect(healthTile).toHaveAttribute("href", "#targets");
 
     const overviewWithFailures = makeOverview({
       recent_failures: {
@@ -568,6 +669,8 @@ describe("OverviewView", () => {
         stats={makeStats()}
         statsLoading={false}
         statsError={null}
+        days={7}
+        onDaysChange={vi.fn()}
         onNavigate={vi.fn()}
         nowMs={CLIENT_5M_AHEAD}
       />,
@@ -596,5 +699,296 @@ describe("OverviewView", () => {
     const queuedState = within(queuedRow).getByText("Queued");
     expect(queuedState).toBeVisible();
     expect(queuedState.previousElementSibling).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("renders the 6 rows with a time range picker in the header", () => {
+    const { onDaysChange } = renderOverview({ days: 30, stats: makeStats({ days: 30 }) });
+
+    for (const name of ["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]) {
+      expect(screen.getByRole("region", { name })).toBeInTheDocument();
+    }
+    const picker = screen.getByRole("group", { name: "Time range" });
+    expect(within(picker).getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(picker).getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(within(picker).getByRole("button", { name: "1 day" }));
+    expect(onDaysChange).toHaveBeenCalledWith(1);
+    expect(onDaysChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the 8 status stat panels and keeps the first three tile links", () => {
+    renderOverview();
+    const summary = screen.getByRole("region", { name: "Status summary" });
+    for (const name of ["Health", "Needs you", "Running", "Success rate", "Jobs finished", "Worker hours", "Cache hit ratio", "Failover saves"]) {
+      const panel = within(summary).queryByRole("region", { name }) ?? within(summary).getByRole("link", { name: new RegExp(`^${name}`) });
+      expect(panel).toBeInTheDocument();
+    }
+    const links = within(summary).getAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual(["#targets", "/dashboard/jobs?state=running", "/dashboard/jobs?state=running"]);
+    expect(within(within(summary).getByRole("region", { name: "Success rate" })).getByText("Last 7 days")).toBeInTheDocument();
+  });
+
+  it("renders the 5 time-series panels with legend tables and the job breakdown table", () => {
+    renderOverview();
+
+    const jobs = screen.getByRole("region", { name: "Jobs" });
+    for (const title of ["Jobs finished by state", "Success rate by target", "Mean attempt duration by target"]) {
+      const panel = within(jobs).getByRole("region", { name: title });
+      expect(within(panel).getByRole("table", { name: `${title} legend` })).toBeInTheDocument();
+      expect(within(panel).getByRole("table", { name: `${title} data` })).toBeInTheDocument();
+    }
+    const states = within(within(jobs).getByRole("region", { name: "Jobs finished by state" })).getByRole("table", { name: "Jobs finished by state legend" });
+    expect(within(states).getByRole("row", { name: /Succeeded/ })).toHaveTextContent("4");
+    const durations = within(jobs).getByRole("table", { name: "Mean attempt duration by target legend" });
+    expect(within(durations).getByRole("row", { name: /codex-main/ })).toHaveTextContent("35s");
+    expect(within(durations).getByRole("row", { name: /codex-main/ })).toHaveTextContent("1m 05s");
+
+    const breakdown = within(jobs).getByRole("table", { name: "Jobs by profile, agent, target, and state" });
+    expect(within(breakdown).getAllByRole("row")).toHaveLength(3);
+    expect(within(breakdown).getAllByRole("row")[1]).toHaveTextContent("baseworker-implementcodex-mainsucceeded8");
+
+    const tokens = screen.getByRole("region", { name: "Tokens" });
+    for (const title of ["Tokens by model", "Cache hit ratio by model"]) {
+      const panels = within(tokens).getAllByRole("region", { name: title });
+      expect(panels.length).toBeGreaterThan(0);
+    }
+    expect(within(tokens).getByRole("table", { name: "Tokens by model legend" })).toBeInTheDocument();
+    expect(within(tokens).getByRole("table", { name: "Cache hit ratio by model legend" })).toBeInTheDocument();
+
+    const failover = screen.getByRole("region", { name: "Failover" });
+    const attempts = within(failover).getByRole("table", { name: "Attempts by reason legend" });
+    expect(within(attempts).getByRole("row", { name: /Initial/ })).toBeInTheDocument();
+    expect(within(attempts).getByRole("row", { name: /Fallback/ })).toBeInTheDocument();
+    expect(within(attempts).getByRole("row", { name: /Resume/ })).toBeInTheDocument();
+  });
+
+  it("renders token tables by model, backend, and target and failover saves by kind", () => {
+    renderOverview();
+    const tokens = screen.getByRole("region", { name: "Tokens" });
+    for (const [label, name] of [
+      ["Tokens by model", "gpt-5"],
+      ["Tokens by backend", "codex"],
+      ["Tokens by target", "codex-main"],
+    ] as const) {
+      const table = within(tokens).getByRole("table", { name: label });
+      expect(within(table).getByRole("row", { name: new RegExp(name) })).toHaveTextContent("4,000");
+    }
+
+    const failover = screen.getByRole("region", { name: "Failover" });
+    const kinds = within(failover).getByRole("region", { name: "Failover saves by kind" });
+    expect(within(within(kinds).getByRole("region", { name: "Jobs saved by skipping a target" })).getByText("2")).toBeInTheDocument();
+    expect(within(within(kinds).getByRole("region", { name: "Jobs saved by a same-target retry" })).getByText("1")).toBeInTheDocument();
+  });
+
+  it("says in both token chart descriptions that the charts count tokens per attempt", () => {
+    renderOverview();
+    const tokens = screen.getByRole("region", { name: "Tokens" });
+    const byModel = within(tokens).getByRole("region", { name: "Tokens by model" });
+    const ratio = within(tokens).getByRole("region", { name: "Cache hit ratio by model" });
+    for (const panel of [byModel, ratio]) {
+      expect(panel).toHaveTextContent(/count tokens per attempt/i);
+    }
+  });
+
+  it("labels old stats with their real range while a new range loads", () => {
+    const { rerender } = renderOverview({ days: 30, stats: makeStats({ days: 7 }) });
+    const summary = screen.getByRole("region", { name: "Status summary" });
+    expect(within(within(summary).getByRole("region", { name: "Success rate" })).getByText("Last 7 days")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByText("Last 7 days")).toBeInTheDocument();
+    expect(screen.queryByText("Last 30 days")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Stats range" })).toHaveTextContent("Loading 30 days");
+
+    rerender(
+      <OverviewView
+        overview={makeOverview()}
+        overviewFetchedAt={CLIENT_5M_AHEAD}
+        overviewLoading={false}
+        overviewError={null}
+        targets={makeTargetsResponse()}
+        targetsLoading={false}
+        targetsError={null}
+        stats={makeStats({ days: 30 })}
+        statsLoading={false}
+        statsError={null}
+        days={30}
+        onDaysChange={vi.fn()}
+        onNavigate={vi.fn()}
+        nowMs={CLIENT_5M_AHEAD}
+      />,
+    );
+    expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByText("Last 30 days")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Stats range" })).not.toBeInTheDocument();
+  });
+
+  it("shows No data in this window for a chart without values and tolerates stats without series", () => {
+    const stats = makeStats();
+    delete stats.series;
+    delete stats.bucket_s;
+    renderOverview({ stats });
+    expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByText("No data in this window")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Attempts by reason" })).getByText("No data in this window")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Status summary" })).getByRole("region", { name: "Jobs finished" })).toHaveTextContent("10");
+  });
+
+  it("shows the stats error on each stats panel when the first stats request fails", () => {
+    renderOverview({ stats: null, statsError: "Stats offline" });
+    expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByRole("alert")).toHaveTextContent("Stats offline");
+    expect(within(screen.getByRole("region", { name: "Jobs finished by state" })).getByRole("alert")).not.toHaveTextContent("Refresh failed");
+    expect(within(screen.getByRole("region", { name: "Success rate" })).getByRole("alert")).toHaveTextContent("Stats offline");
+  });
+
+  it("keeps a closed row closed after the view mounts again", () => {
+    window.localStorage.removeItem(dashboardRowStorageKey("jobs"));
+    const first = renderOverview();
+    const jobsRow = screen.getByRole("region", { name: "Jobs" });
+    fireEvent.click(within(jobsRow).getByRole("button", { name: /Jobs/ }));
+    expect(window.localStorage.getItem(dashboardRowStorageKey("jobs"))).toBe("closed");
+    first.unmount();
+
+    renderOverview();
+    expect(within(screen.getByRole("region", { name: "Jobs" })).getByRole("button", { name: /Jobs/ })).toHaveAttribute("aria-expanded", "false");
+    expect(within(screen.getByRole("region", { name: "Status" })).getByRole("button", { name: /Status/ })).toHaveAttribute("aria-expanded", "true");
+    window.localStorage.removeItem(dashboardRowStorageKey("jobs"));
+  });
+
+  it("renders the Targets row with the configuration health panel and the 9-column target table in attention order", () => {
+    renderOverview({
+      targets: makeTargetsResponse({
+        targets: [
+          makeTarget({ id: "codex-ok", backend: "codex", healthy: true, breaker_state: "closed" }),
+          makeTarget({ id: "codex-half", backend: "codex", healthy: true, breaker_state: "half_open", probing: true }),
+          makeTarget({ id: "codex-down", backend: "codex", healthy: false, breaker_state: "closed" }),
+        ],
+      }),
+    });
+
+    const row = screen.getByRole("region", { name: "Targets" });
+    const health = within(row).getByRole("region", { name: "Configuration health" });
+    expect(health).toHaveTextContent("Valid");
+    expect(health).toHaveTextContent("/etc/refract.toml");
+    const table = within(row).getByRole("table", { name: "Targets" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((th) => th.textContent),
+    ).toEqual(["Target", "Backend", "Model", "Health", "Breaker", "Active / Max", "Cooldown (s)", "Open until", "Probing"]);
+    expect(
+      within(table)
+        .getAllByRole("rowheader")
+        .map((th) => th.textContent),
+    ).toEqual(["codex-down", "codex-half", "codex-ok"]);
+    expect(within(row).getByText("3 targets, 2 healthy")).toBeInTheDocument();
+    expect(table.querySelector("thead")).toHaveClass("sticky", "top-0");
+  });
+
+  it("wraps the Targets and Quotas rows in sections with the ids that the in-page links use", () => {
+    renderOverview();
+    const targetsAnchor = document.getElementById("targets");
+    const quotasAnchor = document.getElementById("quotas");
+    expect(targetsAnchor).toContainElement(screen.getByRole("region", { name: "Targets" }));
+    expect(quotasAnchor).toContainElement(screen.getByRole("region", { name: "Quotas" }));
+  });
+
+  it("lets the browser follow the Health tile link to the Targets row instead of calling onNavigate", () => {
+    const { onNavigate } = renderOverview();
+    const healthTile = within(screen.getByRole("region", { name: "Status summary" })).getAllByRole("link")[0];
+    let defaultPrevented: boolean | null = null;
+    document.addEventListener(
+      "click",
+      (e) => {
+        defaultPrevented = e.defaultPrevented;
+        e.preventDefault();
+      },
+      { once: true },
+    );
+    fireEvent.click(healthTile);
+    expect(defaultPrevented).toBe(false);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  describe("stats edge cases moved from the Insights view", () => {
+    const totalsOf = (overrides: Partial<typeof TOKEN_TOTALS>) => ({ ...TOKEN_TOTALS, ...overrides });
+    const statsWithTokens = (total: typeof TOKEN_TOTALS) =>
+      makeStats({ tokens: { total, by_backend: { codex: total }, by_model: { "gpt-5": total }, by_target: { "codex-main": total } } });
+    const summaryPanel = (name: string) => within(screen.getByRole("region", { name: "Status summary" })).getByRole("region", { name });
+
+    it("shows No finished jobs when only cancelled jobs finished and No token data when only output tokens exist", () => {
+      const outputOnly = totalsOf({ input: 0, uncached_input: 0, output: 50, cache_read: 0, cache_hit_ratio: 0, jobs: 3 });
+      renderOverview({
+        stats: makeStats({
+          work_delegated: {
+            by_agent: { consult: { cancelled: 3 } },
+            by_state: { cancelled: 3 },
+            breakdown: [{ profile: "default", agent: "consult", target: "t1", state: "cancelled", jobs: 3 }],
+            worker_hours: 0,
+            success_rate: 0,
+            daily: {},
+          },
+          tokens: { total: outputOnly, by_backend: { unassigned: outputOnly }, by_model: { unassigned: outputOnly }, by_target: { unassigned: outputOnly } },
+        }),
+      });
+      expect(summaryPanel("Jobs finished")).toHaveTextContent("3");
+      expect(summaryPanel("Success rate")).toHaveTextContent("No finished jobs");
+      expect(summaryPanel("Cache hit ratio")).toHaveTextContent("No token data");
+      expect(within(screen.getByRole("table", { name: "Jobs by profile, agent, target, and state" })).getByText("cancelled")).toBeInTheDocument();
+    });
+
+    it("shows 0.0% cache hit ratio when input tokens exist with zero cache reads", () => {
+      renderOverview({ stats: statsWithTokens(totalsOf({ input: 500, uncached_input: 500, output: 100, cache_read: 0, jobs: 1, cache_hit_ratio: 0 })) });
+      expect(summaryPanel("Cache hit ratio")).toHaveTextContent("0.0%");
+    });
+
+    it("shows the cache hit ratio instead of No token data when input tokens are positive with zero uncached_input and cache_read", () => {
+      renderOverview({ stats: statsWithTokens(totalsOf({ input: 500, uncached_input: 0, output: 100, cache_read: 0, jobs: 1, cache_hit_ratio: 0 })) });
+      expect(summaryPanel("Cache hit ratio")).toHaveTextContent("0.0%");
+      expect(summaryPanel("Cache hit ratio")).not.toHaveTextContent("No token data");
+    });
+
+    it("uses Python tie-to-even rounding for worker hours, success rate, and cache hit ratio", () => {
+      const base = makeStats();
+      renderOverview({
+        stats: makeStats({
+          work_delegated: { ...base.work_delegated, worker_hours: 0.125, success_rate: 0.0625 },
+          tokens: { ...base.tokens, total: totalsOf({ input: 1600, uncached_input: 1500, cache_read: 100, jobs: 1, cache_hit_ratio: 0.0625 }) },
+        }),
+      });
+      expect(within(summaryPanel("Worker hours")).getByText("0.12")).toBeInTheDocument();
+      expect(summaryPanel("Success rate")).toHaveTextContent("6.2%");
+      expect(summaryPanel("Cache hit ratio")).toHaveTextContent("6.2%");
+    });
+
+    it("shows a note for unknown failover counts and hides it when zero", () => {
+      const base = makeStats();
+      const { unmount } = renderOverview({
+        stats: makeStats({ failover_saves: { ...base.failover_saves, skipped_targets: 4, retries: 2, unknown_skipped_targets: 1, unknown_attempts: 3 } }),
+      });
+      expect(summaryPanel("Failover saves")).toHaveTextContent("6");
+      const kinds = screen.getByRole("region", { name: "Failover saves by kind" });
+      expect(within(kinds).getByRole("region", { name: "Jobs saved by skipping a target" })).toHaveTextContent("4");
+      expect(within(kinds).getByRole("region", { name: "Jobs saved by a same-target retry" })).toHaveTextContent("2");
+      expect(screen.getByText("Unknown for 1 job (skipped targets) and 3 jobs (attempts).")).toBeInTheDocument();
+      unmount();
+
+      renderOverview();
+      expect(screen.queryByText(/Unknown for/)).not.toBeInTheDocument();
+    });
+
+    it("formats token table cells with thousands separators and a percent cache hit ratio, and shows an empty state without token usage", () => {
+      const big = totalsOf({ input: 1_500_000, uncached_input: 1_234_567, output: 2_000_000, cache_read: 265_433, cache_write: 12_345, jobs: 1234, cache_hit_ratio: 0.18 });
+      const { unmount } = renderOverview({ stats: makeStats({ tokens: { total: big, by_backend: { claude: big }, by_model: { "claude-y": big }, by_target: { t2: big } } }) });
+      const row = within(screen.getByRole("table", { name: "Tokens by model" })).getAllByRole("row")[1];
+      expect(
+        within(row)
+          .getAllByRole("cell")
+          .map((cell) => cell.textContent),
+      ).toEqual(["claude-y", "1,234", "1,234,567", "2,000,000", "265,433", "12,345", "18.0%"]);
+      expect(screen.getByRole("table", { name: "Tokens by backend" })).toBeInTheDocument();
+      expect(screen.getByRole("table", { name: "Tokens by target" })).toBeInTheDocument();
+      unmount();
+
+      const empty = totalsOf({ input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 0, cache_hit_ratio: 0 });
+      renderOverview({ stats: makeStats({ tokens: { total: empty, by_backend: {}, by_model: {}, by_target: {} } }) });
+      expect(screen.getByText("No token usage in this window.")).toBeInTheDocument();
+      expect(screen.queryByRole("table", { name: "Tokens by model" })).not.toBeInTheDocument();
+    });
   });
 });

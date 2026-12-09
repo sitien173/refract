@@ -34,6 +34,7 @@ uv run refract --help
 | `refract install -p <host> [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through each host's own CLI, except `agy-ide`, which Refract installs by copying files itself. `-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`, as a comma list or repeated. `--scope` is `user`, `project`, or `local`: `claude` accepts all three, `pi` and `agy-ide` accept `user` and `project`, `codex` and `agy` accept `user` only. `agy-ide` copies to `~/.gemini/config/plugins/refract/` for `user` and to `<cwd>/.agents/plugins/refract/` for `project`, and, for a remote `--source` or none, it shallow-clones the repository to a temporary directory, which needs `git` on PATH. `--dry-run` prints the host commands, or for `agy-ide` the file operations, without running them. `--source` is a plugin path or URL; the default is the GitHub repository. Exits 0 when every host succeeded or was already installed, 1 when a host failed, a named host is not on PATH or, for `agy-ide`, not found, `-p all` found no host, another install holds the lock, or the lock file cannot be opened, and 2 for a usage error or unsupported scope. |
 | `refract uninstall -p <host> [--scope S] [--dry-run]` | Remove the plugin through each host's own CLI. For `agy-ide`, it deletes the copied directory only when Refract's ownership marker in it names that same path, and refuses an unmarked directory or a link. Takes the same `-p`, `--scope`, and `--dry-run` options and returns the same exit codes. |
 | `refract stats [--days N] [--json]` | Show local usage stats. `--days` is `1`, `7`, `30`, or `365`; the default is `7`. `--json` prints the API response unchanged. Needs a running daemon. |
+| `refract telegram` | Run the read-only Telegram mini app gateway on `127.0.0.1:<port>` and the bot alert worker. Needs `REFRACT_TELEGRAM_BOT_TOKEN` and `[telegram]` in the global config (`~/.refract/config.toml`, or `$REFRACT_HOME/config.toml` when `REFRACT_HOME` is set). See [Telegram mini app](#telegram-mini-app). |
 
 > [!WARNING]
 > MCP authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` to require a bearer token on `/mcp`. `refract serve` refuses a non-loopback host and has no override flag. `/mcp` rejects a request with a non-loopback Host or Origin.
@@ -64,6 +65,16 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 ### `[logging]` and `[notifications]`
 
 `[logging]` accepts `level`, `file`, `max_bytes`, and `backup_count`. `file` defaults to `refract.log` under the state directory; set it to `false` to log to stderr. `[notifications].enabled = true` sends a desktop notification when a job finishes. While `refract serve` runs, the daemon also checks for a newer stable Refract release 15 seconds after start and every hour after that, throttled to at most one automatic release check per 24 hours, shared through `${REFRACT_HOME:-~/.refract}/update-check.json`. When `[notifications].enabled = true`, the daemon attempts one desktop notification for each newer version it detects with title `Refract update available` and message `Refract <version> is available. Run: refract update`. It records the claimed version in `${REFRACT_HOME:-~/.refract}/update-notified.json` before attempting delivery, so a daemon restart does not repeat the notice and the daemon does not retry a failed delivery; that file is not written when `[notifications].enabled = false`. Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to stop the daemon check, the dashboard banner, and the update desktop notification.
+
+### `[telegram]`
+
+Optional table for `refract telegram`. It is allowed only in the global config file (`~/.refract/config.toml` by default, or `$REFRACT_HOME/config.toml` when `REFRACT_HOME` is set), not in a project `.refract/config.toml`. The daemon accepts and ignores it. Put the bot token in `REFRACT_TELEGRAM_BOT_TOKEN`, never in `config.toml`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `user_id` | required | Positive integer Telegram user ID allowed to open the mini app and receive alerts |
+| `public_url` | required | Public HTTPS URL of your tunnel; must start with `https://`, with no userinfo, `?`, or `#` (trailing slashes are removed) |
+| `port` | `8766` | Loopback port on `127.0.0.1` for the gateway (`1` to `65535`) |
 
 ### `[[targets]]`
 
@@ -305,7 +316,7 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. R
 
 ## Dashboard
 
-Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. A sticky top bar switches between **Overview** (`/dashboard/`), **Jobs** (`/dashboard/jobs` and `/dashboard/jobs/<id>`), **Insights** (`/dashboard/insights?days=<1|7|30|365>`, default `7`), **Targets** (`/dashboard/targets`), and **Usage** (`/dashboard/usage`) and displays a `Live` or `Reconnecting` status indicator for the `GET /dashboard/api/events` stream. `/dashboard/` with a console filter parameter (`state`, `project`, `repo`, `agent`, `target`, `q`, or `cursor`) redirects to `/dashboard/jobs` with the same parameters, and unknown `/dashboard/...` paths redirect to `/dashboard/`. The Overview home shows four status tiles (Health, Needs you, Running, and Last 7 days), a Now running table with elapsed time, step progress, and server-clock-adjusted time left (flagging jobs at or below 20% of `timeout_s`), a Needs attention list (pending questions, near-timeout jobs, and 24-hour failures), a backend-grouped Targets summary with unhealthy targets first, a Provider quotas card with the same quota cards as the Usage view and an `Open Usage` link, and a 7-day Usage chart linking to Insights; each card preserves its last good data and shows `Refresh failed` on later errors, and the job list query runs only on console routes. The Jobs console fills the viewport below the navigation bar (`100dvh`) with no document scroll so only the job list panel and active detail tab content scroll independently, keeps a fixed job detail header (job ID, state badge, agent, target, actions, progress strip, and a collapsible `Steps done/total` checklist that starts collapsed) and fixed tab list, preserves transcript scroll position across tab switches while positioning `Jump to latest` inside the detail panel (other tabs reset to the top), groups loaded jobs by repository and worktree (main worktree first, active worktrees by newest job, removed worktrees last and collapsed with a `Removed` label, and `"N loaded"` counts), filters through a Repository select (with indented worktrees setting `repo` or `project`), State/Agent/Target selects, and a unified `Search` input (`q`), shows jobs with state badges, relative times, failure kinds, live transcripts (with Expand all and Collapse all), always-rendered Markdown for Prompt and Result, and an `Attempts` tab (`?tab=attempts`) displaying the failover chain and per-attempt metrics, and lets you cancel, retry, and answer jobs from job detail; retry calls `POST /dashboard/api/jobs` with `from_job`. The Insights view shows usage trends across 1, 7, 30, and 365 day windows using the browser's UTC offset, with KPI cards for success rate, worker hours, cache hit ratio (from `tokens.total`), and failover saves, a daily stacked bar chart, and token tables by model, backend, and target; it keeps prior data visible while refetching and refreshes on `terminal` and `resync` server events after a 10-second trailing debounce. The Targets view polls `GET /dashboard/api/targets` every 15 seconds while Overview or Targets is open, shows daemon configuration health (including `latest_error` when invalid), and lists every target in one attention-ordered table (`Target`, `Backend`, `Model`, `Health`, `Breaker`, `Active / Max`, `Cooldown (s)`, `Open until`, and `Probing`) with an `"N targets, M healthy"` summary line, sticky header, red/yellow left row accents, and horizontal scrolling on narrow viewports. The Usage view shows each provider quota window as percent used, the header quota strip shows each provider's 5h window as percent used, both share one quota query that polls every 2 minutes, and the Usage view includes a Refresh button that fetches `GET /dashboard/api/quotas?refresh=1` and updates the shared quota cache. Overview and console queries fall back to 30-second polling when the event stream is closed. When a newer stable release is cached, a closable update banner below the navigation bar shows `Refract <version> is available. Run: refract update` on every view; it polls `GET /dashboard/api/update` every 5 minutes, stores the closed version in browser `localStorage` so it appears again only for a newer version, and hides for the current page session if `localStorage` is unavailable. Dashboard routes accept loopback clients only.
+Open `http://127.0.0.1:8765/dashboard/` while the daemon runs. A sticky top bar switches between **Overview** (`/dashboard/`) and **Jobs** (`/dashboard/jobs` and `/dashboard/jobs/<id>`) and displays a `Live` or `Reconnecting` status indicator for the `GET /dashboard/api/events` stream. `/dashboard/` with a console filter parameter (`state`, `project`, `repo`, `agent`, `target`, `q`, or `cursor`) redirects to `/dashboard/jobs` with the same parameters, and unknown `/dashboard/...` paths redirect to `/dashboard/`. The former `/dashboard/insights`, `/dashboard/targets`, and `/dashboard/usage` paths are unknown paths, so they redirect to `/dashboard/` with the default range; the server still returns the app page for them. The Overview page is a Grafana-style page of 6 collapsible rows: Status, Jobs, Tokens, Failover, Targets, and Quotas. Each row remembers its open or closed state in browser `localStorage` under `refract.dashboard.row.<id>` and keeps it in memory when `localStorage` is unavailable. The time range picker sets `/dashboard/?days=<1|7|30|365>` (default `7`), and one stats query, sent with the browser's UTC offset, serves every stats panel. While a new range loads, and after a failed refresh, each panel keeps its last good data labeled with its real range (`Last 1 day` or `Last <N> days`), and a failed refresh shows `Refresh failed`. The Status row shows Health, Needs you, and Running link tiles (the Health tile links to `#targets`, or to `/dashboard/jobs?state=failed` when the configuration is not invalid and at least one job failed in the last 24 hours), the stat panels Success rate, Jobs finished, Worker hours, Cache hit ratio, and Failover saves, a Now running table with elapsed time, step progress, and server-clock-adjusted time left (flagging jobs at or below 20% of `timeout_s`), and a Needs attention list (pending questions, near-timeout jobs, and 24-hour failures). The Jobs row shows Jobs finished by state (stacked bars), Success rate by target (lines), Mean attempt duration by target (lines), and the jobs breakdown table. The Tokens row shows Tokens by model (stacked areas), Cache hit ratio by model (lines), and token tables by model, backend, and target; the token charts count tokens for each attempt, while the tables count tokens for each job under the model of its last attempt. The Failover row shows Attempts by reason (stacked bars) and the failover saves stat panels. The Targets row shows a Configuration health stat panel (including `latest_error` when invalid) and one attention-ordered table (`Target`, `Backend`, `Model`, `Health`, `Breaker`, `Active / Max`, `Cooldown (s)`, `Open until`, and `Probing`), and it polls `GET /dashboard/api/targets` every 15 seconds while Overview is open. The Quotas row shows one card for each provider, with each quota window as percent used and a Refresh button that fetches `GET /dashboard/api/quotas?refresh=1` and updates the header quota strip; both share one quota query that polls every 2 minutes, and the header quota strip shows each provider's 5h window as percent used. Each time-series panel has a legend table with Min, Max, Mean, Median, and Count, a screen-reader data table, and keyboard point navigation. The job list query runs only on console routes. The Jobs console fills the viewport below the navigation bar (`100dvh`) with no document scroll so only the job list panel and active detail tab content scroll independently, keeps a fixed job detail header (job ID, state badge, agent, target, actions, progress strip, and a collapsible `Steps done/total` checklist that starts collapsed) and fixed tab list, preserves transcript scroll position across tab switches while positioning `Jump to latest` inside the detail panel (other tabs reset to the top), groups loaded jobs by repository and worktree (main worktree first, active worktrees by newest job, removed worktrees last and collapsed with a `Removed` label, and `"N loaded"` counts), filters through a Repository select (with indented worktrees setting `repo` or `project`), State/Agent/Target selects, and a unified `Search` input (`q`), shows jobs with state badges, relative times, failure kinds, live transcripts (with Expand all and Collapse all), always-rendered Markdown for Prompt and Result, and an `Attempts` tab (`?tab=attempts`) displaying the failover chain and per-attempt metrics, and lets you cancel, retry, and answer jobs from job detail; retry calls `POST /dashboard/api/jobs` with `from_job`. Overview and console queries fall back to 30-second polling when the event stream is closed, and the stats query refreshes on `terminal` and `resync` server events after a 10-second trailing debounce. When a newer stable release is cached, a closable update banner below the navigation bar shows `Refract <version> is available. Run: refract update` on every view; it polls `GET /dashboard/api/update` every 5 minutes, stores the closed version in browser `localStorage` so it appears again only for a newer version, and hides for the current page session if `localStorage` is unavailable. Dashboard routes accept loopback clients only.
 
 Read endpoints for the dashboard include:
 
@@ -353,11 +364,88 @@ A window of N days covers the last N times 24 hours from the request time. It is
 
 Uncached input is `max(0, input - cache components)`, where the components are those that the backend already counts in `input`. These are `cache_read` for `codex`, and `cache_read` plus `cache_write` for `claude` and `pi`. For `agy` and an empty backend, Refract subtracts nothing. A job that ended before target selection appears as `unassigned`.
 
-`refract stats` prints the job count, worker hours, success rate, failover saves, and model count. Use `--json` for every field.
+### Series
+
+The response adds two top-level fields: `bucket_s`, the bucket size in seconds, and `series`, a list of buckets in ascending `start_s` (UTC epoch seconds). Each bucket has 5 maps. A bucket with no data has 5 empty maps. The existing fields keep their names and values.
+
+| Map | Bucket time | Key | Value |
+| --- | --- | --- | --- |
+| `jobs_finished_by_state` | `COALESCE(jobs.finished_at, jobs.updated_at)` | Terminal state: `succeeded`, `failed`, `cancelled`, or `interrupted` | Job count |
+| `success_rate_by_target` | `COALESCE(jobs.finished_at, jobs.updated_at)` | Target of the last attempt, or `unknown` | `succeeded / (succeeded + failed)`. A target with no succeeded or failed job is absent. |
+| `mean_attempt_duration_ms_by_target` | `attempts.finished_at` | Target of the attempt | Mean of non-null `duration_ms`. Zero counts. Null does not count. |
+| `tokens_by_model` | `attempts.finished_at` | Model of the attempt with the provider prefix removed, or `unassigned` | `total` and `cache_hit_ratio` (see below) |
+| `attempts_by_reason` | `attempts.started_at` | `initial`, `retry`, `fresh_session`, or `fallback` | Attempt count, running attempts included |
+
+Token charts credit tokens to the attempt that used them, not to the job. For each model, `total` is uncached input plus cache read plus cache write plus output. `cache_hit_ratio` is `cache_read / (uncached_input + cache_read)`, or `null` when the denominator is zero. Uncached input follows the per-backend rule above, applied to each attempt. An attempt with no token counts does not count. The token tables credit each job to the model of its last attempt, so a failed-over job can show different totals in a chart and in a table.
+
+`bucket_s` depends on the window. A bucket edge is `floor((utc_epoch_s + offset_s) / bucket_s) * bucket_s - offset_s`, where `offset_s = tz_offset_minutes * 60`. Refract does not round an offset to whole hours. The series covers the window `[start, end)`: the first bucket contains `start`, the last bucket is the last one that starts before `end`, and each bucket counts only events inside the window. The first and last buckets can cover only part of their span.
+
+| Window | `bucket_s` | Bucket count | Bucket count when `end` is on an edge |
+| --- | --- | --- | --- |
+| 1 day | 3600 | 25 | 24 |
+| 7 days | 21600 | 29 | 28 |
+| 30 days | 86400 | 31 | 30 |
+| 365 days | 86400 | 366 | 365 |
+
+`refract stats` prints the job count, worker hours, success rate, failover saves, and model count. Use `--json` for every field, including `bucket_s` and `series`. The terminal UI and the text output read only the earlier fields.
 
 ### Database schema 5
 
 The database uses `PRAGMA user_version=5`, which adds `resume` to the values that `attempts.reason` accepts; schema 4 added `attempts.reasoning`. On start, a schema 1 database is backed up to `refract.db.1.bak` and migrated to schema 2, a schema 2 database is backed up to `refract.db.2.bak` and migrated to schema 3, a schema 3 database is backed up to `refract.db.3.bak` and migrated to schema 4, and a schema 4 database is backed up to `refract.db.4.bak` and migrated to schema 5. Each step runs in one transaction and copies the `-wal` and `-shm` files with the backup. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 5 database; see [Restart policy](#restart-policy).
+
+## Telegram mini app
+
+`refract telegram` runs a separate loopback gateway and alert worker for one Telegram user. It serves a read-only Telegram mini app under `/miniapp/` and sends bot alerts for failed jobs and worker questions.
+
+The mini app has four screens:
+
+- **Overview**: running, queued, question, and 24-hour failure counts; pending questions and recent failures that need attention; and running workers with progress steps and the last 3 output lines from `/live`.
+- **Jobs**: paginated job list with state filters and a read-only job detail view showing the prompt, result, error, pending question text, steps, and attempts. It has no full transcript and no cancel, retry, or answer actions.
+- **Usage**: local usage stats across 1, 7, 30, or 365 days and read-only provider quotas.
+- **Targets**: target health and daemon configuration health.
+
+The alert worker watches the daemon event stream and sends a Telegram message when a job finishes as `failed` after gateway start or when a running worker asks a new question. Each alert includes an **Open job** button that opens `<public_url>/miniapp/jobs/<job_id>`.
+
+### Setup
+
+Refract does not set up or manage the HTTPS tunnel. Run your own tunnel in front of the local gateway.
+
+1. Create a bot with `@BotFather` in Telegram and save its bot token.
+2. Open a chat with your bot in Telegram and press **Start** one time. Without this step, Telegram rejects bot messages with HTTP 403 and the gateway drops alerts.
+3. Find your numeric Telegram user ID (a positive integer).
+4. Add `[telegram]` to your global config file (`~/.refract/config.toml` by default, or `$REFRACT_HOME/config.toml` when `REFRACT_HOME` is set):
+
+   ```toml
+   [telegram]
+   user_id = 123456789
+   public_url = "https://example.com"
+   port = 8766
+   ```
+
+5. Export `REFRACT_TELEGRAM_BOT_TOKEN` only in the shell that runs `refract telegram`. Start `refract serve` from a shell without `REFRACT_TELEGRAM_BOT_TOKEN` so workers do not inherit it.
+6. Run your own HTTPS tunnel to `127.0.0.1:<port>` (for example Cloudflare Tunnel, ngrok, or Tailscale Funnel) and set its HTTPS URL as `public_url`. The tunnel must keep the public `Host` header (including any non-default HTTPS port) and forward both `/miniapp/` and `/dashboard/api/` to the gateway. A rewritten `Host` header gets HTTP 403, and a tunnel that forwards only `/miniapp/` loads the page with no data.
+7. Run `refract telegram`. It has no host option and binds `127.0.0.1:<port>`. At startup it calls `setChatMenuButton` to link the mini app (and continues with a warning if that call fails), then starts the alert worker and HTTP gateway. It exits with code 1 when `REFRACT_TELEGRAM_BOT_TOKEN` is missing or empty, the config fails to load, `[telegram]` is missing, or the port is already in use.
+
+### Security
+
+- The Refract daemon stays loopback-only and keeps its existing CSRF and origin checks.
+- The gateway binds `127.0.0.1:<port>`. For each request, it runs the `Host` check first, then on `/dashboard/api/*` the rate-limit and API authentication checks, and then the `GET`-only method check.
+- Every request must send a single `Host` header that matches `public_url` (otherwise HTTP 403).
+- API routes share a global rate limit of 120 requests per 60 seconds across all clients (HTTP 429 when exceeded).
+- Every API request must send a single `X-Telegram-Init-Data` header with a valid HMAC-SHA256 signature no older than 3600 seconds and no more than 60 seconds in the future (otherwise HTTP 401), from the configured `user_id` (otherwise HTTP 403).
+- Only `GET` requests are allowed. A non-`GET` request returns HTTP 405 only after it passes the earlier `Host`, rate-limit, and API authentication checks.
+- The gateway exposes only read-only typed endpoints: `GET /dashboard/api/overview`, `/live`, `/jobs` (`state`, `cursor`, `limit`), `/jobs/{job_id}`, `/stats` (`days`, `tz_offset_minutes`), `/quotas` (never forwards `refresh`), and `/targets`. It drops unknown fields and browser headers, sends no CORS headers, sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` (`no-cache` for `/miniapp/` HTML), and returns fixed error messages. Common responses include HTTP 400, 401, 403, 404, 405, 429, 502, and 503 when the daemon is unavailable.
+- The gateway reads only the daemon host and port from `daemon.json`. It never reads the daemon token and never logs the bot token or Bot API URL.
+
+### Data exposure
+
+The Jobs detail screen shows full prompts, results, errors, and worker question text. Your HTTPS tunnel provider ends TLS and can read this data in transit. Bot alerts contain metadata only: job ID, state, agent, target, failure kind (for failures), repository folder name, and the **Open job** button link. If Refract jobs can contain sensitive personal data, get approval before you use the mini app.
+
+### Known limits
+
+- Alerts are not sent for events that happen while `refract telegram` is stopped. There is no catch-up for earlier failures or questions.
+- A worker question asked during the gateway's startup scan gets no alert.
+- The alert worker caps its recent-alert dedupe cache at 10,000 keys in memory and evicts the oldest keys first. Alerts that were dropped after bot or network errors (including HTTP 403) also occupy this cache. Pending questions seen during the startup scan are held in a separate startup-question set outside this cache until they clear on a later rescan. After more than 10,000 handled alerts in one gateway run, a rescan can resend older alerts.
 
 ## Environment variables
 
@@ -371,6 +459,7 @@ The database uses `PRAGMA user_version=5`, which adds `resume` to the values tha
 | `REFRACT_DISABLE` | Plugin ignores Refract for the session |
 | `REFRACT_NO_UPDATE_CHECK` | Set to `1`, `true`, or `yes` in any letter case to stop the plugin update notice and background check, the daemon hourly update check, the dashboard update banner, and the update desktop notification |
 | `REFRACT_QUOTA_PROBE` | Set to `0` to disable dashboard quota probes on `GET /dashboard/api/quotas` |
+| `REFRACT_TELEGRAM_BOT_TOKEN` | Telegram Bot API token for `refract telegram`; export only in the gateway shell so daemon workers do not inherit it |
 
 ## Development
 
