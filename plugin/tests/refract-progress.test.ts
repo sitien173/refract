@@ -993,3 +993,67 @@ describe('60 s coordinator hide and render surface checks', () => {
     expect(extractRenderedLines(spinnerTree)).toHaveLength(0);
   });
 });
+
+describe('elapsed time', () => {
+  test('counts Coordinator elapsed from the first call, freezes it when finished, and restarts it on a new run', async ($, on) => {
+    const { clock } = setupHarness(on, { startNow: 10_000 });
+    await startSession($);
+
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [
+        { title: 'Build', status: 'done' },
+        { title: 'Test', status: 'in_progress' },
+      ],
+    });
+    await clock.advance(65_000);
+    // A later update in the same run keeps the start time.
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [
+        { title: 'Build', status: 'done' },
+        { title: 'Test', status: 'in_progress' },
+      ],
+    });
+    expect(extractRenderedLines(await renderAbovePrompt($))[0]).toContain('1/2 1m 05s Test');
+
+    await callProgress($, {
+      title: 'Phase 2',
+      steps: [
+        { title: 'Build', status: 'done' },
+        { title: 'Test', status: 'done' },
+      ],
+    });
+    await clock.advance(30_000);
+    expect(extractRenderedLines(await renderAbovePrompt($))[0]).toContain('2/2 1m 05s done');
+
+    await callProgress($, {
+      title: 'Phase 3',
+      steps: [{ title: 'Next', status: 'in_progress' }],
+    });
+    expect(extractRenderedLines(await renderAbovePrompt($))[0]).toContain('0/1 0s Next');
+  });
+
+  test('counts worker elapsed from created_at, including Python microsecond timestamps', async ($, on) => {
+    const createdAt = new Date(Date.now() - 125_000).toISOString().replace('Z', '123+00:00');
+    const { clock } = setupHarness(on, {
+      onMcpCall: () =>
+        jsonMcpResult({
+          active: [
+            { agent: 'worker-implement', target_id: 'cc/sonnet', created_at: createdAt, steps: null },
+            { agent: 'code-review', target_id: 'cc/opus', created_at: 'not a date', steps: null },
+          ],
+          recent: [],
+          agents: [],
+          profiles: {},
+        }),
+    });
+
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    const lines = extractRenderedLines(await renderAbovePrompt($));
+    expect(lines[0]).toMatch(/^worker-implement \(cc\/sonnet\) 2m 0[5-9]s running$/);
+    expect(lines[1]).toBe('code-review (cc/opus) running');
+  });
+});
