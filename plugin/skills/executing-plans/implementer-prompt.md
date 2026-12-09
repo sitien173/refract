@@ -21,6 +21,7 @@ When a phase of an older plan has no `Worker Checks`, list its `Verification Che
 - Code root: `<code-root>` | Records root: `<records-root>` | Branch: `<branch>` | Base: `refs/plans/<slug>/phase-<NN>/base`
 - Prior State: <summary of completed phases or baseline state>
 - Code Context: <existing modules, symbols, data flow, and reuse targets>
+- Interfaces: <exact signatures from the phase `Interfaces` field, or none>
 
 ## Invariants & Boundaries
 - Preserve: <existing behaviors, schemas, or APIs that must not break>

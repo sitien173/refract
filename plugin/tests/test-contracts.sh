@@ -660,6 +660,28 @@ if grep -R -F 'phase_base..HEAD' "${workflow_files[@]}"; then
     exit 1
 fi
 
+findings=skills/coordinating-work/references/review-findings.md
+plan_checks=skills/writing-plans/references/plan-checks.md
+grep -qF '(review-findings.md)' skills/coordinating-work/references/review.md
+grep -qF '(review-findings.md#triage)' skills/coordinating-work/references/review.md
+grep -qF 'Never drop a finding silently.' "$findings"
+grep -qF 'as claims to check against the diff' "$findings"
+grep -qF 'Do not tell the reviewer which findings to skip' "$findings"
+grep -qF 'Give each finding one severity.' "$findings"
+grep -qF 'Derive the Gate 3 status only after every finding ends.' "$findings"
+grep -qF 'Triage the findings of every review per' skills/coordinating-work/references/review.md
+grep -qF 'with the plan text as the authority' "$findings"
+test "$(wc -l < "$findings")" -le 90
+grep -qF 'Review your own diff against the phase prompt' shared/worker-contract.md
+grep -qF '3 fixes for the same failure did not work' shared/worker-contract.md
+grep -qF 'trace the bad value back to its source' shared/worker-contract.md
+grep -qF 'reports missing context, failed fixes, or a task beyond the worker' skills/coordinating-work/SKILL.md
+grep -qF '(references/plan-checks.md)' skills/writing-plans/SKILL.md
+grep -qF '**Interfaces:**' "$plan_checks"
+grep -qF '## Conflict scan' "$plan_checks"
+test "$(wc -l < "$plan_checks")" -le 90
+grep -qF -- '- Interfaces:' skills/executing-plans/implementer-prompt.md
+grep -qF 'name its root cause with evidence' skills/using-refract/SKILL.md
 for skill in skills/*/SKILL.md; do
     if ! grep -qE '^description: "Use .*"$' "$skill"; then
         printf '%s description is not a double-quoted Use sentence\n' "$skill" >&2

@@ -36,10 +36,10 @@ This skill owns plan structure. Load `coordinating-work` first.
    neither needs an API, schema, or fixture the other creates. Shared files such as
    lockfiles or `CHANGELOG.md` force a dependency. Reject cycles and unknown phase numbers.
 6. **Detail.** Fill the plan header and phase template below. Done when each phase
-   has exact files, preserved invariants, observable criteria, reviewer checks, worker checks, and verification checks.
+   has exact files, preserved invariants, observable criteria, reviewer checks, worker checks, and verification checks,
+   and the draft passes [plan-checks.md](references/plan-checks.md).
 7. **Commit.** Specify one Conventional Commit message for the completed plan.
-   This sole branch commit replaces local phase checkpoints after every phase
-   passes.
+   This sole branch commit replaces local phase checkpoints after every phase passes.
 8. **Write.** Create `PLAN.md` and `.handover.md`; checkpoint them under `tracked`.
 9. **Confirm.** Ask the user to approve the plan before execution, then offer
    `executing-plans` (phase-by-phase) or `executing-plans-autonomously` (full run).

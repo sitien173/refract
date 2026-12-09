@@ -12,9 +12,11 @@ For each task in order:
 1. **Test first.** Write a failing test against existing code or minimal inert
    scaffolding, run it, and confirm it fails on the intended assertion. An
    `ImportError`, `SyntaxError`, or fixture typo is not a behavioral failure.
-   Then write the minimal code that passes. For a bug, the test reproduces it
-   and the fix addresses the root cause. For a behavior-preserving refactor,
-   keep passing characterization coverage green.
+   Then write the minimal code that passes. For a bug, find the root cause
+   before you change code: read the whole error, reproduce the bug, and
+   trace the bad value back to its source. The test reproduces the bug, and
+   the fix changes that source, not the symptom. For a behavior-preserving
+   refactor, keep passing characterization coverage green.
 2. **Verify.** Run the targeted tests for this task. Leave the full `Done When`
    commands for the end of the phase. Run a build command only once, after the
    last edit that changes its output.
@@ -25,17 +27,21 @@ For each task in order:
 
 ## After all tasks
 
-1. Run each fresh verification command from the phase `Done When` once.
+1. Review your own diff against the phase prompt. Check that each task and
+   acceptance criterion has a change and a check, that no path is outside the
+   allowed paths, that no change goes beyond what a task asks, and that each
+   new test checks behavior, not only a mock. Fix each gap that you find.
+2. Run each fresh verification command from the phase `Done When` once.
    Do not repeat a passing check, and do not add loops or checks that the
    prompt does not list. Leave the full test suite to the Coordinator unless
    `Done When` lists it.
    A per-task GREEN run of the same command counts when no later edit
    affects it. Otherwise run the command once against the final state.
-2. Create `<plan-dir>/phase-<NN>/journal.md` from `journal-template.md` when it
+3. Create `<plan-dir>/phase-<NN>/journal.md` from `journal-template.md` when it
    is missing, and fill its META.
-3. Append the `# EXTERNAL RESPONSE` block from `erp.md` under
+4. Append the `# EXTERNAL RESPONSE` block from `erp.md` under
    `## Implementation Response` in `journal.md`.
-4. Return that block and the matching status line from `erp.md`.
+5. Return that block and the matching status line from `erp.md`.
 
 On a resumed or `FIX:` batch, append a new batch section to `notes.md` and a
 new response block to `journal.md`. Keep earlier notes, responses, and reviews
@@ -68,6 +74,17 @@ environment variables; keep their values out of all output.
 When the command fails or a requirement stays blocked, list the questions under
 `CLARIFICATIONS NEEDED`, append the partial response to `journal.md`, and
 return it with `NEXT: BLOCKED`.
+
+Stop and return `NEXT: BLOCKED` in the same way when:
+
+- you cannot find the code or context that a task needs,
+- a task needs a change to a path or a structure that the prompt does not allow, or
+- 3 fixes for the same failure did not work.
+
+Write each item as a question. Give what you tried and the help you need. A
+clear question is better than a change that you are not sure of. Before any
+`BLOCKED` return, check your diff as in step 1 under After all tasks, and list
+each gap in `SUMMARY` without more fixes.
 
 ## Progress steps
 

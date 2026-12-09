@@ -165,10 +165,32 @@ For folder plans, `executing-plans` owns the phase-file checkpoint.
 | Outcome | Action |
 |---|---|
 | `TASK_COMPLETE` | Run phase validation. Create a temporary checkpoint commit only after it passes. |
-| `BLOCKED` | No checkpoint. Answer each `CLARIFICATIONS NEEDED` item from the plan or the user, then submit one resumed job carrying only the answers. |
+| `BLOCKED` | No checkpoint. Answer each `CLARIFICATIONS NEEDED` item from the plan or the user, then submit one resumed job carrying only the answers. For an escalation item, apply a remedy below instead. |
 | `CONTINUE_CONTEXT` | Validate what exists and checkpoint if it passes. Submit one resumed job saying "Continue Phase <NN>". |
 | ERP block or `NEXT` missing | Submit one resumed job asking for the ERP response of the current state. |
 | Job failed, cancelled, or interrupted | Partial changes remain on disk. Reconcile and report them, then read `failure_kind` and apply [Recovery](references/tool-contract.md#recovery): `submit(from_job=<job id>)` once onto `next_target` if the prompt and file set still hold; otherwise submit a new job. The server already retries, opens a fresh session, and falls back on its own when `replay_safe`. |
+
+When a `BLOCKED` item
+reports missing context, failed fixes, or a task beyond the worker, take the first
+remedy that fits and that did not already fail for the item. Each remedy counts as
+one `BLOCKED` round.
+
+1. Give the missing context, path, or ruling in the resumed job. Before a job that
+   adds a path, add the path to the phase file set in `PLAN.md` and `prompt.md`, or
+   to the job prompt under Rigor `reviewed`.
+2. Run the job again on another target or with a higher reasoning level. When the
+   blocked job has a complete prompt and `fresh=true`, use `submit(from_job=<job id>)`
+   for `next_target`, or this call for the same target:
+   `submit(from_job=<job id>, target=<last target>, reasoning=<level>)`.
+   Otherwise, reconcile the partial changes and submit a new complete prompt with
+   `fresh=true` and another `profile` or a higher `reasoning`. Without `from_job`,
+   `submit` does not accept `target`.
+3. Split the task in `prompt.md`, or in the job prompt under Rigor `reviewed`, and
+   submit the first part. Submit each next part after the previous part returns
+   `TASK_COMPLETE`. Run phase validation only after the last part.
+4. For a plan defect, rule on the smallest plan change and record the ruling in
+   `journal.md`, or in the final report under Rigor `reviewed`. Ask the user when
+   the change alters the confirmed design.
 
 Bounds: two `BLOCKED` rounds, two continuations, and one ERP re-request per
 phase. Past a bound, or on any unanswerable clarification, set handover

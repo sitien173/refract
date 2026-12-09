@@ -29,6 +29,8 @@ Skip a skill workflow only when the user explicitly says to.
      then implementation skills.
    - "Fix this bug" → `coordinating-work` when the Rigor is not `quick`, otherwise quick work,
      then `verifying-before-completion` before claiming it is fixed.
+     Before any fix, reproduce the bug and name its root cause with evidence.
+     After 3 failed fixes, stop and ask the user whether the design is wrong.
 3. **Announce.** Say "Using <skill> to <purpose>."
 4. **Select Rigor** with the rule below and emit the Rigor line.
 5. **Follow** the skill exactly. If on reading it does not fit, state why in
