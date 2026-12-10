@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 4.1.7 -->
+<!-- refract-shared-version: 4.1.8 -->
 
 # Phase <N> Decision Notes
 

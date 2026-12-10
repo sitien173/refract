@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.8 - 2026-12-10
+
 - Added the hook-only `publish_progress` MCP tool, an in-memory per-repository `ProgressBoard` in `Runtime` (expiring finished snapshots 10 minutes after completion), the `progress` SSE hub signal, and `coordinator_progress` on `GET /dashboard/api/overview`.
 - Changed the Claude Code progress hook (`plugin/hooks/refract-progress.mjs`) to publish each accepted `refract_progress` checklist to the daemon via `publish_progress` without changing the terminal band or its 60-second hide timer.
 - Added `effective_reasoning` (the `reasoning` of the job's latest attempt, or `""` before an attempt runs or when unset) to `GET /dashboard/api/jobs`, `GET /dashboard/api/overview` active rows, and `GET /dashboard/api/jobs/{job_id}` while keeping `reasoning` on job detail as the requested override.

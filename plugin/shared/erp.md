@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 4.1.7 -->
+<!-- refract-shared-version: 4.1.8 -->
 # External Response Protocol (ERP)
 
 Response format for the phase implementer. The coordinator reads each section.
