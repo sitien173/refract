@@ -25,6 +25,7 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 | `breaker_max_cooldown_s` | `900` | Cooldown ceiling |
 | `ask_timeout_s` | `300` | How long `refract ask` waits for an answer |
 | `mcp_auth` | `false` | Require `Authorization: Bearer <token>` on `/mcp` using `~/.refract/mcp_token` |
+| `default_strategy` | `quota-first` | Route strategy for profile entries that omit `strategy`. Accepted values: `quota-first`, `round-robin`, `quota-balanced`, `weighted`, and `least-active`. |
 
 ## `[logging]` and `[notifications]`
 
@@ -95,7 +96,13 @@ worker-implement = "claude-opus-code"
 
 The daemon uses `strategy` to order the targets once, when a job starts.
 
-- `quota-first` is the default. It keeps the configured order and puts the sticky target first if it is in the list, even for a fresh job.
+An entry without `strategy` uses `[daemon]` `default_strategy`.
+An explicit entry `strategy` overrides that default.
+To set `weights`, the entry still needs `strategy = "weighted"`.
+The project config has no `[daemon]` table, so project profiles use the global value.
+An invalid `default_strategy` value fails the config load.
+
+- `quota-first` is the default when `[daemon]` `default_strategy` is not set. It keeps the configured order and puts the sticky target first if it is in the list, even for a fresh job.
 - `round-robin` rotates the configured order for each new job. The daemon keeps one in-memory counter per profile and route agent. The counter resets at daemon restart.
 - `quota-balanced` ranks targets by cached quota usage. It uses the highest counted window for each provider and puts the lowest usage first. Targets with no usable reading follow. These include `pi` targets, targets with `env`, and targets with failed or stale reads. The quota gate puts gated targets last. Gated targets keep their usage order unless the sticky rule moves one ahead of the others. This strategy does not spread bursts. Jobs can prefer the same target until the quota cache refreshes.
 - `weighted` uses one weighted random draw to pick the first target. The other targets keep the configured order. There is no draw with only one target. The strategy keeps no state.

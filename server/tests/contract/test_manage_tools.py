@@ -405,6 +405,22 @@ async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon:
 
 
 @pytest.mark.asyncio
+async def test_profile_get_returns_daemon_default_strategy(daemon: ContractDaemon) -> None:
+    config = daemon.config_path.read_text(encoding="utf-8")
+    daemon.config_path.write_text(
+        config.replace("[daemon]\n", '[daemon]\ndefault_strategy = "round-robin"\n'),
+        encoding="utf-8",
+    )
+
+    async with daemon.mcp_session() as session:
+        got = await _call(daemon, session, "profile", action="get", id="contract", scope="global")
+
+    assert "profile" in got, got
+    assert got["profile"]["entries"]["code-review"]["strategy"] == "round-robin"
+    assert got["profile"]["routes"]["code-review"]["strategy"] == "round-robin"
+
+
+@pytest.mark.asyncio
 async def test_profile_strategy_writes_reads_and_rejects_invalid_values(daemon: ContractDaemon) -> None:
     async with daemon.mcp_session() as session:
         edited = await _call(

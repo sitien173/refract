@@ -127,6 +127,7 @@ class DaemonConfig:
     ask_timeout_s: int = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
     quota_threshold_percent: int = DEFAULT_QUOTA_THRESHOLD_PERCENT
+    default_strategy: str = DEFAULT_STRATEGY
 
     @property
     def database_path(self) -> Path:
@@ -345,6 +346,7 @@ class DaemonFile(_Model):
     ask_timeout_s: PositiveInt = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
     quota_threshold_percent: Annotated[int, Field(ge=1, le=100)] = DEFAULT_QUOTA_THRESHOLD_PERCENT
+    default_strategy: Strategy = DEFAULT_STRATEGY
 
     @field_validator("host", "default_profile")
     @classmethod
