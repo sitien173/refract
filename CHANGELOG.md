@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Breaking: removed `refract tui` and the `tui` extra, which drops the `textual` dependency. Use the dashboard at `/dashboard/` or the `refract status`, `refract stop`, `refract restart`, and `refract stats` commands instead. The daemon HTTP client that `refract telegram` uses moved from `refract.tui.client` to `refract.daemon_client`.
-- Added `[telegram] host`, the IPv4 or IPv6 address that `refract telegram` binds (default `127.0.0.1`), for a tunnel or reverse proxy on another machine or in a container. The value must be an address literal such as `0.0.0.0` or `::`, and `refract telegram` logs `telegram.cli.non_loopback_host` for a non-loopback value. The command still has no `--host` option, and `refract serve` and `/mcp` stay loopback-only.
+- Breaking: removed `refract tui` and the `tui` extra, which drops the `textual` dependency. Use the dashboard at `/dashboard/` or the `refract status`, `refract stop`, `refract restart`, and `refract stats` commands instead.
+- Breaking: removed `refract telegram`, the Telegram mini app, the Telegram bot alerts, and the `[telegram]` config table. A global config that still has a `[telegram]` table fails to load with `config_invalid`. Delete the table and unset `REFRACT_TELEGRAM_BOT_TOKEN`.
 
 ## 4.1.6 - 2026-12-09
 

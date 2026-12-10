@@ -15,12 +15,6 @@ const bundles = [
     committed: resolve(webRoot, "../src/refract/dashboard_static/app"),
     output: join(tempRoot, "app"),
   },
-  {
-    name: "Mini app",
-    config: "vite.miniapp.config.ts",
-    committed: resolve(webRoot, "../src/refract/dashboard_static/miniapp"),
-    output: join(tempRoot, "miniapp"),
-  },
 ];
 
 function listFiles(root) {
