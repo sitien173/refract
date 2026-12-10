@@ -10,7 +10,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from refract.agents import seed_starter_files
 from refract.api.http.repos import repo_compare_key
 from refract.config import DaemonConfig, sanitize_config_error
 from refract.config.catalog import Catalog
@@ -52,7 +51,6 @@ class Runtime:
     def __init__(self, config: DaemonConfig, *, notifier: JobNotifier | None = None) -> None:
         self.config = config
         self.config.home.mkdir(parents=True, exist_ok=True)
-        seed_starter_files(self.config.home)
         self.database = Database(config.database_path)
         self.hub = Hub()
         self.progress_board = ProgressBoard()

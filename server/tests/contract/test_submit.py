@@ -33,7 +33,7 @@ async def test_submit_and_list_report_invalid_config_source(daemon: ContractDaem
     async with daemon.mcp_session() as session:
         listed = await call_tool_json(session, "list", {"path": str(daemon.repo)})
         submitted = await call_tool_json(
-            session, "submit", {"path": str(daemon.repo), "agent": "adviser", "prompt": "test"},
+            session, "submit", {"path": str(daemon.repo), "agent": "advise", "prompt": "test"},
         )
     for result in (listed, submitted):
         assert result["code"] == "config_invalid"
@@ -51,7 +51,7 @@ async def test_submit_and_wait_succeeds(daemon: ContractDaemon) -> None:
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "Hello contract harness",
             },
         )
@@ -72,7 +72,7 @@ async def test_submit_from_job_copies_fields_and_picks_next_target(daemon: Contr
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "profile": "contract",
                 "session": "copy-session",
                 "prompt": "Initial prompt",
@@ -88,7 +88,7 @@ async def test_submit_from_job_copies_fields_and_picks_next_target(daemon: Contr
         )
         second_id = second["job"]["id"]
         waited = await call_tool_json(session, "wait", {"job_ids": [second_id], "timeout_s": 15})
-        assert waited["job"]["agent"] == "adviser"
+        assert waited["job"]["agent"] == "advise"
         assert waited["job"]["profile"] == "contract"
         assert waited["job"]["session"] == "copy-session"
         assert waited["job"]["target_id"] == "claude-secondary"
@@ -105,7 +105,7 @@ async def test_submit_from_job_and_prompt_mutually_exclusive(daemon: ContractDae
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "Both set",
                 "from_job": "some-job",
             },
@@ -123,7 +123,7 @@ async def test_submit_from_job_non_terminal_returns_invalid_state(daemon: Contra
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=from_job.ready",
             },
         )
@@ -148,7 +148,7 @@ async def test_submit_from_job_no_next_target_returns_targets_unavailable(daemon
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "profile": "codex",
                 "prompt": "E2E_MODE=codex",
             },
@@ -171,7 +171,7 @@ async def test_wait_returns_job_attempts_and_result(daemon: ContractDaemon) -> N
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "agent": "adviser", "prompt": "Check attempts"},
+            {"path": str(daemon.repo), "agent": "advise", "prompt": "Check attempts"},
         )
         job_id = submitted["job"]["id"]
         await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})
@@ -190,22 +190,19 @@ async def test_submit_rejects_removed_workflow_argument(daemon: ContractDaemon) 
         rejected = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "workflow": "consult", "prompt": "old shape"},
+            {"path": str(daemon.repo), "workflow": "advise", "prompt": "old shape"},
         )
         assert rejected["code"] == "invalid_request"
         assert "agent" in rejected["next_action"]
 
 
 @pytest.mark.asyncio
-async def test_list_returns_agents_from_catalog(daemon: ContractDaemon) -> None:
-    """list returns the starter agents with name, description, source, rules, and fallback."""
+async def test_list_returns_the_agent_names_that_profiles_map(daemon: ContractDaemon) -> None:
+    """list returns each agent name that a profile maps, sorted."""
     async with daemon.mcp_session() as session:
         listed = await call_tool_json(session, "list", {"path": str(daemon.repo)})
         assert set(listed) == {"active", "recent", "agents", "profiles"}
-        names = [agent["name"] for agent in listed["agents"]]
-        assert names == ["adviser", "code-review", "general", "worker-implement"]
-        assert all(set(agent) == {"name", "description", "source", "rules", "fallback"} for agent in listed["agents"])
-        assert {agent["source"] for agent in listed["agents"]} == {"global"}
+        assert listed["agents"] == ["advise", "general", "impl", "review"]
 
 
 @pytest.mark.asyncio
@@ -235,7 +232,7 @@ async def test_submit_review_of_validation_errors(daemon: ContractDaemon) -> Non
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "code-review",
+                    "agent": "review",
                     "prompt": "Review changes",
                     "review_of": bad_review_of,
                 },
@@ -254,7 +251,7 @@ async def test_submit_review_of_excludes_author_model_and_empty_keeps_default(da
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "worker-implement",
+                "agent": "impl",
                 "profile": "contract",
                 "prompt": "Implement feature",
             },
@@ -268,7 +265,7 @@ async def test_submit_review_of_excludes_author_model_and_empty_keeps_default(da
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "code-review",
+                "agent": "review",
                 "profile": "contract",
                 "prompt": "Review feature",
                 "review_of": [impl_id],
@@ -283,7 +280,7 @@ async def test_submit_review_of_excludes_author_model_and_empty_keeps_default(da
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "code-review",
+                "agent": "review",
                 "profile": "contract",
                 "session": "plain-review",
                 "prompt": "Unconstrained review",
@@ -425,13 +422,13 @@ model = "m-pi"
 reasoning = "low"
 
 [profiles.p-claude]
-adviser = { targets = ["claude-r"], timeout_s = 30 }
+advise = { targets = ["claude-r"], timeout_s = 30 }
 
 [profiles.p-codex]
-adviser = { targets = ["codex-r"], timeout_s = 30 }
+advise = { targets = ["codex-r"], timeout_s = 30 }
 
 [profiles.p-pi]
-adviser = { targets = ["pi-r"], timeout_s = 30 }
+advise = { targets = ["pi-r"], timeout_s = 30 }
 """,
     )
     daemon.start()
@@ -447,7 +444,7 @@ adviser = { targets = ["pi-r"], timeout_s = 30 }
                     "submit",
                     {
                         "path": str(daemon.repo),
-                        "agent": "adviser",
+                        "agent": "advise",
                         "profile": profile,
                         "prompt": f"Run {backend}",
                         "reasoning": "max",
@@ -486,10 +483,10 @@ model = "m-claude"
 reasoning = "low"
 
 [profiles.with-entry]
-adviser = { targets = ["claude-low"], timeout_s = 30, reasoning = "high" }
+advise = { targets = ["claude-low"], timeout_s = 30, reasoning = "high" }
 
 [profiles.without-entry]
-adviser = { targets = ["claude-low"], timeout_s = 30 }
+advise = { targets = ["claude-low"], timeout_s = 30 }
 """,
     )
     daemon.start()
@@ -499,7 +496,7 @@ adviser = { targets = ["claude-low"], timeout_s = 30 }
             target_only = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "adviser", "profile": "without-entry", "prompt": "Target default"},
+                {"path": str(daemon.repo), "agent": "advise", "profile": "without-entry", "prompt": "Target default"},
             )
             assert target_only["job"]["reasoning"] == ""
             waited_target = await wait_for_job(session, target_only["job"]["id"], timeout_s=15)
@@ -511,7 +508,7 @@ adviser = { targets = ["claude-low"], timeout_s = 30 }
             profile_entry = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "adviser", "profile": "with-entry", "prompt": "Profile default"},
+                {"path": str(daemon.repo), "agent": "advise", "profile": "with-entry", "prompt": "Profile default"},
             )
             assert profile_entry["job"]["reasoning"] == "high"
             waited_profile = await wait_for_job(session, profile_entry["job"]["id"], timeout_s=15)
@@ -525,7 +522,7 @@ adviser = { targets = ["claude-low"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "with-entry",
                     "prompt": "Submit wins",
                     "reasoning": "max",
@@ -571,22 +568,22 @@ backend = "agy"
 model = "fake-agy"
 
 [profiles.profile-ultra-on-claude]
-adviser = { targets = ["claude-primary"], timeout_s = 30, reasoning = "ultra" }
+advise = { targets = ["claude-primary"], timeout_s = 30, reasoning = "ultra" }
 
 [profiles.mixed-review]
-code-review = { targets = ["claude-primary", "codex-primary"], timeout_s = 30 }
+review = { targets = ["claude-primary", "codex-primary"], timeout_s = 30 }
 
 [profiles.pi-plain-prof]
-adviser = { targets = ["pi-plain"], timeout_s = 30 }
+advise = { targets = ["pi-plain"], timeout_s = 30 }
 
 [profiles.pi-suffix-prof]
-adviser = { targets = ["pi-suffixed"], timeout_s = 30 }
+advise = { targets = ["pi-suffixed"], timeout_s = 30 }
 
 [profiles.agy-override-prof]
-adviser = { targets = ["agy-nonstream"], timeout_s = 30, reasoning = "high" }
+advise = { targets = ["agy-nonstream"], timeout_s = 30, reasoning = "high" }
 
 [profiles.agy-plain-prof]
-adviser = { targets = ["agy-plain"], timeout_s = 30 }
+advise = { targets = ["agy-plain"], timeout_s = 30 }
 """,
     )
     daemon.start()
@@ -596,7 +593,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
             bad_ultra = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "adviser", "prompt": "Bad", "reasoning": "ultra"},
+                {"path": str(daemon.repo), "agent": "advise", "prompt": "Bad", "reasoning": "ultra"},
             )
             assert bad_ultra["code"] == "invalid_request"
             assert "claude-primary" in bad_ultra["message"]
@@ -609,7 +606,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
                 rejected = await call_tool_json(
                     session,
                     "submit",
-                    {"path": str(daemon.repo), "agent": "adviser", "prompt": "Bad", "reasoning": bad_value},
+                    {"path": str(daemon.repo), "agent": "advise", "prompt": "Bad", "reasoning": bad_value},
                 )
                 assert rejected["code"] == "invalid_request"
                 assert "claude-primary" in rejected["message"]
@@ -620,7 +617,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "profile-ultra-on-claude",
                     "prompt": "Bad profile",
                 },
@@ -637,7 +634,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
                 agy_bad = await call_tool_json(
                     session,
                     "submit",
-                    {"path": str(daemon.repo), "agent": "adviser", "prompt": "Agy", **args},
+                    {"path": str(daemon.repo), "agent": "advise", "prompt": "Agy", **args},
                 )
                 assert agy_bad["code"] == "invalid_request"
                 assert "agy-nonstream" in agy_bad["message"]
@@ -650,7 +647,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "pi-suffix-prof",
                     "prompt": "Pi conflict",
                     "reasoning": "medium",
@@ -666,7 +663,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
             agy_ok = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "adviser", "profile": "agy-plain-prof", "prompt": "Agy plain"},
+                {"path": str(daemon.repo), "agent": "advise", "profile": "agy-plain-prof", "prompt": "Agy plain"},
             )
             assert "job" in agy_ok
             agy_done = await wait_for_job(session, agy_ok["job"]["id"], timeout_s=15)
@@ -678,7 +675,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
             impl = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "worker-implement", "profile": "contract", "prompt": "Impl"},
+                {"path": str(daemon.repo), "agent": "impl", "profile": "contract", "prompt": "Impl"},
             )
             await wait_for_job(session, impl["job"]["id"], timeout_s=15)
             review = await call_tool_json(
@@ -686,7 +683,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "code-review",
+                    "agent": "review",
                     "profile": "mixed-review",
                     "prompt": "E2E_MODE=codex",
                     "review_of": [impl["job"]["id"]],
@@ -706,7 +703,7 @@ adviser = { targets = ["agy-plain"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "pi-plain-prof",
                     "prompt": "Pi ok",
                     "reasoning": "medium",
@@ -735,7 +732,7 @@ async def test_submit_from_job_copies_replaces_and_revalidates_reasoning(tmp_pat
         port=daemon.port,
         extra_toml="""
 [profiles.mixed]
-adviser = { targets = ["codex-primary", "claude-primary"], timeout_s = 30 }
+advise = { targets = ["codex-primary", "claude-primary"], timeout_s = 30 }
 """,
     )
     daemon.start()
@@ -746,7 +743,7 @@ adviser = { targets = ["codex-primary", "claude-primary"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "contract",
                     "prompt": "Source job",
                     "reasoning": "high",
@@ -789,7 +786,7 @@ adviser = { targets = ["codex-primary", "claude-primary"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "mixed",
                     "prompt": "E2E_MODE=codex",
                     "reasoning": "medium",
@@ -883,14 +880,14 @@ model = "Gemini 4 Carbon"
 reasoning = "high"
 
 [profiles.argon]
-worker-implement = { targets = ["agy-argon-high"], timeout_s = 30 }
-code-review = { targets = ["agy-argon-medium", "agy-carbon-id"], timeout_s = 30 }
+impl = { targets = ["agy-argon-high"], timeout_s = 30 }
+review = { targets = ["agy-argon-medium", "agy-carbon-id"], timeout_s = 30 }
 
 [profiles.carbon-id]
-adviser = { targets = ["agy-carbon-id"], timeout_s = 30 }
+advise = { targets = ["agy-carbon-id"], timeout_s = 30 }
 
 [profiles.carbon-base]
-adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
+advise = { targets = ["agy-carbon-base"], timeout_s = 30 }
 """,
     )
     daemon.start()
@@ -902,7 +899,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "worker-implement",
+                    "agent": "impl",
                     "profile": "argon",
                     "prompt": "Argon medium",
                     "reasoning": "medium",
@@ -926,7 +923,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "carbon-id",
                     "prompt": "Carbon low",
                     "reasoning": "low",
@@ -949,7 +946,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "carbon-base",
                     "prompt": "Carbon target high",
                 },
@@ -970,7 +967,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "carbon-base",
                     "prompt": "Carbon xhigh",
                     "reasoning": "xhigh",
@@ -988,7 +985,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "worker-implement",
+                    "agent": "impl",
                     "profile": "argon",
                     "prompt": "Impl argon high",
                 },
@@ -999,7 +996,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "code-review",
+                    "agent": "review",
                     "profile": "argon",
                     "prompt": "Review argon",
                     "review_of": [impl_high["job"]["id"]],
@@ -1025,7 +1022,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "worker-implement",
+                    "agent": "impl",
                     "profile": "argon",
                     "prompt": "Trigger stale catalog",
                     "reasoning": "medium",
@@ -1045,7 +1042,7 @@ adviser = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "carbon-id",
                     "prompt": "Refresh catalog",
                     "reasoning": "medium",
@@ -1104,7 +1101,7 @@ backend = "agy"
 model = "Gemini 4 Carbon"
 
 [profiles.agy-only]
-adviser = { targets = ["agy-carbon"], timeout_s = 30 }
+advise = { targets = ["agy-carbon"], timeout_s = 30 }
 """,
     )
     daemon.start()
@@ -1115,7 +1112,7 @@ adviser = { targets = ["agy-carbon"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "agy-only",
                     "prompt": "Needs agy catalog",
                     "reasoning": "medium",
@@ -1131,7 +1128,7 @@ adviser = { targets = ["agy-carbon"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": "contract",
                     "prompt": "No agy on route",
                     "reasoning": "high",

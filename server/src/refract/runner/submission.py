@@ -11,13 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from refract.agents import AgentDefinition, AgentRenderError, load_catalog
 from refract.config import inspection
 from refract.config.catalog import Catalog
 from refract.config.models import NAME_PATTERN
 from refract.config.reasoning import BACKEND_REASONING_VALUES
 from refract.models import (
-    LEGACY_AGENT_NAMES,
     LIST_JOB_ID_ACTION,
     TERMINAL_STATES,
     UNKNOWN_JOB_MESSAGE,
@@ -32,7 +30,6 @@ from refract.runner.agy_catalog import (
     run_with_catalog,
 )
 from refract.runner.attempts import TargetExecutor
-from refract.runner.instructions import render_agent_instructions
 from refract.runner.planning import (
     AgentUnroutedError,
     ExecutionPlan,
@@ -63,37 +60,6 @@ def validate_agent_request(agent_name: str, prompt: str) -> tuple[str, str]:
             next_action="Correct the agent or prompt and call submit again.",
         )
     return agent, resolved_prompt
-
-
-AGENT_FILE_ACTION = "Fix the file named in loc."
-
-
-def check_agent(home: Path, project_root: Path, name: str) -> dict[str, AgentDefinition]:
-    """Fail unless `name` is a valid agent whose instruction text renders within the limit.
-
-    Returns the valid agents, so routing can look up a fallback agent.
-    """
-    catalog = load_catalog(home, project_root)
-    agent = catalog.agents.get(name)
-    if agent is None:
-        issue = next(
-            (item for item in catalog.issues if item.path.parent.name == "agents" and item.path.stem == name), None
-        )
-        if issue is not None:
-            loc = ".".join(str(part) for part in issue.loc[1:])
-            raise OrchestrationError(
-                f"{issue.msg} file={issue.path.as_posix()} loc={loc}", code="config_invalid", next_action=AGENT_FILE_ACTION
-            )
-        raise OrchestrationError(
-            f"Unknown agent {name!r}.", code="unknown_agent", next_action="Call list and choose a listed agent."
-        )
-    try:
-        render_agent_instructions(agent, catalog.rules, progress_steps=True)
-    except AgentRenderError as exc:
-        raise OrchestrationError(
-            f"{exc} file={agent.path.as_posix()}", code="config_invalid", next_action="Shorten the agent or its rules."
-        ) from exc
-    return catalog.agents
 
 
 def validate_review_of(review_of: Sequence[str]) -> tuple[str, ...]:
@@ -300,14 +266,12 @@ class Admission:
                 next_action="Call submit with a path inside a Git repository.",
             )
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
-        agent = LEGACY_AGENT_NAMES.get(agent, agent)
         review_ids = validate_review_of(review_of)
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
-                agents = check_agent(catalog.home, Path(project.root), agent)
                 selected_profile = profile.strip() or catalog.default_profile
-                plan = resolve_execution_plan(agent, catalog, selected_profile, agents)
+                plan = resolve_execution_plan(agent, catalog, selected_profile)
                 if review_ids:
                     plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:

@@ -74,7 +74,7 @@ def _new_job(database: Database, tmp_path: Path) -> str:
     project = database.upsert_project(project_id=str(uuid.uuid4()), root=tmp_path.as_posix())
     job_id = str(uuid.uuid4())
     database.create_job(
-        job_id=job_id, project_id=project.id, agent="implement", profile="default",
+        job_id=job_id, project_id=project.id, agent="impl", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
     return job_id

@@ -33,7 +33,7 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 
 - **Three-gate workflow.** Brainstorm a design, write a phase plan, then execute and review each phase.
 - **Four worker backends.** Route jobs to Codex, Claude Code, Pi, or Antigravity CLIs.
-- **Agents and rules.** Define worker roles in `~/.refract/agents` and shared instructions in `~/.refract/rules`. Refract adds them to every backend run.
+- **Agents.** Name worker roles in your profiles. The Coordinator sends the worker instructions in each prompt.
 - **Profiles with fallback.** Map each agent to an ordered list of targets. A circuit breaker skips unhealthy targets.
 - **Independent review.** Profiles can send review to a different target from implementation. `submit(review_of=...)` excludes the backend and model that wrote the code.
 - **Reasoning overrides.** Set the reasoning level on a target, on a profile agent entry, or on one job with `submit(reasoning=...)`.
@@ -81,9 +81,9 @@ model = "sonnet"
 args = ["--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 
 [profiles.base]
-worker-implement = "codex-code"
-code-review = "claude-review"
-adviser = ["claude-review", "codex-code"]
+impl = "codex-code"
+review = "claude-review"
+advise = ["claude-review", "codex-code"]
 ```
 
 > [!TIP]
@@ -159,16 +159,16 @@ The Refract plugin ships a Claude Code terminal mod. The Coordinator calls `refr
 
 ## Agents
 
-Each job runs one agent. A profile maps agents to targets. The daemon creates these starter agents in `~/.refract/agents` on first start:
+Each job runs one agent. An agent is a name that a profile maps to targets. The Refract plugin uses these agents:
 
 | Agent | Use |
 | --- | --- |
-| `worker-implement` | Repository changes |
-| `code-review` | Independent verification of a change |
-| `adviser` | Read-only analysis and second opinions |
+| `impl` | Repository changes |
+| `review` | Independent verification of a change |
+| `advise` | Read-only analysis and second opinions |
 | `general` | Anything else |
 
-Add an agent as a Markdown file in `~/.refract/agents` or `<repo>/.refract/agents`, then map it in a profile. The starter rules `testing`, `coding-style`, and `security` live in `~/.refract/rules`. See [Agents and rules](server/README.md#agents-and-rules). To upgrade from 3.x, follow [Upgrading from 3.x](server/README.md#upgrading-from-3x).
+The Coordinator sends all worker instructions in the prompt. To add an agent, map a new name in a profile. See [Agents](server/README.md#agents). To upgrade from 3.x, follow [Upgrading from 3.x](server/README.md#upgrading-from-3x).
 
 ## Run without Refract
 

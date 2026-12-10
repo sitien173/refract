@@ -26,7 +26,7 @@ def pool(tmp_path):
 def _make_job(pool: Pool, job_id: str) -> None:
     with pool.transaction() as conn:
         jobs.create(
-            conn, job_id=job_id, project_id="p", agent="worker-implement",
+            conn, job_id=job_id, project_id="p", agent="impl",
             profile="balanced", prompt="hi", plan_json="{}", session="s",
         )
 

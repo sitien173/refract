@@ -28,9 +28,9 @@ backend = "codex"
 {target_extra}
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = "primary"
-adviser = "primary"
+impl = "primary"
+review = "primary"
+advise = "primary"
 {profile_extra}
 {sections}
 """
@@ -196,14 +196,14 @@ def test_project_overlay_adds_profile_and_merges_existing_target_env(tmp_path) -
     base = _load_global(tmp_path, _global(target_extra='env = { A = "global", B = "global" }'))
     resolved = _load_project(tmp_path, base, """[profiles.fast]
 extends = "balanced"
-code-review = "primary"
+review = "primary"
 
 [[targets]]
 id = "primary"
 env = { B = "project", C = "project" }
 """)
 
-    assert resolve_execution_plan("worker-implement", resolved, "fast").selection.targets == ("primary",)
+    assert resolve_execution_plan("impl", resolved, "fast").selection.targets == ("primary",)
     assert resolved.targets[0].env == {"A": "global", "B": "project", "C": "project"}
     assert base.targets[0].env == {"A": "global", "B": "global"}
 
@@ -287,8 +287,8 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
         *(set(value) for value in workflow_values if isinstance(value, dict))
     ) == set(SelectionFile.model_fields)
     assert config.profile_issues == {}
-    assert config.profiles["openai"]["worker-implement"].strategy == "round-robin"
-    selection = config.profiles["openai"]["code-review"]
+    assert config.profiles["openai"]["impl"].strategy == "round-robin"
+    selection = config.profiles["openai"]["review"]
     assert selection.strategy == "weighted"
     assert selection.weights == (("codex/terra-high", 3),)
     assert any(
@@ -547,14 +547,14 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = ["primary"]
+impl = "primary"
+review = ["primary"]
 custom-agent = { targets = ["primary"], timeout_s = 30 }
 """,
     )
     assert catalog.profiles["balanced"] == {
-        "worker-implement": TargetSelection(("primary",), 0),
-        "code-review": TargetSelection(("primary",), 0),
+        "impl": TargetSelection(("primary",), 0),
+        "review": TargetSelection(("primary",), 0),
         "custom-agent": TargetSelection(("primary",), 30),
     }
 
@@ -574,24 +574,13 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
+impl = "primary"
 """,
         )
     assert caught.value.payload()["code"] == "config_invalid"
     issue = caught.value.issues[0]
     assert issue.loc == ("schema_version",)
-    for token in (
-        "schema_version = 4",
-        "implement",
-        "worker-implement",
-        "review",
-        "code-review",
-        "consult",
-        "adviser",
-        "other",
-        "general",
-    ):
-        assert token in issue.hint
+    assert "schema_version = 4" in issue.hint
 
 
 @pytest.mark.parametrize(
@@ -639,18 +628,18 @@ id = "secondary"
 backend = "codex"
 
 [profiles.base]
-worker-implement = "primary"
-adviser = "primary"
+impl = "primary"
+advise = "primary"
 
 [profiles.child]
 extends = "base"
-adviser = "secondary"
+advise = "secondary"
 my-custom-agent = "secondary"
 """,
     )
     assert catalog.profiles["child"] == {
-        "worker-implement": TargetSelection(("primary",), 0),
-        "adviser": TargetSelection(("secondary",), 0),
+        "impl": TargetSelection(("primary",), 0),
+        "advise": TargetSelection(("secondary",), 0),
         "my-custom-agent": TargetSelection(("secondary",), 0),
     }
 
@@ -667,35 +656,6 @@ def test_guidance_and_removed_example_absent() -> None:
     assert not hasattr(config_load, removed_fn)
     assert not (Path(__file__).resolve().parents[1] / removed_example).exists()
     assert not (Path(__file__).resolve().parents[1] / "config.v3.toml").exists()
-
-
-@pytest.mark.parametrize("legacy_key", ["implement", "review", "consult", "other"])
-def test_legacy_workflow_keys_in_v4_profile_are_entry_issues_with_rename_hint(tmp_path, legacy_key: str) -> None:
-    catalog = _load_global(
-        tmp_path,
-        f"""schema_version = 4
-
-[daemon]
-default_profile = "balanced"
-
-[[targets]]
-id = "primary"
-backend = "codex"
-
-[profiles.balanced]
-{legacy_key} = "primary"
-""",
-    )
-    issue = catalog.profile_issues[("balanced", legacy_key)]
-    assert issue.code == "invalid_agent_name"
-    assert issue.loc == ("profiles", "balanced", legacy_key)
-    for token in (
-        "implement -> worker-implement",
-        "review -> code-review",
-        "consult -> adviser",
-        "other -> general",
-    ):
-        assert token in issue.hint
 
 
 def test_target_env_rejects_refract_token_in_global_and_project_config(tmp_path) -> None:
@@ -728,19 +688,19 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = ["primary"]
-adviser = { targets = ["primary"], reasoning = "high" }
+impl = "primary"
+review = ["primary"]
+advise = { targets = ["primary"], reasoning = "high" }
 general = { targets = ["primary"], timeout_s = 60, reasoning = "" }
 """,
     )
     assert catalog.profile_issues == {}
-    adviser = catalog.profiles["balanced"]["adviser"]
-    assert adviser.targets == ("primary",)
-    assert adviser.timeout_s == 0
-    assert adviser.reasoning == "high"
-    assert catalog.profiles["balanced"]["worker-implement"].reasoning == ""
-    assert catalog.profiles["balanced"]["code-review"].reasoning == ""
+    advise = catalog.profiles["balanced"]["advise"]
+    assert advise.targets == ("primary",)
+    assert advise.timeout_s == 0
+    assert advise.reasoning == "high"
+    assert catalog.profiles["balanced"]["impl"].reasoning == ""
+    assert catalog.profiles["balanced"]["review"].reasoning == ""
     assert catalog.profiles["balanced"]["general"].reasoning == ""
 
 
@@ -775,36 +735,36 @@ id = "secondary"
 backend = "codex"
 
 [profiles.base]
-worker-implement = { targets = ["primary"], timeout_s = 30, reasoning = "high" }
-code-review = { targets = ["primary"], reasoning = "medium" }
-adviser = { targets = ["primary"], reasoning = "xhigh" }
+impl = { targets = ["primary"], timeout_s = 30, reasoning = "high" }
+review = { targets = ["primary"], reasoning = "medium" }
+advise = { targets = ["primary"], reasoning = "xhigh" }
 
 [profiles.child]
 extends = "base"
-code-review = "secondary"
-adviser = { targets = ["secondary"], reasoning = "low" }
+review = "secondary"
+advise = { targets = ["secondary"], reasoning = "low" }
 """,
     )
     assert catalog.profile_issues == {}
-    inherited = catalog.profiles["child"]["worker-implement"]
+    inherited = catalog.profiles["child"]["impl"]
     assert inherited.targets == ("primary",)
     assert inherited.timeout_s == 30
     assert inherited.reasoning == "high"
-    remapped = catalog.profiles["child"]["code-review"]
+    remapped = catalog.profiles["child"]["review"]
     assert remapped.targets == ("secondary",)
     assert remapped.reasoning == ""
-    overridden = catalog.profiles["child"]["adviser"]
+    overridden = catalog.profiles["child"]["advise"]
     assert overridden.targets == ("secondary",)
     assert overridden.reasoning == "low"
 
     project = _load_project(
         tmp_path,
         catalog,
-        '[profiles.local]\nextends = "base"\ncode-review = ["secondary"]\n',
+        '[profiles.local]\nextends = "base"\nreview = ["secondary"]\n',
     )
     assert project.profile_issues == {}
-    assert project.profiles["local"]["worker-implement"].reasoning == "high"
-    assert project.profiles["local"]["code-review"].reasoning == ""
+    assert project.profiles["local"]["impl"].reasoning == "high"
+    assert project.profiles["local"]["review"].reasoning == ""
 
 
 def test_profile_entry_strategy_loads_and_defaults_to_quota_first(tmp_path) -> None:
@@ -820,17 +780,17 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = ["primary"]
-adviser = { targets = ["primary"], strategy = "round-robin" }
+impl = "primary"
+review = ["primary"]
+advise = { targets = ["primary"], strategy = "round-robin" }
 general = { targets = "primary", timeout_s = 60, strategy = "quota-first" }
 custom-agent = { targets = ["primary"], timeout_s = 30 }
 """,
     )
     assert catalog.profile_issues == {}
-    assert catalog.profiles["balanced"]["worker-implement"].strategy == "quota-first"
-    assert catalog.profiles["balanced"]["code-review"].strategy == "quota-first"
-    assert catalog.profiles["balanced"]["adviser"].strategy == "round-robin"
+    assert catalog.profiles["balanced"]["impl"].strategy == "quota-first"
+    assert catalog.profiles["balanced"]["review"].strategy == "quota-first"
+    assert catalog.profiles["balanced"]["advise"].strategy == "round-robin"
     assert catalog.profiles["balanced"]["general"].strategy == "quota-first"
     assert catalog.profiles["balanced"]["custom-agent"].strategy == "quota-first"
 
@@ -877,36 +837,36 @@ id = "secondary"
 backend = "codex"
 
 [profiles.base]
-worker-implement = { targets = ["primary"], timeout_s = 30, strategy = "round-robin" }
-code-review = { targets = ["primary"], strategy = "round-robin" }
-adviser = { targets = ["primary"], strategy = "round-robin" }
+impl = { targets = ["primary"], timeout_s = 30, strategy = "round-robin" }
+review = { targets = ["primary"], strategy = "round-robin" }
+advise = { targets = ["primary"], strategy = "round-robin" }
 
 [profiles.child]
 extends = "base"
-code-review = "secondary"
-adviser = { targets = ["secondary"], strategy = "quota-first" }
+review = "secondary"
+advise = { targets = ["secondary"], strategy = "quota-first" }
 """,
     )
     assert catalog.profile_issues == {}
-    inherited = catalog.profiles["child"]["worker-implement"]
+    inherited = catalog.profiles["child"]["impl"]
     assert inherited.targets == ("primary",)
     assert inherited.timeout_s == 30
     assert inherited.strategy == "round-robin"
-    remapped = catalog.profiles["child"]["code-review"]
+    remapped = catalog.profiles["child"]["review"]
     assert remapped.targets == ("secondary",)
     assert remapped.strategy == "quota-first"
-    overridden = catalog.profiles["child"]["adviser"]
+    overridden = catalog.profiles["child"]["advise"]
     assert overridden.targets == ("secondary",)
     assert overridden.strategy == "quota-first"
 
     project = _load_project(
         tmp_path,
         catalog,
-        '[profiles.local]\nextends = "base"\ncode-review = ["secondary"]\n',
+        '[profiles.local]\nextends = "base"\nreview = ["secondary"]\n',
     )
     assert project.profile_issues == {}
-    assert project.profiles["local"]["worker-implement"].strategy == "round-robin"
-    assert project.profiles["local"]["code-review"].strategy == "quota-first"
+    assert project.profiles["local"]["impl"].strategy == "round-robin"
+    assert project.profiles["local"]["review"].strategy == "quota-first"
 
 
 @pytest.mark.parametrize(
@@ -950,15 +910,15 @@ def test_child_profile_inherits_parent_entry_with_daemon_default_strategy(tmp_pa
     )
     config = _load_global(tmp_path, text)
 
-    assert config.profiles["balanced"]["adviser"].strategy == "round-robin"
-    assert config.profiles["child"]["adviser"] == config.profiles["balanced"]["adviser"]
+    assert config.profiles["balanced"]["advise"].strategy == "round-robin"
+    assert config.profiles["child"]["advise"] == config.profiles["balanced"]["advise"]
 
 
 def test_omitting_daemon_default_strategy_keeps_quota_first(tmp_path: Path) -> None:
     config = _load_global(tmp_path, _global())
 
     assert config.default_strategy == "quota-first"
-    assert config.profiles["balanced"]["adviser"].strategy == "quota-first"
+    assert config.profiles["balanced"]["advise"].strategy == "quota-first"
 
 
 def test_daemon_weighted_default_strategy_does_not_allow_implicit_weighted_entries(

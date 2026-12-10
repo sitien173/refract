@@ -25,7 +25,7 @@ async function expectInsideViewport(locator: Locator): Promise<void> {
 const jobsNav = (page: Page) => page.getByRole("navigation", { name: "Jobs" });
 const firstJob = (page: Page) => jobsNav(page).getByRole("button").first();
 // The first listed job is a metrics seed whose detail does not load, so detail tests open a regular seeded job.
-const seededJob = (page: Page) => jobsNav(page).getByRole("button", { name: /^consult · e2e-seed-100(\s|$)/ });
+const seededJob = (page: Page) => jobsNav(page).getByRole("button", { name: /^advise · e2e-seed-100(\s|$)/ });
 
 test("overview fits a 414 px screen", async ({ page }) => {
   await page.goto("/dashboard/");

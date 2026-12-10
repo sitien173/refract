@@ -22,13 +22,13 @@ Demotion = routing.Demotion
 
 def _plan(
     *backends: tuple[str, str], strategy: str = "quota-first", environment: tuple[str, ...] = (),
-    profile: str = "balanced", agent: str = "worker-implement", route_agent: str = "",
+    profile: str = "balanced", agent: str = "impl",
     weights: tuple[tuple[str, int], ...] = (),
 ) -> ExecutionPlan:
     targets = tuple(TargetConfig(id=target_id, backend=backend) for target_id, backend in backends)
     selection = TargetSelection(tuple(target.id for target in targets), strategy=strategy, weights=weights)
     return ExecutionPlan(
-        profile, agent, selection, targets, environment_targets=environment, route_agent=route_agent,
+        profile, agent, selection, targets, environment_targets=environment,
     )
 
 
@@ -251,18 +251,16 @@ async def test_not_fresh_round_robin_job_starts_on_its_sticky_target_and_leaves_
 
 
 @pytest.mark.asyncio
-async def test_round_robin_counters_are_kept_per_profile_and_route_agent() -> None:
+async def test_round_robin_counters_are_kept_per_profile_and_agent() -> None:
     router = routing.Router(None)
     base = (("a", "claude"), ("b", "claude"))
     worker = _plan(*base, strategy="round-robin")
-    reviewer = _plan(*base, strategy="round-robin", agent="code-review")
+    reviewer = _plan(*base, strategy="round-robin", agent="review")
     other_profile = _plan(*base, strategy="round-robin", profile="fast")
-    routed = _plan(*base, strategy="round-robin", agent="general", route_agent="worker-implement")
     assert (await _route(router, worker))[0] == "a"
     assert (await _route(router, reviewer))[0] == "a"
     assert (await _route(router, other_profile))[0] == "a"
-    assert (await _route(router, routed))[0] == "b"
-    assert (await _route(router, worker))[0] == "a"
+    assert (await _route(router, worker))[0] == "b"
 
 
 @pytest.mark.asyncio
@@ -376,14 +374,14 @@ async def test_a_cancel_during_the_reads_returns_none_and_leaves_the_counter() -
 @pytest.mark.asyncio
 async def test_router_logs_one_routing_order_event_with_the_moved_targets(caplog) -> None:
     caplog.set_level(logging.DEBUG, logger="refract")
-    plan = _plan(("codex-a", "codex"), ("claude-b", "claude"), agent="code-review")
+    plan = _plan(("codex-a", "codex"), ("claude-b", "claude"), agent="review")
     await _route(routing.Router(FakeReader({"codex": _reading((97, None), (40, None))})), plan, job_id="job-7")
     records = [record for record in caplog.records if getattr(record, "event", "") == "routing.order"]
     assert len(records) == 1
     record = records[0]
     assert record.levelno == logging.INFO
     assert (record.job_id, record.profile, record.agent, record.strategy) == (
-        "job-7", "balanced", "code-review", "quota-first")
+        "job-7", "balanced", "review", "quota-first")
     assert record.order == ["claude-b", "codex-a"]
     assert record.moved == [{"target": "codex-a", "provider": "codex", "used_percent": 97.0}]
 

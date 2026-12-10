@@ -54,7 +54,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
+impl = "primary"
 """,
         encoding="utf-8",
     )
@@ -90,7 +90,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
+impl = "primary"
 """,
         encoding="utf-8",
     )
@@ -147,7 +147,7 @@ def test_status_reports_pid_only_for_matching_running_daemon(
     home.mkdir()
     (home / "config.toml").write_text(
         'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\nport = 9911\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n'
-        '[profiles.balanced]\nworker-implement = "primary"\n', encoding="utf-8",
+        '[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
     )
     if daemon_payload is not None:
         (home / "daemon.json").write_text(json.dumps(daemon_payload), encoding="utf-8")
@@ -176,7 +176,7 @@ def test_status_pid_lookup_failure_does_not_change_running_result(monkeypatch, t
     home.mkdir()
     (home / "config.toml").write_text(
         'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n'
-        '[profiles.balanced]\nworker-implement = "primary"\n', encoding="utf-8",
+        '[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
 
@@ -228,7 +228,7 @@ def test_stop_cli_cases(monkeypatch, tmp_path, capsys, case, force, exit_code, m
     home.mkdir()
     (home / "config.toml").write_text(
         'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\n'
-        'backend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n', encoding="utf-8",
+        'backend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
     daemon = None if case in {"missing", "manual"} else ("token", "127.0.0.1", 9911, 123)
@@ -323,7 +323,7 @@ def test_restart_cli_cases(
     home.mkdir()
     (home / "config.toml").write_text(
         'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\n'
-        'backend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n', encoding="utf-8",
+        'backend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
     monkeypatch.setattr(
@@ -390,7 +390,7 @@ def test_stats_calls_api_and_prints_requested_output(monkeypatch, tmp_path, caps
     home = tmp_path / "refract"
     home.mkdir()
     (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
@@ -435,7 +435,7 @@ def test_stats_http_error_reports_status_and_api_error(monkeypatch, tmp_path, ca
     home = tmp_path / "refract"
     home.mkdir()
     (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
@@ -462,7 +462,7 @@ def test_stats_malformed_response_exits_nonzero_without_traceback(monkeypatch, t
     home = tmp_path / "refract"
     home.mkdir()
     (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
@@ -499,7 +499,7 @@ def test_stats_unexpected_payload_shape_exits_nonzero_without_traceback(monkeypa
     home = tmp_path / "refract"
     home.mkdir()
     (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))
@@ -527,7 +527,7 @@ def test_stats_without_daemon_exits_nonzero(monkeypatch, tmp_path, capsys) -> No
     home = tmp_path / "refract"
     home.mkdir()
     (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nworker-implement = "primary"\n',
+        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("REFRACT_HOME", str(home))

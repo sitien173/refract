@@ -25,7 +25,7 @@ default_profile = "test"
 id = "a"
 backend = "codex"
 [profiles.test]
-adviser = ["a"]
+advise = ["a"]
 ''')
     runtime = Runtime(load_config(path))
     root = tmp_path / "project"
@@ -62,7 +62,7 @@ adviser = ["a"]
         await runtime.start()
         assert probes == ["a"]
         assert json.loads(await list_jobs(str(root), ctx))["profiles"]["default"] == "test"
-        submitted = json.loads(await submit(str(root), ctx, agent="adviser", prompt="hello"))["job"]
+        submitted = json.loads(await submit(str(root), ctx, agent="advise", prompt="hello"))["job"]
         completed = await runtime.wait(submitted["id"], 5)
         assert completed.state == "succeeded"
         assert json.loads(await wait([submitted["id"]], ctx))["result"] == "done"

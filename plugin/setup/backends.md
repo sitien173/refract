@@ -33,8 +33,8 @@ other than `env` are snapshotted into job records.
 
 ## Profile fields
 
-A profile maps agent names such as `worker-implement`, `code-review`,
-`adviser`, and `general` to a target id, an ordered list of ids, or a table
+A profile maps agent names such as `impl`, `review`,
+`advise`, and `general` to a target id, an ordered list of ids, or a table
 with `targets`, `timeout_s`, `reasoning`, `strategy`, and `weights`.
 Later ids in a list are fallbacks. `extends` inherits another profile. An agent
 that no profile in the chain maps fails with `agent_unrouted`.

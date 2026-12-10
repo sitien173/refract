@@ -235,12 +235,9 @@ class SelectionFile(_Model):
 
 
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-_LEGACY_AGENT_KEYS = frozenset({"implement", "review", "consult", "other"})
-
-
 def is_valid_agent_name(name: str) -> bool:
-    """True when ``name`` matches the agent name pattern and is not a legacy v3 name."""
-    return name not in _LEGACY_AGENT_KEYS and NAME_PATTERN.fullmatch(name) is not None
+    """True when ``name`` matches the agent name pattern."""
+    return NAME_PATTERN.fullmatch(name) is not None
 
 
 class ProfileFile(_Model):

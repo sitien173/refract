@@ -19,16 +19,16 @@ In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`, `/execute-plan`
 
 ## Agents
 
-Each job runs one agent. A profile maps agents to targets. The daemon creates these starter agents in `~/.refract/agents` on first start:
+Each job runs one agent. An agent is a name that a profile maps to targets. The Refract plugin uses these agents:
 
 | Agent | Use |
 | --- | --- |
-| `worker-implement` | Repository changes |
-| `code-review` | Independent verification of a change |
-| `adviser` | Read-only analysis and second opinions |
+| `impl` | Repository changes |
+| `review` | Independent verification of a change |
+| `advise` | Read-only analysis and second opinions |
 | `general` | Anything else |
 
-Add an agent as a Markdown file in `~/.refract/agents` or `<repo>/.refract/agents`, then map it in a profile. See [Agents and rules](configuration.html#agents-and-rules).
+The Coordinator sends all worker instructions in the prompt. To add an agent, map a new name in a profile. See [Agents](configuration.html#agents).
 
 ## Run without Refract
 

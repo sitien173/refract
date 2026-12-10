@@ -3,7 +3,7 @@ import { submitJob } from "./helpers";
 
 const sessionOf = (id: string) => id.replace(/^e2e-seed-0*(\d+)$/, "e2e-seed-$1");
 // Relies on the row's title and meta spans producing a whitespace-separated accessible name.
-const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^consult · ${sessionOf(id)}(\\s|$)`) });
+const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^advise · ${sessionOf(id)}(\\s|$)`) });
 
 test("deep links open a job and unknown dashboard paths redirect to overview", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-042");

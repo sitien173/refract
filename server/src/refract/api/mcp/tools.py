@@ -1,7 +1,4 @@
-"""The job MCP tools: submit, wait, cancel, answer, list.
-
-The config tools target, profile, and agent live in `manage.py` and register through `tool_definitions`.
-"""
+"""The MCP tools: submit, wait, cancel, answer, list, and publish_progress."""
 
 from __future__ import annotations
 
@@ -21,7 +18,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from refract.api.http.steps import MAX_STEP_TITLE_LENGTH, MAX_STEPS, STEP_STATUSES
-from refract.api.mcp.listing import agent_entries, profiles_payload, steps_summary
+from refract.api.mcp.listing import agent_names, profiles_payload, steps_summary
 from refract.api.mcp.responses import (
     RefractError,
     _internal_error,
@@ -54,25 +51,30 @@ _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
 _SUBMIT_DESCRIPTION = (
-    "Queue a durable coding job in the Git repository that contains path. Pass agent and a self-contained prompt, or "
-    "pass from_job to copy a succeeded, failed, cancelled, or interrupted job. from_job excludes prompt, agent, "
-    "profile, session, and review_of. With from_job, set only target, fresh, and reasoning. Without target, the new "
-    "job uses the target after the source job's last attempt. A from_job copy of a review job keeps its review_of "
-    "exclusion. Pass reasoning to override the profile or target reasoning level for every attempt; empty uses the "
-    "profile or target default, or copies the source override with from_job. Pass review_of with 1 to 16 distinct "
-    "terminal job IDs to exclude each target whose backend and model match any attempt of a listed job. An empty "
-    "review_of list equals omitting it. When no independent target remains, submit returns agent_unrouted. Returns "
-    "{job}. Errors: invalid_path, invalid_request, invalid_state, unknown_job, unknown_agent, agent_unrouted, "
-    "unknown_profile, config_invalid, targets_unavailable, daemon_stopping, response_too_large."
+    "Queue a coding job in the Git repository that contains path. Pass agent and a self-contained prompt. "
+    "To run a terminal job again, pass from_job instead, and set only target, fresh, and reasoning. "
+    "reasoning overrides the reasoning level for every attempt. review_of lists 1 to 16 terminal job IDs "
+    "whose backend and model this job must not use. Returns {job}."
 )
-_WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or to ask a question; timeout_s=0 reads at once. Nonterminal timeouts are normal; repeat with the same job_ids. job.route_agent is the agent whose profile route the job used. Returns the first ready job as {job,result,truncated,result_path,pending_question,failure_kind,error,next_target,model,duration_ms,tokens,attempts,steps}. result is text; when truncated is true the full text is at result_path. error is the worker or server error text of a failed, cancelled, or interrupted job, cut to at most 2000 characters, else null. steps is the latest attempt's step list or null. Errors: unknown_job, invalid_request, response_too_large."
-_LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each active row includes steps ({done,total,current} or null). Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
-_CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
-_ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
+_WAIT_DESCRIPTION = (
+    "Wait until one of 1 to 16 jobs finishes or asks a question. timeout_s=0 reads at once. A timeout on a "
+    "running job is normal; call wait again with the same job_ids. Returns {job, result, truncated, result_path, "
+    "pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}. If "
+    "truncated is true, read the full result at result_path."
+)
+_LIST_DESCRIPTION = (
+    "List the active and recent jobs, the agent names, and the profiles for the Git repository that contains path. "
+    "agents lists each name that a profile maps. profiles.issues lists each profile entry that the config loader "
+    "dropped. Returns {active, recent, agents, profiles}."
+)
+_CANCEL_DESCRIPTION = (
+    "Cancel a queued or running job. Returns {job, cancel_status}. cancel_status is terminated for a queued job, "
+    "requested for a running job, and already_terminal for a finished job, which stays unchanged."
+)
+_ANSWER_DESCRIPTION = "Send an answer of up to 8192 characters to the pending question of a running job. Returns {job}."
 _PUBLISH_PROGRESS_DESCRIPTION = (
-    "Hook-only tool for the Claude Code progress hook to publish Coordinator checklist state for the Git "
-    "repository containing path. Coordinators must not call this tool. Returns {ok}. Errors: invalid_path, "
-    "invalid_request."
+    "Hook only. The Claude Code progress hook calls this tool to publish the Coordinator checklist. "
+    "Do not call it. Returns {ok}."
 )
 _FORBIDDEN_TITLE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
@@ -85,8 +87,6 @@ def _tool(**options: Any):
 
 
 def tool_definitions() -> list[tuple[Callable[..., Any], dict[str, Any]]]:
-    from refract.api.mcp import manage  # noqa: F401  registers target, profile, and agent
-
     return list(_TOOL_DEFINITIONS)
 
 
@@ -184,7 +184,6 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
     failed = job.state in TERMINAL_STATES and job.state != "succeeded" and bool(job.result.error)
     pending = await runtime.ask_registry.pending(job.id)
     job_payload = await _job_payload(runtime, job)
-    job_payload["route_agent"] = job.route_agent or job.agent
     attempt_rows = await run_db(runtime.database.job_attempts, job.id)
     latest_steps = parse_steps(attempt_rows[-1].get("steps")) if attempt_rows else None
     payload: dict[str, Any] = {
@@ -401,7 +400,7 @@ async def list_jobs(
             for record in active
         ],
         "recent": [_summary(runtime.database.job_view(record), project.root) for record in recent],
-        "agents": await run_sync(agent_entries, catalog.home, Path(project.root)),
+        "agents": agent_names(catalog),
     }, catalog))
 
 

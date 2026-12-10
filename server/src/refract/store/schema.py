@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
 
-from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
+from refract.models import FAILURE_KINDS, JobState
 
 log = logging.getLogger("refract.database")
 SCHEMA_VERSION = 6
@@ -254,8 +254,11 @@ def _retire(path: Path, version: int) -> None:
     )
 
 
+_LEGACY_AGENT_NAMES = {"implement": "impl", "consult": "advise", "other": "general"}
+
+
 def _map_legacy_agent_names(connection: sqlite3.Connection, table: str) -> None:
-    for old_name, new_name in LEGACY_AGENT_NAMES.items():
+    for old_name, new_name in _LEGACY_AGENT_NAMES.items():
         connection.execute(
             f"UPDATE {table} SET agent = ? WHERE agent = ?",
             (new_name, old_name),
@@ -272,7 +275,7 @@ def _rewrite_plan_json(connection: sqlite3.Connection) -> None:
         if not isinstance(data, dict) or "workflow" not in data:
             continue
         legacy = str(data.pop("workflow"))
-        data["agent"] = LEGACY_AGENT_NAMES.get(legacy, legacy)
+        data["agent"] = _LEGACY_AGENT_NAMES.get(legacy, legacy)
         connection.execute(
             "UPDATE jobs SET plan_json = ? WHERE id = ?",
             (json.dumps(data), job_id),

@@ -20,9 +20,9 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = "primary"
-adviser = "primary"
+impl = "primary"
+review = "primary"
+advise = "primary"
 '''
 
 
@@ -115,7 +115,7 @@ def test_sanitizer_does_not_expose_retry_settings(code, loc, expected) -> None:
         ("extra_forbidden", ("targets", 0, "SECRET_FIELD"), "project", "Unsupported project target settings"),
         ("project_unknown_target", ("targets", 0), "project", "Project config cannot add targets"),
         ("project_duplicate_target", ("targets", 0), "project", "Duplicate project target override"),
-        ("unknown_target", ("profiles", "SECRET_PROFILE", "implement", "targets", 0), "global", "Profile agent has invalid targets"),
+        ("unknown_target", ("profiles", "SECRET_PROFILE", "impl", "targets", 0), "global", "Profile agent has invalid targets"),
     ],
 )
 def test_sanitizer_does_not_expose_environment_details(code, loc, scope, expected) -> None:

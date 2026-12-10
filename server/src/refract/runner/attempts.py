@@ -25,7 +25,7 @@ from refract.logging_setup import get_logger
 from refract.models import ProjectView
 from refract.runner.agy_catalog import clear_cache_on_error
 from refract.runner.drivers import DriverRegistry, DriverResult
-from refract.runner.instructions import agent_instructions, agy_session_dir, remove_run_dir
+from refract.runner.instructions import STEPS_INSTRUCTION, agy_session_dir, remove_run_dir
 from refract.runner.invocation import Invocation
 from refract.runner.outcomes import attempt_outcome, failure_kind
 from refract.runner.planning import ExecutionPlan, target_execution_key
@@ -361,14 +361,9 @@ class TargetExecutor(Invocation, TargetPool):
         driver_exc: BaseException | None = None
         try:
             ask_env = self._issue_ask_env(job.id, job.plan, started_at, attempt_id=attempt_id)
-            instructions = await run_sync(
-                agent_instructions, self.config.home, Path(job.project.root), job.agent,
-                progress_steps=ask_env is not None,
-            )
+            instructions = STEPS_INSTRUCTION if ask_env is not None else ""
             if job.cancel_event.is_set():
                 result = _CANCELLED
-            elif isinstance(instructions, DriverResult):
-                result = instructions
             else:
                 run_dir = self.config.home / "runs" / job.id / str(number)
                 if target.backend == "agy":

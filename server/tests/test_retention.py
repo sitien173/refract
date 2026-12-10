@@ -16,7 +16,7 @@ def test_retention_prunes_content_at_7_days_and_rows_at_365_days(tmp_path):
         database.upsert_project(project_id="p", root="/p")
         for job_id in ("eight-days", "four-hundred-days"):
             database.create_job(
-                job_id=job_id, project_id="p", agent="consult", profile="p",
+                job_id=job_id, project_id="p", agent="advise", profile="p",
                 prompt="hello", plan_json="{}", session=job_id,
             )
             database.start_job(job_id)
@@ -57,7 +57,7 @@ def test_lifecycle_retention_preserves_active_and_recent_jobs(tmp_path):
     try:
         db.upsert_project(project_id="p", root="/p")
         for name in ["old", "recent", "active"]:
-            db.create_job(job_id=name, project_id="p", agent="consult", profile="p",
+            db.create_job(job_id=name, project_id="p", agent="advise", profile="p",
                           prompt="hello", plan_json="{}", session="k")
             db.start_job(name)
             attempt_id = db.begin_attempt(name, "primary", "initial")

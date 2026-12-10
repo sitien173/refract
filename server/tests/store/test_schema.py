@@ -110,7 +110,7 @@ def seed_job(connection: sqlite3.Connection, job_id: str = "j", state: str = "qu
     connection.execute("INSERT OR IGNORE INTO projects(id, root, created_at) VALUES ('p', '/p', 'now')")
     connection.execute(
         "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
-        "VALUES (?, 'p', 'adviser', 'x', 's', 'hi', ?, '{}', 'now', 'now')",
+        "VALUES (?, 'p', 'advise', 'x', 's', 'hi', ?, '{}', 'now', 'now')",
         (job_id, state),
     )
 
@@ -555,7 +555,7 @@ def _legacy_ddl(version: int) -> str:
 def _seed_legacy_rows(conn: sqlite3.Connection, *, version: int) -> None:
     col = "workflow" if version == 1 else "agent"
     roles = ("implement", "review", "consult", "other") if version == 1 else (
-        "worker-implement", "code-review", "adviser", "general",
+        "impl", "review", "advise", "general",
     )
     conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
     for idx, role in enumerate(roles, start=1):
@@ -738,10 +738,10 @@ def _make_v3_db(path: Path, *, wal: bool) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_v3_ddl())
         conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
-        plan = json.dumps({"profile": "default", "agent": "worker-implement", "selection": {"targets": ["t1"]}, "targets": []})
+        plan = json.dumps({"profile": "default", "agent": "impl", "selection": {"targets": ["t1"]}, "targets": []})
         conn.execute(
             "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
-            "VALUES ('j1', 'p1', 'worker-implement', 'default', 's1', 'do work', 'succeeded', ?, 'now', 'now')",
+            "VALUES ('j1', 'p1', 'impl', 'default', 's1', 'do work', 'succeeded', ?, 'now', 'now')",
             (plan,),
         )
         conn.execute(
@@ -819,10 +819,10 @@ def _make_v4_db(path: Path, *, wal: bool) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_v4_ddl())
         conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
-        plan = json.dumps({"profile": "default", "agent": "worker-implement", "selection": {"targets": ["t1"]}, "targets": []})
+        plan = json.dumps({"profile": "default", "agent": "impl", "selection": {"targets": ["t1"]}, "targets": []})
         conn.execute(
             "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
-            "VALUES ('j1', 'p1', 'worker-implement', 'default', 's1', 'do work', 'running', ?, 'now', 'now')",
+            "VALUES ('j1', 'p1', 'impl', 'default', 's1', 'do work', 'running', ?, 'now', 'now')",
             (plan,),
         )
         conn.execute(
@@ -873,15 +873,15 @@ def _make_v5_db(path: Path, *, wal: bool) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_v5_ddl())
         conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
-        plan = json.dumps({"profile": "default", "agent": "worker-implement", "selection": {"targets": ["t1"]}, "targets": []})
+        plan = json.dumps({"profile": "default", "agent": "impl", "selection": {"targets": ["t1"]}, "targets": []})
         conn.execute(
             "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
-            "VALUES ('j1', 'p1', 'worker-implement', 'default', 's1', 'do work', 'failed', ?, 'now', 'now')",
+            "VALUES ('j1', 'p1', 'impl', 'default', 's1', 'do work', 'failed', ?, 'now', 'now')",
             (plan,),
         )
         conn.execute(
             "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, updated_at) "
-            "VALUES ('j2', 'p1', 'worker-implement', 'default', 's1', 'more', 'succeeded', ?, 'now', 'now')",
+            "VALUES ('j2', 'p1', 'impl', 'default', 's1', 'more', 'succeeded', ?, 'now', 'now')",
             (plan,),
         )
         conn.execute(
@@ -1105,9 +1105,9 @@ def test_v2_database_migrates_to_v6_with_backup_preserves_rows_and_matches_fresh
         assert tables(conn) == V3_TABLES
         assert conn.execute("SELECT id, root FROM projects").fetchall()[0]["root"] == "/repo"
         assert {row["id"]: row["agent"] for row in conn.execute("SELECT id, agent FROM jobs")} == {
-            "j1": "worker-implement",
-            "j2": "code-review",
-            "j3": "adviser",
+            "j1": "impl",
+            "j2": "review",
+            "j3": "advise",
             "j4": "general",
         }
         assert {row["dismissed"] for row in conn.execute("SELECT dismissed FROM jobs")} == {0}
@@ -1120,10 +1120,10 @@ def test_v2_database_migrates_to_v6_with_backup_preserves_rows_and_matches_fresh
         question = dict(conn.execute("SELECT * FROM questions WHERE id=20").fetchone())
         assert (question["job_id"], question["attempt_id"], question["answer"]) == ("j1", 10, "yes")
         assert {row["agent"] for row in conn.execute("SELECT agent FROM session_routes")} == {
-            "worker-implement", "code-review", "adviser", "general",
+            "impl", "review", "advise", "general",
         }
         assert {row["agent"] for row in conn.execute("SELECT agent FROM backend_sessions")} == {
-            "worker-implement", "code-review", "adviser", "general",
+            "impl", "review", "advise", "general",
         }
         health = dict(conn.execute("SELECT * FROM target_health WHERE target_id='t1'").fetchone())
         assert (health["consecutive_failures"], health["cooldown_s"], health["probe_job_id"]) == (2, 60, "j1")
@@ -1197,9 +1197,9 @@ def test_v1_database_migrates_to_v6_with_mapped_values_backups_and_preserves_row
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert tables(conn) == V3_TABLES
         expected = {
-            "j1": "worker-implement",
-            "j2": "code-review",
-            "j3": "adviser",
+            "j1": "impl",
+            "j2": "review",
+            "j3": "advise",
             "j4": "general",
         }
         job_rows = {row["id"]: row for row in conn.execute("SELECT id, agent, plan_json, dismissed FROM jobs")}

@@ -13,7 +13,6 @@ from refract.config.inspection import (
 )
 from refract.config.load import (
     load_config,
-    load_config_bytes,
     load_project_config,
     refract_home,
     resolve_target_environment,
@@ -47,7 +46,6 @@ __all__ = [
     "TargetSelection",
     "bound_error",
     "load_config",
-    "load_config_bytes",
     "load_project_config",
     "read_config_source",
     "refract_home",

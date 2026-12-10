@@ -54,20 +54,20 @@ def test_create_job_persists_fresh_flag(tmp_path) -> None:
     database.create_job(
         job_id="standard-job",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="question",
         plan_json="{}",
-        session="consult",
+        session="advise",
     )
     database.create_job(
         job_id="fresh-job",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="question",
         plan_json="{}",
-        session="consult",
+        session="advise",
         fresh=True,
     )
     standard_record = database.job_record("standard-job")
@@ -88,11 +88,11 @@ def test_jobs_load_with_one_query(tmp_path) -> None:
         database.create_job(
             job_id=job_id,
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt=job_id,
             plan_json="{}",
-            session="consult",
+            session="advise",
         )
     statements: list[str] = []
     database._connection.set_trace_callback(statements.append)
@@ -111,8 +111,8 @@ def test_job_overview_bounds_terminal_jobs_and_uses_project_index(tmp_path) -> N
     for index in range(14):
         job_id = f"job-{index:02d}"
         database.create_job(
-            job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
-            prompt=job_id, plan_json="{}", session="consult",
+            job_id=job_id, project_id=project.id, agent="advise", profile="balanced",
+            prompt=job_id, plan_json="{}", session="advise",
         )
         if index >= 2:
             database.finish_job(job_id, "succeeded")
@@ -133,17 +133,17 @@ def test_fresh_success_clears_multiple_stale_sessions_and_preserves_unrelated(tm
     database = Database(tmp_path / "refract.db")
     project = database.upsert_project(project_id="project", root="/project")
     database.create_job(
-        job_id="job", project_id=project.id, agent="implement", profile="balanced",
+        job_id="job", project_id=project.id, agent="impl", profile="balanced",
         prompt="p", plan_json="{}", session="stream-1",
     )
     database.start_job("job")
 
     database.store_session(
-        project_id=project.id, session="stream-1", agent="implement",
+        project_id=project.id, session="stream-1", agent="impl",
         target_key="primary-key", backend_session_id="stale-sess-1",
     )
     database.store_session(
-        project_id=project.id, session="stream-1", agent="implement",
+        project_id=project.id, session="stream-1", agent="impl",
         target_key="secondary-key", backend_session_id="stale-sess-2",
     )
     database.store_session(
@@ -151,27 +151,27 @@ def test_fresh_success_clears_multiple_stale_sessions_and_preserves_unrelated(tm
         target_key="primary-key", backend_session_id="unrelated-sess",
     )
 
-    assert database.session(project.id, "stream-1", "implement", "primary-key") == "stale-sess-1"
-    assert database.session(project.id, "stream-1", "implement", "secondary-key") == "stale-sess-2"
+    assert database.session(project.id, "stream-1", "impl", "primary-key") == "stale-sess-1"
+    assert database.session(project.id, "stream-1", "impl", "secondary-key") == "stale-sess-2"
     assert database.session(project.id, "stream-2", "review", "primary-key") == "unrelated-sess"
 
     database.finish_fresh_job_success(
         job_id="job",
         project_id=project.id,
         session="stream-1",
-        agent="implement",
+        agent="impl",
         target="primary",
         target_key="primary-key",
         backend_session_id="replacement-sess",
         text="done",
     )
 
-    assert database.session(project.id, "stream-1", "implement", "primary-key") == "replacement-sess"
-    assert database.session(project.id, "stream-1", "implement", "secondary-key") == ""
+    assert database.session(project.id, "stream-1", "impl", "primary-key") == "replacement-sess"
+    assert database.session(project.id, "stream-1", "impl", "secondary-key") == ""
 
     rows = database._connection.execute(
         "SELECT target_key, backend_session_id FROM backend_sessions WHERE project_id=? AND session=? AND agent=?",
-        (project.id, "stream-1", "implement"),
+        (project.id, "stream-1", "impl"),
     ).fetchall()
     assert [tuple(row) for row in rows] == [("primary-key", "replacement-sess")]
 
@@ -186,7 +186,7 @@ def test_second_terminal_write_changes_nothing_and_reports_the_loss(tmp_path):
     database = Database(tmp_path / "refract.db")
     project = database.upsert_project(project_id="project", root="/project")
     database.create_job(
-        job_id="terminal", project_id=project.id, agent="implement", profile="balanced",
+        job_id="terminal", project_id=project.id, agent="impl", profile="balanced",
         prompt="p", plan_json='{"targets":[{"id":"target","backend":"codex"}]}', session="s",
     )
 
@@ -206,13 +206,13 @@ def test_fresh_success_writes_complete_attempt_row(tmp_path):
     database = Database(tmp_path / "refract.db")
     project = database.upsert_project(project_id="project", root="/project")
     database.create_job(
-        job_id="fresh-metrics", project_id=project.id, agent="implement", profile="balanced",
+        job_id="fresh-metrics", project_id=project.id, agent="impl", profile="balanced",
         prompt="p", plan_json='{"targets":[{"id":"target","backend":"claude"}]}',
         session="s", fresh=True,
     )
 
     database.finish_fresh_job_success(
-        job_id="fresh-metrics", project_id=project.id, session="s", agent="implement",
+        job_id="fresh-metrics", project_id=project.id, session="s", agent="impl",
         target="target", target_key="target-key", backend_session_id="backend-session",
         text="done", model="model-x", tokens={"input": 11, "output": 3},
     )
@@ -230,7 +230,7 @@ def test_empty_or_malformed_execution_plan_writes_unassigned_backend(tmp_path):
     project = database.upsert_project(project_id="project", root="/project")
     for job_id, plan in (("empty-plan", "{}"), ("malformed-plan", "not json")):
         database.create_job(
-            job_id=job_id, project_id=project.id, agent="implement", profile="balanced",
+            job_id=job_id, project_id=project.id, agent="impl", profile="balanced",
             prompt="p", plan_json=plan, session=job_id,
         )
         database.finish_job(job_id, "failed", target="target")
@@ -245,7 +245,7 @@ def test_non_string_backend_in_plan_still_persists_terminal_job_with_empty_backe
     database = Database(tmp_path / "refract.db")
     project = database.upsert_project(project_id="project", root="/project")
     database.create_job(
-        job_id="bad-backend", project_id=project.id, agent="implement", profile="balanced",
+        job_id="bad-backend", project_id=project.id, agent="impl", profile="balanced",
         prompt="p", plan_json='{"targets":[{"id":"target","backend":{"bad":"value"}}]}',
         session="s",
     )
@@ -266,7 +266,7 @@ def test_interrupt_active_jobs_interrupts_running_jobs_and_their_open_attempts(t
     project = database.upsert_project(project_id="project", root="/project")
     for job_id in ("running-a", "running-b", "queued"):
         database.create_job(
-            job_id=job_id, project_id=project.id, agent="implement", profile="balanced",
+            job_id=job_id, project_id=project.id, agent="impl", profile="balanced",
             prompt="p", plan_json="{}", session=job_id,
         )
     database.start_job("running-a")
@@ -290,7 +290,7 @@ def test_attempt_write_failure_rolls_back_terminal_job_update(tmp_path):
     database = Database(tmp_path / "refract.db")
     project = database.upsert_project(project_id="project", root="/project")
     database.create_job(
-        job_id="rollback", project_id=project.id, agent="implement", profile="balanced",
+        job_id="rollback", project_id=project.id, agent="impl", profile="balanced",
         prompt="p", plan_json="{}", session="s",
     )
     database.start_job("rollback")
@@ -372,7 +372,7 @@ def test_job_summaries_reads_no_result_files(tmp_path, monkeypatch) -> None:
     db.create_job(
         job_id="job-1",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="hello",
         plan_json="{}",
@@ -536,7 +536,7 @@ def test_target_with_null_backend_writes_empty_backend_attempt(tmp_path):
     database = Database(tmp_path / "refract.db")
     project = database.upsert_project(project_id="project", root="/project")
     database.create_job(
-        job_id="null-backend", project_id=project.id, agent="implement", profile="balanced",
+        job_id="null-backend", project_id=project.id, agent="impl", profile="balanced",
         prompt="p", plan_json=json.dumps({"targets": [{"id": "t", "backend": None}]}),
         session="s",
     )
@@ -574,7 +574,7 @@ def test_interrupt_active_jobs_leaves_a_job_that_turned_terminal_after_the_selec
     project = database.upsert_project(project_id="project", root="/project")
     for job_id in ("still-running", "finishes-first"):
         database.create_job(
-            job_id=job_id, project_id=project.id, agent="implement", profile="balanced",
+            job_id=job_id, project_id=project.id, agent="impl", profile="balanced",
             prompt="p", plan_json="{}", session=job_id,
         )
         database.start_job(job_id)

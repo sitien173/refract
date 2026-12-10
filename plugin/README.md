@@ -220,7 +220,7 @@ Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to tur
 
 ## Executors and Rigor
 
-The Executor decides who runs implement, review, and adviser work. Set a
+The Executor decides who runs implement, review, and advise work. Set a
 repository default with `git config --local refract.executor <value>`, or pass
 `--executor <value>` to the execute commands. Without either, the Executor is
 `external`.

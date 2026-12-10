@@ -1,27 +1,17 @@
-"""Catalog data that `list` returns: agents with their fallback, and profile issues."""
+"""Catalog data that `list` returns: agent names, step summaries, and profile issues."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
-from refract.agents import AgentDefinition, load_catalog
 from refract.api.mcp.responses import _fits_response, _json
 from refract.config import DaemonConfig
 from refract.store.attempts import parse_steps
 
 
-def agent_entry(agent: AgentDefinition) -> dict[str, Any]:
-    return {
-        "name": agent.name, "description": agent.description, "source": agent.source,
-        "rules": list(agent.rules) if agent.rules is not None else None, "fallback": agent.fallback,
-    }
-
-
-def agent_entries(home: Path, project_root: Path | None) -> list[dict[str, Any]]:
-    """Valid agents for the scope; invalid files are left out and reported by refract doctor."""
-    agents = load_catalog(home, project_root).agents
-    return [agent_entry(agent) for agent in sorted(agents.values(), key=lambda item: item.name)]
+def agent_names(catalog: DaemonConfig) -> list[str]:
+    """Each agent name that at least one profile maps."""
+    return sorted({agent for mapping in catalog.profiles.values() for agent in mapping})
 
 
 def steps_summary(raw: str | None) -> dict[str, Any] | None:

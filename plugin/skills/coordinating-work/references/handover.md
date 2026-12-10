@@ -17,8 +17,8 @@ session: <plan-slug>
 executor: external | subagent | inline | hybrid
 rigor: planned | full
 routes:
-  implement: { agent: worker-implement, profile: <name|null> }
-  review: { agent: code-review, profile: <name|null> }
+  implement: { agent: impl, profile: <name|null> }
+  review: { agent: review, profile: <name|null> }
 job_refs: { phase: <N>, latest_implementation: <id|null>, latest_review: <id|null> }
 wave_base: <commit|null>
 wave: [{ phase, state: implementing|implemented|integrating|integrated|requeued, worktree, branch, implementation_job }, ...]

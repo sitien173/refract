@@ -239,15 +239,6 @@ class Database:
             return ""
 
     @staticmethod
-    def _route_agent(row: sqlite3.Row | dict[str, Any]) -> str:
-        """The agent whose route the stored plan used, or an empty string when the row has no such plan."""
-        try:
-            value = json.loads(row["plan_json"]).get("route_agent")
-        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
-            return ""
-        return value if isinstance(value, str) else ""
-
-    @staticmethod
     def _selection_reasoning(row: sqlite3.Row | dict[str, Any]) -> str:
         """The requested reasoning override from the stored plan, or empty when absent or unparsable."""
         try:
@@ -270,7 +261,7 @@ class Database:
             id=row["id"], project_id=row["project_id"], agent=row["agent"], profile=row["profile"],
             state=row["state"], session=row["session"], target_id=row["target"], from_job=row["from_job"],
             created_at=row["created_at"], updated_at=row["updated_at"], result=result,
-            route_agent=self._route_agent(row), reasoning=self._selection_reasoning(row),
+            reasoning=self._selection_reasoning(row),
         )
 
     def job_summaries(

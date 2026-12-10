@@ -16,7 +16,7 @@ def _make_job(
     *,
     state: str = "succeeded",
     session: str = "test-ctx",
-    agent: str = "implement",
+    agent: str = "impl",
     target_id: str = "primary",
     result_text: str = "",
     result_error: str = "",
@@ -42,14 +42,14 @@ def test_send_job_notification_success(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_notify_cls = MagicMock(return_value=mock_notify_instance)
     monkeypatch.setattr("refract.notifications.Notify", mock_notify_cls)
 
-    job = _make_job(state="succeeded", session="auth", agent="implement", target_id="codex-1")
+    job = _make_job(state="succeeded", session="auth", agent="impl", target_id="codex-1")
     result = send_job_notification(job, "web-app")
 
     assert result is True
     mock_notify_cls.assert_called_once_with()
     assert mock_notify_instance.application_name == "Refract"
     assert mock_notify_instance.title == "Refract job succeeded"
-    assert mock_notify_instance.message == "web-app / auth / implement / codex-1"
+    assert mock_notify_instance.message == "web-app / auth / impl / codex-1"
     mock_notify_instance.send.assert_called_once_with(block=True)
 
 

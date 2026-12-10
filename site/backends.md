@@ -16,7 +16,7 @@ The `coding_agent_cli` library builds each backend command line, runs the proces
 
 ## Profile fields
 
-A profile maps agent names such as `worker-implement`, `code-review`, `adviser`, and `general` to a target id, an ordered list of ids, or a table with `targets`, `timeout_s`, `reasoning`, `strategy`, and `weights`. Later ids in a list are fallbacks. `extends` inherits another profile. An agent that no profile in the chain maps fails with `agent_unrouted`. `[daemon].default_profile` must name a declared profile.
+A profile maps agent names such as `impl`, `review`, `advise`, and `general` to a target id, an ordered list of ids, or a table with `targets`, `timeout_s`, `reasoning`, `strategy`, and `weights`. Later ids in a list are fallbacks. `extends` inherits another profile. An agent that no profile in the chain maps fails with `agent_unrouted`. `[daemon].default_profile` must name a declared profile.
 
 The daemon uses `strategy` to order the targets once, when a job starts.
 

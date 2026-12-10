@@ -34,9 +34,9 @@ async def test_same_session_jobs_serialize_across_targets_and_second_stays_queue
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        first = await runtime.submit(project.id, "consult", "first", session="s")
+        first = await runtime.submit(project.id, "advise", "first", session="s")
         await asyncio.wait_for(first_running.wait(), 10)
-        second = await runtime.submit(project.id, "consult", "second", session="s")
+        second = await runtime.submit(project.id, "advise", "second", session="s")
         await asyncio.sleep(0.3)
         record = runtime.database.job(second.job_id)
         assert record.state == "queued"
@@ -72,9 +72,9 @@ async def test_cancel_of_job_waiting_on_session_terminates_and_frees_lock(tmp_pa
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        first = await runtime.submit(project.id, "consult", "first", session="s")
+        first = await runtime.submit(project.id, "advise", "first", session="s")
         await asyncio.wait_for(first_running.wait(), 10)
-        second = await runtime.submit(project.id, "consult", "second", session="s")
+        second = await runtime.submit(project.id, "advise", "second", session="s")
         await asyncio.sleep(0.2)
         assert await runtime.cancel_job(second.job_id) == "terminated"
         assert runtime.database.job(second.job_id).state == "cancelled"

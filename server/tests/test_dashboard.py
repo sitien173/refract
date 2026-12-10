@@ -115,7 +115,7 @@ def _registry(tmp_path, job_id: str):
 
     db = Database(tmp_path / "refract.db")
     db.upsert_project(project_id="proj", root=str(tmp_path))
-    db.create_job(job_id=job_id, project_id="proj", session="main", agent="implement",
+    db.create_job(job_id=job_id, project_id="proj", session="main", agent="impl",
                   profile="balanced", prompt="work", plan_json="{}", fresh=True)
     db.start_job(job_id)
     return AskRegistry(db, Hub())

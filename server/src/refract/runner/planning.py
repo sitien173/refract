@@ -6,11 +6,9 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from refract.agents import AgentDefinition
 from refract.config import (
     DaemonConfig,
     RetryPolicy,
@@ -19,7 +17,6 @@ from refract.config import (
     validate_target_args,
 )
 from refract.config.models import DEFAULT_STRATEGY, NAME_PATTERN, ROUTE_STRATEGIES
-from refract.models import LEGACY_AGENT_NAMES
 
 
 def _target_identity_data(target: TargetConfig) -> dict[str, Any]:
@@ -180,7 +177,6 @@ class ExecutionPlan:
     selection: TargetSelection
     targets: tuple[TargetConfig, ...]
     environment_targets: tuple[str, ...] = ()
-    route_agent: str = ""
     review_of: tuple[str, ...] = ()
     excluded_targets: tuple[str, ...] = ()
     model_overrides: Mapping[str, str] = _EMPTY_OVERRIDES
@@ -218,7 +214,6 @@ def execution_plan_data(plan: ExecutionPlan) -> dict[str, Any]:
     data: dict[str, Any] = {
         "profile": plan.profile,
         "agent": plan.agent,
-        "route_agent": plan.route_agent or plan.agent,
         "selection": _selection_data(plan.selection),
         "targets": [_target_data(target) for target in plan.targets],
     }
@@ -240,9 +235,6 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
     agent = str(data.get("agent", ""))
     if NAME_PATTERN.fullmatch(agent) is None:
         raise ValueError(f"Unknown agent {agent!r}")
-    route_agent = str(data.get("route_agent", agent))
-    if NAME_PATTERN.fullmatch(route_agent) is None:
-        raise ValueError(f"Unknown agent {route_agent!r}")
     selection = _parse_selection(data["selection"])
     targets = _parse_targets(data.get("targets"))
     target_ids = {target.id for target in targets}
@@ -267,7 +259,6 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
         selection,
         targets,
         tuple(raw_environment_targets),
-        route_agent,
         review_of,
         excluded_targets,
         model_overrides,
@@ -275,11 +266,11 @@ def parse_execution_plan(data: Any) -> ExecutionPlan:
 
 
 class AgentUnroutedError(ValueError):
-    """The selected profile maps no targets for the agent or its fallback."""
+    """The selected profile maps no targets for the agent."""
 
 
 class PlanConfigError(ValueError):
-    """A config or agent file problem that blocks routing; the message names the loc."""
+    """A config problem that blocks routing; the message names the loc."""
 
     def __init__(self, message: str, next_action: str) -> None:
         super().__init__(message)
@@ -297,55 +288,28 @@ def _profile_error(config: DaemonConfig, profile: str, agent: str | None) -> Pla
     return PlanConfigError(f"{issue.msg} loc={loc}", PROFILE_ACTION)
 
 
-def _fallback_error(agent: AgentDefinition, fallback: str) -> PlanConfigError:
-    return PlanConfigError(
-        f"Fallback agent {fallback!r} of agent {agent.name!r} is not a valid agent. "
-        f"file={Path(agent.path).as_posix()} loc=fallback",
-        "Fix the file named in loc.",
-    )
-
-
-def resolve_execution_plan(
-    agent: str,
-    config: DaemonConfig,
-    profile: str,
-    agents: Mapping[str, AgentDefinition] | None = None,
-) -> ExecutionPlan:
-    """Route the agent through the profile: its own entry first, then its one-level fallback agent."""
+def resolve_execution_plan(agent: str, config: DaemonConfig, profile: str) -> ExecutionPlan:
+    """Route the agent through its entry in the profile."""
     mapping = config.profiles.get(profile)
     error = _profile_error(config, profile, None)
     if error is not None:
         raise error
     if mapping is None:
         raise ValueError(f"Unknown profile: {profile}")
-    agent_key = LEGACY_AGENT_NAMES.get(agent, agent)
-    error = _profile_error(config, profile, agent_key)
+    error = _profile_error(config, profile, agent)
     if error is not None:
         raise error
-    route_agent = agent_key
-    selection = mapping.get(agent_key)
-    definition = (agents or {}).get(agent_key)
-    fallback = definition.fallback if definition is not None else None
-    if selection is None and fallback is not None and definition is not None:
-        if fallback not in (agents or {}):
-            raise _fallback_error(definition, fallback)
-        error = _profile_error(config, profile, fallback)
-        if error is not None:
-            raise error
-        route_agent = fallback
-        selection = mapping.get(fallback)
+    selection = mapping.get(agent)
     if selection is None:
-        named = f"agent {agent!r}" if fallback is None else f"agent {agent!r} or its fallback {fallback!r}"
-        raise AgentUnroutedError(f"Profile {profile!r} does not map {named}")
+        raise AgentUnroutedError(f"Profile {profile!r} does not map agent {agent!r}")
     target_by_id = {target.id: target for target in config.targets}
     targets = tuple(target_by_id[value] for value in selection.targets)
     return ExecutionPlan(
         profile,
-        agent_key,
+        agent,
         selection,
         targets,
         tuple(target.id for target in targets if target.env),
-        route_agent,
     )
 
 

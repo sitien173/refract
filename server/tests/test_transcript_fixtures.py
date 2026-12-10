@@ -60,7 +60,7 @@ async def test_recorded_transcript_matches_the_golden_fixture(tmp_path: Path, mo
     await runtime.start()
     try:
         project = register_project(runtime, str(repository(tmp_path)))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         assert (await runtime.wait(submission.job_id, 5)).state == "succeeded"
         lines = runtime.database.stream_path(submission.job_id).read_text(encoding="utf-8").splitlines()
     finally:

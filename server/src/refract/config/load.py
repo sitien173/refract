@@ -19,8 +19,6 @@ from refract.config.inspection import (
     issues_from_validation_error,
     make_issue,
     read_config_source,
-    sha256_bytes,
-    utc_now,
 )
 from refract.config.models import (
     CONFIG_FILE,
@@ -298,18 +296,6 @@ def load_config(path: Path | None = None) -> DaemonConfig:
         issue = make_issue("unreadable_file", msg=f"Unable to read config file: {config_path}")
         raise _source_error(issue, config_path, None) from exc
     return _load_config_source(config_path, home, source)
-
-
-def load_config_bytes(data: bytes, path: Path) -> DaemonConfig:
-    """Load candidate global config bytes as if they were stored at path."""
-    source = ConfigSource(
-        path=path,
-        data=data,
-        revision=sha256_bytes(data),
-        modification_time="",
-        loaded_at=utc_now(),
-    )
-    return _load_config_source(path, refract_home(), source)
 
 
 def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> DaemonConfig:

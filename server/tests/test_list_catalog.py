@@ -1,28 +1,18 @@
-"""The agents and profile issues that `list` returns."""
+"""The agent names and profile issues that `list` returns."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
 
-from refract.api.mcp.listing import agent_entries, profiles_payload
+from refract.api.mcp.listing import agent_names, profiles_payload
 from refract.api.mcp.responses import _fits_response, _json
 from refract.config.inspection import make_issue
 from tests.orchestration_helpers import config
 
 
-def test_agent_entries_carry_the_fallback(tmp_path: Path) -> None:
-    agents = tmp_path / "home" / "agents"
-    agents.mkdir(parents=True)
-    (agents / "frontend.md").write_text(
-        "---\nname: frontend\ndescription: UI.\nfallback: worker-implement\n---\nBody.\n", encoding="utf-8"
-    )
-    (agents / "plain.md").write_text("---\nname: plain\ndescription: Plain.\n---\nBody.\n", encoding="utf-8")
-
-    entries = {entry["name"]: entry for entry in agent_entries(tmp_path / "home", tmp_path)}
-
-    assert entries["frontend"]["fallback"] == "worker-implement"
-    assert entries["plain"]["fallback"] is None
+def test_agent_names_are_the_sorted_profile_keys(tmp_path: Path) -> None:
+    assert agent_names(config(tmp_path / "home")) == ["advise", "general", "impl", "review"]
 
 
 def test_profiles_payload_lists_each_issue(tmp_path: Path) -> None:

@@ -304,31 +304,31 @@ env = { REFRACT_DISABLE = "1" }
 # ------------------------------- END_ANTIGRAVITY ----------------------------------------
 
 [profiles."base"]
-worker-implement = ["cc/claude-sonnet-medium", "cc/claude-haiku-high", "agy-gemini-flash-high"]
-adviser = ["cc/claude-opus-high", "agy-gemini-pro-medium", "codex/sol-high", "codex/astra-medium"]
-code-review = ["codex/sol-medium", "agy-gemini-hydrogen-high", "cc/claude-opus-medium"]
+impl = ["cc/claude-sonnet-medium", "cc/claude-haiku-high", "agy-gemini-flash-high"]
+advise = ["cc/claude-opus-high", "agy-gemini-pro-medium", "codex/sol-high", "codex/astra-medium"]
+review = ["codex/sol-medium", "agy-gemini-hydrogen-high", "cc/claude-opus-medium"]
 general = ["agy-gemini-flash-high", "codex/luna-high"]
 
 [profiles."balanced"]
 extends = "base"
-adviser = ["agy-gemini-pro-medium", "codex/astra-medium", "cc/claude-opus-medium", "agy-opus"]
-worker-implement = ["agy-gemini-hydrogen-high", "codex/luna-high", "cc/claude-sonnet-medium", "agy-gemini-flash-high"]
-code-review = ["codex/terra-high", "cc/claude-opus-medium"]
+advise = ["agy-gemini-pro-medium", "codex/astra-medium", "cc/claude-opus-medium", "agy-opus"]
+impl = ["agy-gemini-hydrogen-high", "codex/luna-high", "cc/claude-sonnet-medium", "agy-gemini-flash-high"]
+review = ["codex/terra-high", "cc/claude-opus-medium"]
 
 [profiles."google"]
 extends = "base"
-adviser = ["agy-gemini-pro-medium"]
-worker-implement = ["agy-gemini-hydrogen-medium", "agy-gemini-flash-high", "agy-sonnet"]
-code-review = "agy-gemini-hydrogen-high"
+advise = ["agy-gemini-pro-medium"]
+impl = ["agy-gemini-hydrogen-medium", "agy-gemini-flash-high", "agy-sonnet"]
+review = "agy-gemini-hydrogen-high"
 
 [profiles."openai"]
 extends = "base"
-adviser = ["codex/sol-high", "codex/astra-medium"]
-worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high", strategy = "round-robin" }
-code-review = { targets = ["codex/terra-high", "codex/sol-medium"], strategy = "weighted", weights = { "codex/terra-high" = 3 } }
+advise = ["codex/sol-high", "codex/astra-medium"]
+impl = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high", strategy = "round-robin" }
+review = { targets = ["codex/terra-high", "codex/sol-medium"], strategy = "weighted", weights = { "codex/terra-high" = 3 } }
 
 [profiles."anthropic"]
 extends = "base"
-adviser = ["cc/claude-opus-high"]
-worker-implement = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
-code-review = ["cc/claude-opus-medium"]
+advise = ["cc/claude-opus-high"]
+impl = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
+review = ["cc/claude-opus-medium"]

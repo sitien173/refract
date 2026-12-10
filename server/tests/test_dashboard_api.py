@@ -397,7 +397,7 @@ async def test_post_dismiss_and_undismiss_allowed_states_preserves_updated_at(tm
         db.create_job(
             job_id="job-d",
             project_id=project.id,
-            agent="adviser",
+            agent="advise",
             profile="balanced",
             prompt="hello",
             plan_json="{}",
@@ -455,7 +455,7 @@ async def test_post_dismiss_refuses_non_dismissable_states_with_409(tmp_path: An
         db.create_job(
             job_id="job-nd",
             project_id=project.id,
-            agent="adviser",
+            agent="advise",
             profile="balanced",
             prompt="hello",
             plan_json="{}",
@@ -494,7 +494,7 @@ async def test_post_dismiss_unknown_job_bad_body_csrf_and_inactive_runtime(tmp_p
         db.create_job(
             job_id="job-f",
             project_id=project.id,
-            agent="adviser",
+            agent="advise",
             profile="balanced",
             prompt="hello",
             plan_json="{}",
@@ -670,7 +670,7 @@ async def test_stats_api_uses_state_repos_for_project_duration_without_git(
         for jid, pid, dur in (("j1", "p1", 100), ("j2", "p2", 300)):
             connection.execute(
                 "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
-                " created_at, finished_at, updated_at) VALUES (?, ?, 'implement', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
+                " created_at, finished_at, updated_at) VALUES (?, ?, 'impl', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
                 (jid, pid, stamp, stamp, stamp),
             )
             connection.execute(
@@ -931,7 +931,7 @@ async def test_get_jobs_reads_no_result_files(tmp_path: Any, monkeypatch: Any) -
     db.create_job(
         job_id="job-1",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="hello",
         plan_json="{}",
@@ -975,7 +975,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     db.create_job(
         job_id="job-detail-test",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="the prompt string",
         plan_json='{"forbidden": "plan"}',
@@ -1032,7 +1032,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
     assert body["state"] == "succeeded"
     assert body["project_id"] == "proj-1"
     assert body["project_root"] == "/path/to/project"
-    assert body["agent"] == "consult"
+    assert body["agent"] == "advise"
     assert body["profile"] == "balanced"
     assert body["target"] == "target-main"
     assert body["session"] == "sess-1"
@@ -1103,7 +1103,7 @@ async def test_get_output_1200_events_pagination(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-stream",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -1165,7 +1165,7 @@ async def test_get_output_partial_final_line_withheld(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-partial",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -1203,7 +1203,7 @@ async def test_get_output_authoritative_seq_and_invalid_utf8(tmp_path: Any) -> N
     db.create_job(
         job_id="job-seq-test",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -1246,7 +1246,7 @@ async def test_get_output_missing_stream_file(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-done",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -1280,7 +1280,7 @@ async def test_get_output_invalid_after_and_unknown_job(tmp_path: Any) -> None:
     db.create_job(
         job_id="job-val",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="p",
         plan_json="{}",
@@ -1582,9 +1582,9 @@ def test_job_detail_reads_timeout_and_target_count_from_the_stored_plan(tmp_path
             "j-bad": {"selection": {"targets": "a", "timeout_s": "x"}},
         }
         for job_id, plan in plans.items():
-            db.create_job(job_id=job_id, project_id="p", agent="consult", profile="b", prompt="x",
+            db.create_job(job_id=job_id, project_id="p", agent="advise", profile="b", prompt="x",
                           plan_json=json.dumps(plan), session="s")
-        db.create_job(job_id="j-junk", project_id="p", agent="consult", profile="b", prompt="x",
+        db.create_job(job_id="j-junk", project_id="p", agent="advise", profile="b", prompt="x",
                       plan_json="not json", session="s")
 
         seen = {job_id: (db.job_detail(job_id)["timeout_s"], db.job_detail(job_id)["target_count"])
@@ -1616,7 +1616,7 @@ async def test_job_detail_reads_reasoning_from_the_stored_plan(tmp_path: Any) ->
             db.create_job(
                 job_id=job_id,
                 project_id="p",
-                agent="consult",
+                agent="advise",
                 profile="b",
                 prompt="x",
                 plan_json=json.dumps(plan),
@@ -1625,7 +1625,7 @@ async def test_job_detail_reads_reasoning_from_the_stored_plan(tmp_path: Any) ->
         db.create_job(
             job_id="j-junk",
             project_id="p",
-            agent="consult",
+            agent="advise",
             profile="b",
             prompt="x",
             plan_json="not json",
@@ -1656,7 +1656,7 @@ async def test_mcp_get_payload_does_not_include_dashboard_only_plan_fields(tmp_p
     db = Database(tmp_path / "refract.db")
     try:
         db.upsert_project(project_id="p", root="/p")
-        db.create_job(job_id="j", project_id="p", agent="consult", profile="b", prompt="x",
+        db.create_job(job_id="j", project_id="p", agent="advise", profile="b", prompt="x",
                       plan_json=json.dumps({"selection": {"targets": ["a"], "timeout_s": 900}}), session="s")
         runtime = SimpleNamespace(database=db, ask_registry=Asks())
         payload = json.loads(await tools._job_response(runtime, db.job("j"), attempts=True))
@@ -2061,11 +2061,11 @@ async def test_get_live_empty_non_running_and_runtime_inactive(tmp_path: Any) ->
 
         project = db.upsert_project(project_id="proj-1", root="/proj")
         db.create_job(
-            job_id="job-queued", project_id=project.id, agent="consult", profile="balanced",
+            job_id="job-queued", project_id=project.id, agent="advise", profile="balanced",
             prompt="q", plan_json="{}", session="s",
         )
         db.create_job(
-            job_id="job-done", project_id=project.id, agent="consult", profile="balanced",
+            job_id="job-done", project_id=project.id, agent="advise", profile="balanced",
             prompt="d", plan_json="{}", session="s",
         )
         db.start_job("job-done")
@@ -2091,7 +2091,7 @@ async def test_get_live_running_jobs_steps_output_and_ordering(tmp_path: Any) ->
         for job_id, pid, agent, started in (
             ("job-late", p2.id, "reviewer", "2026-12-08T10:02:00+00:00"),
             ("job-tie-b", p1.id, "implementer", "2026-12-08T10:01:00+00:00"),
-            ("job-tie-a", p1.id, "consult", "2026-12-08T10:01:00+00:00"),
+            ("job-tie-a", p1.id, "advise", "2026-12-08T10:01:00+00:00"),
         ):
             db.create_job(
                 job_id=job_id, project_id=pid, agent=agent, profile="balanced",
@@ -2144,7 +2144,7 @@ async def test_get_live_running_jobs_steps_output_and_ordering(tmp_path: Any) ->
             "started_at", "updated_at", "steps", "pending_question", "events_committed", "latest",
         }
         assert first["state"] == "running"
-        assert first["agent"] == "consult"
+        assert first["agent"] == "advise"
         assert first["profile"] == "balanced"
         assert first["target"] == "target-main"
         assert first["model"] == "gpt-5"
@@ -2180,7 +2180,7 @@ async def test_get_live_marks_pending_question(tmp_path: Any) -> None:
         project = db.upsert_project(project_id="p1", root="/p1")
         for job_id in ("job-asking", "job-quiet"):
             db.create_job(
-                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                job_id=job_id, project_id=project.id, agent="advise", profile="balanced",
                 prompt="p", plan_json="{}", session="s",
             )
             db.start_job(job_id)
@@ -2207,7 +2207,7 @@ async def test_get_live_caps_at_50_jobs_while_counts_report_all(tmp_path: Any) -
         for index in range(51):
             job_id = f"job-{index:02d}"
             db.create_job(
-                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                job_id=job_id, project_id=project.id, agent="advise", profile="balanced",
                 prompt="p", plan_json="{}", session="s",
             )
             db.start_job(job_id)
@@ -2218,7 +2218,7 @@ async def test_get_live_caps_at_50_jobs_while_counts_report_all(tmp_path: Any) -
                 )
         for index in range(2):
             db.create_job(
-                job_id=f"queued-{index}", project_id=project.id, agent="consult", profile="balanced",
+                job_id=f"queued-{index}", project_id=project.id, agent="advise", profile="balanced",
                 prompt="p", plan_json="{}", session="s",
             )
 
@@ -2241,7 +2241,7 @@ async def test_get_live_missing_or_unreadable_transcript_returns_empty_latest(tm
         project = db.upsert_project(project_id="p1", root="/p1")
         for job_id, count in (("job-missing", 4), ("job-unreadable", 2)):
             db.create_job(
-                job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+                job_id=job_id, project_id=project.id, agent="advise", profile="balanced",
                 prompt="p", plan_json="{}", session="s",
             )
             db.start_job(job_id)
@@ -2268,7 +2268,7 @@ async def test_get_live_truncates_event_text_to_200_chars(tmp_path: Any) -> None
     try:
         project = db.upsert_project(project_id="p1", root="/p1")
         db.create_job(
-            job_id="job-long", project_id=project.id, agent="consult", profile="balanced",
+            job_id="job-long", project_id=project.id, agent="advise", profile="balanced",
             prompt="p", plan_json="{}", session="s",
         )
         db.start_job("job-long")
@@ -2339,7 +2339,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         db.create_job(
             job_id="job-a-queued",
             project_id=p1.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="queued prompt",
             plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 600}, "targets": []}),
@@ -2349,7 +2349,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         db.create_job(
             job_id="job-b-running",
             project_id=p2.id,
-            agent="code-review",
+            agent="review",
             profile="strict",
             prompt="running prompt",
             plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 300}, "targets": []}),
@@ -2359,7 +2359,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         db.create_job(
             job_id="job-c-zero-timeout",
             project_id=p1.id,
-            agent="adviser",
+            agent="advise",
             profile="base",
             prompt="zero timeout prompt",
             plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 0}, "targets": []}),
@@ -2481,7 +2481,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         assert by_id["job-a-queued"] == {
             "id": "job-a-queued",
             "state": "queued",
-            "agent": "worker-implement",
+            "agent": "impl",
             "profile": "base",
             "target": "",
             "effective_reasoning": "",
@@ -2498,7 +2498,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         assert by_id["job-b-running"] == {
             "id": "job-b-running",
             "state": "running",
-            "agent": "code-review",
+            "agent": "review",
             "profile": "strict",
             "target": "t2",
             "effective_reasoning": "",
@@ -2544,7 +2544,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="worker-implement",
+                agent="impl",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2568,7 +2568,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="worker-implement",
+                agent="impl",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2592,7 +2592,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="code-review",
+                agent="review",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2619,7 +2619,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
         assert [item["id"] for item in failures["jobs"]] == [f"fail-in-{idx:02d}" for idx in range(10)]
         for item in failures["jobs"]:
             assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at"}
-        assert failures["jobs"][0]["agent"] == "worker-implement"
+        assert failures["jobs"][0]["agent"] == "impl"
         assert failures["jobs"][0]["target"] == "tgt-00"
         assert failures["jobs"][0]["failure_kind"] == "transient"
     finally:
@@ -2694,7 +2694,7 @@ def test_overview_queries_use_existing_indexes_and_exact_24h_boundary(tmp_path: 
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="worker-implement",
+                agent="impl",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2733,7 +2733,7 @@ async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_type
         db.create_job(
             job_id="job-multi-attempt",
             project_id=project.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="do work",
             plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 600}}),
@@ -2742,7 +2742,7 @@ async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_type
         db.create_job(
             job_id="job-no-attempt",
             project_id=project.id,
-            agent="adviser",
+            agent="advise",
             profile="base",
             prompt="queued",
             plan_json="{}",
@@ -2852,7 +2852,7 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
             db.create_job(
                 job_id=job_id,
                 project_id=pid,
-                agent="worker-implement",
+                agent="impl",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -3096,7 +3096,7 @@ def test_store_job_summaries_project_ids_empty_and_q_length_validation(tmp_path:
             db.create_job(
                 job_id=f"j-{idx}",
                 project_id=pid,
-                agent="worker-implement",
+                agent="impl",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -3140,7 +3140,7 @@ async def test_get_jobs_request_path_makes_no_filesystem_calls(
         db.create_job(
             job_id="j-main",
             project_id=p_main.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="p",
             plan_json="{}",
@@ -3149,7 +3149,7 @@ async def test_get_jobs_request_path_makes_no_filesystem_calls(
         db.create_job(
             job_id="j-wt",
             project_id=p_wt.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="p",
             plan_json="{}",
@@ -3321,7 +3321,7 @@ async def test_get_jobs_show_dismissed_and_show_removed_pagination_and_isolation
             db.create_job(
                 job_id=job_id,
                 project_id=pid,
-                agent="adviser",
+                agent="advise",
                 profile="balanced",
                 prompt="p",
                 plan_json="{}",
@@ -3419,7 +3419,7 @@ async def test_get_jobs_show_dismissed_and_show_removed_pagination_and_isolation
         db.create_job(
             job_id="j7-active",
             project_id=p_active.id,
-            agent="adviser",
+            agent="advise",
             profile="balanced",
             prompt="active",
             plan_json="{}",
@@ -3462,7 +3462,7 @@ async def test_effective_reasoning_across_jobs_overview_and_detail(tmp_path: Any
         db.create_job(
             job_id="j-queued",
             project_id=proj.id,
-            agent="consult",
+            agent="advise",
             profile="base",
             prompt="queued",
             plan_json=json.dumps({"selection": {"targets": ["t1"], "reasoning": "low"}}),
@@ -3472,7 +3472,7 @@ async def test_effective_reasoning_across_jobs_overview_and_detail(tmp_path: Any
         db.create_job(
             job_id="j-running",
             project_id=proj.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="running",
             plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "reasoning": "low"}}),
@@ -3482,7 +3482,7 @@ async def test_effective_reasoning_across_jobs_overview_and_detail(tmp_path: Any
         db.create_job(
             job_id="j-done",
             project_id=proj.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="done",
             plan_json=json.dumps({"selection": {"targets": ["t1"]}}),

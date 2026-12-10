@@ -110,8 +110,8 @@ async def test_from_job_error_codes_match_submit(tmp_path) -> None:
     ("extra", "message"),
     [
         ({"prompt": "new work"}, "prompt"),
-        ({"agent": "adviser"}, "agent"),
-        ({"workflow": "consult"}, "no longer accepts workflow"),
+        ({"agent": "advise"}, "agent"),
+        ({"workflow": "advise"}, "no longer accepts workflow"),
         ({"profile": "fast"}, "profile"),
         ({"session": "s"}, "session"),
         ({"prompt": "p", "session": "s"}, "prompt, session"),
@@ -145,7 +145,7 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
         git(root, "init", "-q")
         project = register_project(runtime, str(root))
         runtime.database.create_job(
-            job_id="parity-src", project_id=project.id, agent="code-review", profile="balanced",
+            job_id="parity-src", project_id=project.id, agent="review", profile="balanced",
             prompt="src", plan_json="{}", session="src",
         )
         runtime.database.finish_job("parity-src", "failed")
@@ -168,11 +168,11 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
 async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_excluded_target(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
-        impl_sub = await runtime.submit(project.id, "worker-implement", "build it")
+        impl_sub = await runtime.submit(project.id, "impl", "build it")
         impl = await runtime.wait(impl_sub.job_id, 5)
         assert impl.target_id == "a"
 
-        review_sub = await runtime.submit(project.id, "code-review", "review it", review_of=[impl.id])
+        review_sub = await runtime.submit(project.id, "review", "review it", review_of=[impl.id])
         review = await runtime.wait(review_sub.job_id, 5)
         assert review.target_id == "b"
 

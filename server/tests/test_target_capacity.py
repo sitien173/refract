@@ -60,7 +60,7 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
     selection = TargetSelection((first.id, second.id))
     catalog = replace(
         config(tmp_path / "home"), targets=(first, second),
-        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
+        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
     )
     runtime = Runtime(catalog)
 
@@ -71,14 +71,14 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
 
     runtime.drivers = SelectedTargetDrivers()
     runtime.target_executor._target_active[first.id] = 1
-    plan = resolve_execution_plan("worker-implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     selected, rejected = runtime.target_executor._select_target(selection.targets, plan)
     assert selected is second
     assert rejected == 0
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "capacity metrics")
+        submission = await runtime.submit(project.id, "impl", "capacity metrics")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
         row = runtime.database._connection.execute(
@@ -106,7 +106,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     concurrent_admitted = []
@@ -124,7 +124,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
         async def execute(self, *, target, **kwargs):
             self.attempt += 1
             if self.attempt == 1:
-                plan = resolve_execution_plan("worker-implement", catalog, "balanced")
+                plan = resolve_execution_plan("impl", catalog, "balanced")
                 admitted = self.runtime.target_executor._select_target(
                     ("primary",),
                     plan,
@@ -147,7 +147,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
                 "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, probe_job_id) VALUES (?, 1, '2000-01-01T00:00:00+00:00', 60, '')",
                 (target_key,),
             )
-        sub = await runtime.submit(project.id, "implement", "probe concurrency test")
+        sub = await runtime.submit(project.id, "impl", "probe concurrency test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         assert concurrent_admitted == [(None, 1)]
@@ -187,9 +187,9 @@ async def test_same_project_jobs_run_concurrently_but_serialize_per_session(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        a1 = await runtime.submit(project.id, "consult", "job a1", session="a")
-        b1 = await runtime.submit(project.id, "consult", "job b1", session="b")
-        a2 = await runtime.submit(project.id, "consult", "job a2", session="a")
+        a1 = await runtime.submit(project.id, "advise", "job a1", session="a")
+        b1 = await runtime.submit(project.id, "advise", "job b1", session="b")
+        a2 = await runtime.submit(project.id, "advise", "job a2", session="a")
         await asyncio.wait_for(two_running.wait(), 10)
         await asyncio.sleep(0.2)
         assert sorted(running) == ["a1", "b1"]
@@ -240,11 +240,11 @@ async def test_session_waiters_do_not_block_other_sessions_at_full_capacity(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        waiting = [await runtime.submit(project.id, "consult", f"session s {n}", session="s") for n in range(4)]
+        waiting = [await runtime.submit(project.id, "advise", f"session s {n}", session="s") for n in range(4)]
         async with asyncio.timeout(30):
             await first_s_running.wait()
         await until(lambda: runtime.scheduler.queued_jobs == 3)
-        other = await runtime.submit(project.id, "consult", "session t", session="t")
+        other = await runtime.submit(project.id, "advise", "session t", session="t")
         async with asyncio.timeout(30):
             await t_running.wait()
         assert not release.is_set()

@@ -63,15 +63,8 @@ TOOL_SCHEMAS = {
     "answer": ({"job_id", "answer"}, {"job_id", "answer"}),
     "cancel": ({"job_id"}, {"job_id"}),
     "list": ({"path"}, {"path"}),
-    "target": ({"path", "action", "scope", "id", "values"}, {"path", "action"}),
-    "profile": ({"path", "action", "scope", "id", "extends", "agents"}, {"path", "action"}),
-    "agent": (
-        {"path", "action", "scope", "name", "description", "body", "body_path", "rules", "fallback"},
-        {"path", "action"},
-    ),
     "publish_progress": ({"path", "title", "steps"}, {"path", "title", "steps"}),
 }
-CONFIG_TOOLS = {"target", "profile", "agent"}
 JOB_KEYS = {
     "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning",
     "created_at", "updated_at",
@@ -80,7 +73,7 @@ ATTEMPT_KEYS = {
     "seq", "reason", "target", "backend", "model", "reasoning", "state", "failure_kind",
     "started_at", "finished_at", "duration_ms", "replay_safe", "tokens",
 }
-WAIT_JOB_KEYS = JOB_KEYS | {"route_agent"}
+WAIT_JOB_KEYS = JOB_KEYS
 WAIT_KEYS = {
     "job", "result", "truncated", "result_path", "pending_question", "failure_kind", "next_target", "model",
     "duration_ms", "tokens", "attempts", "steps", "error",
@@ -127,23 +120,12 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_surface_is_exactly_nine_tools_with_exact_input_schemas():
+async def test_mcp_surface_is_exactly_six_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == set(TOOL_SCHEMAS)
-    assert len(tools) == 9
+    assert len(tools) == 6
     assert "unknown_card" not in get_args(ERROR_CODES)
-    for name in CONFIG_TOOLS:
-        hints = tools[name].annotations
-        assert (hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint, hints.open_world_hint) == (
-            False, True, False, False,
-        ), name
-    assert "mask env values" in tools["target"].description
-    assert "'***'" in tools["target"].description
-    assert "enter the model context" not in tools["target"].description
-    assert "masks env values" in INSTRUCTIONS
-    assert "'***'" in INSTRUCTIONS
-    assert "enter the model context" not in INSTRUCTIONS
     assert len(INSTRUCTIONS) <= 2048
     for name, (properties, required) in TOOL_SCHEMAS.items():
         schema = tools[name].input_schema
@@ -182,7 +164,7 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         assert set(listed) == {"active", "recent", "agents", "profiles"}
         assert listed["active"] == []
         assert listed["recent"] == []
-        submitted = await _call(client, "submit", {"path": str(subdirectory), "agent": "adviser", "prompt": "hello"})
+        submitted = await _call(client, "submit", {"path": str(subdirectory), "agent": "advise", "prompt": "hello"})
         assert set(submitted) == {"job"}
         job = submitted["job"]
         assert set(job) == JOB_KEYS
@@ -191,7 +173,6 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         waited = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert set(waited) == WAIT_KEYS
         assert set(waited["job"]) == WAIT_JOB_KEYS
-        assert waited["job"]["route_agent"] == job["agent"]
         assert waited["job"]["state"] == "succeeded"
         assert waited["job"]["target_id"] == "primary"
         assert set(waited["tokens"]) == TOKEN_KEYS
@@ -217,7 +198,7 @@ async def test_submit_outside_git_is_invalid_path(tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
     async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        submitted = await _call(client, "submit", {"path": str(plain), "agent": "adviser", "prompt": "hello"})
+        submitted = await _call(client, "submit", {"path": str(plain), "agent": "advise", "prompt": "hello"})
         assert submitted["error"]["code"] == "invalid_path"
         listed = await _call(client, "list", {"path": str(plain)})
         assert listed["error"]["code"] == "invalid_path"
@@ -229,7 +210,7 @@ async def test_long_result_is_truncated_with_full_text_at_result_path(tmp_path, 
     full = "x" * 100_000
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(full)
-        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "long"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "long"}))["job"]
         waited = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert waited["truncated"] is True
         assert 0 < len(waited["result"]) < len(full)
@@ -242,7 +223,7 @@ async def test_failed_job_reports_transient_kind_and_submit_from_job_returns_new
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(outcome="RETRYABLE")
-        source = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        source = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "fail"}))["job"]
         failed = await _call(client, "wait", {"job_ids": [source["id"]], "timeout_s": 10})
         assert failed["job"]["state"] == "failed"
         assert failed["failure_kind"] == "transient"
@@ -266,7 +247,7 @@ async def test_cancel_and_answer_return_job_or_compact_error(tmp_path, monkeypat
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers()
-        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "hi"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "hi"}))["job"]
         await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         cancelled = await _call(client, "cancel", {"job_id": job["id"]})
         assert set(cancelled) == {"job", "cancel_status"}
@@ -286,7 +267,7 @@ async def test_wait_returns_stored_error_for_target_fatal_job(tmp_path, monkeypa
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(outcome="TARGET_FATAL", error=MODEL_REJECTED)
-        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "fail"}))["job"]
         failed = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert failed["job"]["state"] == "failed"
         assert failed["failure_kind"] == "target_fatal"
@@ -299,7 +280,7 @@ async def test_wait_error_is_null_for_a_job_that_is_not_terminal(tmp_path, monke
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = BlockingDrivers()
-        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "block"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "block"}))["job"]
         await asyncio.wait_for(runtime.drivers.started.wait(), timeout=10)
         running = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
         assert running["job"]["state"] == "running"
@@ -318,7 +299,7 @@ async def test_wait_error_redacts_secrets(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(outcome="TARGET_FATAL", error="login failed, api_key=sk-live-secret-value")
-        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "fail"}))["job"]
         failed = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert "sk-live-secret-value" not in failed["error"]
         assert failed["error"].startswith("login failed, api_key=")
@@ -334,7 +315,7 @@ async def test_wait_error_longer_than_the_cap_is_cut_inside_the_response_limit(t
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(outcome="TARGET_FATAL", error=unit * 100_000)
-        job = (await _call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "fail"}))["job"]
+        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "fail"}))["job"]
         response = await client.call_tool("wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert not response.is_error
         text = response.content[0].text
@@ -371,7 +352,7 @@ async def _stored_job_response(
     try:
         database.upsert_project(project_id="p", root="/p")
         database.create_job(
-            job_id="j", project_id="p", agent="consult", profile="b", prompt="x", plan_json="{}", session="s",
+            job_id="j", project_id="p", agent="advise", profile="b", prompt="x", plan_json="{}", session="s",
         )
         database.start_job("j")
         for number in range(attempt_count):

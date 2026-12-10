@@ -48,7 +48,7 @@ async def test_wait_is_correct_when_its_signals_were_evicted(tmp_path) -> None:
 
     runtime, project, _drivers = await _runtime(tmp_path, Gated())
     try:
-        submitted = await runtime.submit(project.id, "consult", "x", session="s")
+        submitted = await runtime.submit(project.id, "advise", "x", session="s")
         waiter = asyncio.ensure_future(runtime.wait(submitted.job_id, 10))
         await asyncio.sleep(0.05)
         for _ in range(3000):

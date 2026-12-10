@@ -19,7 +19,7 @@ Any scope, requirement, or evidence failure blocks quality review and enters the
 
 ## Independent quality review
 
-Review only what this phase changed. Submit the first `code-review` job for a plan with `fresh=true` and a full
+Review only what this phase changed. Submit the first `review` job for a plan with `fresh=true` and a full
 reviewer contract. Submit later review jobs prompt-only, scoped to the phase delta with:
 
 - the exact range `refs/plans/<slug>/phase-<NN>/base..HEAD`,
@@ -52,7 +52,7 @@ Triage the findings of every review per [review-findings.md](review-findings.md#
 accepts a blocking finding:
 
 1. Collect every accepted blocking finding into one fix batch.
-2. Submit one `FIX:` `worker-implement` job on the plan `session`, listing only the findings, allowed paths,
+2. Submit one `FIX:` `impl` job on the plan `session`, listing only the findings, allowed paths,
    the tests for the findings as affected checks, and the absolute path of `<plugin-root>/shared/worker-contract.md`.
    Add any build whose output the fix must commit as the last step, and allow its output paths.
 3. Run the affected checks fresh and create a temporary checkpoint commit.

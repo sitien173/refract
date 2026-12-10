@@ -30,9 +30,9 @@ id = "b"
 backend = "claude"
 
 [profiles.balanced]
-adviser = ["a", "b"]
-code-review = ["a", "b"]
-worker-implement = ["a", "b"]
+advise = ["a", "b"]
+review = ["a", "b"]
+impl = ["a", "b"]
 '''
 
 
@@ -71,7 +71,7 @@ async def _runtime(tmp_path: Path, drivers: _Drivers | None = None) -> tuple[Run
 
 
 async def _run(runtime: Runtime, project, prompt: str = "x", session: str = "s") -> object:
-    submitted = await runtime.submit(project.id, "consult", prompt, session=session)
+    submitted = await runtime.submit(project.id, "advise", prompt, session=session)
     return await runtime.wait(submitted.job_id, 5)
 
 
@@ -84,7 +84,7 @@ async def _result_file(runtime: Runtime, job_id: str, text: str) -> bytes:
     return path.read_bytes()
 
 
-def _set_sticky(runtime: Runtime, project, target: str, session: str = "s", agent: str = "adviser") -> None:
+def _set_sticky(runtime: Runtime, project, target: str, session: str = "s", agent: str = "advise") -> None:
     runtime.database._connection.execute(
         "INSERT OR REPLACE INTO session_routes(project_id, session, agent, sticky_target, updated_at) VALUES (?, ?, ?, ?, 'now')",
         (project.id, session, agent, target),
@@ -157,7 +157,7 @@ async def test_success_records_sticky_target_and_next_submit_prefers_it(tmp_path
         assert job.state == "succeeded"
         assert job.target_id == "b"
         assert drivers.executed == ["b"]
-        assert runtime.database.sticky_target(project.id, "s", "adviser") == "b"
+        assert runtime.database.sticky_target(project.id, "s", "advise") == "b"
     finally:
         await runtime.close()
 
@@ -169,7 +169,7 @@ async def test_sticky_target_removed_from_profile_falls_back_to_profile_order(tm
         _set_sticky(runtime, project, "gone")
         job = await _run(runtime, project)
         assert drivers.executed == ["a"]
-        assert runtime.database.sticky_target(project.id, "s", "adviser") == "a"
+        assert runtime.database.sticky_target(project.id, "s", "advise") == "a"
         assert job.state == "succeeded"
     finally:
         await runtime.close()
@@ -184,7 +184,7 @@ async def test_sticky_target_with_open_circuit_falls_back_and_success_updates_it
         job = await _run(runtime, project)
         assert job.state == "succeeded"
         assert drivers.executed == ["a"]
-        assert runtime.database.sticky_target(project.id, "s", "adviser") == "a"
+        assert runtime.database.sticky_target(project.id, "s", "advise") == "a"
     finally:
         await runtime.close()
 
@@ -196,7 +196,7 @@ async def test_failed_job_does_not_change_sticky_target(tmp_path) -> None:
         _set_sticky(runtime, project, "a")
         job = await _run(runtime, project)
         assert job.state == "failed"
-        assert runtime.database.sticky_target(project.id, "s", "adviser") == "a"
+        assert runtime.database.sticky_target(project.id, "s", "advise") == "a"
     finally:
         await runtime.close()
 
@@ -341,7 +341,7 @@ async def test_result_text_is_written_to_private_file_under_state_directory(tmp_
 async def test_stream_events_carry_integer_epoch_millisecond_ts(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
-        submitted = await runtime.submit(project.id, "consult", "x", session="s")
+        submitted = await runtime.submit(project.id, "advise", "x", session="s")
         await runtime.wait(submitted.job_id, 5)
         target = runtime.catalog.targets[0]
         before = time.time_ns() // 1_000_000
@@ -362,7 +362,7 @@ async def test_running_is_published_once_after_start_and_before_terminal(tmp_pat
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
         with runtime.hub.subscribe() as subscription:
-            submitted = await runtime.submit(project.id, "consult", "x", session="s")
+            submitted = await runtime.submit(project.id, "advise", "x", session="s")
             signals: list[tuple[str, str]] = []
             while ("terminal" not in [kind for _id, kind in signals]):
                 assert await subscription.wait(5)
@@ -385,7 +385,7 @@ async def test_running_is_not_published_when_cancel_wins_the_start_transition(tm
             runtime.database, runtime.target_executor, is_closing=lambda: False, on_started=started.append,
         )
         runtime.database.start_job = lambda _job_id: False  # cancel owns the queued-to-running transition
-        submitted = await runtime.submit(project.id, "consult", "x", session="s")
+        submitted = await runtime.submit(project.id, "advise", "x", session="s")
         await runner.run(submitted.job_id, CancelEvent())
 
         assert started == []
@@ -413,20 +413,20 @@ async def test_a_raising_started_callback_does_not_fail_the_job(tmp_path) -> Non
 async def test_review_of_ignores_excluded_sticky_target_and_runs_on_next_independent_target(tmp_path) -> None:
     runtime, project, drivers = await _runtime(tmp_path)
     try:
-        impl_sub = await runtime.submit(project.id, "worker-implement", "write code", session="impl")
+        impl_sub = await runtime.submit(project.id, "impl", "write code", session="impl")
         impl = await runtime.wait(impl_sub.job_id, 5)
         assert impl.target_id == "a"
 
-        _set_sticky(runtime, project, "a", session="rev", agent="code-review")
+        _set_sticky(runtime, project, "a", session="rev", agent="review")
         review_sub = await runtime.submit(
-            project.id, "code-review", "review code", session="rev", review_of=[impl.id]
+            project.id, "review", "review code", session="rev", review_of=[impl.id]
         )
         review = await runtime.wait(review_sub.job_id, 5)
 
         assert review.state == "succeeded"
         assert review.target_id == "b"
         assert drivers.executed == ["a", "b"]
-        assert runtime.database.sticky_target(project.id, "rev", "code-review") == "b"
+        assert runtime.database.sticky_target(project.id, "rev", "review") == "b"
     finally:
         await runtime.close()
 
@@ -453,8 +453,8 @@ id = "c"
 backend = "pi"
 
 [profiles.balanced]
-code-review = ["a", "b", "c"]
-worker-implement = ["a", "b", "c"]
+review = ["a", "b", "c"]
+impl = ["a", "b", "c"]
 '''
     config_path = tmp_path / "config.toml"
     config_path.write_text(three_target_config, encoding="utf-8")
@@ -466,11 +466,11 @@ worker-implement = ["a", "b", "c"]
     runtime.drivers = drivers
     await runtime.start()
     try:
-        impl_sub = await runtime.submit(project.id, "worker-implement", "build")
+        impl_sub = await runtime.submit(project.id, "impl", "build")
         impl = await runtime.wait(impl_sub.job_id, 5)
         assert impl.target_id == "a"
 
-        review_sub = await runtime.submit(project.id, "code-review", "review", review_of=[impl.id])
+        review_sub = await runtime.submit(project.id, "review", "review", review_of=[impl.id])
         review = await runtime.wait(review_sub.job_id, 5)
         assert review.target_id == "b"
 
@@ -508,8 +508,8 @@ id = "c"
 backend = "pi"
 
 [profiles.balanced]
-code-review = ["d", "b", "c"]
-worker-implement = ["d", "b", "c"]
+review = ["d", "b", "c"]
+impl = ["d", "b", "c"]
 '''
         config_path.write_text(updated_config, encoding="utf-8")
         runtime.publish_configuration()

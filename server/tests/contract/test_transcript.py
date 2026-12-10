@@ -143,7 +143,7 @@ async def test_output_route_never_reads_past_events_committed(daemon: ContractDa
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "agent": "adviser", "prompt": "Cursor check"},
+            {"path": str(daemon.repo), "agent": "advise", "prompt": "Cursor check"},
         )
         job_id = submitted["job"]["id"]
         await wait_for_job(session, job_id, timeout_s=15)
@@ -239,7 +239,7 @@ async def test_sse_events_endpoint_streams_terminal_event(daemon: ContractDaemon
             submitted = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "adviser", "prompt": "SSE check"},
+                {"path": str(daemon.repo), "agent": "advise", "prompt": "SSE check"},
             )
             job_id = submitted["job"]["id"]
             await wait_for_job(session, job_id, timeout_s=15)
