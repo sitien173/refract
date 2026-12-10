@@ -69,6 +69,7 @@ TOOL_SCHEMAS = {
         {"path", "action", "scope", "name", "description", "body", "body_path", "rules", "fallback"},
         {"path", "action"},
     ),
+    "publish_progress": ({"path", "title", "steps"}, {"path", "title", "steps"}),
 }
 CONFIG_TOOLS = {"target", "profile", "agent"}
 JOB_KEYS = {
@@ -126,11 +127,11 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_surface_is_exactly_eight_tools_with_exact_input_schemas():
+async def test_mcp_surface_is_exactly_nine_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == set(TOOL_SCHEMAS)
-    assert len(tools) == 8
+    assert len(tools) == 9
     assert "unknown_card" not in get_args(ERROR_CODES)
     for name in CONFIG_TOOLS:
         hints = tools[name].annotations
@@ -160,6 +161,8 @@ async def test_mcp_surface_is_exactly_eight_tools_with_exact_input_schemas():
     assert tools["wait"].input_schema["properties"]["job_ids"]["type"] == "array"
     assert tools["wait"].input_schema["properties"]["timeout_s"]["default"] == 3600
     assert tools["answer"].input_schema["properties"]["answer"]["maxLength"] == 8192
+    assert tools["publish_progress"].input_schema["properties"]["steps"]["type"] == "array"
+    assert "publish_progress" in INSTRUCTIONS
 
 
 def test_failure_kinds_match_design():
@@ -421,3 +424,58 @@ def test_cap_error_text_redacts_a_secret_that_starts_beyond_twice_the_cap():
     capped = cap_error_text(("sk-" + "a" * 495 + " ") * 9)
     assert "sk-a" not in capped
     assert not capped.endswith(ERROR_CUT_MARKER)
+
+
+@pytest.mark.asyncio
+async def test_publish_progress_updates_board_without_writing_projects_and_validates_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = repository(tmp_path)
+    subdirectory = root / "pkg"
+    subdirectory.mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        steps = [
+            {"title": "Read code", "status": "done"},
+            {"title": "Implement tool", "status": "in_progress"},
+        ]
+        with runtime.hub.subscribe() as sub:
+            ok = await _call(
+                client,
+                "publish_progress",
+                {"path": str(subdirectory), "title": "Phase 3", "steps": steps},
+            )
+            assert ok == {"ok": True}
+            assert await sub.wait(1.0)
+            assert ("", "progress") in sub.drain()
+
+        assert runtime.database.projects() == []
+        snapshots = runtime.progress_board.snapshots()
+        assert len(snapshots) == 1
+        assert snapshots[0]["repo_root"] == root.resolve().as_posix()
+        assert snapshots[0]["title"] == "Phase 3"
+        assert snapshots[0]["steps"] == steps
+
+        outside = await _call(
+            client,
+            "publish_progress",
+            {"path": str(plain), "title": "Phase 3", "steps": steps},
+        )
+        assert outside["error"]["code"] == "invalid_path"
+        assert runtime.database.projects() == []
+
+        for bad_args in (
+            {"path": str(root), "title": "   ", "steps": steps},
+            {"path": str(root), "title": "t" * 81, "steps": steps},
+            {"path": str(root), "title": "bad\ntitle", "steps": steps},
+            {"path": str(root), "title": "Phase 3", "steps": []},
+            {"path": str(root), "title": "Phase 3", "steps": [{"title": f"S{i}", "status": "pending"} for i in range(13)]},
+            {"path": str(root), "title": "Phase 3", "steps": [{"title": "S", "status": "running"}]},
+            {"path": str(root), "title": "Phase 3", "steps": [{"title": "S", "status": "pending", "extra": "x"}]},
+            {"path": str(root), "title": "Phase 3", "steps": [{"title": "   ", "status": "pending"}]},
+            {"path": str(root), "title": "Phase 3", "steps": [{"title": "s" * 81, "status": "pending"}]},
+            {"path": str(root), "title": "Phase 3", "steps": [{"title": "s\x00", "status": "pending"}]},
+        ):
+            bad = await _call(client, "publish_progress", bad_args)
+            assert bad["error"]["code"] == "invalid_request", bad_args

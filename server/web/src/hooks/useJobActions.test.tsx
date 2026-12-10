@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { DashboardApiError } from "../api";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useJobActions } from "./useJobActions";
+import { type JobActionName, useJobActions } from "./useJobActions";
 
 describe("useJobActions", () => {
   it("announces Cancellation requested even if cancel response has state running", async () => {
@@ -102,5 +102,50 @@ describe("useJobActions", () => {
     expect(caughtError).toBe(staleError);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["job", "job-1"] });
     expect(onStaleQuestion).toHaveBeenCalled();
+  });
+
+  it("dismisses and undismisses a job, invalidating job, jobs, and overview queries", async () => {
+    const actionName: JobActionName = "dismiss";
+    expect(actionName).toBe("dismiss");
+
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const announce = vi.fn();
+    const dismiss = vi
+      .fn()
+      .mockResolvedValueOnce({ job_id: "job-1", dismissed: true })
+      .mockResolvedValueOnce({ job_id: "job-1", dismissed: false })
+      .mockRejectedValueOnce(new DashboardApiError("Only failed, cancelled, or interrupted jobs can be dismissed.", 409, "invalid_state"));
+
+    const hook = renderHook(
+      () =>
+        useJobActions({
+          jobId: "job-1",
+          announce,
+          onRetried: vi.fn(),
+          dismiss,
+        }),
+      { wrapper: createQueryWrapper(queryClient) },
+    );
+
+    await act(async () => {
+      await hook.result.current.dismiss(true);
+    });
+    expect(dismiss).toHaveBeenNthCalledWith(1, "job-1", true);
+    expect(announce).toHaveBeenNthCalledWith(1, "Job dismissed");
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["job", "job-1"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["jobs"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["overview"] });
+
+    await act(async () => {
+      await hook.result.current.dismiss(false);
+    });
+    expect(dismiss).toHaveBeenNthCalledWith(2, "job-1", false);
+    expect(announce).toHaveBeenNthCalledWith(2, "Job restored");
+
+    await act(async () => {
+      await hook.result.current.dismiss(true);
+    });
+    expect(announce).toHaveBeenNthCalledWith(3, "Only failed, cancelled, or interrupted jobs can be dismissed.");
   });
 });

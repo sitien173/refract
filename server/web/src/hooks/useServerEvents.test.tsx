@@ -102,6 +102,19 @@ describe("useServerEvents", () => {
     expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["stats"]]);
   });
 
+  it("invalidates only overview on progress events without invalidating job, jobs, or stats", async () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "", kind: "progress" }));
+    expect(keys(invalidate)).toEqual([["overview"]]);
+    expect(keys(invalidate)).not.toContainEqual(["job", ""]);
+    expect(keys(invalidate)).not.toContainEqual(["jobs"]);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(keys(invalidate)).not.toContainEqual(["stats"]);
+  });
+
   it("invalidates overview on every non-terminal frame while never invalidating stats", async () => {
     const { invalidate, source } = setup();
     for (const kind of ["steps", "queued", "running", "question", "answer"]) {

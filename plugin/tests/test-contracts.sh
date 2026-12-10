@@ -275,7 +275,7 @@ review_later_list = review_quality.split("scoped to the phase delta with:", 1)[1
 assert "refract update-steps" in review_later_list, "review.md later-review prompt list missing refract update-steps"
 
 readme = (repository / "server/README.md").read_text()
-assert "Eight self-describing MCP tools" in readme
+assert "Nine self-describing MCP tools" in readme
 assert "refract update-steps" in readme
 assert "### Recovery and Routing" in readme
 assert "### Diagnostic Reporting" not in readme

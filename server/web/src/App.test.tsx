@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   getUpdate: vi.fn(),
   postJobAction: vi.fn(),
   submitFromJob: vi.fn(),
+  dismissJob: vi.fn(),
 }));
 vi.mock("./api", async (importOriginal) => ({ ...(await importOriginal<typeof import("./api")>()), ...api }));
 
@@ -138,6 +139,7 @@ beforeEach(() => {
   api.getUpdate.mockResolvedValue({ update_available: false, latest_version: null });
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
   api.submitFromJob.mockResolvedValue({ job_id: "new-job", state: "queued", from_job: "old" });
+  api.dismissJob.mockResolvedValue({ job_id: "old", dismissed: true });
 });
 
 afterEach(() => {
@@ -976,4 +978,75 @@ it("shows the update banner on every view, shares one 300 s poll without dependi
   fireEvent.click(within(nav).getByRole("link", { name: "Jobs" }));
   await settle();
   expect(screen.queryByRole("region", { name: "Update available" })).not.toBeInTheDocument();
+});
+
+it("updates URL filters and restarts paging when toggling visibility switches, and clears selection when hidden", async () => {
+  api.getJobs.mockImplementation((filters: Record<string, string>) => {
+    if (filters.show_dismissed === "1") return Promise.resolve(jobsPage(["j-dismissed", "j-keep"], null, "failed"));
+    if (filters.show_removed === "1") return Promise.resolve(jobsPage(["j-removed", "j-keep"], null, "succeeded"));
+    return Promise.resolve(jobsPage(["j-keep"], null, "succeeded"));
+  });
+  api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id, "failed")));
+
+  history.replaceState({}, "", "/dashboard/jobs/j-dismissed?show_dismissed=1&cursor=c1");
+  renderApp();
+  await settle();
+
+  expect(screen.getByRole("heading", { name: "Job j-dismissed" })).toBeInTheDocument();
+  expect(screen.getByRole("switch", { name: "Show dismissed" })).toBeChecked();
+
+  // Toggling Show dismissed off restarts paging (drops cursor) and clears selection once the job leaves the list.
+  fireEvent.click(screen.getByRole("switch", { name: "Show dismissed" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/jobs");
+  expect(location.search).toBe("");
+  expect(screen.getByText("Select a job to view its details.")).toBeInTheDocument();
+
+  // Toggling Show removed worktrees on sets show_removed=1; toggling it off clears a removed selection.
+  fireEvent.click(screen.getByRole("switch", { name: "Show removed worktrees" }));
+  await settle();
+  expect(location.search).toBe("?show_removed=1");
+  fireEvent.click(screen.getByRole("button", { name: /j-removed/ }));
+  await settle();
+  expect(screen.getByRole("heading", { name: "Job j-removed" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("switch", { name: "Show removed worktrees" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/jobs");
+  expect(location.search).toBe("");
+});
+
+it("clears selection after dismissing a job when hidden, and keeps direct URLs to dismissed jobs open", async () => {
+  let dismissed = false;
+  api.getJobs.mockImplementation((filters: Record<string, string>) => {
+    if (dismissed && filters.show_dismissed !== "1") {
+      return Promise.resolve(jobsPage(["other"], null, "failed"));
+    }
+    return Promise.resolve(jobsPage(["old", "other"], null, "failed"));
+  });
+  api.getJob.mockImplementation((id: string) => Promise.resolve({ ...detailOf(id, "failed"), dismissed }));
+  api.dismissJob.mockImplementation(async (id: string, next: boolean) => {
+    dismissed = next;
+    return { job_id: id, dismissed: next };
+  });
+
+  // Direct URL to a dismissed job stays open on first load even when not in the default list.
+  dismissed = true;
+  history.replaceState({}, "", "/dashboard/jobs/old");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undismiss" })).toBeInTheDocument();
+
+  // Undismissing keeps it open; then dismissing from the visible list clears selection and keeps the announcement.
+  fireEvent.click(screen.getByRole("button", { name: "Undismiss" }));
+  await settle();
+  expect(announcements()).toHaveTextContent("Job restored");
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/jobs");
+  expect(announcements()).toHaveTextContent("Job dismissed");
+  expect(screen.getByText("Select a job to view its details.")).toBeInTheDocument();
 });

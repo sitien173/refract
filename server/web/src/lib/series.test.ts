@@ -7,7 +7,7 @@ function bucket(startS: number, overrides: Partial<StatsSeriesBucket> = {}): Sta
     start_s: startS,
     jobs_finished_by_state: {},
     success_rate_by_target: {},
-    mean_attempt_duration_ms_by_target: {},
+    mean_attempt_duration_ms_by_project: {},
     tokens_by_model: {},
     attempts_by_reason: {},
     ...overrides,
@@ -174,9 +174,9 @@ describe("buildChartSeries", () => {
     Object.defineProperty(map, "__proto__", { value: 400, enumerable: true });
 
     const result = buildChartSeries({
-      buckets: [bucket(t0, { mean_attempt_duration_ms_by_target: map })],
+      buckets: [bucket(t0, { mean_attempt_duration_ms_by_project: map })],
       bucketS: 3600,
-      extract: (b) => b.mean_attempt_duration_ms_by_target,
+      extract: (b) => b.mean_attempt_duration_ms_by_project,
       missing: "gap",
       tzOffsetMinutes: 0,
     });
@@ -266,6 +266,42 @@ describe("buildChartSeries", () => {
     expect(ratios.series.map((s) => ({ label: s.label, stats: s.stats }))).toEqual([
       { label: "claude-sonnet", stats: { min: 0.4, max: 0.8, mean: expect.closeTo(0.6, 10), median: expect.closeTo(0.6, 10), count: 2 } },
       { label: "zero-denom", stats: { min: null, max: null, mean: null, median: null, count: 0 } },
+    ]);
+  });
+
+  it("attaches optional tooltips from tooltipMap while keeping them absent otherwise", () => {
+    const t0 = Date.UTC(2026, 10, 10, 0, 0, 0) / 1000;
+    const result = buildChartSeries({
+      buckets: [
+        bucket(t0, {
+          mean_attempt_duration_ms_by_project: {
+            "/work/alpha": 1500,
+            "Removed worktrees": 2500,
+          },
+        }),
+      ],
+      bucketS: 86400,
+      extract: (b) => b.mean_attempt_duration_ms_by_project,
+      missing: "gap",
+      tzOffsetMinutes: 0,
+      labelMap: { "/work/alpha": "alpha", "Removed worktrees": "Removed worktrees" },
+      tooltipMap: { "/work/alpha": "/work/alpha" },
+    });
+
+    expect(result.series).toEqual([
+      {
+        key: "s0",
+        label: "alpha",
+        tooltip: "/work/alpha",
+        color: expect.any(String),
+        stats: { min: 1500, max: 1500, mean: 1500, median: 1500, count: 1 },
+      },
+      {
+        key: "s1",
+        label: "Removed worktrees",
+        color: expect.any(String),
+        stats: { min: 2500, max: 2500, mean: 2500, median: 2500, count: 1 },
+      },
     ]);
   });
 });

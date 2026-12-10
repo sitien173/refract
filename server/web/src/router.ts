@@ -12,7 +12,7 @@ export type DashboardRoute = {
   days: StatsDays;
 };
 
-const FILTER_KEYS = ["state", "project", "repo", "agent", "target", "q"] as const;
+const FILTER_KEYS = ["state", "project", "repo", "agent", "target", "q", "show_dismissed", "show_removed"] as const;
 const CONSOLE_REDIRECT_KEYS = [...FILTER_KEYS, "cursor"] as const;
 const OVERVIEW_PATH = /^\/dashboard\/?$/;
 const JOBS_LIST_PATH = /^\/dashboard\/jobs\/?$/;
@@ -54,7 +54,11 @@ export function readRoute(url = new URL(window.location.href)): DashboardRoute {
   const filters: Record<string, string> = {};
   for (const key of FILTER_KEYS) {
     const value = url.searchParams.get(key);
-    if (value) filters[key] = value;
+    if (key === "show_dismissed" || key === "show_removed") {
+      if (value === "1") filters[key] = "1";
+    } else if (value) {
+      filters[key] = value;
+    }
   }
   const tab = url.searchParams.get("tab");
   return {

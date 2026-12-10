@@ -39,7 +39,9 @@ test("overview loads seeded data without fetching jobs, opens the filtered conso
   for (const name of ["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]) {
     await expect(page.getByRole("region", { name, exact: true })).toBeVisible();
   }
+  await expect(page.getByRole("region", { name: "Coordinator progress" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Jobs finished by state" }).getByRole("table", { name: "Jobs finished by state legend" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Mean attempt duration by project" }).getByRole("table", { name: "Mean attempt duration by project legend" })).toBeVisible();
 
   expect(jobListRequests).toEqual([]);
 
@@ -232,6 +234,20 @@ test("the old Insights, Targets, and Usage paths open Overview at /dashboard/ wi
 });
 
 test("the Health tile links to the Targets row on the same page", async ({ page }) => {
+  await page.route("**/dashboard/api/overview", async (route) => {
+    const response = await route.fetch();
+    const overview = (await response.json()) as {
+      recent_failures: { since: string; count: number; jobs: unknown[] };
+      [key: string]: unknown;
+    };
+    await route.fulfill({
+      response,
+      json: {
+        ...overview,
+        recent_failures: { ...overview.recent_failures, count: 0, jobs: [] },
+      },
+    });
+  });
   await page.goto("/dashboard/");
   const healthTile = page.getByRole("region", { name: "Status summary" }).getByRole("link").first();
   await expect(healthTile).toHaveAttribute("href", "#targets");
@@ -556,13 +572,14 @@ test("opens the Attempts tab of a seeded job by click and by ?tab=attempts deep 
   await expect(firstRowCells.nth(2)).toHaveText("e2e");
   await expect(firstRowCells.nth(3)).toHaveText("claude");
   await expect(firstRowCells.nth(4)).toHaveText("e2e");
-  await expect(firstRowCells.nth(5)).toHaveText("succeeded");
-  await expect(firstRowCells.nth(8)).toHaveText("1.0 s");
-  await expect(firstRowCells.nth(9)).toHaveText("100");
-  await expect(firstRowCells.nth(10)).toHaveText("50");
-  await expect(firstRowCells.nth(11)).toHaveText("20");
-  await expect(firstRowCells.nth(12)).toHaveText("10");
-  await expect(firstRowCells.nth(13)).toHaveText("No");
+  await expect(firstRowCells.nth(5)).toHaveText("default");
+  await expect(firstRowCells.nth(6)).toHaveText("succeeded");
+  await expect(firstRowCells.nth(9)).toHaveText("1.0 s");
+  await expect(firstRowCells.nth(10)).toHaveText("100");
+  await expect(firstRowCells.nth(11)).toHaveText("50");
+  await expect(firstRowCells.nth(12)).toHaveText("20");
+  await expect(firstRowCells.nth(13)).toHaveText("10");
+  await expect(firstRowCells.nth(14)).toHaveText("No");
 
   await page.goto("/dashboard/jobs/e2e-seed-100?tab=attempts");
   await expect(page.getByRole("tab", { name: "Attempts" })).toHaveAttribute("aria-selected", "true");
@@ -731,4 +748,71 @@ test("update banner shows across views without scrolling the console frame and s
       }),
   );
   await expect(updateBanner).toHaveCount(0);
+});
+
+test("overview shows Coordinator progress cards when snapshots exist and formats project duration chart labels with full-root tooltips", async ({ page }) => {
+  await page.route("**/dashboard/api/overview", async (route) => {
+    const response = await route.fetch();
+    const overview = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...overview,
+        coordinator_progress: [
+          {
+            repo_root: "/work/refract-demo",
+            title: "Phase 4 rollout",
+            steps: [
+              { title: "Schemas", status: "done" },
+              { title: "UI cards", status: "in_progress" },
+            ],
+            first_seen_at: "2026-12-10T09:00:00Z",
+            updated_at: "2026-12-10T09:05:00Z",
+            finished_at: null,
+          },
+        ],
+      },
+    });
+  });
+
+  await page.route("**/dashboard/api/stats**", async (route) => {
+    const response = await route.fetch();
+    const stats = (await response.json()) as {
+      series?: Array<Record<string, unknown>>;
+      [key: string]: unknown;
+    };
+    const series = (stats.series ?? []).map((bucket, index) =>
+      index === 0
+        ? {
+            ...bucket,
+            mean_attempt_duration_ms_by_project: {
+              "/work/refract-demo": 4200,
+              "Removed worktrees": 1800,
+            },
+          }
+        : bucket,
+    );
+    await route.fulfill({
+      response,
+      json: { ...stats, series },
+    });
+  });
+
+  await page.goto("/dashboard/");
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+
+  const progressRow = page.getByRole("region", { name: "Coordinator progress" });
+  await expect(progressRow).toBeVisible();
+  const card = progressRow.getByRole("article", { name: "Phase 4 rollout" });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("1/2");
+  await expect(card.getByText("refract-demo")).toHaveAttribute("title", "/work/refract-demo");
+  await expect(card).toContainText("Current: UI cards");
+  await expect(card.getByRole("listitem").first()).toContainText("Schemas");
+  await expect(card.getByRole("listitem").nth(1)).toContainText("UI cards");
+
+  const durationRegion = page.getByRole("region", { name: "Mean attempt duration by project" });
+  const durationLegend = durationRegion.getByRole("table", { name: "Mean attempt duration by project legend" });
+  await expect(durationLegend.getByText("refract-demo")).toHaveAttribute("title", "/work/refract-demo");
+  await expect(durationLegend.getByText("Removed worktrees")).toHaveAttribute("title", "Removed worktrees");
 });

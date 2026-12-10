@@ -2,7 +2,8 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, TargetsResponse, TokenTotals } from "../api";
+import type { CoordinatorProgress, Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, TargetsResponse, TokenTotals } from "../api";
+import { CoordinatorProgressCard } from "../components/CoordinatorProgressCard";
 import { DashboardRow } from "../components/dashboard/DashboardRow";
 import { Panel } from "../components/dashboard/Panel";
 import { StatPanel } from "../components/dashboard/StatPanel";
@@ -11,7 +12,7 @@ import { TimeSeriesPanel } from "../components/dashboard/TimeSeriesPanel";
 import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
 import { TargetsTable } from "../components/TargetsTable";
 import { fixed } from "../lib/format";
-import { type JobStateTone, jobStateTone } from "../lib/jobs";
+import { formatReasoning, type JobStateTone, jobStateTone, pathFolderName, REMOVED_WORKTREES_GROUP } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
 import { buildChartSeries, type ChartSeriesData, extractCacheHitRatios, extractTokenTotals } from "../lib/series";
 import { jobPath } from "../router";
@@ -351,6 +352,9 @@ function NowRunningCard({
                   Target
                 </th>
                 <th scope="col" className="py-2 pr-3 font-medium">
+                  Reasoning
+                </th>
+                <th scope="col" className="py-2 pr-3 font-medium">
                   Elapsed
                 </th>
                 <th scope="col" className="py-2 pr-3 font-medium">
@@ -390,6 +394,7 @@ function NowRunningCard({
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{job.agent || "-"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{job.target || "-"}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
                     <td className="py-2.5 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
                     <td className="py-2.5 pr-3">
                       {job.steps ? (
@@ -581,10 +586,45 @@ type StatsPanelState = {
 
 const percentTick = (ratio: number) => `${Math.round(ratio * 100)}%`;
 
+function durationProjectLabels(keys: Iterable<string>): { labels: Record<string, string>; tooltips: Record<string, string> } {
+  const labels: Record<string, string> = Object.create(null);
+  const tooltips: Record<string, string> = Object.create(null);
+  const byFolder = new Map<string, string[]>();
+  for (const key of keys) {
+    if (key === REMOVED_WORKTREES_GROUP) {
+      labels[key] = key;
+      continue;
+    }
+    tooltips[key] = key;
+    const folder = pathFolderName(key) || key;
+    const group = byFolder.get(folder) ?? [];
+    group.push(key);
+    byFolder.set(folder, group);
+  }
+  for (const [folder, group] of byFolder) {
+    if (group.length === 1) {
+      labels[group[0]] = folder;
+      continue;
+    }
+    for (const key of group) {
+      const segments = key.split(/[/\\]/).filter(Boolean);
+      labels[key] = segments.length >= 2 ? `${segments[segments.length - 2]}/${segments[segments.length - 1]}` : key;
+    }
+  }
+  return { labels, tooltips };
+}
+
 function buildStatsCharts(stats: StatsResponse | null): StatsCharts | null {
   if (!stats) return null;
   const buckets = stats.series ?? [];
   const bucketS = stats.bucket_s ?? (stats.days <= 1 ? HOUR_SECONDS : DAY_SECONDS);
+  const projectKeys = new Set<string>();
+  for (const bucket of buckets) {
+    for (const key of Object.keys(bucket.mean_attempt_duration_ms_by_project)) {
+      projectKeys.add(key);
+    }
+  }
+  const { labels: durationLabels, tooltips: durationTooltips } = durationProjectLabels(projectKeys);
   return {
     jobs: buildChartSeries({
       buckets,
@@ -596,7 +636,14 @@ function buildStatsCharts(stats: StatsResponse | null): StatsCharts | null {
       colors: JOB_STATE_COLORS,
     }),
     successRate: buildChartSeries({ buckets, bucketS, extract: (b) => b.success_rate_by_target, missing: "gap" }),
-    duration: buildChartSeries({ buckets, bucketS, extract: (b) => b.mean_attempt_duration_ms_by_target, missing: "gap" }),
+    duration: buildChartSeries({
+      buckets,
+      bucketS,
+      extract: (b) => b.mean_attempt_duration_ms_by_project,
+      missing: "gap",
+      labelMap: durationLabels,
+      tooltipMap: durationTooltips,
+    }),
     tokens: buildChartSeries({ buckets, bucketS, extract: extractTokenTotals, missing: "zero" }),
     cacheRatio: buildChartSeries({ buckets, bucketS, extract: extractCacheHitRatios, missing: "gap" }),
     attempts: buildChartSeries({
@@ -644,6 +691,19 @@ function StatusStatPanels({ stats, panel }: { stats: StatsResponse | null; panel
       <StatPanel {...shared} title="Cache hit ratio" value={total && hasTokenData ? percent(total.cache_hit_ratio) : "No token data"} muted={!hasTokenData} />
       <StatPanel {...shared} title="Failover saves" value={count(failoverSaves)} />
     </>
+  );
+}
+
+function CoordinatorProgressRow({ snapshots }: { snapshots: readonly CoordinatorProgress[] }) {
+  if (snapshots.length === 0) return null;
+  return (
+    <DashboardRow id="coordinator-progress" title="Coordinator progress">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {snapshots.map((snapshot) => (
+          <CoordinatorProgressCard key={snapshot.repo_root} snapshot={snapshot} />
+        ))}
+      </div>
+    </DashboardRow>
   );
 }
 
@@ -727,7 +787,7 @@ function JobsRow({ stats, charts, panel }: { stats: StatsResponse | null; charts
           {...panel}
         />
         <TimeSeriesPanel
-          title="Mean attempt duration by target"
+          title="Mean attempt duration by project"
           variant="line"
           data={charts?.duration ?? null}
           formatValue={formatDurationCompact}
@@ -1010,6 +1070,8 @@ export function OverviewView({
           />
         </div>
       </StatusRow>
+
+      <CoordinatorProgressRow snapshots={overview?.coordinator_progress ?? []} />
 
       <JobsRow stats={stats} charts={charts} panel={panel} />
       <TokensRow stats={stats} charts={charts} panel={panel} />

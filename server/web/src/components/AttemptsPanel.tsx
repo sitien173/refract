@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import type { Attempt } from "../api";
-import { jobStateTone } from "../lib/jobs";
+import { formatReasoning, jobStateTone } from "../lib/jobs";
 
 export type AttemptsPanelProps = {
   attempts: readonly Attempt[] | null | undefined;
@@ -12,6 +12,7 @@ const HEADINGS = [
   "Target",
   "Backend",
   "Model",
+  "Reasoning",
   "State",
   "Failure kind",
   "Start time",
@@ -103,6 +104,7 @@ export function AttemptsPanel({ attempts }: AttemptsPanelProps) {
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.target}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.backend || "-"}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.model ?? "-"}</td>
+                <td className="px-1.5 py-2 whitespace-nowrap">{formatReasoning(attempt.reasoning)}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">
                   <span className="inline-flex items-center gap-1.5">
                     <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateDotClass(attempt.state))} />

@@ -74,6 +74,10 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         scheduleStatsInvalidation();
         return;
       }
+      if (kind === "progress") {
+        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        return;
+      }
       void queryClient.invalidateQueries({ queryKey: ["job", job_id] });
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });

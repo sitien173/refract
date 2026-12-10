@@ -205,6 +205,7 @@ def test_routes_are_dashboard_routes_ask_and_actions():
         "/ask",
         "/steps",
         "/dashboard/api/jobs/{job_id}/cancel",
+        "/dashboard/api/jobs/{job_id}/dismiss",
         "/dashboard/api/events",
         "/dashboard/api/jobs/{job_id}/answer",
         "/dashboard/api/shutdown",

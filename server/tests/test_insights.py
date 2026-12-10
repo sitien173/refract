@@ -431,7 +431,7 @@ def test_stats_series_bucket_size_count_and_empty_shape(
                 "start_s": entry["start_s"],
                 "jobs_finished_by_state": {},
                 "success_rate_by_target": {},
-                "mean_attempt_duration_ms_by_target": {},
+                "mean_attempt_duration_ms_by_project": {},
                 "tokens_by_model": {},
                 "attempts_by_reason": {},
             }
@@ -590,9 +590,9 @@ def test_stats_series_failover_credits_per_attempt_tokens_and_duration() -> None
 
         assert bucket["jobs_finished_by_state"] == {"succeeded": 1}
         assert bucket["success_rate_by_target"] == {"t-codex": 1.0}
-        assert bucket["mean_attempt_duration_ms_by_target"] == {
-            "t-claude": 5000.0,
-            "t-codex": 15000.0,
+        assert "mean_attempt_duration_ms_by_target" not in bucket
+        assert bucket["mean_attempt_duration_ms_by_project"] == {
+            "/p": 10000.0,
         }
         assert bucket["tokens_by_model"]["claude-alpha"]["total"] == 180
         assert bucket["tokens_by_model"]["claude-alpha"]["cache_hit_ratio"] == pytest.approx(20 / 120)
@@ -637,7 +637,7 @@ def test_stats_series_success_rate_duration_tokens_and_reason_edge_cases() -> No
         )
 
         # 2. Target cancel-only: only cancelled/interrupted -> absent from success_rate_by_target;
-        #    null duration -> absent from mean_attempt_duration_ms_by_target;
+        #    null duration -> does not contribute to mean_attempt_duration_ms_by_project;
         #    output-only tokens -> cache_hit_ratio is None.
         _insert_job_row(conn, "j-cancel-only", "cancelled", b10)
         _insert_attempt_row(
@@ -724,11 +724,10 @@ def test_stats_series_success_rate_duration_tokens_and_reason_edge_cases() -> No
         assert "t-cancel-only" not in bucket_10["success_rate_by_target"]
         assert "t-running" not in bucket_10["success_rate_by_target"]
 
-        assert bucket_10["mean_attempt_duration_ms_by_target"] == {
-            "t1": 50.0,
-            "unknown": 0.0,
+        assert "mean_attempt_duration_ms_by_target" not in bucket_10
+        assert bucket_10["mean_attempt_duration_ms_by_project"] == {
+            "/p": pytest.approx(100 / 3),
         }
-        assert "t-cancel-only" not in bucket_10["mean_attempt_duration_ms_by_target"]
 
         # shared-model merges pi (uncached=90, cr=10, cw=5, out=15 -> total=120)
         # and agy (uncached=50, cr=10, cw=5, out=10 -> total=75):
@@ -757,14 +756,124 @@ def test_stats_series_success_rate_duration_tokens_and_reason_edge_cases() -> No
 
         assert bucket_11["jobs_finished_by_state"] == {"succeeded": 2}
         assert bucket_11["success_rate_by_target"] == {"t-cross": 1.0, "t-pre": 1.0}
-        assert bucket_11["mean_attempt_duration_ms_by_target"] == {
-            "t-cross": 420.0,
-            "t-pre": 800.0,
+        assert "mean_attempt_duration_ms_by_target" not in bucket_11
+        assert bucket_11["mean_attempt_duration_ms_by_project"] == {
+            "/p": 610.0,
         }
         assert bucket_11["tokens_by_model"] == {
             "cross-model": {"total": 45, "cache_hit_ratio": pytest.approx(0.25)},
             "pre-model": {"total": 25, "cache_hit_ratio": 0.0},
         }
         assert bucket_11["attempts_by_reason"] == {"fresh_session": 1}
+    finally:
+        db._connection.close()
+
+
+def test_stats_series_mean_attempt_duration_by_project_merges_worktrees_removed_and_cache_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    from refract.api.http.repos import REMOVED_WORKTREES_GROUP, RepoInfo, RepoMap
+
+    def fail_subprocess(*args: object, **kwargs: object) -> object:
+        raise AssertionError("subprocess.run must never be called during get_stats")
+
+    monkeypatch.setattr(subprocess, "run", fail_subprocess)
+
+    db = _empty_db()
+    try:
+        conn = db._connection
+        now = datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC)
+        b10 = "2026-01-02T10:15:00+00:00"
+        b11 = "2026-01-02T11:15:00+00:00"
+
+        for pid, root in (
+            ("p-main", "/repos/app"),
+            ("p-wt1", "/repos/app/.claude/worktrees/feat"),
+            ("p-removed-wt", "/repos/app/.claude/worktrees/gone"),
+            ("p-removed-orphan", "/missing/orphan"),
+            ("p-miss", "/unmapped/repo"),
+        ):
+            conn.execute(
+                "INSERT INTO projects(id, root, created_at) VALUES (?, ?, 'now')",
+                (pid, root),
+            )
+
+        def add_job_and_attempt(
+            job_id: str, project_id: str, duration_ms: int | None, finished_at: str = b10,
+        ) -> None:
+            conn.execute(
+                "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
+                " created_at, finished_at, updated_at) VALUES (?, ?, 'implement', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
+                (job_id, project_id, finished_at, finished_at, finished_at),
+            )
+            _insert_attempt_row(
+                conn, job_id, 1,
+                started_at=finished_at, finished_at=finished_at, duration_ms=duration_ms,
+            )
+
+        # Two active worktrees of /repos/app with unequal attempt counts -> weighted mean:
+        # main: 1 attempt (100ms), wt1: 3 attempts (500ms, 500ms, 0ms) -> (100 + 1000) / 4 = 275.0
+        # Also include a NULL duration attempt on main which must not count in denominator.
+        add_job_and_attempt("j-main-1", "p-main", 100)
+        add_job_and_attempt("j-main-null", "p-main", None)
+        add_job_and_attempt("j-wt-1", "p-wt1", 500)
+        add_job_and_attempt("j-wt-2", "p-wt1", 500)
+        add_job_and_attempt("j-wt-zero", "p-wt1", 0)
+
+        # Removed worktree (inside known repo) and removed orphan both map to REMOVED_WORKTREES_GROUP:
+        # (200 + 400) / 2 = 300.0
+        add_job_and_attempt("j-rem-wt", "p-removed-wt", 200)
+        add_job_and_attempt("j-rem-orphan", "p-removed-orphan", 400)
+
+        # Cache miss uses raw project root; zero duration counts -> 0.0
+        add_job_and_attempt("j-miss", "p-miss", 0)
+
+        # Bucket 11 has only a NULL-duration attempt -> key stays absent (gap).
+        add_job_and_attempt("j-b11-null", "p-main", None, finished_at=b11)
+
+        repo_map = RepoMap()
+        repo_map._entries = {
+            "/repos/app": RepoInfo(repo_root="/repos/app", branch="main", removed=False),
+            "/repos/app/.claude/worktrees/feat": RepoInfo(
+                repo_root="/repos/app", branch="feat", removed=False,
+            ),
+            "/repos/app/.claude/worktrees/gone": RepoInfo(
+                repo_root="/repos/app", branch="gone", removed=True,
+            ),
+            "/missing/orphan": RepoInfo(
+                repo_root=REMOVED_WORKTREES_GROUP, branch="", removed=True,
+            ),
+        }
+
+        result = get_stats(db, 1, 0, now=now, repos=repo_map)
+        by_start = {entry["start_s"]: entry for entry in result["series"]}
+        bucket_10 = by_start[int(datetime(2026, 1, 2, 10, 0, 0, tzinfo=UTC).timestamp())]
+        bucket_11 = by_start[int(datetime(2026, 1, 2, 11, 0, 0, tzinfo=UTC).timestamp())]
+        bucket_09 = by_start[int(datetime(2026, 1, 2, 9, 0, 0, tzinfo=UTC).timestamp())]
+
+        assert "mean_attempt_duration_ms_by_target" not in bucket_10
+        assert bucket_10["mean_attempt_duration_ms_by_project"] == {
+            "/repos/app": pytest.approx(275.0),
+            REMOVED_WORKTREES_GROUP: pytest.approx(300.0),
+            "/unmapped/repo": 0.0,
+        }
+        assert bucket_11["mean_attempt_duration_ms_by_project"] == {}
+        assert bucket_09["mean_attempt_duration_ms_by_project"] == {}
+
+        # Calling get_stats without repos still works using raw project roots.
+        raw_result = get_stats(db, 1, 0, now=now)
+        raw_b10 = next(
+            entry for entry in raw_result["series"]
+            if entry["start_s"] == int(datetime(2026, 1, 2, 10, 0, 0, tzinfo=UTC).timestamp())
+        )
+        assert raw_b10["mean_attempt_duration_ms_by_project"] == {
+            "/repos/app": 100.0,
+            "/repos/app/.claude/worktrees/feat": pytest.approx(1000 / 3),
+            "/repos/app/.claude/worktrees/gone": 200.0,
+            "/missing/orphan": 400.0,
+            "/unmapped/repo": 0.0,
+        }
     finally:
         db._connection.close()

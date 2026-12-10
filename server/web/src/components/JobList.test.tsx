@@ -175,6 +175,7 @@ it("renders job rows with title, state badge, relative time, and meta, omitting 
       agent: "consult",
       session: "ses-42",
       target: "backend-1",
+      effective_reasoning: "high",
       state: "running",
       updated_at: "2026-11-08T11:55:00Z",
     });
@@ -185,9 +186,7 @@ it("renders job rows with title, state badge, relative time, and meta, omitting 
     expect(button).toBeInTheDocument();
     expect(button).toHaveAttribute("aria-current", "page");
     expect(button).toHaveTextContent("consult · ses-42");
-    expect(button).toHaveTextContent("backend-1");
-    expect(button).toHaveTextContent("5 minutes ago");
-    expect(button).toHaveTextContent("abcdef12");
+    expect(button).toHaveTextContent("backend-1 · high · 5 minutes ago · abcdef12");
     expect(button).toHaveAccessibleName(/running/);
     expect(button).toHaveAccessibleName(/5 minutes ago/);
 
@@ -213,6 +212,7 @@ it("renders agent only when session is null", () => {
   expect(button).toBeInTheDocument();
   expect(button).toHaveTextContent("consult");
   expect(button).not.toHaveTextContent("consult ·");
+  expect(button).toHaveTextContent("default");
   expect(button).not.toHaveAttribute("aria-current");
 });
 

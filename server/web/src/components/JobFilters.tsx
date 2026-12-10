@@ -1,3 +1,4 @@
+import { Switch } from "@base-ui/react/switch";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -99,6 +100,25 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
 
   const same = (values: string[]) => values.map((value) => ({ value, label: value }));
 
+  const renderSwitch = (key: "show_dismissed" | "show_removed", label: string) => {
+    const checked = filters[key] === "1";
+    const id = `job-filter-${key}`;
+    return (
+      <label key={key} htmlFor={id} className="inline-flex h-9 cursor-pointer items-center gap-2 text-sm text-foreground select-none">
+        <Switch.Root
+          id={id}
+          aria-label={label}
+          checked={checked}
+          onCheckedChange={(next) => onChange(key, next ? "1" : "")}
+          className="inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-input bg-muted p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[checked]:border-primary data-[checked]:bg-primary"
+        >
+          <Switch.Thumb className="size-4 rounded-full bg-card shadow-sm transition-transform data-[checked]:translate-x-4" />
+        </Switch.Root>
+        <span>{label}</span>
+      </label>
+    );
+  };
+
   return (
     <div className="flex flex-wrap items-end gap-3">
       <label className="flex flex-col gap-1 max-sm:w-full" htmlFor="job-search">
@@ -133,6 +153,10 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
       </div>
       {renderFilter("agent", "Agent", same(options.agents))}
       {renderFilter("target", "Target", same(options.targets))}
+      <div className="flex flex-wrap items-center gap-4">
+        {renderSwitch("show_dismissed", "Show dismissed")}
+        {renderSwitch("show_removed", "Show removed worktrees")}
+      </div>
     </div>
   );
 }

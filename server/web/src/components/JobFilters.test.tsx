@@ -136,3 +136,30 @@ it("renders one Search input with the unified placeholder and submits on Enter a
   expect(screen.getByRole("combobox", { name: "Filter by agent" })).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "Filter by target" })).toBeInTheDocument();
 });
+
+it("renders Show dismissed and Show removed worktrees switches reflecting filters and toggling 1/empty", () => {
+  const onChange = vi.fn();
+  const { rerender } = render(<JobFilters filters={{}} options={repoOptions} onChange={onChange} />);
+
+  const dismissedSwitch = screen.getByRole("switch", { name: "Show dismissed" });
+  const removedSwitch = screen.getByRole("switch", { name: "Show removed worktrees" });
+  expect(dismissedSwitch).not.toBeChecked();
+  expect(removedSwitch).not.toBeChecked();
+
+  fireEvent.click(dismissedSwitch);
+  expect(onChange).toHaveBeenCalledWith("show_dismissed", "1");
+
+  fireEvent.click(removedSwitch);
+  expect(onChange).toHaveBeenCalledWith("show_removed", "1");
+
+  onChange.mockClear();
+  rerender(<JobFilters filters={{ show_dismissed: "1", show_removed: "1" }} options={repoOptions} onChange={onChange} />);
+  expect(screen.getByRole("switch", { name: "Show dismissed" })).toBeChecked();
+  expect(screen.getByRole("switch", { name: "Show removed worktrees" })).toBeChecked();
+
+  fireEvent.click(screen.getByRole("switch", { name: "Show dismissed" }));
+  expect(onChange).toHaveBeenCalledWith("show_dismissed", "");
+
+  fireEvent.click(screen.getByRole("switch", { name: "Show removed worktrees" }));
+  expect(onChange).toHaveBeenCalledWith("show_removed", "");
+});

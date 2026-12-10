@@ -45,10 +45,13 @@ _LIVE_TEXT_LIMIT = 200
 def _build_repo_options(
     state: DashboardState,
     projects: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, list[str]], bool]:
+    *,
+    show_removed: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str], bool]:
     """Group `options.projects` into `options.repos` and map repo compare keys to project IDs."""
     groups: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     project_ids_by_repo: dict[str, list[str]] = {}
+    removed_project_ids: list[str] = []
     unmapped = False
 
     for project in projects:
@@ -64,6 +67,12 @@ def _build_repo_options(
             repo_root = info.repo_root
             branch = info.branch
             removed = info.removed
+
+        is_removed = removed or repo_compare_key(repo_root) == REMOVED_WORKTREES_GROUP
+        if is_removed:
+            removed_project_ids.append(project["id"])
+            if not show_removed:
+                continue
 
         key = repo_compare_key(repo_root)
         if key not in groups:
@@ -92,7 +101,7 @@ def _build_repo_options(
         )
         repos_list.append({"root": repo_root, "worktrees": worktrees})
 
-    return repos_list, project_ids_by_repo, unmapped
+    return repos_list, project_ids_by_repo, removed_project_ids, unmapped
 
 
 def _annotate_job_repos(state: DashboardState, jobs: list[dict[str, Any]]) -> bool:
@@ -151,8 +160,12 @@ def _jobs(state: DashboardState, request: Request) -> Response:
             unchanged=NOTHING_MODIFIED,
         )
 
+    show_dismissed = query.get("show_dismissed") == "1"
+    show_removed = query.get("show_removed") == "1"
     options = runtime.database.job_filter_options()
-    repos_options, project_ids_by_repo, unmapped = _build_repo_options(state, options["projects"])
+    repos_options, project_ids_by_repo, removed_project_ids, unmapped = _build_repo_options(
+        state, options["projects"], show_removed=show_removed
+    )
     project_ids = project_ids_by_repo.get(repo_compare_key(repo), []) if repo is not None else None
 
     try:
@@ -165,6 +178,8 @@ def _jobs(state: DashboardState, request: Request) -> Response:
             q=q,
             cursor=query.get("cursor") or None,
             limit=limit_val,
+            show_dismissed=show_dismissed,
+            excluded_project_ids=None if show_removed else removed_project_ids,
         )
     except ValueError as exc:
         return api_error(str(exc), 400, code="invalid_request", unchanged=NOTHING_MODIFIED)
@@ -284,7 +299,13 @@ def _overview(state: DashboardState, request: Request) -> Response:
     runtime = api_runtime(state)
     if isinstance(runtime, Response):
         return runtime
-    return api_json_response(get_overview(runtime.database, runtime.ask_registry))
+    return api_json_response(
+        get_overview(
+            runtime.database,
+            runtime.ask_registry,
+            progress_board=getattr(runtime, "progress_board", None),
+        )
+    )
 
 
 def _stats(state: DashboardState, request: Request) -> Response:
@@ -300,7 +321,7 @@ def _stats(state: DashboardState, request: Request) -> Response:
     except ValueError:
         return api_error("tz_offset_minutes must be an integer", 400, code="invalid_request")
     try:
-        return api_json_response(get_stats(runtime.database, days, offset))
+        return api_json_response(get_stats(runtime.database, days, offset, repos=state.repos))
     except ValueError as exc:
         return api_error(str(exc), 400, code="invalid_request")
 

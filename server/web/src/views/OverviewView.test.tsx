@@ -68,7 +68,7 @@ function makeBucket(startS: number, overrides: Partial<StatsSeriesBucket> = {}):
     start_s: startS,
     jobs_finished_by_state: {},
     success_rate_by_target: {},
-    mean_attempt_duration_ms_by_target: {},
+    mean_attempt_duration_ms_by_project: {},
     tokens_by_model: {},
     attempts_by_reason: {},
     ...overrides,
@@ -82,14 +82,14 @@ function makeSeries(): StatsSeriesBucket[] {
     makeBucket(SERIES_T0, {
       jobs_finished_by_state: { succeeded: 4, failed: 1 },
       success_rate_by_target: { "codex-main": 0.8 },
-      mean_attempt_duration_ms_by_target: { "codex-main": 65_000 },
+      mean_attempt_duration_ms_by_project: { "/work/refract": 65_000, "Removed worktrees": 20_000 },
       tokens_by_model: { "gpt-5": { total: 2000, cache_hit_ratio: 0.5 } },
       attempts_by_reason: { initial: 5, fallback: 1 },
     }),
     makeBucket(SERIES_T0 + 86_400, {
       jobs_finished_by_state: { succeeded: 4, failed: 1 },
       success_rate_by_target: { "codex-main": 0.8 },
-      mean_attempt_duration_ms_by_target: { "codex-main": 35_000 },
+      mean_attempt_duration_ms_by_project: { "/work/refract": 35_000 },
       tokens_by_model: { "gpt-5": { total: 3000, cache_hit_ratio: 0.7 } },
       attempts_by_reason: { initial: 5, retry: 1, resume: 1 },
     }),
@@ -231,6 +231,7 @@ describe("OverviewView", () => {
     expect(within(runningRow).getByRole("link", { name: /job-run-1/ })).toHaveAttribute("href", "/dashboard/jobs/job-run-1");
     expect(runningRow).toHaveTextContent("worker-implement");
     expect(runningRow).toHaveTextContent("codex-main");
+    expect(runningRow).toHaveTextContent("default");
     expect(runningRow).toHaveTextContent("5m 00s");
     expect(runningRow).toHaveTextContent("2/5");
     expect(runningRow).toHaveTextContent("Run tests");
@@ -731,16 +732,20 @@ describe("OverviewView", () => {
     renderOverview();
 
     const jobs = screen.getByRole("region", { name: "Jobs" });
-    for (const title of ["Jobs finished by state", "Success rate by target", "Mean attempt duration by target"]) {
+    for (const title of ["Jobs finished by state", "Success rate by target", "Mean attempt duration by project"]) {
       const panel = within(jobs).getByRole("region", { name: title });
       expect(within(panel).getByRole("table", { name: `${title} legend` })).toBeInTheDocument();
       expect(within(panel).getByRole("table", { name: `${title} data` })).toBeInTheDocument();
     }
     const states = within(within(jobs).getByRole("region", { name: "Jobs finished by state" })).getByRole("table", { name: "Jobs finished by state legend" });
     expect(within(states).getByRole("row", { name: /Succeeded/ })).toHaveTextContent("4");
-    const durations = within(jobs).getByRole("table", { name: "Mean attempt duration by target legend" });
-    expect(within(durations).getByRole("row", { name: /codex-main/ })).toHaveTextContent("35s");
-    expect(within(durations).getByRole("row", { name: /codex-main/ })).toHaveTextContent("1m 05s");
+    const durations = within(jobs).getByRole("table", { name: "Mean attempt duration by project legend" });
+    const refractLegend = within(durations).getByRole("row", { name: /refract/ });
+    expect(refractLegend).toHaveTextContent("35s");
+    expect(refractLegend).toHaveTextContent("1m 05s");
+    expect(within(refractLegend).getByText("refract")).toHaveAttribute("title", "/work/refract");
+    const removedLegend = within(durations).getByRole("row", { name: /Removed worktrees/ });
+    expect(within(removedLegend).getByText("Removed worktrees")).toHaveAttribute("title", "Removed worktrees");
 
     const breakdown = within(jobs).getByRole("table", { name: "Jobs by profile, agent, target, and state" });
     expect(within(breakdown).getAllByRole("row")).toHaveLength(3);
@@ -1032,6 +1037,106 @@ describe("OverviewView", () => {
       renderOverview({ anchor: { id: "missing", seq: 1 } });
       expect(spy).not.toHaveBeenCalled();
       spy.mockRestore();
+    });
+  });
+
+  describe("coordinator progress", () => {
+    it("hides the Coordinator progress row when empty and renders one card per snapshot when present", () => {
+      const { rerender } = renderOverview({ overview: makeOverview({ coordinator_progress: [] }) });
+      expect(screen.queryByRole("region", { name: "Coordinator progress" })).not.toBeInTheDocument();
+
+      rerender(
+        <OverviewView
+          overview={makeOverview({
+            coordinator_progress: [
+              {
+                repo_root: "/work/alpha",
+                title: "Alpha rollout",
+                steps: [
+                  { title: "Prep", status: "done" },
+                  { title: "Deploy", status: "in_progress" },
+                ],
+                first_seen_at: "2026-12-10T09:00:00Z",
+                updated_at: "2026-12-10T09:05:00Z",
+                finished_at: null,
+              },
+              {
+                repo_root: "/work/beta",
+                title: "Beta audit",
+                steps: [{ title: "Audit", status: "pending" }],
+                first_seen_at: "2026-12-10T09:01:00Z",
+                updated_at: "2026-12-10T09:04:00Z",
+                finished_at: null,
+              },
+            ],
+          })}
+          overviewFetchedAt={CLIENT_5M_AHEAD}
+          overviewLoading={false}
+          overviewError={null}
+          targets={makeTargetsResponse()}
+          targetsLoading={false}
+          targetsError={null}
+          stats={makeStats()}
+          statsLoading={false}
+          statsError={null}
+          days={7}
+          onDaysChange={vi.fn()}
+          onNavigate={vi.fn()}
+          nowMs={CLIENT_5M_AHEAD}
+        />,
+      );
+
+      const row = screen.getByRole("region", { name: "Coordinator progress" });
+      const cards = within(row).getAllByRole("article");
+      expect(cards).toHaveLength(2);
+      expect(cards[0]).toHaveTextContent("Alpha rollout");
+      expect(within(cards[0]).getByText("alpha")).toHaveAttribute("title", "/work/alpha");
+      expect(cards[0]).toHaveTextContent("1/2");
+      expect(cards[1]).toHaveTextContent("Beta audit");
+      expect(within(cards[1]).getByText("beta")).toHaveAttribute("title", "/work/beta");
+      expect(cards[1]).toHaveTextContent("0/1");
+    });
+
+    it("renders the Reasoning column in Now running with effective_reasoning or default", () => {
+      renderOverview({
+        overview: makeOverview({
+          active: [
+            makeActiveJob({ id: "job-high", effective_reasoning: "high" }),
+            makeActiveJob({ id: "job-empty", effective_reasoning: "" }),
+            makeActiveJob({ id: "job-queued", state: "queued", started_at: null, effective_reasoning: undefined }),
+          ],
+        }),
+      });
+      const table = within(screen.getByRole("region", { name: "Now running" })).getByRole("table", { name: "Now running jobs" });
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((th) => th.textContent);
+      expect(headers).toContain("Reasoning");
+      const reasoningIndex = headers.indexOf("Reasoning");
+      const rows = within(table).getAllByRole("row");
+      expect(within(rows[1]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("high");
+      expect(within(rows[2]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
+      expect(within(rows[3]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
+    });
+
+    it("adds the parent folder to duration legend labels when two repositories share a folder name", () => {
+      renderOverview({
+        stats: makeStats({
+          series: [
+            makeBucket(SERIES_T0, {
+              mean_attempt_duration_ms_by_project: {
+                "/work/a/app": 10_000,
+                "/work/b/app": 20_000,
+                "/work/unique": 30_000,
+              },
+            }),
+          ],
+        }),
+      });
+      const durations = within(screen.getByRole("region", { name: "Jobs" })).getByRole("table", { name: "Mean attempt duration by project legend" });
+      expect(within(durations).getByText("a/app")).toHaveAttribute("title", "/work/a/app");
+      expect(within(durations).getByText("b/app")).toHaveAttribute("title", "/work/b/app");
+      expect(within(durations).getByText("unique")).toHaveAttribute("title", "/work/unique");
     });
   });
 });

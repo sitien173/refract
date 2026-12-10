@@ -11,6 +11,8 @@ export const JobSummarySchema = z.object({
   agent: z.string().nullable(),
   profile: z.string().nullable(),
   target: z.string().nullable(),
+  effective_reasoning: z.string().nullish(),
+  dismissed: z.boolean().nullish(),
   session: z.string().nullable(),
   from_job: z.string(),
   failure_kind: z.string().nullable(),
@@ -93,6 +95,7 @@ export const AttemptSchema = z.object({
   target: z.string(),
   backend: z.string(),
   model: z.string().nullable(),
+  reasoning: z.string().nullish(),
   state: z.string(),
   failure_kind: z.string().nullable(),
   started_at: z.string(),
@@ -182,7 +185,7 @@ export const StatsSeriesBucketSchema = z.object({
   start_s: z.number(),
   jobs_finished_by_state: z.record(z.string(), z.number()),
   success_rate_by_target: z.record(z.string(), z.number().nullable()),
-  mean_attempt_duration_ms_by_target: z.record(z.string(), z.number().nullable()),
+  mean_attempt_duration_ms_by_project: z.record(z.string(), z.number().nullable()),
   tokens_by_model: z.record(z.string(), StatsSeriesTokenEntrySchema),
   attempts_by_reason: z.record(z.string(), z.number()),
 });
@@ -239,6 +242,7 @@ export const OverviewActiveJobSchema = z.object({
   agent: z.string().nullable(),
   profile: z.string().nullable(),
   target: z.string().nullable(),
+  effective_reasoning: z.string().nullish(),
   project_root: z.string().nullable(),
   created_at: z.string(),
   started_at: z.string().nullable(),
@@ -260,6 +264,16 @@ export const OverviewFailureJobSchema = z.object({
 });
 export type OverviewFailureJob = z.infer<typeof OverviewFailureJobSchema>;
 
+export const CoordinatorProgressSchema = z.object({
+  repo_root: z.string(),
+  title: z.string(),
+  steps: StepsSchema,
+  first_seen_at: z.string(),
+  updated_at: z.string(),
+  finished_at: z.string().nullable(),
+});
+export type CoordinatorProgress = z.infer<typeof CoordinatorProgressSchema>;
+
 export const OverviewSchema = z.object({
   now: z.string(),
   counts: z.object({
@@ -267,6 +281,7 @@ export const OverviewSchema = z.object({
     queued: z.number(),
   }),
   active: z.array(OverviewActiveJobSchema),
+  coordinator_progress: z.array(CoordinatorProgressSchema).nullish(),
   recent_failures: z.object({
     since: z.string(),
     count: z.number(),
@@ -317,6 +332,12 @@ export const JobActionResponseSchema = z.object({
   from_job: z.string().optional(),
 });
 export type JobActionResponse = z.infer<typeof JobActionResponseSchema>;
+
+export const JobDismissResponseSchema = z.object({
+  job_id: z.string(),
+  dismissed: z.boolean(),
+});
+export type JobDismissResponse = z.infer<typeof JobDismissResponseSchema>;
 
 export const QuotaWindowSchema = z.object({
   id: z.string(),
@@ -422,7 +443,11 @@ export function getJobs(
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
-    if (value) query.set(key, value);
+    if (key === "show_dismissed" || key === "show_removed") {
+      if (value === "1") query.set(key, "1");
+    } else if (value) {
+      query.set(key, value);
+    }
   }
   return request(JobPageSchema, `${base}/jobs${query.size ? `?${query}` : ""}`, { signal }, fetcher);
 }
@@ -484,6 +509,26 @@ export function postJobAction(
       method: "POST",
       headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
       body: JSON.stringify(body ?? {}),
+      signal,
+    },
+    fetcher,
+  );
+}
+
+export function dismissJob(
+  id: string,
+  dismissed: boolean,
+  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
+  maybeSignal?: AbortSignal,
+): Promise<JobDismissResponse> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(
+    JobDismissResponseSchema,
+    `${base}/jobs/${encodeURIComponent(id)}/dismiss`,
+    {
+      method: "POST",
+      headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ dismissed }),
       signal,
     },
     fetcher,

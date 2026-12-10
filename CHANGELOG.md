@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added the hook-only `publish_progress` MCP tool, an in-memory per-repository `ProgressBoard` in `Runtime` (expiring finished snapshots 10 minutes after completion), the `progress` SSE hub signal, and `coordinator_progress` on `GET /dashboard/api/overview`.
+- Changed the Claude Code progress hook (`plugin/hooks/refract-progress.mjs`) to publish each accepted `refract_progress` checklist to the daemon via `publish_progress` without changing the terminal band or its 60-second hide timer.
+- Added `effective_reasoning` (the `reasoning` of the job's latest attempt, or `""` before an attempt runs or when unset) to `GET /dashboard/api/jobs`, `GET /dashboard/api/overview` active rows, and `GET /dashboard/api/jobs/{job_id}` while keeping `reasoning` on job detail as the requested override.
+- Replaced `mean_attempt_duration_ms_by_target` in `GET /dashboard/api/stats` `series[]` buckets with `mean_attempt_duration_ms_by_project`, grouping attempt durations by main repository root (or `Removed worktrees` for removed worktrees and the raw root on a `RepoMap` cache miss); `mean_attempt_duration_ms_by_target` is removed.
+- Added `jobs.dismissed` (schema v6, migrating v5 databases in place with a `refract.db.5.bak` backup) and `POST /dashboard/api/jobs/{job_id}/dismiss` to dismiss or undismiss `failed`, `cancelled`, and `interrupted` jobs without changing `updated_at`. Downgrade risk: an older Refract treats a schema 6 database as an unknown version, retires it to `refract.db.6.bak`, and starts with an empty database.
+- Changed `GET /dashboard/api/jobs` to omit dismissed jobs and jobs from removed worktrees by default, returning `dismissed` on job summaries and details, applying `show_dismissed=1` and `show_removed=1` in SQL before cursor pagination, and pruning removed worktrees and the `Removed worktrees` group from `options.repos` unless `show_removed=1`.
+- Added Coordinator progress cards to the dashboard Overview page (`Coordinator progress` row, hidden when empty) that refresh live on `progress` SSE events.
+- Renamed the Overview attempt duration chart to `Mean attempt duration by project` with repository folder-name legend labels and full-root tooltips.
+- Added effective reasoning display (showing `default` when unset or missing) to the job list rows, the `Job progress` stats strip, the `Attempts` table, and the Overview `Now running` table.
+- Added `Dismiss` and `Undismiss` actions for `failed`, `cancelled`, and `interrupted` jobs in the dashboard job detail toolbar without a confirmation dialog, and rebuilt the committed dashboard bundle.
+- Added `Show dismissed` and `Show removed worktrees` visibility switches above the dashboard job list backed by `show_dismissed=1` and `show_removed=1` URL filters, clearing a selection when it leaves the list after a switch change or dismiss while keeping direct job URLs open.
+- Updated the `Mean attempt duration by project` legend on the Overview page to include the parent folder when multiple repositories share a folder name, and gave each Coordinator progress card a distinct steps region label.
 - Added the `quota-balanced`, `weighted`, and `least-active` profile entry strategies. The optional `weights` table sets target weights for `weighted`. The `profile` MCP tool accepts and returns `weights` when set.
 - The dashboard now works on phone screens 414 px wide in portrait, with a one-screen-at-a-time Jobs view and touch-friendly quota pills.
 - Fixed a Windows connection error on a rejected cross-origin dashboard POST. The dashboard API now reads the request body, up to 64 KiB, before it returns a CSRF rejection, so Windows clients get the rejection reply instead of a connection error.

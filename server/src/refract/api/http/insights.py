@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from refract.api.http.repos import REMOVED_WORKTREES_GROUP, RepoMap
 from refract.models import TERMINAL_STATES
 from refract.store import attempts as attempt_rows
 
@@ -108,12 +109,26 @@ _ROWS = (
     ") ORDER BY finished_at, job_id"
 )
 _ATTEMPT_ROWS = (
-    "SELECT reason, target, backend, model, started_at, finished_at, duration_ms,"
-    " tok_input, tok_output, tok_cache_read, tok_cache_write"
-    " FROM attempts"
-    " WHERE (started_at >= ? AND started_at < ?)"
-    " OR (finished_at >= ? AND finished_at < ?)"
+    "SELECT a.reason, a.backend, a.model, a.started_at, a.finished_at, a.duration_ms,"
+    " a.tok_input, a.tok_output, a.tok_cache_read, a.tok_cache_write,"
+    " COALESCE(p.root, '') AS project_root"
+    " FROM attempts a"
+    " LEFT JOIN jobs j ON j.id = a.job_id"
+    " LEFT JOIN projects p ON p.id = j.project_id"
+    " WHERE (a.started_at >= ? AND a.started_at < ?)"
+    " OR (a.finished_at >= ? AND a.finished_at < ?)"
 )
+
+
+def _project_duration_key(project_root: str, repos: RepoMap | None) -> str:
+    if not project_root:
+        return "unknown"
+    info = repos.lookup(project_root) if repos is not None else None
+    if info is None:
+        return project_root
+    if info.removed or info.repo_root == REMOVED_WORKTREES_GROUP:
+        return REMOVED_WORKTREES_GROUP
+    return info.repo_root or project_root
 
 
 def _build_series(
@@ -123,6 +138,8 @@ def _build_series(
     end: datetime,
     days: int,
     tz_offset_minutes: int,
+    *,
+    repos: RepoMap | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
     bucket_s = _BUCKET_SECONDS[days]
     offset_s = tz_offset_minutes * 60
@@ -134,7 +151,7 @@ def _build_series(
 
     jobs_by_state: list[dict[str, int]] = [{} for _ in range(count)]
     target_outcomes: list[dict[str, list[int]]] = [{} for _ in range(count)]
-    target_durations: list[dict[str, list[int]]] = [{} for _ in range(count)]
+    project_durations: list[dict[str, list[int]]] = [{} for _ in range(count)]
     model_tokens: list[dict[str, list[int]]] = [{} for _ in range(count)]
     reasons: list[dict[str, int]] = [{} for _ in range(count)]
 
@@ -157,8 +174,8 @@ def _build_series(
     sql_start = (start_utc - timedelta(days=1)).date().isoformat()
     sql_end = (end_utc + timedelta(days=2)).date().isoformat()
     for (
-        reason, target, backend, model, started_at, finished_at, duration_ms,
-        tok_input, tok_output, tok_cache_read, tok_cache_write,
+        reason, backend, model, started_at, finished_at, duration_ms,
+        tok_input, tok_output, tok_cache_read, tok_cache_write, project_root,
     ) in connection.execute(_ATTEMPT_ROWS, (sql_start, sql_end, sql_start, sql_end)):
         start_idx = _bucket_index(
             _parse_utc(started_at), start_utc, end_utc, first_bucket_s, bucket_s, offset_s,
@@ -174,8 +191,8 @@ def _build_series(
             continue
 
         if duration_ms is not None:
-            target_key = target or "unknown"
-            duration_acc = target_durations[finish_idx].setdefault(target_key, [0, 0])
+            project_key = _project_duration_key(project_root, repos)
+            duration_acc = project_durations[finish_idx].setdefault(project_key, [0, 0])
             duration_acc[0] += duration_ms
             duration_acc[1] += 1
 
@@ -204,8 +221,8 @@ def _build_series(
             for target_key, (ok, total) in target_outcomes[idx].items()
         }
         mean_duration = {
-            target_key: total_ms / samples
-            for target_key, (total_ms, samples) in target_durations[idx].items()
+            project_key: total_ms / samples
+            for project_key, (total_ms, samples) in project_durations[idx].items()
         }
         tokens_map: dict[str, dict[str, int | float | None]] = {}
         for model_key, (total, uncached, cache_read) in model_tokens[idx].items():
@@ -218,15 +235,21 @@ def _build_series(
             "start_s": start_s,
             "jobs_finished_by_state": jobs_by_state[idx],
             "success_rate_by_target": success_rate,
-            "mean_attempt_duration_ms_by_target": mean_duration,
+            "mean_attempt_duration_ms_by_project": mean_duration,
             "tokens_by_model": tokens_map,
             "attempts_by_reason": reasons[idx],
         })
     return bucket_s, series
 
 
-def get_stats(database: Any, days: int = 7,
-              tz_offset_minutes: int = 0, *, now: datetime | None = None) -> dict[str, Any]:
+def get_stats(
+    database: Any,
+    days: int = 7,
+    tz_offset_minutes: int = 0,
+    *,
+    now: datetime | None = None,
+    repos: RepoMap | None = None,
+) -> dict[str, Any]:
     """Aggregate retained jobs for one rolling window."""
     if isinstance(days, bool) or days not in VALID_DAYS:
         raise ValueError("days must be one of 1, 7, 30, or 365")
@@ -308,7 +331,9 @@ def get_stats(database: Any, days: int = 7,
     def add_cache_ratio(values: dict[str, dict[str, int]]) -> dict[str, dict[str, int | float]]:
         return {key: with_cache_ratio(item) for key, item in values.items()}
 
-    bucket_s, series = _build_series(connection, records, start, end, days, tz_offset_minutes)
+    bucket_s, series = _build_series(
+        connection, records, start, end, days, tz_offset_minutes, repos=repos,
+    )
 
     return {
         "days": days,

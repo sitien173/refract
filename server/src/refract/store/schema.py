@@ -1,4 +1,4 @@
-"""Schema v5: one DDL, `open` for a fresh file, v1/v2/v3/v4 migrations, and `.bak` retire for others."""
+"""Schema v6: one DDL, `open` for a fresh file, v1-v5 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from typing import get_args
 from refract.models import FAILURE_KINDS, LEGACY_AGENT_NAMES, JobState
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
 SIDECARS = ("", "-wal", "-shm")
@@ -91,7 +91,8 @@ CREATE TABLE jobs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1))
 );
 {_ATTEMPTS_DDL};
 CREATE TABLE questions (
@@ -145,7 +146,7 @@ _ATTEMPT_COLUMNS = (
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v5 database; migrate v1/v2/v3/v4 in place or retire any other user_version."""
+    """Make `path` a schema v6 database; migrate v1-v5 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     if version == 1:
@@ -153,15 +154,21 @@ def initialize(path: Path) -> None:
         _migrate_v2_to_v3(path)
         _migrate_v3_to_v4(path)
         _migrate_v4_to_v5(path)
+        _migrate_v5_to_v6(path)
     elif version == 2:
         _migrate_v2_to_v3(path)
         _migrate_v3_to_v4(path)
         _migrate_v4_to_v5(path)
+        _migrate_v5_to_v6(path)
     elif version == 3:
         _migrate_v3_to_v4(path)
         _migrate_v4_to_v5(path)
+        _migrate_v5_to_v6(path)
     elif version == 4:
         _migrate_v4_to_v5(path)
+        _migrate_v5_to_v6(path)
+    elif version == 5:
+        _migrate_v5_to_v6(path)
     elif version != SCHEMA_VERSION:
         if version is not None:
             _retire(path, version)
@@ -374,6 +381,29 @@ def _migrate_v4_to_v5(path: Path) -> None:
             ) from exc
     log.info(
         "Migrated database from schema 4 to 5 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v5_to_v6(path: Path) -> None:
+    """Back up a v5 database to `<name>.5.bak*` and migrate it to v6 in one transaction."""
+    backup, _ = _backup_files(path, 5)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "ALTER TABLE jobs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1))"
+            )
+            connection.execute("PRAGMA user_version = 6")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v5 to v6 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 5 to 6 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

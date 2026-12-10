@@ -70,11 +70,11 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
     const root = options.gitRootForCwd?.(e.init?.cwd) ?? options.gitRoot ?? '/repo';
     return { value: { exitCode: 0, stdout: `${root}\n`, stderr: '' } };
   });
-  on('mcp.call', (_$, e) => {
+  on('mcp.call', async (_$, e) => {
     const record: McpCallRecord = { server: e.server, tool: e.tool, args: e.args };
     mcpCalls.push(record);
     if (options.onMcpCall) {
-      const outcome = options.onMcpCall(record);
+      const outcome = await options.onMcpCall(record);
       if (outcome && typeof outcome === 'object' && ('deny' in outcome || 'value' in outcome)) {
         return outcome as never;
       }
@@ -611,18 +611,23 @@ describe('worker polling lifecycle', () => {
     } as never);
     expect(submitRes.result).toBe(`passthrough:${REFRACT_SUBMIT_TOOL}`);
 
-    // Calling refract_progress while a timer already runs does not create a second timer.
+    // Calling refract_progress publishes once immediately and does not create a second poll timer.
     await callProgress($, {
       title: 'Phase 2',
       steps: [{ title: 'Implement polling', status: 'in_progress' }],
     });
 
     await clock.advance(2_999);
-    expect(mcpCalls).toHaveLength(0);
+    expect(mcpCalls).toHaveLength(1);
+    expect(mcpCalls[0]).toMatchObject({
+      server: 'plugin_refract_refract',
+      tool: 'publish_progress',
+      args: { path: '/work/refract', title: 'Phase 2' },
+    });
 
     await clock.advance(1);
-    expect(mcpCalls).toHaveLength(1);
-    expect(mcpCalls[0]).toEqual({
+    expect(mcpCalls).toHaveLength(2);
+    expect(mcpCalls[1]).toEqual({
       server: 'plugin_refract_refract',
       tool: 'list',
       args: { path: '/work/refract' },
@@ -654,9 +659,9 @@ describe('worker polling lifecycle', () => {
 
     // Empty active list but Coordinator still in_progress -> timer stays alive.
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(1);
-    await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(2);
+    await clock.advance(3_000);
+    expect(mcpCalls).toHaveLength(3);
 
     // Coordinator marks all done; next tick sees no active jobs and no in_progress -> cancels timer.
     await callProgress($, {
@@ -664,16 +669,16 @@ describe('worker polling lifecycle', () => {
       steps: [{ title: 'Work', status: 'done' }],
     });
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(3);
+    expect(mcpCalls).toHaveLength(5);
 
     await clock.advance(9_000);
-    expect(mcpCalls).toHaveLength(3);
+    expect(mcpCalls).toHaveLength(5);
 
     // Next Refract MCP tool call restarts polling.
     active = [{ agent: 'code-review', target_id: 'cc/sonnet', steps: null }];
     await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(4);
+    expect(mcpCalls).toHaveLength(6);
   });
 
   test('keeps last rows on up to 2 failures, clears rows and stops timer on 3rd failure, and never draws error text', async ($, on) => {
@@ -718,13 +723,13 @@ describe('worker polling lifecycle', () => {
 
     // Initial success populates worker row alongside Coordinator row.
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(1);
+    expect(mcpCalls).toHaveLength(2);
     expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
 
     // Failure 1 (reject): keep last rows, no error text.
     mode = 'reject';
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(2);
+    expect(mcpCalls).toHaveLength(3);
     let text = extractRenderedLines(await renderAbovePrompt($)).join('\n');
     expect(text).toContain('worker-implement');
     expect(text).not.toContain('SECRET_ERR');
@@ -732,7 +737,7 @@ describe('worker polling lifecycle', () => {
     // Failure 2 (isError): still keep last rows, no error text.
     mode = 'isError';
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(3);
+    expect(mcpCalls).toHaveLength(4);
     text = extractRenderedLines(await renderAbovePrompt($)).join('\n');
     expect(text).toContain('worker-implement');
     expect(text).not.toContain('SECRET_ERR');
@@ -740,7 +745,7 @@ describe('worker polling lifecycle', () => {
     // A success resets the failure counter.
     mode = 'ok';
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(4);
+    expect(mcpCalls).toHaveLength(5);
 
     // Now 3 failures in a row: reject -> isError -> badJson.
     mode = 'reject';
@@ -751,7 +756,7 @@ describe('worker polling lifecycle', () => {
 
     mode = 'badJson';
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(7);
+    expect(mcpCalls).toHaveLength(8);
 
     // 3rd consecutive failure clears worker rows (keeping Coordinator row) and cancels timer.
     const afterThree = extractRenderedLines(await renderAbovePrompt($));
@@ -763,13 +768,13 @@ describe('worker polling lifecycle', () => {
     // Timer stays stopped across renders and clock advances even while Coordinator is in_progress,
     // until the next Refract tool call.
     await clock.advance(9_000);
-    expect(mcpCalls).toHaveLength(7);
+    expect(mcpCalls).toHaveLength(8);
 
     // Next Refract tool call resets failure count and restarts polling.
     mode = 'ok';
     await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(8);
+    expect(mcpCalls).toHaveLength(9);
     expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
   });
   test('polls the project of the Refract tool call path after the session enters a worktree', async ($, on) => {
@@ -823,17 +828,17 @@ describe('hot-reload restart', () => {
     });
 
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(1);
+    expect(mcpCalls).toHaveLength(2);
 
     // Simulate reload: session.start fires again and cancels the running timer.
     await startSession($);
     await clock.advance(6_000);
-    expect(mcpCalls).toHaveLength(1);
+    expect(mcpCalls).toHaveLength(2);
 
     // Next terminal AbovePrompt render sees active rows and restarts the timer.
     await renderAbovePrompt($);
     await clock.advance(3_000);
-    expect(mcpCalls).toHaveLength(2);
+    expect(mcpCalls).toHaveLength(3);
   });
 
   test('restarts polling and restores rows on the next Refract tool call after module memory resets', async () => {
@@ -911,7 +916,7 @@ describe('hot-reload restart', () => {
     expect(timers[1]?.ms).toBe(3_000);
     timers[1]!.fn();
     await Promise.resolve();
-    expect(listCalls).toHaveLength(1);
+    expect(listCalls.filter((call) => call.tool === 'list')).toHaveLength(1);
   });
 });
 
@@ -1055,5 +1060,97 @@ describe('elapsed time', () => {
     const lines = extractRenderedLines(await renderAbovePrompt($));
     expect(lines[0]).toMatch(/^worker-implement \(cc\/sonnet\) 2m 0[5-9]s running$/);
     expect(lines[1]).toBe('code-review (cc/opus) running');
+  });
+});
+
+describe('publish_progress forwarding', () => {
+  test('calls publish_progress once per accepted list with resolved Git root and skips invalid input', async ($, on) => {
+    const { mcpCalls } = setupHarness(on, { gitRoot: '/work/my-repo' });
+    await startSession($, '/work/my-repo/packages/app');
+
+    const badRes = await callProgress($, {
+      title: '   ',
+      steps: [{ title: 'Step 1', status: 'in_progress' }],
+    });
+    expect(errorMessage(badRes as Record<string, unknown>)).toBeTruthy();
+    expect(mcpCalls.filter((c) => c.tool === 'publish_progress')).toHaveLength(0);
+
+    const steps = [
+      { title: 'Read files', status: 'done' },
+      { title: 'Edit hook', status: 'in_progress' },
+    ];
+    const okRes = await callProgress($, { title: 'Phase 3', steps });
+    expect(okRes.result).toBe('1/2, in_progress: Edit hook');
+
+    const publishes = mcpCalls.filter((c) => c.tool === 'publish_progress');
+    expect(publishes).toEqual([
+      {
+        server: 'plugin_refract_refract',
+        tool: 'publish_progress',
+        args: { path: '/work/my-repo', title: 'Phase 3', steps },
+      },
+    ]);
+  });
+
+  test('serializes publish_progress calls so one is in flight and latest queued list reaches daemon', async ($, on) => {
+    const pendingResolvers: Array<(value: unknown) => void> = [];
+    const { mcpCalls } = setupHarness(on, {
+      gitRoot: '/repo',
+      onMcpCall: (call) => {
+        if (call.tool === 'publish_progress') {
+          return new Promise((resolve) => {
+            pendingResolvers.push(resolve);
+          });
+        }
+        return jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} });
+      },
+    });
+    await startSession($);
+
+    await callProgress($, { title: 'First', steps: [{ title: 'S1', status: 'in_progress' }] });
+    await callProgress($, { title: 'Second', steps: [{ title: 'S2', status: 'in_progress' }] });
+    await callProgress($, { title: 'Third', steps: [{ title: 'S3', status: 'done' }] });
+
+    const publishesBefore = mcpCalls.filter((c) => c.tool === 'publish_progress');
+    expect(publishesBefore).toHaveLength(1);
+    expect(publishesBefore[0]?.args.title).toBe('First');
+
+    pendingResolvers[0]?.({ value: jsonMcpResult({ ok: true }) });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const publishesAfter = mcpCalls.filter((c) => c.tool === 'publish_progress');
+    expect(publishesAfter.at(-1)?.args.title).toBe('Third');
+    expect(publishesAfter.length).toBeLessThanOrEqual(2);
+
+    pendingResolvers[1]?.({ value: jsonMcpResult({ ok: true }) });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+
+  test('rejected or failed publish_progress leaves reply, band, and 60s hide timer unchanged', async ($, on) => {
+    const { mcpCalls, clock } = setupHarness(on, {
+      startNow: 10_000,
+      onMcpCall: (call) => {
+        if (call.tool === 'publish_progress') {
+          return { deny: 'daemon offline' };
+        }
+        return jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} });
+      },
+    });
+    await startSession($);
+
+    const res = await callProgress($, {
+      title: 'Phase 3',
+      steps: [{ title: 'Finish', status: 'done' }],
+    });
+    expect(mcpCalls.some((c) => c.tool === 'publish_progress')).toBe(true);
+    expect(errorMessage(res as Record<string, unknown>)).toBeUndefined();
+    expect(res.result).toBe('1/1, done');
+    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
+
+    await clock.advance(59_000);
+    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
+
+    await clock.advance(1_000);
+    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(0);
   });
 });

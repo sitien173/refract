@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from refract.agents import seed_starter_files
+from refract.api.http.repos import repo_compare_key
 from refract.config import DaemonConfig, sanitize_config_error
 from refract.config.catalog import Catalog
 from refract.logging_setup import get_logger
@@ -31,10 +33,12 @@ from refract.runner.notify import notify_job
 from refract.runner.projects import resolve_project
 from refract.runner.recovery import recover_interrupted
 from refract.runner.submission import Admission
+from refract.scheduling import progress as progress_board_mod
 from refract.scheduling import retention
 from refract.scheduling.asks import AskRegistry, answer_job
 from refract.scheduling.cancellation import Canceller, CancelStatus
 from refract.scheduling.hub import Hub
+from refract.scheduling.progress import ProgressBoard
 from refract.scheduling.scheduler import ProjectScheduler
 from refract.scheduling.updates import UpdateNotifier
 from refract.scheduling.waiting import WaitResult, wait_jobs
@@ -51,6 +55,8 @@ class Runtime:
         seed_starter_files(self.config.home)
         self.database = Database(config.database_path)
         self.hub = Hub()
+        self.progress_board = ProgressBoard()
+        self._progress_timers: dict[str, asyncio.TimerHandle] = {}
         self.ask_registry = AskRegistry(self.database, self.hub)
         self._closing = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -137,6 +143,9 @@ class Runtime:
 
     async def close(self) -> None:
         self._closing = True
+        for handle in self._progress_timers.values():
+            handle.cancel()
+        self._progress_timers.clear()
         self.hub.wake()
         await self.retention.stop()
         await self.update_notifier.stop()
@@ -166,6 +175,71 @@ class Runtime:
 
     def resolve_project(self, path: str) -> ProjectView:
         return resolve_project(self.database, self.config, path)
+
+    def publish_progress(
+        self,
+        root: str,
+        title: str,
+        steps: list[dict[str, str]],
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Record the latest Coordinator progress snapshot for `root` and schedule completion expiry."""
+        ts = time.time() if now is None else now
+        self.progress_board.publish(root, title, steps, ts)
+        self._schedule_progress_expiry(root, ts)
+        self.hub.publish("", "progress")
+
+    def _active_loop(self) -> asyncio.AbstractEventLoop | None:
+        if self._loop is not None and not self._loop.is_closed():
+            return self._loop
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        return None if running.is_closed() else running
+
+    def _schedule_progress_expiry(self, root: str, now: float) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if loop.is_closed():
+            return
+        self._schedule_progress_expiry_on_loop(loop, root, now)
+
+    def _schedule_progress_expiry_on_loop(
+        self, loop: asyncio.AbstractEventLoop, root: str, now: float
+    ) -> None:
+        key = repo_compare_key(root)
+        previous = self._progress_timers.pop(key, None)
+        if previous is not None:
+            previous.cancel()
+        if self._closing or loop.is_closed():
+            return
+        target = self.progress_board.expiry_target(root)
+        if target is None:
+            return
+        version, finished_at = target
+        delay = max(0.0, (finished_at + progress_board_mod.EXPIRY_SECONDS) - now)
+        self._progress_timers[key] = loop.call_later(
+            delay, self._on_progress_expiry, root, key, version
+        )
+
+    def _on_progress_expiry(self, root: str, key: str, expected_version: int) -> None:
+        self._progress_timers.pop(key, None)
+        if self._closing:
+            return
+        expired, remaining = self.progress_board.expire_if_matching(root, expected_version)
+        if expired:
+            self.hub.publish("", "progress")
+            return
+        if remaining > 0.0:
+            loop = self._active_loop()
+            if loop is not None:
+                self._progress_timers[key] = loop.call_later(
+                    remaining, self._on_progress_expiry, root, key, expected_version
+                )
 
     async def submit(
         self,

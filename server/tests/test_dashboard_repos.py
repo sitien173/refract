@@ -557,3 +557,79 @@ def test_repo_map_subdirectory_root_inherits_deepest_worktree_branch_and_removed
     assert repo_map.lookup(str(prunable_sub)) == RepoInfo(
         repo_root=_norm(main), branch="old-branch", removed=True
     )
+
+
+@pytest.mark.asyncio
+async def test_repo_options_pruning_and_windows_paths_with_show_removed(tmp_path: Path) -> None:
+    db = Database(tmp_path / "refract.db")
+    try:
+        p_win_main = db.upsert_project(project_id="p-win-main", root=r"C:\Repos\App")
+        p_win_gone = db.upsert_project(project_id="p-win-gone", root=r"C:\Repos\App\.claude\worktrees\gone")
+        p_all_gone = db.upsert_project(project_id="p-all-gone", root=r"C:\Repos\Dead")
+        p_orphan = db.upsert_project(project_id="p-orphan", root="/missing/orphan")
+        p_miss = db.upsert_project(project_id="p-miss", root="/cache/miss")
+
+        for idx, pid in enumerate((p_win_main.id, p_win_gone.id, p_all_gone.id, p_orphan.id, p_miss.id)):
+            db.create_job(
+                job_id=f"j-{idx}",
+                project_id=pid,
+                agent="adviser",
+                profile="base",
+                prompt="p",
+                plan_json="{}",
+                session="s",
+            )
+
+        class SpyRefresher:
+            def __init__(self) -> None:
+                self.signals = 0
+
+            def signal(self) -> None:
+                self.signals += 1
+
+        refresher = SpyRefresher()
+        state = DashboardState(runtime=SimpleNamespace(database=db))
+        state.repo_refresher = refresher  # type: ignore[assignment]
+        state.repos._entries = {
+            r"C:\Repos\App": RepoInfo(repo_root="C:/Repos/App", branch="main", removed=False),
+            r"C:\Repos\App\.claude\worktrees\gone": RepoInfo(
+                repo_root="C:/Repos/App", branch="gone", removed=True
+            ),
+            r"C:\Repos\Dead": RepoInfo(repo_root="C:/Repos/Dead", branch="old", removed=True),
+            "/missing/orphan": RepoInfo(repo_root=REMOVED_WORKTREES_GROUP, branch="", removed=True),
+        }
+        app = Starlette(routes=register_dashboard_routes(state))
+
+        # Default (show_removed off): removes gone worktree, all-gone repo, and sentinel group; keeps cache miss.
+        status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        assert status == 200
+        assert {j["id"] for j in body["jobs"]} == {"j-0", "j-4"}
+        assert refresher.signals == 1
+        assert body["options"]["repos"] == [
+            {
+                "root": "/cache/miss",
+                "worktrees": [
+                    {"project_id": p_miss.id, "root": "/cache/miss", "branch": "", "removed": False},
+                ],
+            },
+            {
+                "root": "C:/Repos/App",
+                "worktrees": [
+                    {"project_id": p_win_main.id, "root": r"C:\Repos\App", "branch": "main", "removed": False},
+                ],
+            },
+        ]
+
+        # show_removed=1 restores removed worktrees, all-removed repos, and the sentinel group.
+        status, shown, _ = await api_request(app, "/dashboard/api/jobs?show_removed=1", method="GET")
+        assert status == 200
+        assert {j["id"] for j in shown["jobs"]} == {"j-0", "j-1", "j-2", "j-3", "j-4"}
+        assert [group["root"] for group in shown["options"]["repos"]] == [
+            "/cache/miss",
+            "C:/Repos/App",
+            "C:/Repos/Dead",
+            REMOVED_WORKTREES_GROUP,
+        ]
+        assert len(shown["options"]["repos"][1]["worktrees"]) == 2
+    finally:
+        db.close()

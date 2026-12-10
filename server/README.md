@@ -233,7 +233,7 @@ On the first start, the daemon migrates `refract.db` from schema 1 through to sc
 
 ## MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP tools cover the job lifecycle and the config:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Nine self-describing MCP tools cover the job lifecycle, the config, and hook progress:
 
 | Tool | Purpose |
 | --- | --- |
@@ -243,6 +243,8 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Eight self-describing MCP 
 | `answer` | Reply to a worker's pending question |
 | `list` | Active and recent jobs, agents, and profiles for a project |
 | `target`, `profile`, `agent` | List, get, add, edit, and delete targets, profiles, and agent files. See [Config tools](#config-tools) |
+
+Separate from the five job tools (`submit`, `wait`, `cancel`, `answer`, `list`) and the config tools, `publish_progress(path, title, steps)` is a hook-only write tool for the Claude Code progress hook to publish Coordinator checklists to the dashboard (`title` non-blank up to 80 characters, `steps` 1 to 12 items). Coordinators must not call `publish_progress`.
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
@@ -369,7 +371,7 @@ The response adds two top-level fields: `bucket_s`, the bucket size in seconds, 
 | --- | --- | --- | --- |
 | `jobs_finished_by_state` | `COALESCE(jobs.finished_at, jobs.updated_at)` | Terminal state: `succeeded`, `failed`, `cancelled`, or `interrupted` | Job count |
 | `success_rate_by_target` | `COALESCE(jobs.finished_at, jobs.updated_at)` | Target of the last attempt, or `unknown` | `succeeded / (succeeded + failed)`. A target with no succeeded or failed job is absent. |
-| `mean_attempt_duration_ms_by_target` | `attempts.finished_at` | Target of the attempt | Mean of non-null `duration_ms`. Zero counts. Null does not count. |
+| `mean_attempt_duration_ms_by_project` | `attempts.finished_at` | Main repository root, `Removed worktrees`, the raw root on a `RepoMap` cache miss, or `unknown`. | Mean of non-null `duration_ms`. Zero counts. Null does not count. |
 | `tokens_by_model` | `attempts.finished_at` | Model of the attempt with the provider prefix removed, or `unassigned` | `total` and `cache_hit_ratio` (see below) |
 | `attempts_by_reason` | `attempts.started_at` | `initial`, `retry`, `fresh_session`, or `fallback` | Attempt count, running attempts included |
 

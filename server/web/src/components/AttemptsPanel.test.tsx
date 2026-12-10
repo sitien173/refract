@@ -20,6 +20,7 @@ const makeAttempt = (overrides: Partial<Attempt> = {}): Attempt => ({
   target: "primary",
   backend: "claude",
   model: "claude-sonnet",
+  reasoning: "high",
   state: "succeeded",
   failure_kind: null,
   started_at: "2026-11-08T10:00:00Z",
@@ -70,6 +71,7 @@ it("renders one attempt with a single chain item, no arrows, and all table colum
     "Target",
     "Backend",
     "Model",
+    "Reasoning",
     "State",
     "Failure kind",
     "Start time",
@@ -90,6 +92,7 @@ it("renders one attempt with a single chain item, no arrows, and all table colum
     "primary",
     "claude",
     "claude-sonnet",
+    "high",
     "succeeded",
     "-",
     expectedStartTime("2026-11-08T10:00:00Z"),
@@ -102,16 +105,16 @@ it("renders one attempt with a single chain item, no arrows, and all table colum
   ]);
 
   // Start time uses a <time dateTime> element with full ISO in title and compact local text.
-  const startTimeEl = cells[7].querySelector("time");
+  const startTimeEl = cells[8].querySelector("time");
   expect(startTimeEl).not.toBeNull();
   expect(startTimeEl).toHaveAttribute("datetime", "2026-11-08T10:00:00Z");
   expect(startTimeEl).toHaveAttribute("title", "2026-11-08T10:00:00Z");
   expect(startTimeEl).toHaveTextContent(expectedStartTime("2026-11-08T10:00:00Z"));
   expect(table).toHaveClass("text-xs");
-  expect(cells[7]).toHaveClass("px-1.5", "py-2");
+  expect(cells[8]).toHaveClass("px-1.5", "py-2");
 
   // Duration and token columns use tabular-nums.
-  for (const index of [0, 7, 8, 9, 10, 11, 12]) {
+  for (const index of [0, 8, 9, 10, 11, 12, 13]) {
     expect(cells[index]).toHaveClass("tabular-nums");
   }
   expect(container.textContent).not.toContain("NaN");
@@ -171,19 +174,20 @@ it("renders a failover chain with screen-reader-skipped arrows and multiple atte
 
   const rows = within(screen.getByRole("table", { name: "Job attempts" })).getAllByRole("row");
   expect(rows).toHaveLength(4);
-  expect(within(rows[1]).getAllByRole("cell")[6]).toHaveTextContent("rate_limit");
-  expect(within(rows[1]).getAllByRole("cell")[8]).toHaveTextContent("450 ms");
-  expect(within(rows[2]).getAllByRole("cell")[6]).toHaveTextContent("timeout");
-  expect(within(rows[2]).getAllByRole("cell")[8]).toHaveTextContent(`${(1234.5).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`);
-  expect(within(rows[3]).getAllByRole("cell")[13]).toHaveTextContent("No");
+  expect(within(rows[1]).getAllByRole("cell")[7]).toHaveTextContent("rate_limit");
+  expect(within(rows[1]).getAllByRole("cell")[9]).toHaveTextContent("450 ms");
+  expect(within(rows[2]).getAllByRole("cell")[7]).toHaveTextContent("timeout");
+  expect(within(rows[2]).getAllByRole("cell")[9]).toHaveTextContent(`${(1234.5).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} s`);
+  expect(within(rows[3]).getAllByRole("cell")[14]).toHaveTextContent("No");
 });
 
-it("handles null tokens, null token fields, null model, empty backend, and null duration safely", () => {
+it("handles null tokens, null token fields, null model, empty backend, empty reasoning, and null duration safely", () => {
   const attempts = [
     makeAttempt({
       seq: 1,
       backend: "",
       model: null,
+      reasoning: "",
       state: "running",
       failure_kind: null,
       finished_at: null,
@@ -204,6 +208,7 @@ it("handles null tokens, null token fields, null model, empty backend, and null 
       target: "secondary",
       backend: "codex",
       model: null,
+      reasoning: null,
       state: "failed",
       failure_kind: "execution_error",
       duration_ms: 0,
@@ -218,18 +223,34 @@ it("handles null tokens, null token fields, null model, empty backend, and null 
   const row1 = within(rows[1])
     .getAllByRole("cell")
     .map((cell) => cell.textContent);
-  expect(row1).toEqual(["1", "initial", "primary", "-", "-", "running", "-", expectedStartTime("2026-11-08T10:00:00Z"), "-", "-", "-", "-", "-", "No"]);
+  expect(row1).toEqual(["1", "initial", "primary", "-", "-", "default", "running", "-", expectedStartTime("2026-11-08T10:00:00Z"), "-", "-", "-", "-", "-", "No"]);
 
   const row2 = within(rows[2])
     .getAllByRole("cell")
     .map((cell) => cell.textContent);
-  expect(row2).toEqual(["2", "fallback", "secondary", "codex", "-", "failed", "execution_error", expectedStartTime("2026-11-08T10:00:00Z"), "0 ms", "-", "-", "-", "-", "No"]);
+  expect(row2).toEqual([
+    "2",
+    "fallback",
+    "secondary",
+    "codex",
+    "-",
+    "default",
+    "failed",
+    "execution_error",
+    expectedStartTime("2026-11-08T10:00:00Z"),
+    "0 ms",
+    "-",
+    "-",
+    "-",
+    "-",
+    "No",
+  ]);
 });
 
 it("falls back to raw start time text inside <time> when started_at is not a parseable date", () => {
   render(<AttemptsPanel attempts={[makeAttempt({ started_at: "unknown-time" })]} />);
   const rows = within(screen.getByRole("table", { name: "Job attempts" })).getAllByRole("row");
-  const startTimeEl = within(rows[1]).getAllByRole("cell")[7].querySelector("time");
+  const startTimeEl = within(rows[1]).getAllByRole("cell")[8].querySelector("time");
   expect(startTimeEl).toHaveAttribute("datetime", "unknown-time");
   expect(startTimeEl).toHaveAttribute("title", "unknown-time");
   expect(startTimeEl).toHaveTextContent("unknown-time");

@@ -8,11 +8,13 @@ const question = { question_id: "q1", text: "Proceed?" };
 const props = (overrides: Partial<Props> = {}): Props => ({
   jobId: "j1",
   state: "running",
+  dismissed: false,
   busy: false,
   pendingQuestion: null,
   onCancel: vi.fn(),
   onRetry: vi.fn(),
   onAnswer: vi.fn(),
+  onDismiss: vi.fn(),
   ...overrides,
 });
 const typeAnswer = (value: string) => {
@@ -80,8 +82,34 @@ it("disables cancellation for terminal jobs and retry for nonterminal jobs", () 
 });
 
 it("disables every action while a request is active", () => {
-  render(<JobActions {...props({ busy: true, pendingQuestion: question })} />);
+  render(<JobActions {...props({ state: "failed", busy: true, pendingQuestion: question })} />);
   expect(screen.getByRole("button", { name: "Cancel job" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Retry job" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Answer question" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeDisabled();
+});
+
+it("shows Dismiss without confirmation only for failed, cancelled, and interrupted jobs, and Undismiss when dismissed", async () => {
+  for (const hiddenState of ["queued", "running", "succeeded"]) {
+    const { unmount } = render(<JobActions {...props({ state: hiddenState })} />);
+    expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undismiss" })).not.toBeInTheDocument();
+    unmount();
+  }
+
+  for (const dismissibleState of ["failed", "cancelled", "interrupted"]) {
+    const onDismiss = vi.fn();
+    const { rerender, unmount } = render(<JobActions {...props({ state: dismissibleState, dismissed: false, onDismiss })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await settle();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onDismiss).toHaveBeenCalledWith(true);
+
+    rerender(<JobActions {...props({ state: dismissibleState, dismissed: true, onDismiss })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Undismiss" }));
+    await settle();
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(onDismiss).toHaveBeenCalledWith(false);
+    unmount();
+  }
 });

@@ -295,3 +295,58 @@ def test_pruned_job_never_returns_a_leftover_result_file(tmp_path):
         assert database.job_detail("j")["result"]["text"] == ""
     finally:
         database.close()
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["failed", "cancelled", "interrupted"],
+    ids=["failed", "cancelled", "interrupted"],
+)
+def test_set_dismissed_allows_failed_cancelled_interrupted_without_touching_updated_at(pool, state):
+    conn = pool.connection
+    make_job(conn, "j")
+    if state == "interrupted":
+        jobs.start(conn, "j")
+        jobs.interrupt_running(conn)
+    else:
+        jobs.finish(conn, "j", state, error="err")
+    with pool.transaction() as tx:
+        tx.execute("UPDATE jobs SET updated_at = '2026-01-01T00:00:00+00:00' WHERE id = 'j'")
+
+    assert jobs.set_dismissed(conn, "j", True) == "updated"
+    row = jobs.record(conn, "j")
+    assert row["dismissed"] == 1
+    assert row["updated_at"] == "2026-01-01T00:00:00+00:00"
+
+    assert jobs.set_dismissed(conn, "j", True) == "updated"
+    assert jobs.record(conn, "j")["dismissed"] == 1
+
+    assert jobs.set_dismissed(conn, "j", False) == "updated"
+    row = jobs.record(conn, "j")
+    assert row["dismissed"] == 0
+    assert row["updated_at"] == "2026-01-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["queued", "running", "succeeded"],
+    ids=["queued", "running", "succeeded"],
+)
+def test_set_dismissed_refuses_other_states_and_keeps_updated_at(pool, state):
+    conn = pool.connection
+    make_job(conn, "j")
+    if state == "running":
+        jobs.start(conn, "j")
+    elif state == "succeeded":
+        jobs.finish(conn, "j", "succeeded", result="ok")
+    with pool.transaction() as tx:
+        tx.execute("UPDATE jobs SET updated_at = '2026-01-01T00:00:00+00:00' WHERE id = 'j'")
+
+    assert jobs.set_dismissed(conn, "j", True) == "invalid_state"
+    row = jobs.record(conn, "j")
+    assert row["dismissed"] == 0
+    assert row["updated_at"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_set_dismissed_returns_unknown_job_when_missing(pool):
+    assert jobs.set_dismissed(pool.connection, "missing", True) == "unknown_job"

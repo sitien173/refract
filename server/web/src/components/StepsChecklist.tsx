@@ -6,14 +6,14 @@ export type StepsChecklistProps = {
   onToggle?: () => void;
 };
 
-type StatusConfig = {
+export type StepStatusConfig = {
   icon: LucideIcon;
   label: string;
   iconClass: string;
   titleClass: string;
 };
 
-const STATUS_CONFIG: Record<StepStatus, StatusConfig> = {
+export const STEP_STATUS_CONFIG: Record<StepStatus, StepStatusConfig> = {
   pending: {
     icon: Circle,
     label: "Pending",
@@ -55,6 +55,23 @@ function keyedSteps(steps: readonly Step[]): { key: string; step: Step }[] {
   });
 }
 
+export function StepList({ steps, className }: { steps: readonly Step[]; className?: string }) {
+  return (
+    <ol className={className ? `flex flex-col gap-1.5 ${className}` : "flex flex-col gap-1.5"}>
+      {keyedSteps(steps).map(({ key, step }) => {
+        const { icon: Icon, label, iconClass, titleClass } = STEP_STATUS_CONFIG[step.status];
+        return (
+          <li key={key} data-status={step.status} className="flex items-start gap-2">
+            <Icon aria-hidden="true" className={iconClass} />
+            <span className="sr-only">{label}: </span>
+            <span className={titleClass}>{step.title}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function StepsChecklist({ steps, onToggle }: StepsChecklistProps) {
   if (!steps || steps.length === 0) return null;
   const doneCount = steps.filter((step) => step.status === "done").length;
@@ -68,18 +85,7 @@ export function StepsChecklist({ steps, onToggle }: StepsChecklistProps) {
             Steps {doneCount}/{steps.length}
           </span>
         </summary>
-        <ol className="flex flex-col gap-1.5 px-3 pb-3">
-          {keyedSteps(steps).map(({ key, step }) => {
-            const { icon: Icon, label, iconClass, titleClass } = STATUS_CONFIG[step.status];
-            return (
-              <li key={key} data-status={step.status} className="flex items-start gap-2">
-                <Icon aria-hidden="true" className={iconClass} />
-                <span className="sr-only">{label}: </span>
-                <span className={titleClass}>{step.title}</span>
-              </li>
-            );
-          })}
-        </ol>
+        <StepList steps={steps} className="px-3 pb-3" />
       </details>
     </section>
   );

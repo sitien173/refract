@@ -847,3 +847,167 @@ test("keeps the Jobs page in a fixed 1280x800 frame where only panel content scr
   expect(shortMetrics.panelHeight).toBeGreaterThanOrEqual(320);
   expect(shortMetrics.shellScrollHeight).toBeGreaterThan(shortMetrics.shellClientHeight);
 });
+
+test("visibility switches persist in the URL across reload and reveal dismissed jobs and removed worktrees", async ({ page }) => {
+  await page.route(/\/dashboard\/api\/jobs(\?.*)?$/, async (route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const params = new URL(route.request().url()).searchParams;
+    const showDismissed = params.get("show_dismissed") === "1";
+    const showRemoved = params.get("show_removed") === "1";
+
+    const jobs = [
+      {
+        id: "j-main",
+        state: "succeeded",
+        project_id: "p-main",
+        project_root: "/work/refract",
+        repo_root: "/work/refract",
+        branch: "main",
+        removed: false,
+        dismissed: false,
+        agent: "code-review",
+        profile: "base",
+        target: "e2e",
+        session: "main-s",
+        from_job: "",
+        failure_kind: null,
+        created_at: "2026-12-08T10:01:00Z",
+        updated_at: "2026-12-08T10:01:00Z",
+      },
+      ...(showDismissed
+        ? [
+            {
+              id: "j-dismissed",
+              state: "failed",
+              project_id: "p-main",
+              project_root: "/work/refract",
+              repo_root: "/work/refract",
+              branch: "main",
+              removed: false,
+              dismissed: true,
+              agent: "consult",
+              profile: "base",
+              target: "e2e",
+              session: "dismissed-s",
+              from_job: "",
+              failure_kind: "timeout",
+              created_at: "2026-12-08T10:02:00Z",
+              updated_at: "2026-12-08T10:02:00Z",
+            },
+          ]
+        : []),
+      ...(showRemoved
+        ? [
+            {
+              id: "j-gone",
+              state: "failed",
+              project_id: "p-gone",
+              project_root: "/work/refract/.claude/worktrees/wt-gone",
+              repo_root: "/work/refract",
+              branch: "",
+              removed: true,
+              dismissed: false,
+              agent: "consult",
+              profile: "base",
+              target: "e2e",
+              session: "gone-s",
+              from_job: "",
+              failure_kind: "timeout",
+              created_at: "2026-12-08T10:03:00Z",
+              updated_at: "2026-12-08T10:03:00Z",
+            },
+          ]
+        : []),
+    ];
+
+    const worktrees = [
+      { project_id: "p-main", root: "/work/refract", branch: "main", removed: false },
+      ...(showRemoved ? [{ project_id: "p-gone", root: "/work/refract/.claude/worktrees/wt-gone", branch: "", removed: true }] : []),
+    ];
+
+    await route.fulfill({
+      json: {
+        jobs,
+        next_cursor: null,
+        options: {
+          states: ["failed", "succeeded"],
+          projects: worktrees.map((w) => ({ id: w.project_id, root: w.root })),
+          repos: [{ root: "/work/refract", worktrees }],
+          agents: ["code-review", "consult"],
+          targets: ["e2e"],
+        },
+      },
+    });
+  });
+
+  await page.route(/\/dashboard\/api\/jobs\/j-dismissed(\?.*)?$/, async (route) => {
+    await route.fulfill({
+      json: {
+        id: "j-dismissed",
+        state: "failed",
+        project_id: "p-main",
+        project_root: "/work/refract",
+        repo_root: "/work/refract",
+        branch: "main",
+        removed: false,
+        dismissed: true,
+        agent: "consult",
+        profile: "base",
+        target: "e2e",
+        session: "dismissed-s",
+        from_job: "",
+        failure_kind: "timeout",
+        created_at: "2026-12-08T10:02:00Z",
+        updated_at: "2026-12-08T10:02:00Z",
+        started_at: "2026-12-08T10:02:00Z",
+        finished_at: "2026-12-08T10:02:05Z",
+        prompt: "Dismissed prompt",
+        result: { text: null, error: "timed out", failure_kind: "timeout", model: null, duration_ms: 5000, tokens: {} },
+        pending_question: null,
+      },
+    });
+  });
+
+  await page.goto("/dashboard/jobs");
+  const dismissedSwitch = page.getByRole("switch", { name: "Show dismissed" });
+  const removedSwitch = page.getByRole("switch", { name: "Show removed worktrees" });
+  const nav = page.getByRole("navigation", { name: "Jobs" });
+
+  await expect(dismissedSwitch).not.toBeChecked();
+  await expect(removedSwitch).not.toBeChecked();
+  await expect(nav.getByRole("button", { name: /main-s/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /dismissed-s/ })).toHaveCount(0);
+  await expect(nav.locator("summary", { hasText: "wt-gone" })).toHaveCount(0);
+
+  await dismissedSwitch.click();
+  await expect(page).toHaveURL(/[?&]show_dismissed=1/);
+  await expect(dismissedSwitch).toBeChecked();
+  await expect(nav.getByRole("button", { name: /dismissed-s/ })).toBeVisible();
+
+  await removedSwitch.click();
+  await expect(page).toHaveURL(/[?&]show_removed=1/);
+  await expect(removedSwitch).toBeChecked();
+  await expect(nav.locator("summary", { hasText: "wt-gone" })).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Filter by repository" }).click();
+  await expect(page.getByRole("option", { name: "wt-gone (Removed)" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.reload();
+  await expect(page).toHaveURL(/[?&]show_dismissed=1/);
+  await expect(page).toHaveURL(/[?&]show_removed=1/);
+  await expect(dismissedSwitch).toBeChecked();
+  await expect(removedSwitch).toBeChecked();
+  await expect(nav.getByRole("button", { name: /dismissed-s/ })).toBeVisible();
+  await expect(nav.locator("summary", { hasText: "wt-gone" })).toBeVisible();
+
+  await nav.getByRole("button", { name: /dismissed-s/ }).click();
+  await expect(page.getByRole("heading", { name: "Job j-dismissed" })).toBeVisible();
+
+  await dismissedSwitch.click();
+  await expect(page).toHaveURL(/\/dashboard\/jobs\?show_removed=1$/);
+  await expect(page.getByText("Select a job to view its details.")).toBeVisible();
+});

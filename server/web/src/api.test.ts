@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   AttemptSchema,
+  CoordinatorProgressSchema,
   DashboardApiError,
+  dismissJob,
   getJob,
   getJobOutput,
   getJobs,
@@ -11,7 +13,10 @@ import {
   getStats,
   getTargets,
   getUpdate,
+  JobDetailSchema,
+  JobSummarySchema,
   LiveSchema,
+  OverviewActiveJobSchema,
   OverviewSchema,
   ProviderQuotaSchema,
   postJobAction,
@@ -723,7 +728,7 @@ describe("stats API", () => {
         start_s: 1767225600,
         jobs_finished_by_state: { succeeded: 3, failed: 1 },
         success_rate_by_target: { primary: 0.75 },
-        mean_attempt_duration_ms_by_target: { primary: 12500 },
+        mean_attempt_duration_ms_by_project: { primary: 12500 },
         tokens_by_model: {
           "example-model": { total: 2400, cache_hit_ratio: 0.4 },
           unassigned: { total: 50, cache_hit_ratio: null },
@@ -734,7 +739,7 @@ describe("stats API", () => {
         start_s: 1767229200,
         jobs_finished_by_state: {},
         success_rate_by_target: {},
-        mean_attempt_duration_ms_by_target: {},
+        mean_attempt_duration_ms_by_project: {},
         tokens_by_model: {},
         attempts_by_reason: {},
       },
@@ -764,7 +769,7 @@ describe("stats API", () => {
             start_s: 1767225600,
             jobs_finished_by_state: {},
             success_rate_by_target: {},
-            mean_attempt_duration_ms_by_target: {},
+            mean_attempt_duration_ms_by_project: {},
             tokens_by_model: { m1: { total: "bad", cache_hit_ratio: null } },
             attempts_by_reason: {},
           },
@@ -859,6 +864,75 @@ describe("overview API", () => {
 
     await expect(getOverview(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 503, code: "unavailable" });
     await expect(getOverview(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 200, code: "invalid_response" });
+  });
+
+  it("parses coordinator_progress snapshots and effective_reasoning while keeping them optional", () => {
+    const progress = [
+      {
+        repo_root: "/work/refract",
+        title: "Phase 4",
+        steps: [
+          { title: "Schemas", status: "done" },
+          { title: "Cards", status: "in_progress" },
+        ],
+        first_seen_at: "2026-12-10T09:00:00+00:00",
+        updated_at: "2026-12-10T09:05:00+00:00",
+        finished_at: null,
+      },
+      {
+        repo_root: "/work/other",
+        title: "Phase 1",
+        steps: [{ title: "Done", status: "done" }],
+        first_seen_at: "2026-12-10T08:00:00+00:00",
+        updated_at: "2026-12-10T08:10:00+00:00",
+        finished_at: "2026-12-10T08:10:00+00:00",
+      },
+    ];
+    expect(CoordinatorProgressSchema.safeParse(progress[0]).success).toBe(true);
+    expect(CoordinatorProgressSchema.safeParse({ ...progress[0], steps: [{ title: "Bad", status: "unknown" }] }).success).toBe(false);
+
+    const parsedOverview = OverviewSchema.parse({
+      ...sampleOverview,
+      coordinator_progress: progress,
+      active: [
+        { ...sampleOverview.active[0], effective_reasoning: "high" },
+        { ...sampleOverview.active[1], effective_reasoning: "" },
+      ],
+    });
+    expect(parsedOverview.coordinator_progress).toEqual(progress);
+    expect(parsedOverview.active[0].effective_reasoning).toBe("high");
+    expect(parsedOverview.active[1].effective_reasoning).toBe("");
+    expect(OverviewSchema.safeParse({ ...sampleOverview, coordinator_progress: null }).success).toBe(true);
+    expect(OverviewActiveJobSchema.parse({ ...sampleOverview.active[0], effective_reasoning: null }).effective_reasoning).toBeNull();
+  });
+
+  it("parses effective_reasoning on job summary and detail, and reasoning on attempts", () => {
+    expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: "medium" }).effective_reasoning).toBe("medium");
+    expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: "" }).effective_reasoning).toBe("");
+    expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: null }).effective_reasoning).toBeNull();
+    expect(JobSummarySchema.parse(sampleJobSummary).effective_reasoning).toBeUndefined();
+
+    expect(JobDetailSchema.parse({ ...sampleJobDetail, effective_reasoning: "high" }).effective_reasoning).toBe("high");
+    expect(JobDetailSchema.parse(sampleJobDetail).effective_reasoning).toBeUndefined();
+
+    const baseAttempt = {
+      seq: 1,
+      reason: "initial",
+      target: "primary",
+      backend: "claude",
+      model: "claude-sonnet",
+      state: "succeeded",
+      failure_kind: null,
+      started_at: "2026-11-08T10:00:00Z",
+      finished_at: "2026-11-08T10:00:12Z",
+      duration_ms: 12345,
+      replay_safe: true,
+      tokens: null,
+    };
+    expect(AttemptSchema.parse({ ...baseAttempt, reasoning: "high" }).reasoning).toBe("high");
+    expect(AttemptSchema.parse({ ...baseAttempt, reasoning: "" }).reasoning).toBe("");
+    expect(AttemptSchema.parse({ ...baseAttempt, reasoning: null }).reasoning).toBeNull();
+    expect(AttemptSchema.parse(baseAttempt).reasoning).toBeUndefined();
   });
 });
 
@@ -994,5 +1068,53 @@ describe("live API", () => {
 
     await expect(getLive(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 503, code: "daemon_unavailable" });
     await expect(getLive(fetcher as typeof fetch)).rejects.toMatchObject({ name: "DashboardApiError", status: 200, code: "invalid_response" });
+  });
+});
+
+describe("dismiss and visibility filters API", () => {
+  it("parses dismissed on job summary and detail while keeping legacy payloads valid", () => {
+    expect(JobSummarySchema.parse({ ...sampleJobSummary, dismissed: true }).dismissed).toBe(true);
+    expect(JobSummarySchema.parse({ ...sampleJobSummary, dismissed: false }).dismissed).toBe(false);
+    expect(JobSummarySchema.parse({ ...sampleJobSummary, dismissed: null }).dismissed).toBeNull();
+    expect(JobSummarySchema.parse(sampleJobSummary).dismissed).toBeUndefined();
+
+    expect(JobDetailSchema.parse({ ...sampleJobDetail, dismissed: true }).dismissed).toBe(true);
+    expect(JobDetailSchema.parse(sampleJobDetail).dismissed).toBeUndefined();
+  });
+
+  it("passes show_dismissed and show_removed to /dashboard/api/jobs only when set", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { jobs: [], next_cursor: null, options: { states: [], projects: [], agents: [], targets: [] } }));
+    await getJobs({ show_dismissed: "1", show_removed: "1" }, fetcher as typeof fetch);
+    expect(fetcher).toHaveBeenLastCalledWith("/dashboard/api/jobs?show_dismissed=1&show_removed=1", expect.objectContaining({ cache: "no-store" }));
+
+    await getJobs({ show_dismissed: undefined, show_removed: undefined }, fetcher as typeof fetch);
+    expect(fetcher).toHaveBeenLastCalledWith("/dashboard/api/jobs", expect.objectContaining({ cache: "no-store" }));
+  });
+
+  it("posts dismiss state with CSRF headers, AbortSignal, and maps error responses", async () => {
+    const controller = new AbortController();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, { job_id: "a/b", dismissed: true }))
+      .mockResolvedValueOnce(response(200, { job_id: "a/b", dismissed: false }))
+      .mockResolvedValueOnce(response(409, { error: "Only failed, cancelled, or interrupted jobs can be dismissed.", code: "invalid_state" }))
+      .mockResolvedValueOnce(response(404, { error: "Job not found", code: "unknown_job" }));
+
+    await expect(dismissJob("a/b", true, fetcher as typeof fetch, controller.signal)).resolves.toEqual({ job_id: "a/b", dismissed: true });
+    expect(fetcher).toHaveBeenNthCalledWith(
+      1,
+      "/dashboard/api/jobs/a%2Fb/dismiss",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ dismissed: true }),
+        cache: "no-store",
+        signal: controller.signal,
+      }),
+    );
+
+    await expect(dismissJob("a/b", false, fetcher as typeof fetch)).resolves.toEqual({ job_id: "a/b", dismissed: false });
+    await expect(dismissJob("a/b", true, fetcher as typeof fetch)).rejects.toMatchObject({ status: 409, code: "invalid_state" });
+    await expect(dismissJob("missing", true, fetcher as typeof fetch)).rejects.toMatchObject({ status: 404, code: "unknown_job" });
   });
 });
