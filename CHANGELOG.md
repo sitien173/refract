@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed a Windows connection error on a rejected cross-origin dashboard POST. The dashboard API now reads the request body, up to 64 KiB, before it returns a CSRF rejection, so Windows clients get the rejection reply instead of a connection error.
 - Fixed two Windows races. The server now retries the database version probe and the update-check cache write when Windows reports a transient access-denied error, such as a `-wal` file that is pending deletion or a cache file that another process has open.
 - Added `[telegram] host`, the IPv4 or IPv6 address that `refract telegram` binds (default `127.0.0.1`), for a tunnel or reverse proxy on another machine or in a container. The value must be an address literal such as `0.0.0.0` or `::`, and `refract telegram` logs `telegram.cli.non_loopback_host` for a non-loopback value. The command still has no `--host` option, and `refract serve` and `/mcp` stay loopback-only.
 
