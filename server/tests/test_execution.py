@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -42,6 +43,13 @@ from tests.orchestration_helpers import (
     register_project,
     repository,
 )
+
+
+async def _until(check, timeout_s: float = 5.0) -> None:
+    """Wait for a notification, which runs after the terminal state is saved and can follow wait."""
+    deadline = time.monotonic() + timeout_s
+    while not check() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
 
 
 def _stream_events(database: Database, job_id: str) -> list[dict]:
@@ -1233,6 +1241,7 @@ async def test_job_state_transitions_notify_after_persistence(tmp_path) -> None:
         project = register_project(runtime, str(root))
         submission = await runtime.submit(project.id, "impl", "inspect")
         await runtime.wait(submission.job_id, 10)
+        await _until(lambda: len(notifications) == 3)
         assert notifications == [submission.job_id] * 3
         assert runtime.database.job(submission.job_id).state == "succeeded"
     finally:
@@ -3073,6 +3082,7 @@ async def test_terminal_desktop_notifications_succeeded_and_failed(
         submission = await runtime.submit(project.id, "impl", "inspect")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
         called_job, called_alias = mock_send.call_args[0]
         assert called_job.id == submission.job_id
@@ -3084,6 +3094,7 @@ async def test_terminal_desktop_notifications_succeeded_and_failed(
         fail_sub = await runtime.submit(project.id, "impl", "fail")
         fail_job = await runtime.wait(fail_sub.job_id, 10)
         assert fail_job.state == "failed"
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
         called_job2, called_alias2 = mock_send.call_args[0]
         assert called_job2.id == fail_sub.job_id
@@ -3114,6 +3125,7 @@ async def test_terminal_desktop_notifications_queued_cancel_and_startup_recovery
         cancelled_action = await runtime.cancel(second.job_id)
         assert cancelled_action.state == "cancelled"
         assert (await runtime.wait(second.job_id, 10)).state == "cancelled"
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
         called_job, called_alias = mock_send.call_args[0]
         assert called_job.id == second.job_id
@@ -3149,6 +3161,7 @@ async def test_terminal_desktop_notifications_queued_cancel_and_startup_recovery
         interrupted_job = runtime_rec.database.job("interrupted-job")
         assert interrupted_job
         assert interrupted_job.state == "interrupted"
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
         called_job3, called_alias3 = mock_send.call_args[0]
         assert called_job3.id == "interrupted-job"
@@ -3194,12 +3207,15 @@ async def test_terminal_desktop_notifications_no_call_on_queued_running_retry(
         project = register_project(runtime, str(root))
         submission = await runtime.submit(project.id, "impl", "retry")
         assert (await runtime.wait(submission.job_id, 10)).state == "failed"
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
 
         retried = await runtime.submit_from_job(submission.job_id, target="primary")
         assert retried.job_id != submission.job_id
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
         assert (await runtime.wait(retried.job_id, 10)).state == "failed"
+        await _until(lambda: mock_send.call_count == 2)
         assert mock_send.call_count == 2
     finally:
         await runtime.close()
@@ -3228,7 +3244,9 @@ async def test_terminal_desktop_notifications_failure_isolation(
         sub1 = await runtime.submit(project.id, "impl", "inspect")
         job1 = await runtime.wait(sub1.job_id, 10)
         assert job1.state == "succeeded"
+        await _until(lambda: len(notifications) == 3)
         assert notifications == [sub1.job_id] * 3
+        await _until(lambda: any(getattr(r, "event", None) == "job.desktop_notification_failed" for r in caplog.records))
         failed_records = [
             r for r in caplog.records
             if getattr(r, "event", None) == "job.desktop_notification_failed"
@@ -3244,7 +3262,9 @@ async def test_terminal_desktop_notifications_failure_isolation(
         sub2 = await runtime.submit(project.id, "impl", "inspect2")
         job2 = await runtime.wait(sub2.job_id, 10)
         assert job2.state == "succeeded"
+        await _until(lambda: len(notifications) == 3)
         assert notifications == [sub2.job_id] * 3
+        await _until(lambda: any(getattr(r, "event", None) == "job.desktop_notification_failed" for r in caplog.records))
         failed_records2 = [
             r for r in caplog.records
             if getattr(r, "event", None) == "job.desktop_notification_failed"
@@ -3275,11 +3295,13 @@ async def test_terminal_desktop_notifications_live_catalog_toggle(
         runtime.catalogs.current = replace(runtime.catalogs.current, notifications=NotificationsConfig(enabled=True))
         sub2 = await runtime.submit(project.id, "impl", "inspect2")
         await runtime.wait(sub2.job_id, 10)
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
 
         runtime.catalogs.current = replace(runtime.catalogs.current, notifications=NotificationsConfig(enabled=False))
         sub3 = await runtime.submit(project.id, "impl", "inspect3")
         await runtime.wait(sub3.job_id, 10)
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
     finally:
         await runtime.close()
@@ -3334,6 +3356,7 @@ async def test_concurrent_retry_preserves_terminal_notification(
         release_first_publish.set()
         await publish_task
 
+        await _until(lambda: mock_send.call_count == 1)
         assert mock_send.call_count == 1
         called_job, called_alias = mock_send.call_args[0]
         assert called_job.id == "failed-1"
@@ -3366,6 +3389,7 @@ async def test_terminal_desktop_notifications_snapshot_lookup_failure_warning_on
         await runtime._notify_job("job-snapshot-err")
 
         assert notifications == ["job-snapshot-err"]
+        await _until(lambda: any(getattr(r, "event", None) == "job.desktop_notification_failed" for r in caplog.records))
         failed_records = [
             r for r in caplog.records
             if getattr(r, "event", None) == "job.desktop_notification_failed"
