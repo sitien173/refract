@@ -1,8 +1,7 @@
-"""Snapshots of `refract doctor` and `refract status`, and the `refract tui` entry point."""
+"""Snapshots of `refract doctor` and `refract status`."""
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from urllib.error import URLError
 
@@ -102,14 +101,3 @@ def test_status_output_matches_the_snapshot(
         capsys.readouterr().out
         == '{"running": false, "url": "http://127.0.0.1:9911", "pid": null}\n'
     )
-
-
-def test_tui_without_the_extra_prints_the_install_command(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setitem(sys.modules, "refract.tui.app", None)
-    assert run(["tui"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "refract tui needs the tui extra." in captured.err
-    assert cli.TUI_INSTALL in captured.err

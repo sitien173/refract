@@ -1,6 +1,4 @@
 @import "tailwindcss";
-@source not "../miniapp";
-@source not "../../miniapp";
 
 @theme {
   --color-*: initial;

@@ -1,4 +1,4 @@
-"""Tests for the Git root step that `resolve_project` and the TUI share."""
+"""Tests for the Git root step that `resolve_project` uses."""
 
 from __future__ import annotations
 
