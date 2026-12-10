@@ -27,6 +27,10 @@ _TYPE_CODES = frozenset({
     "string_type", "int_type", "bool_type", "dict_type", "list_type", "model_type",
     "greater_than_equal", "less_than_equal", "string_too_short",
 })
+_DEFAULT_STRATEGY_MESSAGE = (
+    "[daemon].default_strategy must be one of: "
+    "quota-first, round-robin, quota-balanced, weighted, least-active"
+)
 
 _ENV_MESSAGES = {
     "env_key_empty": "Environment key cannot be empty",
@@ -128,6 +132,8 @@ def _missing(loc: Loc, scope: Scope) -> str:
 def _literal(loc: Loc) -> str:
     if loc == ("schema_version",):
         return "Unsupported schema_version; expected 4"
+    if loc == ("daemon", "default_strategy"):
+        return _DEFAULT_STRATEGY_MESSAGE
     if "codes" in loc:
         return "Unknown retry code"
     return "Invalid target declaration" if loc[-1] == "backend" else "Invalid configuration"
@@ -202,6 +208,8 @@ def _section_type(loc: Loc, code: str) -> str:
         return "[daemon].port must not exceed 65535"
     if tail == "quota_threshold_percent":
         return "[daemon].quota_threshold_percent must be an integer from 1 to 100"
+    if loc == ("daemon", "default_strategy"):
+        return _DEFAULT_STRATEGY_MESSAGE
     if tail in {"host", "default_profile"}:
         return f"[daemon].{tail} must be a non-empty string"
     if tail == "mcp_auth":

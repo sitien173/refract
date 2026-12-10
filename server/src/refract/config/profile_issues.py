@@ -41,7 +41,9 @@ def collect_issues(
 
 
 def declarations(
-    profiles: Mapping[str, ProfileFile], issues: ProfileIssues
+    profiles: Mapping[str, ProfileFile],
+    issues: ProfileIssues,
+    default_strategy: str,
 ) -> dict[str, ProfileDeclaration]:
     """Normalize each profile and leave out each entry that has an issue."""
     return {
@@ -52,7 +54,11 @@ def declarations(
                     tuple(selection.targets),
                     selection.timeout_s,
                     selection.reasoning,
-                    selection.strategy,
+                    (
+                        selection.strategy
+                        if "strategy" in selection.model_fields_set
+                        else default_strategy
+                    ),
                     tuple((selection.weights or {}).items()),
                 )
                 for agent, selection in profile.agents().items()

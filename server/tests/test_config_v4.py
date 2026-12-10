@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from pathlib import Path
 
 import pytest
 
 from refract.config import (
+    ConfigurationLoadError,
     DaemonConfig,
     LoggingConfig,
     RetryPolicy,
@@ -260,9 +262,10 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert set(raw["daemon"]) == {
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
         "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
-        "quota_threshold_percent",
+        "quota_threshold_percent", "default_strategy",
     }
     assert config.quota_threshold_percent == 95
+    assert config.default_strategy == "quota-first"
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
     assert "telemetry" not in raw
@@ -904,6 +907,86 @@ adviser = { targets = ["secondary"], strategy = "quota-first" }
     assert project.profile_issues == {}
     assert project.profiles["local"]["worker-implement"].strategy == "round-robin"
     assert project.profiles["local"]["code-review"].strategy == "quota-first"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ['"primary"', '["primary"]', '{ targets = ["primary"] }'],
+    ids=["string", "list", "table"],
+)
+def test_profile_entry_uses_daemon_default_strategy(tmp_path: Path, entry: str) -> None:
+    text = _global(profile_extra=f"general = {entry}").replace(
+        "[daemon]\n", '[daemon]\ndefault_strategy = "round-robin"\n',
+    )
+    config = _load_global(tmp_path, text)
+
+    assert config.default_strategy == "round-robin"
+    assert config.profiles["balanced"]["general"].strategy == "round-robin"
+
+
+def test_explicit_profile_strategy_wins_over_daemon_default_strategy(tmp_path: Path) -> None:
+    text = _global(
+        profile_extra='general = { targets = ["primary"], strategy = "quota-first" }',
+    ).replace("[daemon]\n", '[daemon]\ndefault_strategy = "round-robin"\n')
+    config = _load_global(tmp_path, text)
+
+    assert config.profiles["balanced"]["general"].strategy == "quota-first"
+
+
+def test_project_profile_entry_uses_global_daemon_default_strategy(tmp_path: Path) -> None:
+    global_config = _load_global(
+        tmp_path,
+        _global().replace("[daemon]\n", '[daemon]\ndefault_strategy = "round-robin"\n'),
+    )
+    project = _load_project(tmp_path, global_config, '[profiles.local]\ngeneral = "primary"\n')
+
+    assert project.default_strategy == "round-robin"
+    assert project.profiles["local"]["general"].strategy == "round-robin"
+
+
+def test_child_profile_inherits_parent_entry_with_daemon_default_strategy(tmp_path: Path) -> None:
+    text = _global(sections='[profiles.child]\nextends = "balanced"\n').replace(
+        "[daemon]\n", '[daemon]\ndefault_strategy = "round-robin"\n',
+    )
+    config = _load_global(tmp_path, text)
+
+    assert config.profiles["balanced"]["adviser"].strategy == "round-robin"
+    assert config.profiles["child"]["adviser"] == config.profiles["balanced"]["adviser"]
+
+
+def test_omitting_daemon_default_strategy_keeps_quota_first(tmp_path: Path) -> None:
+    config = _load_global(tmp_path, _global())
+
+    assert config.default_strategy == "quota-first"
+    assert config.profiles["balanced"]["adviser"].strategy == "quota-first"
+
+
+def test_daemon_weighted_default_strategy_does_not_allow_implicit_weighted_entries(
+    tmp_path: Path,
+) -> None:
+    text = _global(
+        profile_extra='general = { targets = ["primary"], weights = { primary = 1 } }',
+    ).replace("[daemon]\n", '[daemon]\ndefault_strategy = "weighted"\n')
+    config = _load_global(tmp_path, text)
+
+    assert config.profile_issues[("balanced", "general")].code == "weights_strategy_mismatch"
+    assert "general" not in config.profiles["balanced"]
+
+
+@pytest.mark.parametrize("value", ['"random"', "5"], ids=["unknown", "integer"])
+def test_invalid_daemon_default_strategy_lists_supported_strategies(
+    tmp_path: Path, value: str
+) -> None:
+    text = _global().replace("[daemon]\n", f"[daemon]\ndefault_strategy = {value}\n")
+    with pytest.raises(ConfigurationLoadError) as caught:
+        _load_global(tmp_path, text)
+
+    assert caught.value.payload()["code"] == "config_invalid"
+    (issue,) = caught.value.issues
+    assert issue.loc == ("daemon", "default_strategy")
+    assert "[daemon].default_strategy" in issue.msg
+    for strategy in ("quota-first", "round-robin", "quota-balanced", "weighted", "least-active"):
+        assert strategy in issue.msg
 
 
 def test_daemon_quota_threshold_percent_defaults_and_accepts_bounds(tmp_path) -> None:
