@@ -69,13 +69,13 @@ _ACTIVE_OVERVIEW_SQL = (
 )
 _RECENT_FAILURES_COUNT_SQL = (
     "SELECT COUNT(*) FROM jobs"
-    " WHERE state = 'failed' AND COALESCE(finished_at, updated_at) >= ?"
+    " WHERE state = 'failed' AND dismissed = 0 AND COALESCE(finished_at, updated_at) >= ?"
 )
 _RECENT_FAILURES_SQL = (
     f"SELECT j.id, j.agent, {_TARGET} AS target, j.failure_kind,"
     " COALESCE(j.finished_at, j.updated_at) AS finished_at"
     " FROM jobs j"
-    " WHERE j.state = 'failed' AND COALESCE(j.finished_at, j.updated_at) >= ?"
+    " WHERE j.state = 'failed' AND j.dismissed = 0 AND COALESCE(j.finished_at, j.updated_at) >= ?"
     " ORDER BY COALESCE(j.finished_at, j.updated_at) DESC, j.id DESC"
     " LIMIT ?"
 )

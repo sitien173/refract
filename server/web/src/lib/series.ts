@@ -27,7 +27,6 @@ export type SeriesStats = {
 export type ChartSeriesMeta = {
   key: SeriesKey;
   label: string;
-  tooltip?: string;
   color: string;
   stats: SeriesStats;
 };
@@ -53,7 +52,6 @@ export type BuildChartSeriesOptions = {
   tzOffsetMinutes?: number;
   order?: readonly string[];
   labelMap?: Readonly<Record<string, string>>;
-  tooltipMap?: Readonly<Record<string, string>>;
   colors?: Readonly<Record<string, string>>;
   includeLabels?: readonly string[];
 };
@@ -147,7 +145,7 @@ function orderLabels(discovered: ReadonlySet<string>, order?: readonly string[])
 }
 
 export function buildChartSeries(options: BuildChartSeriesOptions): ChartSeriesData {
-  const { buckets, bucketS, extract, missing, order, labelMap, tooltipMap, colors, includeLabels } = options;
+  const { buckets, bucketS, extract, missing, order, labelMap, colors, includeLabels } = options;
   const tzOffsetMinutes = options.tzOffsetMinutes ?? (-new Date().getTimezoneOffset() || 0);
 
   if (buckets.length === 0) {
@@ -177,9 +175,8 @@ export function buildChartSeries(options: BuildChartSeriesOptions): ChartSeriesD
   const descriptors = rawLabels.map((rawLabel, index) => {
     const key: SeriesKey = `s${index}`;
     const label = labelMap && Object.hasOwn(labelMap, rawLabel) ? labelMap[rawLabel] : rawLabel;
-    const tooltip = tooltipMap && Object.hasOwn(tooltipMap, rawLabel) ? tooltipMap[rawLabel] : undefined;
     const color = colors && Object.hasOwn(colors, rawLabel) ? colors[rawLabel] : CHART_PALETTE[index % CHART_PALETTE.length];
-    return { rawLabel, key, label, tooltip, color };
+    return { rawLabel, key, label, color };
   });
 
   const valuesBySeries = new Map<SeriesKey, (number | null)[]>();
@@ -206,7 +203,6 @@ export function buildChartSeries(options: BuildChartSeriesOptions): ChartSeriesD
   const series: ChartSeriesMeta[] = descriptors.map((descriptor) => ({
     key: descriptor.key,
     label: descriptor.label,
-    ...(descriptor.tooltip !== undefined ? { tooltip: descriptor.tooltip } : {}),
     color: descriptor.color,
     stats: computeSeriesStats(valuesBySeries.get(descriptor.key) ?? []),
   }));

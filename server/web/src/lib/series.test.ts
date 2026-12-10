@@ -268,40 +268,4 @@ describe("buildChartSeries", () => {
       { label: "zero-denom", stats: { min: null, max: null, mean: null, median: null, count: 0 } },
     ]);
   });
-
-  it("attaches optional tooltips from tooltipMap while keeping them absent otherwise", () => {
-    const t0 = Date.UTC(2026, 10, 10, 0, 0, 0) / 1000;
-    const result = buildChartSeries({
-      buckets: [
-        bucket(t0, {
-          mean_attempt_duration_ms_by_project: {
-            "/work/alpha": 1500,
-            "Removed worktrees": 2500,
-          },
-        }),
-      ],
-      bucketS: 86400,
-      extract: (b) => b.mean_attempt_duration_ms_by_project,
-      missing: "gap",
-      tzOffsetMinutes: 0,
-      labelMap: { "/work/alpha": "alpha", "Removed worktrees": "Removed worktrees" },
-      tooltipMap: { "/work/alpha": "/work/alpha" },
-    });
-
-    expect(result.series).toEqual([
-      {
-        key: "s0",
-        label: "alpha",
-        tooltip: "/work/alpha",
-        color: expect.any(String),
-        stats: { min: 1500, max: 1500, mean: 1500, median: 1500, count: 1 },
-      },
-      {
-        key: "s1",
-        label: "Removed worktrees",
-        color: expect.any(String),
-        stats: { min: 2500, max: 2500, mean: 2500, median: 2500, count: 1 },
-      },
-    ]);
-  });
 });

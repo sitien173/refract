@@ -3403,7 +3403,7 @@ async def test_get_jobs_show_dismissed_and_show_removed_pagination_and_isolation
         assert status == 200
         assert d_removed["dismissed"] is False
 
-        # MCP payloads have no dismissed key; overview recent_failures still counts dismissed failed jobs.
+        # MCP payloads have no dismissed key; overview recent_failures omits dismissed failed jobs.
         job_view = db.job("j4-dismissed")
         assert job_view is not None
         mcp_payload = json.loads(await tools._job_response(SimpleNamespace(database=db, ask_registry=NoAsk()), job_view))
@@ -3413,7 +3413,8 @@ async def test_get_jobs_show_dismissed_and_show_removed_pagination_and_isolation
         from datetime import UTC, datetime
 
         overview = get_overview(db, None, now=datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC))
-        assert overview["recent_failures"]["count"] == 4
+        assert overview["recent_failures"]["count"] == 3
+        assert "j4-dismissed" not in [item["id"] for item in overview["recent_failures"]["jobs"]]
 
         db.create_job(
             job_id="j7-active",

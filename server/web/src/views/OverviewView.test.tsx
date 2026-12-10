@@ -191,7 +191,7 @@ describe("OverviewView", () => {
     expect(headings[0]).toHaveProperty("tagName", "H1");
     expect(headings[0]).toHaveTextContent("Overview");
     const h2Texts = headings.filter((h) => h.tagName === "H2").map((h) => h.textContent);
-    expect(h2Texts).toEqual(["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]);
+    expect(h2Texts).toEqual(["Status", "Quotas", "Jobs", "Tokens", "Failover", "Targets"]);
     const h3Texts = headings.filter((h) => h.tagName === "H3").map((h) => h.textContent);
     expect(h3Texts).toContain("Now running");
     expect(h3Texts).toContain("Needs attention");
@@ -728,28 +728,19 @@ describe("OverviewView", () => {
     expect(within(within(summary).getByRole("region", { name: "Success rate" })).getByText("Last 7 days")).toBeInTheDocument();
   });
 
-  it("renders the 5 time-series panels with legend tables and the job breakdown table", () => {
+  it("renders the 4 time-series panels with legend tables and no duration chart or job breakdown table", () => {
     renderOverview();
 
     const jobs = screen.getByRole("region", { name: "Jobs" });
-    for (const title of ["Jobs finished by state", "Success rate by target", "Mean attempt duration by project"]) {
+    for (const title of ["Jobs finished by state", "Success rate by target"]) {
       const panel = within(jobs).getByRole("region", { name: title });
       expect(within(panel).getByRole("table", { name: `${title} legend` })).toBeInTheDocument();
       expect(within(panel).getByRole("table", { name: `${title} data` })).toBeInTheDocument();
     }
     const states = within(within(jobs).getByRole("region", { name: "Jobs finished by state" })).getByRole("table", { name: "Jobs finished by state legend" });
     expect(within(states).getByRole("row", { name: /Succeeded/ })).toHaveTextContent("4");
-    const durations = within(jobs).getByRole("table", { name: "Mean attempt duration by project legend" });
-    const refractLegend = within(durations).getByRole("row", { name: /refract/ });
-    expect(refractLegend).toHaveTextContent("35s");
-    expect(refractLegend).toHaveTextContent("1m 05s");
-    expect(within(refractLegend).getByText("refract")).toHaveAttribute("title", "/work/refract");
-    const removedLegend = within(durations).getByRole("row", { name: /Removed worktrees/ });
-    expect(within(removedLegend).getByText("Removed worktrees")).toHaveAttribute("title", "Removed worktrees");
-
-    const breakdown = within(jobs).getByRole("table", { name: "Jobs by profile, agent, target, and state" });
-    expect(within(breakdown).getAllByRole("row")).toHaveLength(3);
-    expect(within(breakdown).getAllByRole("row")[1]).toHaveTextContent("baseworker-implementcodex-mainsucceeded8");
+    expect(within(jobs).queryByRole("region", { name: "Mean attempt duration by project" })).not.toBeInTheDocument();
+    expect(within(jobs).queryByRole("table", { name: "Jobs by profile, agent, target, and state" })).not.toBeInTheDocument();
 
     const tokens = screen.getByRole("region", { name: "Tokens" });
     for (const title of ["Tokens by model", "Cache hit ratio by model"]) {
@@ -766,16 +757,12 @@ describe("OverviewView", () => {
     expect(within(attempts).getByRole("row", { name: /Resume/ })).toBeInTheDocument();
   });
 
-  it("renders token tables by model, backend, and target and failover saves by kind", () => {
+  it("renders no token tables and shows failover saves by kind", () => {
     renderOverview();
     const tokens = screen.getByRole("region", { name: "Tokens" });
-    for (const [label, name] of [
-      ["Tokens by model", "gpt-5"],
-      ["Tokens by backend", "codex"],
-      ["Tokens by target", "codex-main"],
-    ] as const) {
-      const table = within(tokens).getByRole("table", { name: label });
-      expect(within(table).getByRole("row", { name: new RegExp(name) })).toHaveTextContent("4,000");
+    expect(within(tokens).queryByRole("region", { name: "Tokens by model, backend, and target" })).not.toBeInTheDocument();
+    for (const label of ["Tokens by model", "Tokens by backend", "Tokens by target"]) {
+      expect(within(tokens).queryByRole("table", { name: label })).not.toBeInTheDocument();
     }
 
     const failover = screen.getByRole("region", { name: "Failover" });
@@ -934,7 +921,6 @@ describe("OverviewView", () => {
       expect(summaryPanel("Jobs finished")).toHaveTextContent("3");
       expect(summaryPanel("Success rate")).toHaveTextContent("No finished jobs");
       expect(summaryPanel("Cache hit ratio")).toHaveTextContent("No token data");
-      expect(within(screen.getByRole("table", { name: "Jobs by profile, agent, target, and state" })).getByText("cancelled")).toBeInTheDocument();
     });
 
     it("shows 0.0% cache hit ratio when input tokens exist with zero cache reads", () => {
@@ -975,25 +961,6 @@ describe("OverviewView", () => {
 
       renderOverview();
       expect(screen.queryByText(/Unknown for/)).not.toBeInTheDocument();
-    });
-
-    it("formats token table cells with thousands separators and a percent cache hit ratio, and shows an empty state without token usage", () => {
-      const big = totalsOf({ input: 1_500_000, uncached_input: 1_234_567, output: 2_000_000, cache_read: 265_433, cache_write: 12_345, jobs: 1234, cache_hit_ratio: 0.18 });
-      const { unmount } = renderOverview({ stats: makeStats({ tokens: { total: big, by_backend: { claude: big }, by_model: { "claude-y": big }, by_target: { t2: big } } }) });
-      const row = within(screen.getByRole("table", { name: "Tokens by model" })).getAllByRole("row")[1];
-      expect(
-        within(row)
-          .getAllByRole("cell")
-          .map((cell) => cell.textContent),
-      ).toEqual(["claude-y", "1,234", "1,234,567", "2,000,000", "265,433", "12,345", "18.0%"]);
-      expect(screen.getByRole("table", { name: "Tokens by backend" })).toBeInTheDocument();
-      expect(screen.getByRole("table", { name: "Tokens by target" })).toBeInTheDocument();
-      unmount();
-
-      const empty = totalsOf({ input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 0, cache_hit_ratio: 0 });
-      renderOverview({ stats: makeStats({ tokens: { total: empty, by_backend: {}, by_model: {}, by_target: {} } }) });
-      expect(screen.getByText("No token usage in this window.")).toBeInTheDocument();
-      expect(screen.queryByRole("table", { name: "Tokens by model" })).not.toBeInTheDocument();
     });
   });
 
@@ -1117,26 +1084,6 @@ describe("OverviewView", () => {
       expect(within(rows[1]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("high");
       expect(within(rows[2]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
       expect(within(rows[3]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
-    });
-
-    it("adds the parent folder to duration legend labels when two repositories share a folder name", () => {
-      renderOverview({
-        stats: makeStats({
-          series: [
-            makeBucket(SERIES_T0, {
-              mean_attempt_duration_ms_by_project: {
-                "/work/a/app": 10_000,
-                "/work/b/app": 20_000,
-                "/work/unique": 30_000,
-              },
-            }),
-          ],
-        }),
-      });
-      const durations = within(screen.getByRole("region", { name: "Jobs" })).getByRole("table", { name: "Mean attempt duration by project legend" });
-      expect(within(durations).getByText("a/app")).toHaveAttribute("title", "/work/a/app");
-      expect(within(durations).getByText("b/app")).toHaveAttribute("title", "/work/b/app");
-      expect(within(durations).getByText("unique")).toHaveAttribute("title", "/work/unique");
     });
   });
 });

@@ -112,7 +112,7 @@ export function TimeSeriesPanel({
           <div className="flex flex-1 items-center justify-between gap-3 leading-none">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className="size-2 shrink-0 rounded-[2px]" style={{ backgroundColor: seriesMeta?.color ?? item.color }} />
-              <span>{seriesMeta?.tooltip ?? seriesMeta?.label ?? String(name)}</span>
+              <span>{seriesMeta?.label ?? String(name)}</span>
             </span>
             <span className="font-mono font-medium text-foreground tabular-nums">{formatted}</span>
           </div>
@@ -204,7 +204,7 @@ export function TimeSeriesPanel({
                       <span key={item.key} className="inline-flex items-center gap-1">
                         <span aria-hidden="true" className="size-2 shrink-0 rounded-[2px]" style={{ backgroundColor: item.color }} />
                         <span>
-                          {item.tooltip ?? item.label}: {value == null ? "-" : formatValue(value)}
+                          {item.label}: {value == null ? "-" : formatValue(value)}
                         </span>
                       </span>
                     );

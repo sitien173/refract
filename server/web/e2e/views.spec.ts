@@ -41,7 +41,8 @@ test("overview loads seeded data without fetching jobs, opens the filtered conso
   }
   await expect(page.getByRole("region", { name: "Coordinator progress" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Jobs finished by state" }).getByRole("table", { name: "Jobs finished by state legend" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Mean attempt duration by project" }).getByRole("table", { name: "Mean attempt duration by project legend" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Mean attempt duration by project" })).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "Jobs by profile, agent, target, and state" })).toHaveCount(0);
 
   expect(jobListRequests).toEqual([]);
 
@@ -481,39 +482,24 @@ test("overview stats panels match /dashboard/api/stats, switch windows with URL 
   await expect(statValue("Cache hit ratio")).toContainText(`${formatFixed(stats7.tokens.total.cache_hit_ratio * 100, 1)}%`);
   await expect(statValue("Failover saves")).toContainText((stats7.failover_saves.skipped_targets + stats7.failover_saves.retries).toLocaleString());
 
-  const breakdownTable = page.getByRole("table", { name: "Jobs by profile, agent, target, and state" });
-  const seededJobs = breakdownTable
-    .getByRole("row")
-    .filter({ has: page.getByRole("cell", { name: "seed", exact: true }) })
-    .getByRole("cell")
-    .last();
-  await expect(seededJobs).toHaveText("101");
-
-  for (const tableName of ["Tokens by model", "Tokens by backend", "Tokens by target"]) {
-    await expect(page.getByRole("table", { name: tableName, exact: true })).toBeVisible();
+  // Each window refetches stats, and the Jobs finished panel shows that window's total.
+  for (const [label, days] of [
+    ["30 days", "30"],
+    ["365 days", "365"],
+    ["1 day", "1"],
+    ["7 days", "7"],
+  ] as const) {
+    const statsPromise = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/dashboard/api/stats" && url.searchParams.get("days") === days && response.status() === 200;
+    });
+    await picker.getByRole("button", { name: label }).click();
+    const windowStats = (await (await statsPromise).json()) as { work_delegated: { by_state: Record<string, number> } };
+    await expect(page).toHaveURL(new RegExp(`/dashboard/\\?days=${days}$`));
+    await expect(picker.getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
+    const finished = Object.values(windowStats.work_delegated.by_state).reduce((sum, value) => sum + value, 0);
+    await expect(statValue("Jobs finished")).toContainText(finished.toLocaleString());
   }
-  await expect(page.getByRole("table", { name: "Tokens by model", exact: true }).getByRole("row", { name: /^e2e / })).toBeVisible();
-
-  // e2e-metric-old is 20 days old: outside 7 days and inside 30 and 365 days.
-  await picker.getByRole("button", { name: "30 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/\?days=30$/);
-  await expect(picker.getByRole("button", { name: "30 days" })).toHaveAttribute("aria-pressed", "true");
-  await expect(seededJobs).toHaveText("102");
-
-  await picker.getByRole("button", { name: "365 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/\?days=365$/);
-  await expect(picker.getByRole("button", { name: "365 days" })).toHaveAttribute("aria-pressed", "true");
-  await expect(seededJobs).toHaveText("102");
-
-  await picker.getByRole("button", { name: "1 day" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/\?days=1$/);
-  await expect(picker.getByRole("button", { name: "1 day" })).toHaveAttribute("aria-pressed", "true");
-  await expect(seededJobs).toHaveText("101");
-
-  await picker.getByRole("button", { name: "7 days" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/\?days=7$/);
-  await expect(picker.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
-  await expect(seededJobs).toHaveText("101");
 
   expect(jobListRequests).toEqual([]);
 });
@@ -545,7 +531,7 @@ test("overview falls back to 7 days on an unknown days query and shows empty-sta
   const summary = page.getByRole("region", { name: "Status summary" });
   await expect(summary.getByRole("region", { name: "Success rate", exact: true })).toContainText("No finished jobs");
   await expect(summary.getByRole("region", { name: "Cache hit ratio", exact: true })).toContainText("No token data");
-  await expect(page.getByText("No token usage in this window.")).toBeVisible();
+  await expect(page.getByText("No token usage in this window.")).toHaveCount(0);
 });
 
 test("opens the Attempts tab of a seeded job by click and by ?tab=attempts deep link", async ({ page }) => {
@@ -750,7 +736,7 @@ test("update banner shows across views without scrolling the console frame and s
   await expect(updateBanner).toHaveCount(0);
 });
 
-test("overview shows Coordinator progress cards when snapshots exist and formats project duration chart labels with full-root tooltips", async ({ page }) => {
+test("overview shows Coordinator progress cards when snapshots exist", async ({ page }) => {
   await page.route("**/dashboard/api/overview", async (route) => {
     const response = await route.fetch();
     const overview = (await response.json()) as Record<string, unknown>;
@@ -775,29 +761,6 @@ test("overview shows Coordinator progress cards when snapshots exist and formats
     });
   });
 
-  await page.route("**/dashboard/api/stats**", async (route) => {
-    const response = await route.fetch();
-    const stats = (await response.json()) as {
-      series?: Array<Record<string, unknown>>;
-      [key: string]: unknown;
-    };
-    const series = (stats.series ?? []).map((bucket, index) =>
-      index === 0
-        ? {
-            ...bucket,
-            mean_attempt_duration_ms_by_project: {
-              "/work/refract-demo": 4200,
-              "Removed worktrees": 1800,
-            },
-          }
-        : bucket,
-    );
-    await route.fulfill({
-      response,
-      json: { ...stats, series },
-    });
-  });
-
   await page.goto("/dashboard/");
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 
@@ -810,9 +773,4 @@ test("overview shows Coordinator progress cards when snapshots exist and formats
   await expect(card).toContainText("Current: UI cards");
   await expect(card.getByRole("listitem").first()).toContainText("Schemas");
   await expect(card.getByRole("listitem").nth(1)).toContainText("UI cards");
-
-  const durationRegion = page.getByRole("region", { name: "Mean attempt duration by project" });
-  const durationLegend = durationRegion.getByRole("table", { name: "Mean attempt duration by project legend" });
-  await expect(durationLegend.getByText("refract-demo")).toHaveAttribute("title", "/work/refract-demo");
-  await expect(durationLegend.getByText("Removed worktrees")).toHaveAttribute("title", "Removed worktrees");
 });

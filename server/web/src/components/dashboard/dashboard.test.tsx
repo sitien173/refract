@@ -172,20 +172,6 @@ describe("LegendTable", () => {
       .map((cell) => cell.textContent);
     expect(emptyCells).toEqual(["empty-model", "-", "-", "-", "-", "-"]);
   });
-
-  it("uses item.tooltip as the title when provided and falls back to item.label", () => {
-    render(
-      <LegendTable
-        ariaLabel="Project legend"
-        series={[
-          { key: "s0", label: "refract", tooltip: "/work/refract", color: "#111111", stats: { min: 1, max: 1, mean: 1, median: 1, count: 1 } },
-          { key: "s1", label: "Removed worktrees", color: "#222222", stats: { min: 2, max: 2, mean: 2, median: 2, count: 1 } },
-        ]}
-      />,
-    );
-    expect(screen.getByText("refract")).toHaveAttribute("title", "/work/refract");
-    expect(screen.getByText("Removed worktrees")).toHaveAttribute("title", "Removed worktrees");
-  });
 });
 
 describe("TimeSeriesPanel", () => {
@@ -322,29 +308,6 @@ describe("TimeSeriesPanel", () => {
 
     fireEvent.blur(points[0]);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-  });
-
-  it("shows series tooltip in keyboard point tooltip and legend title when provided", () => {
-    const data = buildChartSeries({
-      buckets: [makeBucket(T0, { mean_attempt_duration_ms_by_project: { "/work/alpha": 4200, "Removed worktrees": 1000 } })],
-      bucketS: 86400,
-      extract: (b) => b.mean_attempt_duration_ms_by_project,
-      missing: "gap",
-      tzOffsetMinutes: 0,
-      labelMap: { "/work/alpha": "alpha", "Removed worktrees": "Removed worktrees" },
-      tooltipMap: { "/work/alpha": "/work/alpha" },
-    });
-    render(<TimeSeriesPanel title="Mean attempt duration by project" variant="line" data={data} initialDimension={{ width: 600, height: 200 }} />);
-
-    const legend = screen.getByRole("table", { name: "Mean attempt duration by project legend" });
-    expect(within(legend).getByText("alpha")).toHaveAttribute("title", "/work/alpha");
-    expect(within(legend).getByText("Removed worktrees")).toHaveAttribute("title", "Removed worktrees");
-
-    const point = within(screen.getByRole("group", { name: "Mean attempt duration by project data points" })).getAllByRole("button")[0];
-    fireEvent.focus(point);
-    const tooltip = screen.getByRole("tooltip");
-    expect(tooltip).toHaveTextContent("/work/alpha: 4,200");
-    expect(tooltip).toHaveTextContent("Removed worktrees: 1,000");
   });
 
   it("smoke-renders Recharts with a fixed initialDimension and keeps hostile labels out of CSS", () => {
