@@ -5,20 +5,21 @@ describe("jobs logic", () => {
   describe("jobLabel", () => {
     const fixedNow = new Date("2026-11-08T12:00:00Z").getTime();
 
-    it("formats full job label with agent, session, target, relative time, and short id", () => {
+    it("formats full job label with agent, session, target, reasoning, relative time, and short id", () => {
       const label = jobLabel(
         {
           id: "1234567890abcdef",
           agent: "consult",
           session: "s1",
           target: "local",
+          effective_reasoning: "high",
           updated_at: "2026-11-08T11:55:00Z",
           created_at: "2026-11-08T11:00:00Z",
         },
         fixedNow,
       );
       expect(label.title).toBe("consult · s1");
-      expect(label.meta).toBe("local · 5 minutes ago · 12345678");
+      expect(label.meta).toBe("local · high · 5 minutes ago · 12345678");
     });
 
     it("omits session when session is null or empty", () => {
@@ -65,31 +66,33 @@ describe("jobs logic", () => {
       expect(emptyWfNoSession.title).toBe("job");
     });
 
-    it("skips missing parts in meta", () => {
+    it("defaults empty or missing effective_reasoning to default and skips missing target/time/id", () => {
       const onlyId = jobLabel({
         id: "1234567890",
         agent: "run",
         target: null,
       });
-      expect(onlyId.meta).toBe("12345678");
+      expect(onlyId.meta).toBe("default · 12345678");
 
       const onlyTime = jobLabel(
         {
           id: "",
           agent: "run",
           target: null,
+          effective_reasoning: "",
           updated_at: "2026-11-08T11:55:00Z",
         },
         fixedNow,
       );
-      expect(onlyTime.meta).toBe("5 minutes ago");
+      expect(onlyTime.meta).toBe("default · 5 minutes ago");
 
       const allMissing = jobLabel({
         id: "",
         agent: null,
         target: null,
+        effective_reasoning: null,
       });
-      expect(allMissing.meta).toBe("");
+      expect(allMissing.meta).toBe("default");
     });
 
     it("formats relative time using system timers when now is not provided", () => {
@@ -102,7 +105,7 @@ describe("jobs logic", () => {
           target: null,
           updated_at: "2026-11-08T11:55:00Z",
         });
-        expect(label.meta).toBe("5 minutes ago · 12345678");
+        expect(label.meta).toBe("default · 5 minutes ago · 12345678");
       } finally {
         vi.useRealTimers();
       }
@@ -113,9 +116,10 @@ describe("jobs logic", () => {
         id: "12345678",
         agent: "consult",
         target: "local",
+        effective_reasoning: "medium",
         updated_at: "invalid-date",
       });
-      expect(label.meta).toBe("local · 12345678");
+      expect(label.meta).toBe("local · medium · 12345678");
     });
   });
 

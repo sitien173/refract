@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from functools import wraps
 from pathlib import Path
@@ -19,6 +20,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from refract.api.http.steps import MAX_STEP_TITLE_LENGTH, MAX_STEPS, STEP_STATUSES
 from refract.api.mcp.listing import agent_entries, profiles_payload, steps_summary
 from refract.api.mcp.responses import (
     RefractError,
@@ -36,6 +38,7 @@ from refract.models import (
     JobView,
     OrchestrationError,
 )
+from refract.runner.projects import git_root
 from refract.runner.submission import plan_error, validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
@@ -66,6 +69,12 @@ _WAIT_DESCRIPTION = "Wait for any listed job (1 to 16 distinct IDs) to finish or
 _LIST_DESCRIPTION = "List active and recent jobs for the Git repository that contains path, with its agents and profiles. Each active row includes steps ({done,total,current} or null). Each agent has name, description, source (global or project), and rules (null means all rules). Each agent also has fallback, the name of its one-level fallback agent or null. profiles has default, available, and issues, a list of {profile,agent,loc,msg} for each profile or entry that the config loader dropped; issues_omitted counts issues cut to fit. Returns {active,recent,agents,profiles}. Errors: invalid_path, config_invalid, response_too_large."
 _CANCEL_DESCRIPTION = "Cancel a queued or running job. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which is never changed. Returns {job,cancel_status}. Errors: unknown_job, response_too_large."
 _ANSWER_DESCRIPTION = "Deliver a coordinator answer (up to 8192 characters) to a running job's pending question. Returns {job}. Errors: unknown_job, invalid_state, invalid_request, response_too_large."
+_PUBLISH_PROGRESS_DESCRIPTION = (
+    "Hook-only tool for the Claude Code progress hook to publish Coordinator checklist state for the Git "
+    "repository containing path. Coordinators must not call this tool. Returns {ok}. Errors: invalid_path, "
+    "invalid_request."
+)
+_FORBIDDEN_TITLE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
 def _tool(**options: Any):
@@ -394,3 +403,88 @@ async def list_jobs(
         "recent": [_summary(runtime.database.job_view(record), project.root) for record in recent],
         "agents": await run_sync(agent_entries, catalog.home, Path(project.root)),
     }, catalog))
+
+
+def _validate_progress_title(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise OrchestrationError(
+            f"{label} must be a string.",
+            code="invalid_request",
+            next_action=f"Pass {label} as a non-blank string of at most {MAX_STEP_TITLE_LENGTH} characters.",
+        )
+    if any(unicodedata.category(ch) in _FORBIDDEN_TITLE_CATEGORIES for ch in value):
+        raise OrchestrationError(
+            f"{label} must not contain control characters.",
+            code="invalid_request",
+            next_action=f"Remove control characters from {label} and retry.",
+        )
+    if not value.strip():
+        raise OrchestrationError(
+            f"{label} must not be blank.",
+            code="invalid_request",
+            next_action=f"Pass a non-blank {label}.",
+        )
+    if len(value) > MAX_STEP_TITLE_LENGTH:
+        raise OrchestrationError(
+            f"{label} must be at most {MAX_STEP_TITLE_LENGTH} characters.",
+            code="invalid_request",
+            next_action=f"Shorten {label} to at most {MAX_STEP_TITLE_LENGTH} characters.",
+        )
+    return value
+
+
+def _validate_progress_steps(raw_steps: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= MAX_STEPS:
+        raise OrchestrationError(
+            f"steps must be a list of 1 to {MAX_STEPS} items.",
+            code="invalid_request",
+            next_action=f"Pass between 1 and {MAX_STEPS} step objects.",
+        )
+    validated: list[dict[str, str]] = []
+    for index, item in enumerate(raw_steps, start=1):
+        if not isinstance(item, dict) or set(item) != {"title", "status"}:
+            raise OrchestrationError(
+                f"step {index} must have only title and status.",
+                code="invalid_request",
+                next_action="Give each step object only title and status keys.",
+            )
+        step_title = _validate_progress_title(item.get("title"), f"step {index} title")
+        status = item.get("status")
+        if not isinstance(status, str) or status not in STEP_STATUSES:
+            raise OrchestrationError(
+                f"step {index} status is invalid.",
+                code="invalid_request",
+                next_action="Use pending, in_progress, done, skipped, or failed for each step status.",
+            )
+        validated.append({"title": step_title, "status": status})
+    return validated
+
+
+@_tool(
+    title="Publish Coordinator Progress",
+    description=_PUBLISH_PROGRESS_DESCRIPTION,
+    annotations=_annotations(
+        "Publish Coordinator Progress",
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+    ),
+    structured_output=False,
+)
+@_logged_request("publish_progress")
+async def publish_progress(
+    path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
+    title: Annotated[str, Field(description="Non-blank heading without control characters, at most 80 characters.")],
+    steps: Annotated[
+        list[dict[str, Any]],
+        Field(description="1 to 12 checklist items, each with title and status (pending, in_progress, done, skipped, failed)."),
+    ],
+    ctx: Context,
+) -> str:
+    runtime = _runtime(ctx)
+    validated_title = _validate_progress_title(title, "title")
+    validated_steps = _validate_progress_steps(steps)
+    root = await run_sync(git_root, path)
+    runtime.publish_progress(root.as_posix(), validated_title, validated_steps)
+    return _render_payload({"ok": True})

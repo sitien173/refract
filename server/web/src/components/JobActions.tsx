@@ -20,12 +20,16 @@ type JobActionsProps = {
   pendingQuestion: { question_id: string; text: string } | null;
   busy: boolean;
   state?: string | null;
+  dismissed?: boolean | null;
   onCancel: () => void | Promise<void>;
   onRetry: () => void | Promise<void>;
   onAnswer: (questionId: string, answer: string) => void | Promise<void>;
+  onDismiss?: (dismissed: boolean) => void | Promise<void>;
 };
 
-export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRetry, onAnswer }: JobActionsProps) {
+const DISMISSIBLE_STATES = new Set(["failed", "cancelled", "interrupted"]);
+
+export function JobActions({ jobId, pendingQuestion, busy, state, dismissed, onCancel, onRetry, onAnswer, onDismiss }: JobActionsProps) {
   const [answerOpen, setAnswerOpen] = useState(false);
   const [answer, setAnswer] = useState("");
   const [answerError, setAnswerError] = useState("");
@@ -40,6 +44,7 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
 
   const canCancel = state === "queued" || state === "running";
   const canRetry = isTerminalJobState(state);
+  const canDismiss = state != null && DISMISSIBLE_STATES.has(state);
 
   const changeAnswerOpen = (open: boolean) => {
     if (open) setAnswerError("");
@@ -77,6 +82,12 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
       <Button variant="secondary" disabled={busy || !canRetry} onClick={onRetry}>
         Retry job
       </Button>
+
+      {canDismiss && (
+        <Button variant="secondary" disabled={busy} onClick={() => onDismiss?.(!dismissed)}>
+          {dismissed ? "Undismiss" : "Dismiss"}
+        </Button>
+      )}
 
       {pendingQuestion && (
         <Dialog open={answerOpen} onOpenChange={changeAnswerOpen}>

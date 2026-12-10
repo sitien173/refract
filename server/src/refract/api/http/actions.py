@@ -22,6 +22,7 @@ from refract.api.http.common import (
     runtime_of,
 )
 from refract.models import OrchestrationError
+from refract.store.pool import run_db
 
 _DAEMON_NOT_STOPPED = "The daemon was not stopped."
 _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session")
@@ -75,6 +76,34 @@ async def _cancel(state: DashboardState, request: Request) -> Response:
         return api_json_response({"job_id": result.job_id, "state": result.state, "success": result.success})
     except OrchestrationError as exc:
         return map_orchestration_error(exc)
+
+
+async def _dismiss(state: DashboardState, request: Request) -> Response:
+    preamble = await _post_preamble(state, request)
+    if isinstance(preamble, Response):
+        return preamble
+    runtime, body = preamble
+
+    unknown = sorted(set(body) - {"dismissed"})
+    if unknown:
+        return api_error(
+            f"Unsupported field: {', '.join(unknown)}.", 400, code="invalid_request",
+        )
+    dismissed = body.get("dismissed")
+    if not isinstance(dismissed, bool):
+        return api_error("dismissed must be a boolean", 400, code="invalid_request")
+
+    job_id = request.path_params["job_id"]
+    outcome = await run_db(runtime.database.set_job_dismissed, job_id, dismissed)
+    if outcome == "unknown_job":
+        return api_error("Job not found", 404, code="unknown_job")
+    if outcome == "invalid_state":
+        return api_error(
+            "Only failed, cancelled, or interrupted jobs can be dismissed.",
+            409,
+            code="invalid_state",
+        )
+    return api_json_response({"job_id": job_id, "dismissed": dismissed})
 
 
 async def _submit_from_job(state: DashboardState, request: Request) -> Response:
@@ -181,6 +210,9 @@ def action_routes(state: DashboardState) -> list[Route]:
     async def cancel(request: Request) -> Response:
         return await _cancel(state, request)
 
+    async def dismiss(request: Request) -> Response:
+        return await _dismiss(state, request)
+
     async def submit_from_job(request: Request) -> Response:
         return await _submit_from_job(state, request)
 
@@ -189,6 +221,7 @@ def action_routes(state: DashboardState) -> list[Route]:
 
     return [
         loopback_route("/dashboard/api/jobs/{job_id}/cancel", cancel, methods=["POST"]),
+        loopback_route("/dashboard/api/jobs/{job_id}/dismiss", dismiss, methods=["POST"]),
         loopback_route("/dashboard/api/jobs", submit_from_job, methods=["POST"]),
         loopback_route("/dashboard/api/jobs/{job_id}/answer", answer, methods=["POST"]),
         loopback_route("/dashboard/api/shutdown", shutdown, methods=["POST"]),

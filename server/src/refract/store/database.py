@@ -105,6 +105,9 @@ class Database:
     def set_pgid(self, job_id: str, pgid: int) -> None:
         jobs.set_pgid(self._connection, job_id, pgid)
 
+    def set_job_dismissed(self, job_id: str, dismissed: bool) -> str:
+        return jobs.set_dismissed(self._connection, job_id, dismissed)
+
     def record_job_target(self, job_id: str, target: str) -> None:
         """Open an attempt on `target` while the job runs."""
         with self._pool.transaction() as conn:
@@ -274,10 +277,12 @@ class Database:
         self, *, state: str | None = None, project_id: str | None = None,
         project_ids: Sequence[str] | None = None, agent: str | None = None,
         target: str | None = None, q: str | None = None, cursor: str | None = None, limit: int = 100,
+        show_dismissed: bool = False, excluded_project_ids: Sequence[str] | None = None,
     ) -> tuple[list[dict[str, Any]], str | None]:
         rows, next_cursor = jobs.summaries(
             self._connection, state=state, project_id=project_id, project_ids=project_ids,
             agent=agent, target=target, q=q, cursor=cursor, limit=limit,
+            show_dismissed=show_dismissed, excluded_project_ids=excluded_project_ids,
         )
         return rows, next_cursor
 
@@ -317,10 +322,12 @@ class Database:
         attempt_list = [attempts.serialize(item) for item in attempts.for_job(self._connection, job_id)]
         return {
             **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
+            "dismissed": bool(row["dismissed"]),
             "steps": attempts.parse_steps(row["steps"]),
             "timeout_s": timeout_s if type(timeout_s) is int else None,
             "target_count": len(targets) if isinstance(targets, list) else None,
             "reasoning": reasoning if isinstance(reasoning, str) else "",
+            "effective_reasoning": row["effective_reasoning"] or "",
             "attempts": attempt_list,
         }
 

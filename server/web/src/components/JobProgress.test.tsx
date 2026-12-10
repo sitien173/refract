@@ -132,6 +132,19 @@ it("hides attempt and targets when absent", () => {
   expect(screen.queryByText("Targets")).toBeNull();
 });
 
+it("shows effective_reasoning in the stats list and defaults empty or missing values to default", () => {
+  const { rerender } = render(<JobProgress detail={detail({ effective_reasoning: "high" })} stats={stats()} />);
+  expect(screen.getByText("Reasoning").nextSibling).toHaveTextContent("high");
+
+  for (const empty of ["", null, undefined]) {
+    rerender(<JobProgress detail={detail({ effective_reasoning: empty })} stats={stats()} />);
+    expect(screen.getByText("Reasoning").nextSibling).toHaveTextContent("default");
+  }
+
+  rerender(<JobProgress detail={detail({ effective_reasoning: "medium" })} stats={null} />);
+  expect(screen.getByText("Reasoning").nextSibling).toHaveTextContent("medium");
+});
+
 it("shows a shimmer and the current step while running", () => {
   const { container, rerender } = render(<JobProgress detail={detail()} stats={stats({ currentStep: step({ text: "Bash", input: { command: "pnpm test\nsecond line" } }) })} />);
   expect(screen.getByText("Running Bash: pnpm test")).toBeInTheDocument();

@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Progress } from "@/components/ui/progress";
 import { isTerminalJobState, type JobDetail } from "../api";
+import { formatReasoning } from "../lib/jobs";
 import { brief } from "../transcript/brief";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
 
 export type JobProgressProps = {
-  detail: Pick<JobDetail, "state" | "started_at" | "finished_at" | "timeout_s" | "target_count">;
+  detail: Pick<JobDetail, "state" | "started_at" | "finished_at" | "timeout_s" | "target_count" | "effective_reasoning">;
   stats: RunStats | null;
 };
 
@@ -97,8 +98,9 @@ export function JobProgress({ detail, stats }: JobProgressProps) {
     ["Cache write", telemetry?.cache_write],
   ];
   const cost = stats ? (stats.totalCostUsd ?? stats.costUsd) : null;
+  const hasReasoning = Boolean(detail.effective_reasoning?.trim());
 
-  if (!shimmer && elapsed === null && contextPercent === null && !stats) return null;
+  if (!shimmer && elapsed === null && contextPercent === null && !stats && !hasReasoning) return null;
 
   return (
     <section aria-label="Job progress" className="flex flex-col gap-2 rounded-md bg-muted/50 p-3 text-sm">
@@ -131,16 +133,19 @@ export function JobProgress({ detail, stats }: JobProgressProps) {
           <Progress value={contextPercent} aria-label="Context window" aria-valuetext={`${contextPercent}% of context used`} />
         </div>
       )}
-      {stats && (
-        <dl className="flex flex-wrap gap-x-4 gap-y-1">
-          <Stat label="Tools" value={formatCount(stats.toolCount)} />
-          <Stat label="Turns" value={formatCount(stats.turnCount)} />
-          {stats.attempt !== null && <Stat label="Attempt" value={formatCount(stats.attempt)} />}
-          {positive(detail.target_count) && <Stat label="Targets" value={formatCount(detail.target_count)} />}
-          {tokens.map(([label, value]) => reported(value) && <Stat key={label} label={label} value={formatCount(value)} />)}
-          {reported(cost) && <Stat label="Cost" value={formatUsd(cost)} />}
-        </dl>
-      )}
+      <dl className="flex flex-wrap gap-x-4 gap-y-1">
+        <Stat label="Reasoning" value={formatReasoning(detail.effective_reasoning)} />
+        {stats && (
+          <>
+            <Stat label="Tools" value={formatCount(stats.toolCount)} />
+            <Stat label="Turns" value={formatCount(stats.turnCount)} />
+            {stats.attempt !== null && <Stat label="Attempt" value={formatCount(stats.attempt)} />}
+            {positive(detail.target_count) && <Stat label="Targets" value={formatCount(detail.target_count)} />}
+            {tokens.map(([label, value]) => reported(value) && <Stat key={label} label={label} value={formatCount(value)} />)}
+            {reported(cost) && <Stat label="Cost" value={formatUsd(cost)} />}
+          </>
+        )}
+      </dl>
     </section>
   );
 }

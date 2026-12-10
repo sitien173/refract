@@ -14,6 +14,8 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 
 Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
+**Hook-only tool (separate from the five job tools):** `publish_progress` is used only by the Claude Code progress hook to push Coordinator checklists to the dashboard; Coordinators must not call it.
+
 - `job`: `id, project, agent, profile, target_id, session, state, from_job, reasoning, created_at, updated_at`. `project` is the Git root path. `reasoning` is the requested override or empty.
 - `result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `error`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`. `steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.
 - `attempts`: one entry per attempt with `seq, reason, target, backend, model, reasoning, state, failure_kind, replay_safe, started_at, finished_at, duration_ms, tokens`. `reason` is `initial`, `retry`, `fresh_session`, `fallback`, or `resume`; `reasoning` is the attempt's effective level.

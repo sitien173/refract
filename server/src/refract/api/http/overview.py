@@ -41,6 +41,7 @@ def get_overview(
     ask_registry: Any,
     *,
     now: datetime | None = None,
+    progress_board: Any = None,
 ) -> dict[str, Any]:
     """Build the live overview snapshot: active jobs, counts, and 24-hour failures."""
     current = now or _utc_now()
@@ -68,6 +69,7 @@ def get_overview(
             "agent": row["agent"],
             "profile": row["profile"],
             "target": row["target"],
+            "effective_reasoning": row["effective_reasoning"],
             "project_root": row["project_root"],
             "created_at": row["created_at"],
             "started_at": row["started_at"],
@@ -79,10 +81,16 @@ def get_overview(
             "pending_question": _pending_question(ask_registry, row["id"]),
         })
 
+    coordinator_progress = (
+        progress_board.snapshots(now=current.timestamp())
+        if progress_board is not None
+        else []
+    )
     return {
         "now": current.isoformat(),
         "counts": {"running": running, "queued": queued},
         "active": active,
+        "coordinator_progress": coordinator_progress,
         "recent_failures": {
             "since": since,
             "count": failure_count,

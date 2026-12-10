@@ -5,7 +5,7 @@ import { useJobDetail } from "../hooks/queries";
 import { type EventSourceLike, useServerEvents } from "../hooks/useServerEvents";
 import { settle } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { StepsChecklist } from "./StepsChecklist";
+import { STEP_STATUS_CONFIG, StepList, StepsChecklist } from "./StepsChecklist";
 
 const ALL_STATUS_STEPS = [
   { title: "Read existing code", status: "done" },
@@ -201,5 +201,12 @@ describe("StepsChecklist", () => {
     items = within(within(region).getByRole("list")).getAllByRole("listitem");
     expect(items[1]).toHaveTextContent("Done: Build checklist");
     expect(items[1]).not.toHaveTextContent("In progress");
+  });
+
+  it("exports STEP_STATUS_CONFIG and StepList for shared checklist rendering", () => {
+    expect(Object.keys(STEP_STATUS_CONFIG)).toEqual(["pending", "in_progress", "done", "skipped", "failed"]);
+    render(<StepList steps={ALL_STATUS_STEPS} />);
+    const list = screen.getByRole("list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
   });
 });

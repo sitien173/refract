@@ -71,6 +71,8 @@ it("uses a fixed-frame flex layout where only the job list panel scrolls at the 
   const filtersRow = consoleRegion.firstElementChild as HTMLElement;
   expect(filtersRow).toHaveClass("shrink-0");
   expect(filtersRow).toContainElement(screen.getByLabelText("Search"));
+  expect(filtersRow).toContainElement(screen.getByRole("switch", { name: "Show dismissed" }));
+  expect(filtersRow).toContainElement(screen.getByRole("switch", { name: "Show removed worktrees" }));
 
   const panelGroup = container.querySelector("[data-panel-group]");
   expect(panelGroup).not.toBeNull();

@@ -4,6 +4,7 @@ const TOOL_SHORT_NAME = "refract_progress";
 const TOOL_FULL_NAME = "mcp__refract__refract_progress";
 const REFRACT_MCP_SERVER = "plugin_refract_refract";
 const REFRACT_MCP_LIST_TOOL = "list";
+const REFRACT_MCP_PUBLISH_PROGRESS_TOOL = "publish_progress";
 const REFRACT_MCP_TOOL_PATTERN = /^mcp__plugin_refract_refract__/;
 
 const MIN_STEPS = 1;
@@ -78,6 +79,9 @@ let pollTimer = null;
 let hideTimer = null;
 let consecutiveFailures = 0;
 let pollInFlight = false;
+let publishInFlight = false;
+let pendingPublish = null;
+let publishGeneration = 0;
 
 /**
  * Returns a defensive copy of the current Coordinator progress list, or null.
@@ -229,6 +233,9 @@ function resetModuleState() {
   rootSeq += 1;
   consecutiveFailures = 0;
   pollInFlight = false;
+  publishInFlight = false;
+  pendingPublish = null;
+  publishGeneration += 1;
 }
 
 function safeInvalidate($) {
@@ -427,6 +434,52 @@ function startPollTimer($) {
   }
 }
 
+function copyProgressState(state) {
+  return {
+    title: state.title,
+    steps: state.steps.map((step) => ({ title: step.title, status: step.status })),
+  };
+}
+
+async function drainPublish($) {
+  if (publishInFlight) {
+    return;
+  }
+  publishInFlight = true;
+  const gen = publishGeneration;
+  try {
+    while (pendingPublish !== null && gen === publishGeneration) {
+      const nextItem = pendingPublish;
+      pendingPublish = null;
+      try {
+        const targetRoot = nextItem.root ?? (await resolveGitRoot($, sessionCwd));
+        if (gen !== publishGeneration || targetRoot === null) {
+          continue;
+        }
+        await $.mcp.call(REFRACT_MCP_SERVER, REFRACT_MCP_PUBLISH_PROGRESS_TOOL, {
+          path: targetRoot,
+          title: nextItem.state.title,
+          steps: nextItem.state.steps,
+        });
+      } catch {
+        // Failed or rejected publish never changes the reply, band, or hide timer.
+      }
+    }
+  } finally {
+    if (gen === publishGeneration) {
+      publishInFlight = false;
+    }
+  }
+}
+
+function enqueuePublish($, root, state) {
+  if (gitRootResolved && root === null) {
+    return;
+  }
+  pendingPublish = { root, state: copyProgressState(state) };
+  void drainPublish($);
+}
+
 function ensurePolling($) {
   if (pollTimer !== null) {
     return;
@@ -518,6 +571,7 @@ export function register(on) {
     coordinatorState = checked.value;
     coordinatorVersion += 1;
     await updateCoordinatorSchedule($, coordinatorState.steps, coordinatorVersion);
+    enqueuePublish($, gitRoot, coordinatorState);
     consecutiveFailures = 0;
     ensurePolling($);
     safeInvalidate($);

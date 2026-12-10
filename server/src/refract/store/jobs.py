@@ -17,8 +17,11 @@ from refract.store.schema import utc_now
 
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
 _TERMINAL_SQL = ",".join("?" for _ in _TERMINAL)
+DISMISSABLE_STATES = ("failed", "cancelled", "interrupted")
+_DISMISSABLE_SQL = ",".join("?" for _ in DISMISSABLE_STATES)
 _LATEST = "SELECT a.{column} FROM attempts a WHERE a.job_id=j.id {extra} ORDER BY a.seq DESC LIMIT 1"
 _TARGET = "COALESCE((" + _LATEST.format(column="target", extra="") + "), '')"
+_EFFECTIVE_REASONING = "COALESCE((" + _LATEST.format(column="reasoning", extra="") + "), '')"
 MAX_SEARCH_LENGTH = 200
 _SEARCH_COLUMNS = (
     "j.id",
@@ -32,6 +35,7 @@ _SEARCH_COLUMNS = (
 # Model, duration, and token totals live on attempts; the job row reports them through these columns.
 DERIVED = ", ".join([
     f"{_TARGET} AS target",
+    f"{_EFFECTIVE_REASONING} AS effective_reasoning",
     "(" + _LATEST.format(column="model", extra="") + ") AS model",
     "(" + _LATEST.format(column="steps", extra="") + ") AS steps",
     "(SELECT SUM(a.duration_ms) FROM attempts a WHERE a.job_id=j.id) AS duration_ms",
@@ -52,6 +56,7 @@ _ACTIVE_OVERVIEW_SQL = (
     " SELECT j.id, j.state, j.agent, j.profile, COALESCE(p.root, '') AS project_root,"
     " j.created_at, j.started_at, j.plan_json,"
     " COALESCE(a.target, '') AS target,"
+    " COALESCE(a.reasoning, '') AS effective_reasoning,"
     " a.seq AS attempt_seq,"
     " a.started_at AS attempt_started_at,"
     " a.steps AS steps"
@@ -64,13 +69,13 @@ _ACTIVE_OVERVIEW_SQL = (
 )
 _RECENT_FAILURES_COUNT_SQL = (
     "SELECT COUNT(*) FROM jobs"
-    " WHERE state = 'failed' AND COALESCE(finished_at, updated_at) >= ?"
+    " WHERE state = 'failed' AND dismissed = 0 AND COALESCE(finished_at, updated_at) >= ?"
 )
 _RECENT_FAILURES_SQL = (
     f"SELECT j.id, j.agent, {_TARGET} AS target, j.failure_kind,"
     " COALESCE(j.finished_at, j.updated_at) AS finished_at"
     " FROM jobs j"
-    " WHERE j.state = 'failed' AND COALESCE(j.finished_at, j.updated_at) >= ?"
+    " WHERE j.state = 'failed' AND j.dismissed = 0 AND COALESCE(j.finished_at, j.updated_at) >= ?"
     " ORDER BY COALESCE(j.finished_at, j.updated_at) DESC, j.id DESC"
     " LIMIT ?"
 )
@@ -150,6 +155,19 @@ def start(conn: sqlite3.Connection, job_id: str) -> bool:
 @writes
 def set_pgid(conn: sqlite3.Connection, job_id: str, pgid: int) -> None:
     conn.execute("UPDATE jobs SET pgid=? WHERE id=?", (pgid, job_id))
+
+
+@writes
+def set_dismissed(conn: sqlite3.Connection, job_id: str, dismissed: bool) -> str:
+    """Set `dismissed` for a failed, cancelled, or interrupted job without altering `updated_at`."""
+    updated = conn.execute(
+        f"UPDATE jobs SET dismissed = ? WHERE id = ? AND state IN ({_DISMISSABLE_SQL})",
+        (1 if dismissed else 0, job_id, *DISMISSABLE_STATES),
+    ).rowcount
+    if updated == 1:
+        return "updated"
+    row = conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return "unknown_job" if row is None else "invalid_state"
 
 
 def finish(
@@ -265,6 +283,8 @@ def summaries(
     conn: sqlite3.Connection, *, state: str | None, project_id: str | None, agent: str | None,
     target: str | None, q: str | None, cursor: str | None, limit: int,
     project_ids: Sequence[str] | None = None,
+    show_dismissed: bool = False,
+    excluded_project_ids: Sequence[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     if limit <= 0 or limit > 200:
         raise ValueError("limit must be between 1 and 200")
@@ -280,6 +300,13 @@ def summaries(
             return [], None
     clauses: list[str] = []
     params: list[Any] = []
+    if not show_dismissed:
+        clauses.append("j.dismissed = 0")
+    if excluded_project_ids:
+        excluded_list = list(dict.fromkeys(excluded_project_ids))
+        placeholders = ", ".join("?" for _ in excluded_list)
+        clauses.append(f"j.project_id NOT IN ({placeholders})")
+        params.extend(excluded_list)
     for column, value in (("j.state", state), ("j.project_id", project_id), ("j.agent", agent), (_TARGET, target)):
         if value is not None:
             clauses.append(f"{column} = ?")
@@ -301,7 +328,8 @@ def summaries(
         params.extend([created_at, created_at, cursor_id])
     sql = (
         f"SELECT j.id, j.state, j.project_id, COALESCE(p.root, '') AS project_root, j.agent, j.profile, "
-        f"{_TARGET} AS target, j.session, j.from_job, j.failure_kind, j.created_at, j.updated_at "
+        f"{_TARGET} AS target, {_EFFECTIVE_REASONING} AS effective_reasoning, "
+        "j.session, j.from_job, j.failure_kind, j.dismissed, j.created_at, j.updated_at "
         "FROM jobs j LEFT JOIN projects p ON j.project_id = p.id"
         + (" WHERE " + " AND ".join(clauses) if clauses else "")
         + " ORDER BY j.created_at DESC, j.id DESC LIMIT ?"
@@ -310,7 +338,7 @@ def summaries(
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = encode_cursor(page[-1]["created_at"], page[-1]["id"]) if has_more and page else None
-    return [dict(row) for row in page], next_cursor
+    return [{**dict(row), "dismissed": bool(row["dismissed"])} for row in page], next_cursor
 
 
 def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:

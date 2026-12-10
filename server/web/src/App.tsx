@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { DashboardApiError, StatsDays, StatsResponse } from "./api";
+import type { DashboardApiError, JobSummary, StatsDays, StatsResponse } from "./api";
 import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -67,6 +67,10 @@ export function App() {
     setAnnouncement("Job not found");
   }, [navigate]);
 
+  const clearHiddenSelection = useCallback(() => {
+    navigate(CONSOLE_PATH + location.search, { keepAnnouncement: true, replace: true });
+  }, [navigate]);
+
   const isOverview = route.view === "overview";
   const isConsole = route.view === "console";
 
@@ -84,6 +88,11 @@ export function App() {
   }, [mutateRefreshQuotas, refreshQuotasPending]);
 
   const pages = useJobPages(route.filters, undefined, isConsole);
+  const latestJobsRef = useRef(pages.jobs);
+  latestJobsRef.current = pages.jobs;
+  const showDismissedRef = useRef(route.filters.show_dismissed === "1");
+  showDismissedRef.current = route.filters.show_dismissed === "1";
+  const pendingHideCheckRef = useRef<{ jobId: string; prevJobs: JobSummary[] } | null>(null);
 
   const overviewQuery = useOverview({ enabled: isOverview });
   const overviewError = overviewQuery.error ? (messageOf(overviewQuery.error) ?? "Unable to load overview.") : null;
@@ -156,20 +165,49 @@ export function App() {
 
   const followRetry = useCallback((id: string) => navigate(jobPath(id) + location.search, { keepAnnouncement: true }), [navigate]);
 
+  const handleDismissed = useCallback((jobId: string, dismissed: boolean) => {
+    if (dismissed && !showDismissedRef.current) {
+      pendingHideCheckRef.current = { jobId, prevJobs: latestJobsRef.current };
+    }
+  }, []);
+
   const jobActions = useJobActions({
     jobId: route.jobId,
     announce: setAnnouncement,
     onRetried: followRetry,
+    onDismissed: handleDismissed,
   });
 
-  const changeFilter = useCallback((key: string, value: string) => {
-    const url = new URL(location.href);
-    if (value) url.searchParams.set(key, value);
-    else url.searchParams.delete(key);
-    url.searchParams.delete("cursor");
-    history.replaceState({}, "", url);
-    setRoute(readRoute(url));
-  }, []);
+  const changeFilter = useCallback(
+    (key: string, value: string) => {
+      if ((key === "show_dismissed" || key === "show_removed") && !value && route.jobId) {
+        pendingHideCheckRef.current = { jobId: route.jobId, prevJobs: latestJobsRef.current };
+      }
+      const url = new URL(location.href);
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+      url.searchParams.delete("cursor");
+      history.replaceState({}, "", url);
+      setRoute(readRoute(url));
+    },
+    [route.jobId],
+  );
+
+  useEffect(() => {
+    const pending = pendingHideCheckRef.current;
+    if (!pending) return;
+    if (route.jobId !== pending.jobId) {
+      pendingHideCheckRef.current = null;
+      return;
+    }
+    if (pages.loading || pages.error || pages.jobs === pending.prevJobs) return;
+    pendingHideCheckRef.current = null;
+    const stillVisible = pages.jobs.some((job) => job.id === pending.jobId);
+    const wasInList = pending.prevJobs.some((job) => job.id === pending.jobId);
+    if (!stillVisible && wasInList) {
+      clearHiddenSelection();
+    }
+  }, [route.jobId, pages.jobs, pages.loading, pages.error, clearHiddenSelection]);
 
   return (
     <div className={isConsole ? "flex h-dvh flex-col overflow-y-auto [&>.view-nav-bar]:shrink-0" : "min-h-screen"}>
@@ -235,11 +273,13 @@ export function App() {
               <JobActions
                 jobId={route.jobId ?? undefined}
                 state={detail?.state}
+                dismissed={detail?.dismissed}
                 pendingQuestion={detail?.pending_question ?? null}
                 busy={jobActions.busy}
                 onCancel={jobActions.cancel}
                 onRetry={jobActions.retry}
                 onAnswer={jobActions.answer}
+                onDismiss={jobActions.dismiss}
               />
             }
           />

@@ -2,7 +2,8 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, TargetsResponse, TokenTotals } from "../api";
+import type { CoordinatorProgress, Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, TargetsResponse } from "../api";
+import { CoordinatorProgressCard } from "../components/CoordinatorProgressCard";
 import { DashboardRow } from "../components/dashboard/DashboardRow";
 import { Panel } from "../components/dashboard/Panel";
 import { StatPanel } from "../components/dashboard/StatPanel";
@@ -11,7 +12,7 @@ import { TimeSeriesPanel } from "../components/dashboard/TimeSeriesPanel";
 import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
 import { TargetsTable } from "../components/TargetsTable";
 import { fixed } from "../lib/format";
-import { type JobStateTone, jobStateTone } from "../lib/jobs";
+import { formatReasoning, type JobStateTone, jobStateTone } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
 import { buildChartSeries, type ChartSeriesData, extractCacheHitRatios, extractTokenTotals } from "../lib/series";
 import { jobPath } from "../router";
@@ -351,6 +352,9 @@ function NowRunningCard({
                   Target
                 </th>
                 <th scope="col" className="py-2 pr-3 font-medium">
+                  Reasoning
+                </th>
+                <th scope="col" className="py-2 pr-3 font-medium">
                   Elapsed
                 </th>
                 <th scope="col" className="py-2 pr-3 font-medium">
@@ -390,6 +394,7 @@ function NowRunningCard({
                     </td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{job.agent || "-"}</td>
                     <td className="py-2.5 pr-3 whitespace-nowrap">{job.target || "-"}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
                     <td className="py-2.5 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
                     <td className="py-2.5 pr-3">
                       {job.steps ? (
@@ -567,7 +572,6 @@ const HOUR_SECONDS = 3_600;
 type StatsCharts = {
   jobs: ChartSeriesData;
   successRate: ChartSeriesData;
-  duration: ChartSeriesData;
   tokens: ChartSeriesData;
   cacheRatio: ChartSeriesData;
   attempts: ChartSeriesData;
@@ -596,7 +600,6 @@ function buildStatsCharts(stats: StatsResponse | null): StatsCharts | null {
       colors: JOB_STATE_COLORS,
     }),
     successRate: buildChartSeries({ buckets, bucketS, extract: (b) => b.success_rate_by_target, missing: "gap" }),
-    duration: buildChartSeries({ buckets, bucketS, extract: (b) => b.mean_attempt_duration_ms_by_target, missing: "gap" }),
     tokens: buildChartSeries({ buckets, bucketS, extract: extractTokenTotals, missing: "zero" }),
     cacheRatio: buildChartSeries({ buckets, bucketS, extract: extractCacheHitRatios, missing: "gap" }),
     attempts: buildChartSeries({
@@ -647,6 +650,19 @@ function StatusStatPanels({ stats, panel }: { stats: StatsResponse | null; panel
   );
 }
 
+function CoordinatorProgressRow({ snapshots }: { snapshots: readonly CoordinatorProgress[] }) {
+  if (snapshots.length === 0) return null;
+  return (
+    <DashboardRow id="coordinator-progress" title="Coordinator progress">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {snapshots.map((snapshot) => (
+          <CoordinatorProgressCard key={snapshot.repo_root} snapshot={snapshot} />
+        ))}
+      </div>
+    </DashboardRow>
+  );
+}
+
 function StatusRow({
   tiles,
   stats,
@@ -675,44 +691,7 @@ function StatusRow({
   );
 }
 
-function BreakdownPanel({ stats, panel }: { stats: StatsResponse | null; panel: StatsPanelState }) {
-  const breakdown = stats?.work_delegated.breakdown ?? [];
-  const label = "Jobs by profile, agent, target, and state";
-  return (
-    <Panel title={label} {...panel} hasData={stats !== null}>
-      {breakdown.length === 0 ? (
-        <p className="py-4 text-center text-xs text-muted-foreground">No jobs finished in this window.</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table aria-label={label} className="w-full border-collapse text-left text-xs">
-            <thead className="text-muted-foreground">
-              <tr>
-                {["Profile", "Agent", "Target", "State", "Jobs"].map((heading) => (
-                  <th key={heading} scope="col" className="py-1 pr-3 font-medium">
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {breakdown.map((row) => (
-                <tr key={`${row.profile}/${row.agent}/${row.target}/${row.state}`} className="border-t border-border/60">
-                  <td className="py-1 pr-3">{row.profile}</td>
-                  <td className="py-1 pr-3">{row.agent}</td>
-                  <td className="py-1 pr-3">{row.target}</td>
-                  <td className="py-1 pr-3">{row.state}</td>
-                  <td className="py-1 pr-3 tabular-nums">{count(row.jobs)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Panel>
-  );
-}
-
-function JobsRow({ stats, charts, panel }: { stats: StatsResponse | null; charts: StatsCharts | null; panel: StatsPanelState }) {
+function JobsRow({ charts, panel }: { charts: StatsCharts | null; panel: StatsPanelState }) {
   return (
     <DashboardRow id="jobs" title="Jobs">
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -726,77 +705,12 @@ function JobsRow({ stats, charts, panel }: { stats: StatsResponse | null; charts
           yDomain={[0, 1]}
           {...panel}
         />
-        <TimeSeriesPanel
-          title="Mean attempt duration by target"
-          variant="line"
-          data={charts?.duration ?? null}
-          formatValue={formatDurationCompact}
-          yTickFormatter={formatDurationCompact}
-          {...panel}
-        />
-        <BreakdownPanel stats={stats} panel={panel} />
       </div>
     </DashboardRow>
   );
 }
 
-function TokenTable({ title, rows }: { title: string; rows: Record<string, TokenTotals> }) {
-  return (
-    <div className="overflow-x-auto">
-      <table aria-label={title} className="w-full border-collapse text-left text-xs">
-        <thead className="text-muted-foreground">
-          <tr>
-            {["Name", "Jobs", "Uncached input", "Output", "Cache read", "Cache write", "Cache hit ratio"].map((heading) => (
-              <th key={heading} scope="col" className="py-1 pr-3 font-medium">
-                {heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {Object.entries(rows).map(([name, row]) => (
-            <tr key={name} className="border-t border-border/60">
-              <td className="py-1 pr-3">{name}</td>
-              <td className="py-1 pr-3 tabular-nums">{count(row.jobs)}</td>
-              <td className="py-1 pr-3 tabular-nums">{count(row.uncached_input)}</td>
-              <td className="py-1 pr-3 tabular-nums">{count(row.output)}</td>
-              <td className="py-1 pr-3 tabular-nums">{count(row.cache_read)}</td>
-              <td className="py-1 pr-3 tabular-nums">{count(row.cache_write)}</td>
-              <td className="py-1 pr-3 tabular-nums">{percent(row.cache_hit_ratio)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function TokenTablesPanel({ stats, panel }: { stats: StatsResponse | null; panel: StatsPanelState }) {
-  const tokens = stats?.tokens;
-  const empty = tokens !== undefined && Object.keys(tokens.by_model).length === 0 && Object.keys(tokens.by_backend).length === 0 && Object.keys(tokens.by_target).length === 0;
-  return (
-    <Panel
-      title="Tokens by model, backend, and target"
-      description="Tables count tokens per job with the last attempt's model."
-      {...panel}
-      hasData={stats !== null}
-      className="xl:col-span-2"
-    >
-      {tokens &&
-        (empty ? (
-          <p className="py-4 text-center text-xs text-muted-foreground">No token usage in this window.</p>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <TokenTable title="Tokens by model" rows={tokens.by_model} />
-            <TokenTable title="Tokens by backend" rows={tokens.by_backend} />
-            <TokenTable title="Tokens by target" rows={tokens.by_target} />
-          </div>
-        ))}
-    </Panel>
-  );
-}
-
-function TokensRow({ stats, charts, panel }: { stats: StatsResponse | null; charts: StatsCharts | null; panel: StatsPanelState }) {
+function TokensRow({ charts, panel }: { charts: StatsCharts | null; panel: StatsPanelState }) {
   return (
     <DashboardRow id="tokens" title="Tokens">
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
@@ -811,7 +725,6 @@ function TokensRow({ stats, charts, panel }: { stats: StatsResponse | null; char
           yDomain={[0, 1]}
           {...panel}
         />
-        <TokenTablesPanel stats={stats} panel={panel} />
       </div>
     </DashboardRow>
   );
@@ -1011,12 +924,15 @@ export function OverviewView({
         </div>
       </StatusRow>
 
-      <JobsRow stats={stats} charts={charts} panel={panel} />
-      <TokensRow stats={stats} charts={charts} panel={panel} />
+      <QuotasRow quotas={quotas} loading={quotasLoading} error={quotasError} refreshing={quotasRefreshing} onRefresh={onRefreshQuotas} nowMs={nowMs} />
+
+      <CoordinatorProgressRow snapshots={overview?.coordinator_progress ?? []} />
+
+      <JobsRow charts={charts} panel={panel} />
+      <TokensRow charts={charts} panel={panel} />
       <FailoverRow stats={stats} charts={charts} panel={panel} />
 
       <TargetsRow targets={targets} loading={targetsLoading} error={targetsError} />
-      <QuotasRow quotas={quotas} loading={quotasLoading} error={quotasError} refreshing={quotasRefreshing} onRefresh={onRefreshQuotas} nowMs={nowMs} />
     </main>
   );
 }

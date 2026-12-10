@@ -135,3 +135,17 @@ it("builds a tab URL that keeps filters and drops the default tab", () => {
   expect(tabUrl(url, "attempts").search).toBe("?state=running&tab=attempts");
   expect(tabUrl(url, "transcript").search).toBe("?state=running");
 });
+
+it("reads show_dismissed and show_removed filters when set to 1 and redirects overview URLs carrying them", () => {
+  for (const query of ["show_dismissed=1", "show_removed=1", "show_dismissed=1&show_removed=1"]) {
+    const overviewUrl = new URL(`http://localhost/dashboard/?${query}`);
+    expect(routeRedirect(overviewUrl)).toBe(`/dashboard/jobs?${query}`);
+    expect(readRoute(overviewUrl).view).toBe("console");
+  }
+
+  expect(readRoute(new URL("http://localhost/dashboard/jobs?show_dismissed=1&show_removed=1")).filters).toEqual({
+    show_dismissed: "1",
+    show_removed: "1",
+  });
+  expect(readRoute(new URL("http://localhost/dashboard/jobs?show_dismissed=0&show_removed=false")).filters).toEqual({});
+});

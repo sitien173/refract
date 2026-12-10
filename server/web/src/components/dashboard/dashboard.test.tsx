@@ -15,7 +15,7 @@ function makeBucket(startS: number, overrides: Partial<StatsSeriesBucket> = {}):
     start_s: startS,
     jobs_finished_by_state: {},
     success_rate_by_target: {},
-    mean_attempt_duration_ms_by_target: {},
+    mean_attempt_duration_ms_by_project: {},
     tokens_by_model: {},
     attempts_by_reason: {},
     ...overrides,

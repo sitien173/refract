@@ -46,9 +46,15 @@ export type JobLike = {
   agent: string | null;
   session?: string | null;
   target: string | null;
+  effective_reasoning?: string | null;
   updated_at?: string;
   created_at?: string;
 };
+
+export function formatReasoning(reasoning: string | null | undefined): string {
+  const trimmed = reasoning?.trim();
+  return trimmed ? trimmed : "default";
+}
 
 export type JobLabelResult = {
   title: string;
@@ -127,6 +133,7 @@ export function jobLabel(job: JobLike, now?: number): JobLabelResult {
 
   const parts: string[] = [];
   if (job.target) parts.push(job.target);
+  parts.push(formatReasoning(job.effective_reasoning));
   if (job.updated_at && !Number.isNaN(Date.parse(job.updated_at))) parts.push(formatRelativeTime(job.updated_at, now));
   if (job.id) parts.push(job.id.slice(0, 8));
 

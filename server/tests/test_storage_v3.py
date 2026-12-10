@@ -22,7 +22,7 @@ V3_COLUMNS = {
     "jobs": {
         "id", "project_id", "agent", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
         "failure_kind", "error", "next_target", "result", "events_committed", "content_pruned", "pgid", "plan_json",
-        "created_at", "started_at", "finished_at", "updated_at",
+        "created_at", "started_at", "finished_at", "updated_at", "dismissed",
     },
     "attempts": {
         "id", "job_id", "seq", "reason", "target", "backend", "model", "state", "failure_kind", "replay_safe",
@@ -120,7 +120,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 5
+    assert _user_version(path) == 6
 
 
 def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
@@ -198,7 +198,7 @@ def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 5
+    assert _user_version(path) == 6
 
 
 def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:

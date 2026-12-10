@@ -93,6 +93,7 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
         "target": {"path", "action", "scope", "id", "values"},
         "profile": {"path", "action", "scope", "id", "extends", "agents"},
         "agent": {"path", "action", "scope", "name", "description", "body", "body_path", "rules", "fallback"},
+        "publish_progress": {"path", "title", "steps"},
     }
     tools = {tool.name: tool for tool in await mcp.list_tools()}
 
@@ -255,7 +256,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert set(tools) == {
         "submit", "wait", "answer", "cancel", "list",
-        "target", "profile", "agent",
+        "target", "profile", "agent", "publish_progress",
     }
     assert "list" in tools["submit"].input_schema["properties"]["agent"]["description"]
     assert tools["wait"].input_schema["properties"]["timeout_s"]["minimum"] == 0
@@ -275,6 +276,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         "target": (False, True, False, False),
         "profile": (False, True, False, False),
         "agent": (False, True, False, False),
+        "publish_progress": (False, False, True, False),
     }
     for name, expected_hints in expected_annotations.items():
         annotations = tools[name].annotations
@@ -1809,16 +1811,16 @@ def test_v2026_http_discover_lists_protocol_version(v2026_http) -> None:
     assert _V2026_VERSION in _v2026_messages(response)[-1]["result"]["supportedVersions"]
 
 
-def test_v2026_http_tools_list_returns_the_eight_tools(v2026_http) -> None:
+def test_v2026_http_tools_list_returns_the_nine_tools(v2026_http) -> None:
     client, _runtime = v2026_http
     response = _v2026_post(client, "tools/list")
     assert response.status_code == 200, response.text
     tools = _v2026_messages(response)[-1]["result"]["tools"]
     assert {tool["name"] for tool in tools} == {
         "submit", "wait", "answer", "cancel", "list",
-        "target", "profile", "agent",
+        "target", "profile", "agent", "publish_progress",
     }
-    assert len(tools) == 8
+    assert len(tools) == 9
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
@@ -1909,4 +1911,4 @@ def test_2025_http_session_round_trip(v2026_http) -> None:
 
     listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
     assert listed.status_code == 200, listed.text
-    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 8
+    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 9

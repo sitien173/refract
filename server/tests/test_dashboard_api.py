@@ -382,6 +382,201 @@ async def test_post_answer_matching_stale_and_validation() -> None:
     assert runtime.answer_calls == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state",
+    ["failed", "cancelled", "interrupted"],
+    ids=["failed", "cancelled", "interrupted"],
+)
+async def test_post_dismiss_and_undismiss_allowed_states_preserves_updated_at(tmp_path: Any, state: str) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        db.create_job(
+            job_id="job-d",
+            project_id=project.id,
+            agent="adviser",
+            profile="balanced",
+            prompt="hello",
+            plan_json="{}",
+            session="s1",
+        )
+        with db._connection:
+            db._connection.execute(
+                "UPDATE jobs SET state = ?, updated_at = '2026-01-01T00:00:00+00:00' WHERE id = 'job-d'",
+                (state,),
+            )
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+
+        status, body, headers = await api_request(
+            app,
+            "/dashboard/api/jobs/job-d/dismiss",
+            headers=valid_headers(),
+            body=json.dumps({"dismissed": True}).encode(),
+        )
+        assert status == 200
+        assert body == {"job_id": "job-d", "dismissed": True}
+        assert headers.get("cache-control") == "no-store"
+        record = db.job_record("job-d")
+        assert record is not None
+        assert record["dismissed"] == 1
+        assert record["updated_at"] == "2026-01-01T00:00:00+00:00"
+
+        status, body, _ = await api_request(
+            app,
+            "/dashboard/api/jobs/job-d/dismiss",
+            headers=valid_headers(),
+            body=json.dumps({"dismissed": False}).encode(),
+        )
+        assert status == 200
+        assert body == {"job_id": "job-d", "dismissed": False}
+        record = db.job_record("job-d")
+        assert record is not None
+        assert record["dismissed"] == 0
+        assert record["updated_at"] == "2026-01-01T00:00:00+00:00"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state",
+    ["queued", "running", "succeeded"],
+    ids=["queued", "running", "succeeded"],
+)
+async def test_post_dismiss_refuses_non_dismissable_states_with_409(tmp_path: Any, state: str) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        db.create_job(
+            job_id="job-nd",
+            project_id=project.id,
+            agent="adviser",
+            profile="balanced",
+            prompt="hello",
+            plan_json="{}",
+            session="s1",
+        )
+        with db._connection:
+            db._connection.execute(
+                "UPDATE jobs SET state = ?, updated_at = '2026-01-01T00:00:00+00:00' WHERE id = 'job-nd'",
+                (state,),
+            )
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+
+        status, body, _ = await api_request(
+            app,
+            "/dashboard/api/jobs/job-nd/dismiss",
+            headers=valid_headers(),
+            body=json.dumps({"dismissed": True}).encode(),
+        )
+        assert status == 409
+        assert body["code"] == "invalid_state"
+        record = db.job_record("job-nd")
+        assert record is not None
+        assert record["dismissed"] == 0
+        assert record["updated_at"] == "2026-01-01T00:00:00+00:00"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_post_dismiss_unknown_job_bad_body_csrf_and_inactive_runtime(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project = db.upsert_project(project_id="p1", root="/repo")
+        db.create_job(
+            job_id="job-f",
+            project_id=project.id,
+            agent="adviser",
+            profile="balanced",
+            prompt="hello",
+            plan_json="{}",
+            session="s1",
+        )
+        with db._connection:
+            db._connection.execute("UPDATE jobs SET state = 'failed' WHERE id = 'job-f'")
+
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+
+        # Unknown job -> 404 unknown_job
+        status, body, _ = await api_request(
+            app,
+            "/dashboard/api/jobs/missing/dismiss",
+            headers=valid_headers(),
+            body=json.dumps({"dismissed": True}).encode(),
+        )
+        assert status == 404
+        assert body["code"] == "unknown_job"
+
+        # Bad bodies -> 400 invalid_request
+        for raw_body in (
+            b"{}",
+            b'{"dismissed": "true"}',
+            b'{"dismissed": 1}',
+            b'{"dismissed": null}',
+            b'{"dismissed": true, "extra": 1}',
+            b"{bad-json",
+            b"[]",
+        ):
+            status, body, _ = await api_request(
+                app,
+                "/dashboard/api/jobs/job-f/dismiss",
+                headers=valid_headers(),
+                body=raw_body,
+            )
+            assert status == 400
+            assert body["code"] == "invalid_request"
+
+        # CSRF refusal -> 403 csrf_rejected
+        status, body, _ = await api_request(
+            app,
+            "/dashboard/api/jobs/job-f/dismiss",
+            headers=((DASHBOARD_HEADER, DASHBOARD_HEADER_VALUE), ("Content-Type", "application/json")),
+            body=b'{"dismissed": true}',
+        )
+        assert status == 403
+        assert body["code"] == "csrf_rejected"
+
+        status, body, _ = await api_request(
+            app,
+            "/dashboard/api/jobs/job-f/dismiss",
+            headers=valid_headers(token_header="wrong"),
+            body=b'{"dismissed": true}',
+        )
+        assert status == 403
+        assert body["code"] == "csrf_rejected"
+
+        # Non-loopback -> 403
+        status, _, _ = await api_request(
+            app,
+            "/dashboard/api/jobs/job-f/dismiss",
+            headers=valid_headers(),
+            body=b'{"dismissed": true}',
+            client_host="192.0.2.10",
+        )
+        assert status == 403
+
+        # Inactive runtime -> 503
+        inactive_app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+        status, body, _ = await api_request(
+            inactive_app,
+            "/dashboard/api/jobs/job-f/dismiss",
+            headers=valid_headers(),
+            body=b'{"dismissed": true}',
+        )
+        assert status == 503
+        assert body["code"] == "runtime_unavailable"
+    finally:
+        db.close()
+
+
 def _attempt(db: Any, job_id: str, target: str, **columns: Any) -> None:
     """Record one finished attempt row; target, model, duration, and tokens live on attempts."""
     names = ", ".join(columns)
@@ -431,7 +626,7 @@ async def test_stats_api_returns_valid_body() -> None:
                 "start_s": entry["start_s"],
                 "jobs_finished_by_state": {},
                 "success_rate_by_target": {},
-                "mean_attempt_duration_ms_by_target": {},
+                "mean_attempt_duration_ms_by_project": {},
                 "tokens_by_model": {},
                 "attempts_by_reason": {},
             }
@@ -444,6 +639,61 @@ async def test_stats_api_returns_valid_body() -> None:
             "jobs": 0,
             "cache_hit_ratio": 0.0,
         }
+    finally:
+        connection.close()
+
+
+@pytest.mark.asyncio
+async def test_stats_api_uses_state_repos_for_project_duration_without_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    from datetime import UTC, datetime, timedelta
+
+    from refract.api.http.repos import RepoInfo
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("subprocess.run must never be called during /dashboard/api/stats")
+        ),
+    )
+
+    connection = sqlite3.connect(":memory:", check_same_thread=False)
+    connection.row_factory = sqlite3.Row
+    connection.executescript(DDL)
+    try:
+        connection.execute("INSERT INTO projects(id, root, created_at) VALUES ('p1', '/repo', 'now')")
+        connection.execute("INSERT INTO projects(id, root, created_at) VALUES ('p2', '/repo/.claude/worktrees/wt', 'now')")
+        stamp = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+        for jid, pid, dur in (("j1", "p1", 100), ("j2", "p2", 300)):
+            connection.execute(
+                "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
+                " created_at, finished_at, updated_at) VALUES (?, ?, 'implement', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
+                (jid, pid, stamp, stamp, stamp),
+            )
+            connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state,"
+                " started_at, finished_at, duration_ms) VALUES (?, 1, 'initial', 't1', 'claude', 'm', 'succeeded', ?, ?, ?)",
+                (jid, stamp, stamp, dur),
+            )
+
+        state = DashboardState(runtime=SimpleNamespace(database=SimpleNamespace(_connection=connection)))
+        state.repos._entries = {
+            "/repo": RepoInfo(repo_root="/repo", branch="main", removed=False),
+            "/repo/.claude/worktrees/wt": RepoInfo(repo_root="/repo", branch="wt", removed=False),
+        }
+        app = Starlette(routes=register_dashboard_routes(state))
+
+        status, body, _ = await api_request(app, "/dashboard/api/stats?days=1", method="GET")
+        assert status == 200
+        non_empty = [
+            entry for entry in body["series"] if entry["mean_attempt_duration_ms_by_project"]
+        ]
+        assert len(non_empty) == 1
+        assert non_empty[0]["mean_attempt_duration_ms_by_project"] == {"/repo": 200.0}
+        assert all("mean_attempt_duration_ms_by_target" not in entry for entry in body["series"])
     finally:
         connection.close()
 
@@ -559,10 +809,12 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     job = body["jobs"][0]
     expected_keys = {
         "id", "state", "project_id", "project_root", "repo_root", "branch", "removed",
-        "agent", "profile", "target", "session", "from_job", "failure_kind",
+        "agent", "profile", "target", "effective_reasoning", "session", "from_job", "failure_kind", "dismissed",
         "created_at", "updated_at",
     }
     assert set(job.keys()) == expected_keys
+    assert job["effective_reasoning"] == ""
+    assert job["dismissed"] is False
     assert job["repo_root"] is None
     assert job["branch"] is None
     assert job["removed"] is None
@@ -768,12 +1020,14 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
 
     expected_keys = {
         "id", "state", "project_id", "project_root", "agent", "profile",
-        "target", "session", "from_job", "failure_kind", "created_at", "updated_at",
+        "target", "session", "from_job", "failure_kind", "dismissed", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
-        "reasoning",
+        "reasoning", "effective_reasoning",
         "attempts",
     }
     assert set(body.keys()) == expected_keys
+    assert body["dismissed"] is False
+    assert body["effective_reasoning"] == ""
     assert body["id"] == "job-detail-test"
     assert body["state"] == "succeeded"
     assert body["project_id"] == "proj-1"
@@ -2192,7 +2446,14 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         status, body, headers = await api_request(app, "/dashboard/api/overview", method="GET")
         assert status == 200
         assert headers.get("cache-control") == "no-store"
-        assert set(body.keys()) == {"now", "counts", "active", "recent_failures"}
+        assert set(body.keys()) == {
+            "now",
+            "counts",
+            "active",
+            "recent_failures",
+            "coordinator_progress",
+        }
+        assert body["coordinator_progress"] == []
 
         now_dt = datetime.fromisoformat(body["now"])
         since_dt = datetime.fromisoformat(body["recent_failures"]["since"])
@@ -2209,7 +2470,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         ]
 
         expected_active_keys = {
-            "id", "state", "agent", "profile", "target", "project_root",
+            "id", "state", "agent", "profile", "target", "effective_reasoning", "project_root",
             "created_at", "started_at", "attempt_seq", "attempt_started_at",
             "timeout_s", "deadline_at", "steps", "pending_question",
         }
@@ -2223,6 +2484,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "agent": "worker-implement",
             "profile": "base",
             "target": "",
+            "effective_reasoning": "",
             "project_root": "/repo/one",
             "created_at": t1,
             "started_at": None,
@@ -2239,6 +2501,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "agent": "code-review",
             "profile": "strict",
             "target": "t2",
+            "effective_reasoning": "",
             "project_root": "/repo/two",
             "created_at": t2,
             "started_at": "2026-12-08T08:06:00+00:00",
@@ -2624,7 +2887,7 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
         monkeypatch.setattr(subprocess, "run", fail_git)
         app = Starlette(routes=register_dashboard_routes(state))
 
-        status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        status, body, _ = await api_request(app, "/dashboard/api/jobs?show_removed=1", method="GET")
         assert status == 200
         by_id = {j["id"]: j for j in body["jobs"]}
         assert (by_id["job-a1"]["repo_root"], by_id["job-a1"]["branch"], by_id["job-a1"]["removed"]) == (
@@ -2642,6 +2905,26 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
         assert (by_id["job-o1"]["repo_root"], by_id["job-o1"]["branch"], by_id["job-o1"]["removed"]) == (
             REMOVED_WORKTREES_GROUP, "", True
         )
+
+        # Default (show_removed off) hides removed worktree jobs and prunes removed options.
+        status, default_body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        assert status == 200
+        assert {j["id"] for j in default_body["jobs"]} == {"job-a1", "job-a2", "job-b1", "job-b2"}
+        assert default_body["options"]["repos"] == [
+            {
+                "root": norm_a,
+                "worktrees": [
+                    {"project_id": p_a_main.id, "root": norm_a, "branch": "main", "removed": False},
+                    {"project_id": p_a_wt.id, "root": norm_wt_a, "branch": "feat/ui", "removed": False},
+                ],
+            },
+            {
+                "root": norm_b,
+                "worktrees": [
+                    {"project_id": p_b.id, "root": norm_b, "branch": "dev", "removed": False},
+                ],
+            },
+        ]
 
         # options.projects keeps its exact shape.
         assert all(set(item.keys()) == {"id", "root"} for item in body["options"]["projects"])
@@ -2669,10 +2952,10 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
             },
         ]
 
-        # Filter by repo and paginate across 2 pages (3 Repo A jobs with limit=2).
+        # Filter by repo and paginate across 2 pages (3 Repo A jobs with limit=2 when show_removed=1).
         q_repo_a = quote(norm_a, safe="")
         status, page1, _ = await api_request(
-            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2", method="GET"
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2&show_removed=1", method="GET"
         )
         assert status == 200
         assert [j["id"] for j in page1["jobs"]] == ["job-a3", "job-a2"]
@@ -2680,16 +2963,22 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
 
         q_cursor = quote(page1["next_cursor"], safe="")
         status, page2, _ = await api_request(
-            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2&cursor={q_cursor}", method="GET"
+            app, f"/dashboard/api/jobs?repo={q_repo_a}&limit=2&cursor={q_cursor}&show_removed=1", method="GET"
         )
         assert status == 200
         assert [j["id"] for j in page2["jobs"]] == ["job-a1"]
         assert page2["next_cursor"] is None
 
-        # Filter by sentinel removed-worktrees group.
+        # Filter by sentinel removed-worktrees group requires show_removed=1 to return removed jobs.
         q_removed = quote(REMOVED_WORKTREES_GROUP, safe="")
-        status, removed_page, _ = await api_request(
+        status, hidden_removed_page, _ = await api_request(
             app, f"/dashboard/api/jobs?repo={q_removed}", method="GET"
+        )
+        assert status == 200
+        assert hidden_removed_page["jobs"] == []
+
+        status, removed_page, _ = await api_request(
+            app, f"/dashboard/api/jobs?repo={q_removed}&show_removed=1", method="GET"
         )
         assert status == 200
         assert [j["id"] for j in removed_page["jobs"]] == ["job-o1"]
@@ -2701,7 +2990,7 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
         assert status == 200
         assert empty_page["jobs"] == []
         assert empty_page["next_cursor"] is None
-        assert len(empty_page["options"]["repos"]) == 3
+        assert len(empty_page["options"]["repos"]) == 2
 
         # Unknown repo still validates cursor.
         status, bad_cursor, _ = await api_request(
@@ -3002,3 +3291,317 @@ async def test_get_update_rejects_non_loopback_foreign_host_wrong_method_and_ina
     assert status == 503
     assert body["code"] == "runtime_unavailable"
     assert headers.get("cache-control") == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_get_jobs_show_dismissed_and_show_removed_pagination_and_isolation(tmp_path: Any) -> None:
+    from urllib.parse import quote
+
+    from refract.api.http.overview import get_overview
+    from refract.api.http.repos import RepoInfo
+    from refract.api.mcp import tools
+    from refract.store.database import Database
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        p_active = db.upsert_project(project_id="p-active", root="/repos/active")
+        p_removed = db.upsert_project(project_id="p-removed", root="/repos/gone")
+        p_unmapped = db.upsert_project(project_id="p-unmapped", root="/repos/unmapped")
+
+        # Newer hidden jobs precede older visible jobs so LIMIT + 1 must filter in SQL first.
+        specs = [
+            ("j1-vis", p_active.id, "succeeded", 0, "2026-12-08T10:00:01+00:00"),
+            ("j2-unmapped", p_unmapped.id, "failed", 0, "2026-12-08T10:00:02+00:00"),
+            ("j3-vis", p_active.id, "failed", 0, "2026-12-08T10:00:03+00:00"),
+            ("j4-dismissed", p_active.id, "failed", 1, "2026-12-08T10:00:04+00:00"),
+            ("j5-removed", p_removed.id, "failed", 0, "2026-12-08T10:00:05+00:00"),
+            ("j6-dismissed", p_active.id, "cancelled", 1, "2026-12-08T10:00:06+00:00"),
+        ]
+        for job_id, pid, state, dismissed, ts in specs:
+            db.create_job(
+                job_id=job_id,
+                project_id=pid,
+                agent="adviser",
+                profile="balanced",
+                prompt="p",
+                plan_json="{}",
+                session="s",
+            )
+            with db._connection:
+                db._connection.execute(
+                    "UPDATE jobs SET state=?, dismissed=?, created_at=?, finished_at=?, updated_at=? WHERE id=?",
+                    (state, dismissed, ts, ts, ts, job_id),
+                )
+
+        state = DashboardState(runtime=SimpleNamespace(database=db, ask_registry=None))
+        state.repos._entries = {
+            "/repos/active": RepoInfo(repo_root="/repos/active", branch="main", removed=False),
+            "/repos/gone": RepoInfo(repo_root="Removed worktrees", branch="", removed=True),
+        }
+        app = Starlette(routes=register_dashboard_routes(state))
+
+        # Default: both filters off -> full first page of 2 visible jobs (j3-vis, j2-unmapped), next_cursor -> j1-vis.
+        status, page1, _ = await api_request(app, "/dashboard/api/jobs?limit=2", method="GET")
+        assert status == 200
+        assert [j["id"] for j in page1["jobs"]] == ["j3-vis", "j2-unmapped"]
+        assert [j["dismissed"] for j in page1["jobs"]] == [False, False]
+        assert page1["next_cursor"] is not None
+
+        q_cursor = quote(page1["next_cursor"], safe="")
+        status, page2, _ = await api_request(app, f"/dashboard/api/jobs?limit=2&cursor={q_cursor}", method="GET")
+        assert status == 200
+        assert [j["id"] for j in page2["jobs"]] == ["j1-vis"]
+        assert page2["next_cursor"] is None
+
+        # Non-"1" values keep filters off.
+        for param in ("show_dismissed=0", "show_dismissed=true", "show_removed=0", "show_removed=yes"):
+            status, non_one, _ = await api_request(app, f"/dashboard/api/jobs?{param}", method="GET")
+            assert status == 200
+            assert [j["id"] for j in non_one["jobs"]] == ["j3-vis", "j2-unmapped", "j1-vis"]
+
+        # show_dismissed=1 shows dismissed jobs (still omits removed worktree).
+        status, with_dismissed, _ = await api_request(app, "/dashboard/api/jobs?show_dismissed=1", method="GET")
+        assert status == 200
+        assert [j["id"] for j in with_dismissed["jobs"]] == [
+            "j6-dismissed", "j4-dismissed", "j3-vis", "j2-unmapped", "j1-vis",
+        ]
+        assert {j["id"]: j["dismissed"] for j in with_dismissed["jobs"]} == {
+            "j6-dismissed": True,
+            "j4-dismissed": True,
+            "j3-vis": False,
+            "j2-unmapped": False,
+            "j1-vis": False,
+        }
+
+        # show_removed=1 shows removed worktree job (still omits dismissed).
+        status, with_removed, _ = await api_request(app, "/dashboard/api/jobs?show_removed=1", method="GET")
+        assert status == 200
+        assert [j["id"] for j in with_removed["jobs"]] == ["j5-removed", "j3-vis", "j2-unmapped", "j1-vis"]
+
+        # Both on -> all 6 jobs.
+        status, with_both, _ = await api_request(
+            app, "/dashboard/api/jobs?show_dismissed=1&show_removed=1", method="GET"
+        )
+        assert status == 200
+        assert len(with_both["jobs"]) == 6
+
+        # Job detail still returns dismissed jobs and removed-worktree jobs.
+        class NoAsk:
+            def get_pending(self, _job_id: str) -> None:
+                return None
+
+            async def pending(self, _job_id: str) -> None:
+                return None
+
+        detail_state = DashboardState(runtime=SimpleNamespace(database=db, ask_registry=NoAsk()), repos=state.repos)
+        detail_app = Starlette(routes=register_dashboard_routes(detail_state))
+        status, d_dismissed, _ = await api_request(detail_app, "/dashboard/api/jobs/j6-dismissed", method="GET")
+        assert status == 200
+        assert d_dismissed["dismissed"] is True
+
+        status, d_removed, _ = await api_request(detail_app, "/dashboard/api/jobs/j5-removed", method="GET")
+        assert status == 200
+        assert d_removed["dismissed"] is False
+
+        # MCP payloads have no dismissed key; overview recent_failures omits dismissed failed jobs.
+        job_view = db.job("j4-dismissed")
+        assert job_view is not None
+        mcp_payload = json.loads(await tools._job_response(SimpleNamespace(database=db, ask_registry=NoAsk()), job_view))
+        assert "dismissed" not in mcp_payload
+        assert "dismissed" not in mcp_payload["job"]
+
+        from datetime import UTC, datetime
+
+        overview = get_overview(db, None, now=datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC))
+        assert overview["recent_failures"]["count"] == 3
+        assert "j4-dismissed" not in [item["id"] for item in overview["recent_failures"]["jobs"]]
+
+        db.create_job(
+            job_id="j7-active",
+            project_id=p_active.id,
+            agent="adviser",
+            profile="balanced",
+            prompt="active",
+            plan_json="{}",
+            session="s",
+        )
+        home = tmp_path / "mcp-home"
+        home.mkdir()
+        catalog = SimpleNamespace(home=home, default_profile="balanced", profiles={"balanced": {}}, profile_issues={})
+        mcp_runtime = SimpleNamespace(
+            database=db,
+            ask_registry=NoAsk(),
+            resolve_project=lambda _path: p_active,
+            catalogs=SimpleNamespace(for_root=lambda _root: catalog),
+        )
+        mcp_ctx = SimpleNamespace(
+            request_id="req-list",
+            request_context=SimpleNamespace(lifespan_context=mcp_runtime, request_id="req-list", params={}),
+        )
+        list_payload = json.loads(await tools.list_jobs("/repos/active", mcp_ctx))
+        assert [entry["id"] for entry in list_payload["active"]] == ["j7-active"]
+        assert {entry["id"] for entry in list_payload["recent"]} == {"j6-dismissed", "j4-dismissed", "j3-vis", "j1-vis"}
+        assert all("dismissed" not in entry for entry in list_payload["active"])
+        assert all("dismissed" not in entry for entry in list_payload["recent"])
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_effective_reasoning_across_jobs_overview_and_detail(tmp_path: Any) -> None:
+    from refract.store.database import Database
+
+    class EmptyAskRegistry:
+        def get_pending(self, _job_id: str) -> None:
+            return None
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        proj = db.upsert_project(project_id="p1", root="/repo/one")
+        # 1. Queued job with no attempt and an override in plan_json.
+        db.create_job(
+            job_id="j-queued",
+            project_id=proj.id,
+            agent="consult",
+            profile="base",
+            prompt="queued",
+            plan_json=json.dumps({"selection": {"targets": ["t1"], "reasoning": "low"}}),
+            session="s1",
+        )
+        # 2. Running job whose latest attempt reasoning ("high") differs from plan override ("low").
+        db.create_job(
+            job_id="j-running",
+            project_id=proj.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="running",
+            plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "reasoning": "low"}}),
+            session="s2",
+        )
+        # 3. Terminal job with no plan override whose attempt used target default reasoning ("medium").
+        db.create_job(
+            job_id="j-done",
+            project_id=proj.id,
+            agent="worker-implement",
+            profile="base",
+            prompt="done",
+            plan_json=json.dumps({"selection": {"targets": ["t1"]}}),
+            session="s3",
+        )
+        with db._connection:
+            db._connection.execute(
+                "UPDATE jobs SET state='running', started_at='2026-12-08T09:00:00+00:00' WHERE id='j-running'"
+            )
+            db._connection.execute(
+                "UPDATE jobs SET state='succeeded', finished_at='2026-12-08T09:05:00+00:00' WHERE id='j-done'"
+            )
+            # Insert attempts out of seq order to ensure latest seq determines effective_reasoning.
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, reasoning, state, started_at)"
+                " VALUES ('j-running', 2, 'fallback', 't2', 'codex', 'high', 'running', '2026-12-08T09:02:00+00:00')"
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, reasoning, state, started_at)"
+                " VALUES ('j-running', 1, 'initial', 't1', 'claude', 'xhigh', 'failed', '2026-12-08T09:00:00+00:00')"
+            )
+            db._connection.execute(
+                "INSERT INTO attempts(job_id, seq, reason, target, backend, reasoning, state, started_at)"
+                " VALUES ('j-done', 1, 'initial', 't1', 'claude', 'medium', 'succeeded', '2026-12-08T09:03:00+00:00')"
+            )
+
+        runtime = SimpleNamespace(database=db, ask_registry=EmptyAskRegistry())
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, jobs_body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
+        assert status == 200
+        by_id_list = {item["id"]: item for item in jobs_body["jobs"]}
+        assert by_id_list["j-queued"]["effective_reasoning"] == ""
+        assert by_id_list["j-running"]["effective_reasoning"] == "high"
+        assert by_id_list["j-done"]["effective_reasoning"] == "medium"
+
+        status, overview_body, _ = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        by_id_overview = {item["id"]: item for item in overview_body["active"]}
+        assert by_id_overview["j-queued"]["effective_reasoning"] == ""
+        assert by_id_overview["j-running"]["effective_reasoning"] == "high"
+
+        for job_id, expected_override, expected_effective in (
+            ("j-queued", "low", ""),
+            ("j-running", "low", "high"),
+            ("j-done", "", "medium"),
+        ):
+            status, detail_body, _ = await api_request(app, f"/dashboard/api/jobs/{job_id}", method="GET")
+            assert status == 200
+            assert detail_body["reasoning"] == expected_override
+            assert detail_body["effective_reasoning"] == expected_effective
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_includes_coordinator_progress_ordered_newest_first_and_sse_emits_progress(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from refract.api.http.events import event_stream
+    from refract.api.http.overview import get_overview
+    from refract.scheduling.progress import ProgressBoard
+    from refract.store.database import Database
+    from tests.orchestration_helpers import repository
+    from tests.test_server import _connected_client
+
+    root = repository(tmp_path)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+        with runtime.hub.subscribe() as sub:
+            stream = event_stream(sub, lambda: runtime.closing, keepalive_s=1.0)
+            connected = await anext(stream)
+            assert connected == ": connected\n\n"
+
+            response = await client.call_tool(
+                "publish_progress",
+                {
+                    "path": str(root),
+                    "title": "Phase 3",
+                    "steps": [
+                        {"title": "Step 1", "status": "done"},
+                        {"title": "Step 2", "status": "in_progress"},
+                    ],
+                },
+            )
+            assert not response.is_error
+            frame = await anext(stream)
+            assert json.loads(frame.removeprefix("data: ").strip()) == {
+                "job_id": "",
+                "kind": "progress",
+            }
+            await stream.aclose()
+
+        status, body, _ = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        assert len(body["coordinator_progress"]) == 1
+        snap = body["coordinator_progress"][0]
+        assert snap["repo_root"] == root.resolve().as_posix()
+        assert snap["title"] == "Phase 3"
+        assert snap["finished_at"] is None
+
+    db = Database(tmp_path / "order.db")
+    try:
+        board = ProgressBoard()
+        board.publish("/repo/older", "Older", [{"title": "A", "status": "in_progress"}], now=100.0)
+        board.publish("/repo/newer", "Newer", [{"title": "B", "status": "done"}], now=200.0)
+        board.publish("/repo/expired", "Old done", [{"title": "C", "status": "done"}], now=50.0)
+
+        overview = get_overview(
+            db,
+            None,
+            now=datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=660.0),
+            progress_board=board,
+        )
+        assert [item["repo_root"] for item in overview["coordinator_progress"]] == [
+            "/repo/newer",
+            "/repo/older",
+        ]
+    finally:
+        db.close()

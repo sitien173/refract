@@ -68,7 +68,7 @@ function makeBucket(startS: number, overrides: Partial<StatsSeriesBucket> = {}):
     start_s: startS,
     jobs_finished_by_state: {},
     success_rate_by_target: {},
-    mean_attempt_duration_ms_by_target: {},
+    mean_attempt_duration_ms_by_project: {},
     tokens_by_model: {},
     attempts_by_reason: {},
     ...overrides,
@@ -82,14 +82,14 @@ function makeSeries(): StatsSeriesBucket[] {
     makeBucket(SERIES_T0, {
       jobs_finished_by_state: { succeeded: 4, failed: 1 },
       success_rate_by_target: { "codex-main": 0.8 },
-      mean_attempt_duration_ms_by_target: { "codex-main": 65_000 },
+      mean_attempt_duration_ms_by_project: { "/work/refract": 65_000, "Removed worktrees": 20_000 },
       tokens_by_model: { "gpt-5": { total: 2000, cache_hit_ratio: 0.5 } },
       attempts_by_reason: { initial: 5, fallback: 1 },
     }),
     makeBucket(SERIES_T0 + 86_400, {
       jobs_finished_by_state: { succeeded: 4, failed: 1 },
       success_rate_by_target: { "codex-main": 0.8 },
-      mean_attempt_duration_ms_by_target: { "codex-main": 35_000 },
+      mean_attempt_duration_ms_by_project: { "/work/refract": 35_000 },
       tokens_by_model: { "gpt-5": { total: 3000, cache_hit_ratio: 0.7 } },
       attempts_by_reason: { initial: 5, retry: 1, resume: 1 },
     }),
@@ -191,7 +191,7 @@ describe("OverviewView", () => {
     expect(headings[0]).toHaveProperty("tagName", "H1");
     expect(headings[0]).toHaveTextContent("Overview");
     const h2Texts = headings.filter((h) => h.tagName === "H2").map((h) => h.textContent);
-    expect(h2Texts).toEqual(["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]);
+    expect(h2Texts).toEqual(["Status", "Quotas", "Jobs", "Tokens", "Failover", "Targets"]);
     const h3Texts = headings.filter((h) => h.tagName === "H3").map((h) => h.textContent);
     expect(h3Texts).toContain("Now running");
     expect(h3Texts).toContain("Needs attention");
@@ -231,6 +231,7 @@ describe("OverviewView", () => {
     expect(within(runningRow).getByRole("link", { name: /job-run-1/ })).toHaveAttribute("href", "/dashboard/jobs/job-run-1");
     expect(runningRow).toHaveTextContent("worker-implement");
     expect(runningRow).toHaveTextContent("codex-main");
+    expect(runningRow).toHaveTextContent("default");
     expect(runningRow).toHaveTextContent("5m 00s");
     expect(runningRow).toHaveTextContent("2/5");
     expect(runningRow).toHaveTextContent("Run tests");
@@ -727,24 +728,19 @@ describe("OverviewView", () => {
     expect(within(within(summary).getByRole("region", { name: "Success rate" })).getByText("Last 7 days")).toBeInTheDocument();
   });
 
-  it("renders the 5 time-series panels with legend tables and the job breakdown table", () => {
+  it("renders the 4 time-series panels with legend tables and no duration chart or job breakdown table", () => {
     renderOverview();
 
     const jobs = screen.getByRole("region", { name: "Jobs" });
-    for (const title of ["Jobs finished by state", "Success rate by target", "Mean attempt duration by target"]) {
+    for (const title of ["Jobs finished by state", "Success rate by target"]) {
       const panel = within(jobs).getByRole("region", { name: title });
       expect(within(panel).getByRole("table", { name: `${title} legend` })).toBeInTheDocument();
       expect(within(panel).getByRole("table", { name: `${title} data` })).toBeInTheDocument();
     }
     const states = within(within(jobs).getByRole("region", { name: "Jobs finished by state" })).getByRole("table", { name: "Jobs finished by state legend" });
     expect(within(states).getByRole("row", { name: /Succeeded/ })).toHaveTextContent("4");
-    const durations = within(jobs).getByRole("table", { name: "Mean attempt duration by target legend" });
-    expect(within(durations).getByRole("row", { name: /codex-main/ })).toHaveTextContent("35s");
-    expect(within(durations).getByRole("row", { name: /codex-main/ })).toHaveTextContent("1m 05s");
-
-    const breakdown = within(jobs).getByRole("table", { name: "Jobs by profile, agent, target, and state" });
-    expect(within(breakdown).getAllByRole("row")).toHaveLength(3);
-    expect(within(breakdown).getAllByRole("row")[1]).toHaveTextContent("baseworker-implementcodex-mainsucceeded8");
+    expect(within(jobs).queryByRole("region", { name: "Mean attempt duration by project" })).not.toBeInTheDocument();
+    expect(within(jobs).queryByRole("table", { name: "Jobs by profile, agent, target, and state" })).not.toBeInTheDocument();
 
     const tokens = screen.getByRole("region", { name: "Tokens" });
     for (const title of ["Tokens by model", "Cache hit ratio by model"]) {
@@ -761,16 +757,12 @@ describe("OverviewView", () => {
     expect(within(attempts).getByRole("row", { name: /Resume/ })).toBeInTheDocument();
   });
 
-  it("renders token tables by model, backend, and target and failover saves by kind", () => {
+  it("renders no token tables and shows failover saves by kind", () => {
     renderOverview();
     const tokens = screen.getByRole("region", { name: "Tokens" });
-    for (const [label, name] of [
-      ["Tokens by model", "gpt-5"],
-      ["Tokens by backend", "codex"],
-      ["Tokens by target", "codex-main"],
-    ] as const) {
-      const table = within(tokens).getByRole("table", { name: label });
-      expect(within(table).getByRole("row", { name: new RegExp(name) })).toHaveTextContent("4,000");
+    expect(within(tokens).queryByRole("region", { name: "Tokens by model, backend, and target" })).not.toBeInTheDocument();
+    for (const label of ["Tokens by model", "Tokens by backend", "Tokens by target"]) {
+      expect(within(tokens).queryByRole("table", { name: label })).not.toBeInTheDocument();
     }
 
     const failover = screen.getByRole("region", { name: "Failover" });
@@ -929,7 +921,6 @@ describe("OverviewView", () => {
       expect(summaryPanel("Jobs finished")).toHaveTextContent("3");
       expect(summaryPanel("Success rate")).toHaveTextContent("No finished jobs");
       expect(summaryPanel("Cache hit ratio")).toHaveTextContent("No token data");
-      expect(within(screen.getByRole("table", { name: "Jobs by profile, agent, target, and state" })).getByText("cancelled")).toBeInTheDocument();
     });
 
     it("shows 0.0% cache hit ratio when input tokens exist with zero cache reads", () => {
@@ -970,25 +961,6 @@ describe("OverviewView", () => {
 
       renderOverview();
       expect(screen.queryByText(/Unknown for/)).not.toBeInTheDocument();
-    });
-
-    it("formats token table cells with thousands separators and a percent cache hit ratio, and shows an empty state without token usage", () => {
-      const big = totalsOf({ input: 1_500_000, uncached_input: 1_234_567, output: 2_000_000, cache_read: 265_433, cache_write: 12_345, jobs: 1234, cache_hit_ratio: 0.18 });
-      const { unmount } = renderOverview({ stats: makeStats({ tokens: { total: big, by_backend: { claude: big }, by_model: { "claude-y": big }, by_target: { t2: big } } }) });
-      const row = within(screen.getByRole("table", { name: "Tokens by model" })).getAllByRole("row")[1];
-      expect(
-        within(row)
-          .getAllByRole("cell")
-          .map((cell) => cell.textContent),
-      ).toEqual(["claude-y", "1,234", "1,234,567", "2,000,000", "265,433", "12,345", "18.0%"]);
-      expect(screen.getByRole("table", { name: "Tokens by backend" })).toBeInTheDocument();
-      expect(screen.getByRole("table", { name: "Tokens by target" })).toBeInTheDocument();
-      unmount();
-
-      const empty = totalsOf({ input: 0, uncached_input: 0, output: 0, cache_read: 0, cache_write: 0, jobs: 0, cache_hit_ratio: 0 });
-      renderOverview({ stats: makeStats({ tokens: { total: empty, by_backend: {}, by_model: {}, by_target: {} } }) });
-      expect(screen.getByText("No token usage in this window.")).toBeInTheDocument();
-      expect(screen.queryByRole("table", { name: "Tokens by model" })).not.toBeInTheDocument();
     });
   });
 
@@ -1032,6 +1004,86 @@ describe("OverviewView", () => {
       renderOverview({ anchor: { id: "missing", seq: 1 } });
       expect(spy).not.toHaveBeenCalled();
       spy.mockRestore();
+    });
+  });
+
+  describe("coordinator progress", () => {
+    it("hides the Coordinator progress row when empty and renders one card per snapshot when present", () => {
+      const { rerender } = renderOverview({ overview: makeOverview({ coordinator_progress: [] }) });
+      expect(screen.queryByRole("region", { name: "Coordinator progress" })).not.toBeInTheDocument();
+
+      rerender(
+        <OverviewView
+          overview={makeOverview({
+            coordinator_progress: [
+              {
+                repo_root: "/work/alpha",
+                title: "Alpha rollout",
+                steps: [
+                  { title: "Prep", status: "done" },
+                  { title: "Deploy", status: "in_progress" },
+                ],
+                first_seen_at: "2026-12-10T09:00:00Z",
+                updated_at: "2026-12-10T09:05:00Z",
+                finished_at: null,
+              },
+              {
+                repo_root: "/work/beta",
+                title: "Beta audit",
+                steps: [{ title: "Audit", status: "pending" }],
+                first_seen_at: "2026-12-10T09:01:00Z",
+                updated_at: "2026-12-10T09:04:00Z",
+                finished_at: null,
+              },
+            ],
+          })}
+          overviewFetchedAt={CLIENT_5M_AHEAD}
+          overviewLoading={false}
+          overviewError={null}
+          targets={makeTargetsResponse()}
+          targetsLoading={false}
+          targetsError={null}
+          stats={makeStats()}
+          statsLoading={false}
+          statsError={null}
+          days={7}
+          onDaysChange={vi.fn()}
+          onNavigate={vi.fn()}
+          nowMs={CLIENT_5M_AHEAD}
+        />,
+      );
+
+      const row = screen.getByRole("region", { name: "Coordinator progress" });
+      const cards = within(row).getAllByRole("article");
+      expect(cards).toHaveLength(2);
+      expect(cards[0]).toHaveTextContent("Alpha rollout");
+      expect(within(cards[0]).getByText("alpha")).toHaveAttribute("title", "/work/alpha");
+      expect(cards[0]).toHaveTextContent("1/2");
+      expect(cards[1]).toHaveTextContent("Beta audit");
+      expect(within(cards[1]).getByText("beta")).toHaveAttribute("title", "/work/beta");
+      expect(cards[1]).toHaveTextContent("0/1");
+    });
+
+    it("renders the Reasoning column in Now running with effective_reasoning or default", () => {
+      renderOverview({
+        overview: makeOverview({
+          active: [
+            makeActiveJob({ id: "job-high", effective_reasoning: "high" }),
+            makeActiveJob({ id: "job-empty", effective_reasoning: "" }),
+            makeActiveJob({ id: "job-queued", state: "queued", started_at: null, effective_reasoning: undefined }),
+          ],
+        }),
+      });
+      const table = within(screen.getByRole("region", { name: "Now running" })).getByRole("table", { name: "Now running jobs" });
+      const headers = within(table)
+        .getAllByRole("columnheader")
+        .map((th) => th.textContent);
+      expect(headers).toContain("Reasoning");
+      const reasoningIndex = headers.indexOf("Reasoning");
+      const rows = within(table).getAllByRole("row");
+      expect(within(rows[1]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("high");
+      expect(within(rows[2]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
+      expect(within(rows[3]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
     });
   });
 });

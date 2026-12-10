@@ -7,7 +7,7 @@ function bucket(startS: number, overrides: Partial<StatsSeriesBucket> = {}): Sta
     start_s: startS,
     jobs_finished_by_state: {},
     success_rate_by_target: {},
-    mean_attempt_duration_ms_by_target: {},
+    mean_attempt_duration_ms_by_project: {},
     tokens_by_model: {},
     attempts_by_reason: {},
     ...overrides,
@@ -174,9 +174,9 @@ describe("buildChartSeries", () => {
     Object.defineProperty(map, "__proto__", { value: 400, enumerable: true });
 
     const result = buildChartSeries({
-      buckets: [bucket(t0, { mean_attempt_duration_ms_by_target: map })],
+      buckets: [bucket(t0, { mean_attempt_duration_ms_by_project: map })],
       bucketS: 3600,
-      extract: (b) => b.mean_attempt_duration_ms_by_target,
+      extract: (b) => b.mean_attempt_duration_ms_by_project,
       missing: "gap",
       tzOffsetMinutes: 0,
     });
