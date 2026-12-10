@@ -85,7 +85,7 @@ export function JobActions({ jobId, pendingQuestion, busy, state, onCancel, onRe
             <DialogHeader>
               <DialogTitle>Answer question</DialogTitle>
             </DialogHeader>
-            <p className="text-sm">{pendingQuestion.text}</p>
+            <p className="text-sm break-words">{pendingQuestion.text}</p>
             <label className="text-[0.8125rem] font-medium text-muted-foreground" htmlFor="job-answer">
               Your answer
             </label>

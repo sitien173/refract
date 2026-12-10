@@ -13,7 +13,10 @@ export function DialogContent({ className, children, ...props }: DialogPrimitive
       <DialogPrimitive.Backdrop data-slot="dialog-overlay" className="fixed inset-0 z-50 bg-scrim" />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
-        className={cn("fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md flex-col gap-4 rounded-lg bg-popover p-6 text-popover-foreground shadow-dialog", className)}
+        className={cn(
+          "fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] max-w-md flex-col gap-4 overflow-y-auto rounded-lg bg-popover p-6 text-popover-foreground shadow-dialog",
+          className,
+        )}
         {...props}
       >
         {children}

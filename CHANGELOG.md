@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard now works on phone screens 414 px wide in portrait, with a one-screen-at-a-time Jobs view and touch-friendly quota pills.
 - Fixed a Windows connection error on a rejected cross-origin dashboard POST. The dashboard API now reads the request body, up to 64 KiB, before it returns a CSRF rejection, so Windows clients get the rejection reply instead of a connection error.
 - Fixed two Windows races. The server now retries the database version probe and the update-check cache write when Windows reports a transient access-denied error, such as a `-wal` file that is pending deletion or a cache file that another process has open.
 - Breaking: removed `refract tui` and the `tui` extra, which drops the `textual` dependency. Use the dashboard at `/dashboard/` or the `refract status`, `refract stop`, `refract restart`, and `refract stats` commands instead.

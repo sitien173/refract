@@ -13,7 +13,7 @@ import { useServerEvents } from "./hooks/useServerEvents";
 import { type DashboardTab, daysUrl, jobPath, readRoute, routeRedirect, tabUrl } from "./router";
 import type { TranscriptRow } from "./transcript/reduce";
 import { ConsoleView } from "./views/ConsoleView";
-import { OverviewView } from "./views/OverviewView";
+import { type OverviewAnchor, OverviewView } from "./views/OverviewView";
 
 const CONSOLE_PATH = "/dashboard/jobs";
 const NO_ROWS: readonly TranscriptRow[] = [];
@@ -25,13 +25,28 @@ function withViewTransition(update: () => void) {
   else update();
 }
 
+function locationAnchor(seq: number): OverviewAnchor | null {
+  let id = location.hash.slice(1);
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // A malformed escape keeps the raw text, which names no section.
+  }
+  return id ? { id, seq } : null;
+}
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : null);
 
 export function App() {
   const [route, setRoute] = useState(() => readRoute());
   const [announcement, setAnnouncement] = useState("");
 
+  const anchorSeq = useRef(0);
+  const [anchor, setAnchor] = useState<OverviewAnchor | null>(() => locationAnchor(0));
+
   const syncLocationRoute = useCallback(() => {
+    anchorSeq.current += 1;
+    setAnchor(locationAnchor(anchorSeq.current));
     const redirect = routeRedirect(new URL(location.href));
     if (redirect) history.replaceState({}, "", redirect);
     setRoute(readRoute(new URL(location.href)));
@@ -162,7 +177,7 @@ export function App() {
         current={route.view}
         connectionState={connectionState}
         onNavigate={navigateView}
-        trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} />}
+        trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} onNavigate={navigateView} />}
       />
       <UpdateBanner update={updateQuery.data ?? null} />
       {route.view === "overview" ? (
@@ -185,16 +200,18 @@ export function App() {
           quotasRefreshing={refreshQuotasMutation.isPending}
           onRefreshQuotas={refreshQuotas}
           onNavigate={navigateView}
+          anchor={anchor}
         />
       ) : (
-        <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-3 px-6 py-4">
-          <header className="flex shrink-0 items-center justify-between">
+        <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-3 px-4 py-4 sm:px-6">
+          <header className={route.jobId ? "flex shrink-0 items-center justify-between max-sm:hidden" : "flex shrink-0 items-center justify-between"}>
             <h1 className="text-2xl font-semibold tracking-tight">Refract dashboard</h1>
           </header>
           <ConsoleView
             jobs={pages.jobs}
             selectedId={route.jobId}
             onSelect={selectJob}
+            onBack={() => navigateView(CONSOLE_PATH + location.search)}
             filters={route.filters}
             options={pages.options}
             onFilter={changeFilter}

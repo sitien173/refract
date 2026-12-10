@@ -20,7 +20,7 @@ export function ViewNav({ current, connectionState = "reconnecting", onNavigate,
 
   return (
     <header className="view-nav-bar sticky top-0 z-20 border-b border-border/80">
-      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-3">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-6">
           <span className="text-sm font-semibold tracking-tight text-foreground">Refract</span>
           <nav aria-label="Views" className="flex items-center gap-1.5">
@@ -37,7 +37,7 @@ export function ViewNav({ current, connectionState = "reconnecting", onNavigate,
                     onNavigate(link.href);
                   }}
                   className={cn(
-                    "view-nav-link inline-flex items-center justify-center rounded-md px-3 py-1.5 text-sm font-medium transition duration-(--duration-fast) ease-(--ease-out) select-none active:scale-[0.97] motion-reduce:active:scale-100",
+                    "view-nav-link inline-flex items-center justify-center rounded-md px-3 py-1.5 max-sm:min-h-10 text-sm font-medium transition duration-(--duration-fast) ease-(--ease-out) select-none active:scale-[0.97] motion-reduce:active:scale-100",
                     isCurrent ? "bg-secondary text-secondary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
                   )}
                 >
@@ -47,9 +47,9 @@ export function ViewNav({ current, connectionState = "reconnecting", onNavigate,
             })}
           </nav>
         </div>
-        <div className="flex flex-wrap items-center gap-4">
-          {trailing}
-          <div role="status" aria-live="polite" aria-label="Live updates" className="inline-flex shrink-0 items-center gap-2 text-xs font-medium">
+        <div className="flex flex-wrap items-center gap-4 max-sm:contents">
+          {trailing && <div className="min-w-0 max-sm:order-3 max-sm:w-full max-sm:overflow-x-auto">{trailing}</div>}
+          <div role="status" aria-live="polite" aria-label="Live updates" className="inline-flex shrink-0 items-center gap-2 text-xs font-medium max-sm:order-2">
             <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", isLive ? "bg-success" : "bg-warning")} />
             <span className={isLive ? "text-foreground" : "text-warning-foreground"}>{isLive ? "Live" : "Reconnecting"}</span>
           </div>

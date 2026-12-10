@@ -16,6 +16,9 @@ import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeo
 import { buildChartSeries, type ChartSeriesData, extractCacheHitRatios, extractTokenTotals } from "../lib/series";
 import { jobPath } from "../router";
 
+/** A request to scroll to a section id; a new `seq` asks for a new scroll. */
+export type OverviewAnchor = { id: string; seq: number };
+
 export type OverviewViewProps = {
   overview: Overview | null;
   overviewFetchedAt?: number;
@@ -35,6 +38,7 @@ export type OverviewViewProps = {
   quotasRefreshing?: boolean;
   onRefreshQuotas?: () => void;
   onNavigate: (path: string) => void;
+  anchor?: OverviewAnchor | null;
   nowMs?: number;
 };
 
@@ -527,7 +531,7 @@ function NeedsAttentionCard({
                   className="flex items-center justify-between gap-2 rounded-md bg-error-surface p-3 text-sm text-error-foreground ring-1 ring-destructive/20 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium text-foreground">{job.agent || "job"}</span>
                       {job.failure_kind && (
                         <>
@@ -842,7 +846,7 @@ function FailoverRow({ stats, charts, panel }: { stats: StatsResponse | null; ch
 
 function TargetsRow({ targets, loading, error }: { targets: TargetsResponse | null; loading: boolean; error: string | null }) {
   return (
-    <div id="targets" className="scroll-mt-20">
+    <div id="targets" className="scroll-mt-32 sm:scroll-mt-20">
       <DashboardRow id="targets" title="Targets">
         <TargetsTable targets={targets} loading={loading} error={error} />
       </DashboardRow>
@@ -897,7 +901,7 @@ function QuotasRow({
   nowMs: number;
 }) {
   return (
-    <div id="quotas" className="scroll-mt-20">
+    <div id="quotas" className="scroll-mt-32 sm:scroll-mt-20">
       <DashboardRow id="quotas" title="Quotas">
         <Panel
           title="Provider quotas"
@@ -926,6 +930,16 @@ function QuotasRow({
   );
 }
 
+/** Scrolls to the section that `anchor` names, once per `anchor.seq`, after the data above it has loaded. */
+function useScrollToAnchor(anchor: OverviewAnchor | null, ready: boolean) {
+  const doneSeq = useRef<number | null>(null);
+  useEffect(() => {
+    if (!anchor || !ready || doneSeq.current === anchor.seq) return;
+    doneSeq.current = anchor.seq;
+    document.getElementById(anchor.id)?.scrollIntoView({ block: "start" });
+  }, [anchor, ready]);
+}
+
 export function OverviewView({
   overview,
   overviewFetchedAt,
@@ -945,8 +959,10 @@ export function OverviewView({
   quotasRefreshing = false,
   onRefreshQuotas,
   onNavigate,
+  anchor = null,
   nowMs: overrideNowMs,
 }: OverviewViewProps) {
+  useScrollToAnchor(anchor, !overviewLoading && !statsLoading && !targetsLoading);
   const hasActive = (overview?.active.length ?? 0) > 0;
   const nowMs = useNow(hasActive, overrideNowMs);
   const offsetMs = overview ? serverClockOffsetMs(overview.now, overviewFetchedAt ?? nowMs) : 0;
@@ -966,10 +982,10 @@ export function OverviewView({
   const rangeLoading = stats !== null && stats.days !== days && !statsError;
 
   return (
-    <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-6">
+    <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-4 sm:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {rangeLoading && (
             <p role="status" aria-label="Stats range" className="text-xs text-muted-foreground">
               Loading {formatDaysLabel(days)}…

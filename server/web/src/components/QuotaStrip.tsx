@@ -1,6 +1,8 @@
 import { Progress } from "@/components/ui/progress";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import type { ProviderQuota, QuotaStatus, Quotas, QuotaWindow } from "../api";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 
 export const QUOTA_STATUS_LABELS: Record<QuotaStatus, string> = {
   ok: "OK",
@@ -86,14 +88,18 @@ function statusTextClass(status: QuotaStatus): string {
   return "text-muted-foreground";
 }
 
+const QUOTAS_PATH = "/dashboard/#quotas";
+
 export type QuotaStripProps = {
   quotas: Quotas | null;
   loading?: boolean;
   error?: string | null;
   now?: number;
+  onNavigate?: (path: string) => void;
 };
 
-export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
+export function QuotaStrip({ quotas, loading, error, now, onNavigate }: QuotaStripProps) {
+  const isWide = useMediaQuery("(min-width: 40rem)");
   if (error && !quotas) {
     return (
       <section aria-label="Quota summary" className="flex items-center">
@@ -116,6 +122,42 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
 
   if (!quotas || quotas.providers.length === 0) {
     return null;
+  }
+
+  if (!isWide) {
+    return (
+      <section aria-label="Quota summary" className="flex items-center gap-2">
+        {quotas.providers.map((provider) => {
+          const peak = headerWindow(provider.windows);
+          return (
+            <a
+              key={provider.id}
+              href={QUOTAS_PATH}
+              onClick={(e) => {
+                if (!onNavigate || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onNavigate(QUOTAS_PATH);
+              }}
+              data-stale={provider.stale ? "true" : undefined}
+              className={cn(
+                "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground",
+                provider.stale ? "border border-dashed border-warning-foreground/50 bg-warning-surface/60" : "border border-border bg-card",
+              )}
+            >
+              <span className="font-medium">{provider.label}</span>
+              {peak ? (
+                <>
+                  <span className="tabular-nums text-muted-foreground">{`${peak.window_minutes === FIVE_HOUR_MINUTES ? "5h " : ""}${formatPercentUsed(peak.used_percent)}`}</span>
+                  {provider.stale && <span className="rounded-sm bg-warning-surface px-1 py-0.5 text-[0.6875rem] font-medium text-warning-foreground">Stale</span>}
+                </>
+              ) : (
+                <span className={statusTextClass(provider.status)}>{provider.status === "ok" ? "No data" : QUOTA_STATUS_LABELS[provider.status]}</span>
+              )}
+            </a>
+          );
+        })}
+      </section>
+    );
   }
 
   return (

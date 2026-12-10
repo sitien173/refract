@@ -59,7 +59,7 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
   const renderFilter = (key: string, label: string, items: FilterItem[]) => {
     const choices = [{ value: null, label: `All ${label.toLowerCase()}s` }, ...items];
     return (
-      <div key={key} className="flex flex-col gap-1">
+      <div key={key} className="flex min-w-0 flex-col gap-1 max-sm:w-full">
         <span className={FIELD_LABEL}>{label}</span>
         <Select items={choices} value={filters[key] || null} onValueChange={(value) => onChange(key, value ?? "")}>
           <SelectTrigger aria-label={`Filter by ${label.toLowerCase()}`}>
@@ -101,7 +101,7 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
 
   return (
     <div className="flex flex-wrap items-end gap-3">
-      <label className="flex flex-col gap-1" htmlFor="job-search">
+      <label className="flex flex-col gap-1 max-sm:w-full" htmlFor="job-search">
         <span className={FIELD_LABEL}>Search</span>
         <Input
           id="job-search"
@@ -116,7 +116,7 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
       </label>
       <Button onClick={() => onChange("q", query)}>Search</Button>
       {renderFilter("state", "State", same(options.states))}
-      <div className="flex flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-1 max-sm:w-full">
         <span className={FIELD_LABEL}>Repository</span>
         <Select items={repoChoices} value={selectedRepoValue} onValueChange={handleRepoChange}>
           <SelectTrigger aria-label="Filter by repository">

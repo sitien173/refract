@@ -51,7 +51,7 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
     return (
       <Button
         key={job.id}
-        className="relative h-auto min-h-9 w-full flex-col items-start justify-start gap-1 py-2 text-left whitespace-normal break-all"
+        className="relative h-auto min-h-9 w-full flex-col items-start justify-start gap-1 py-2 text-left whitespace-normal break-words"
         variant={isSelected ? "default" : "ghost"}
         aria-current={isSelected ? "page" : undefined}
         onClick={() => onSelect(job.id)}
@@ -108,9 +108,11 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
             summary={
               <summary className="flex cursor-pointer select-none items-center gap-2 list-none px-1 py-1 text-xs font-semibold text-foreground [&::-webkit-details-marker]:hidden">
                 <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/repo:rotate-90" />
-                <span className="shrink-0 whitespace-nowrap">{group.name}</span>
+                <span title={group.name} className="min-w-0 truncate">
+                  {group.name}
+                </span>
                 {group.root && !group.isRemovedSentinel ? (
-                  <span title={group.root} className="min-w-0 truncate font-normal text-muted-foreground">
+                  <span title={group.root} className="min-w-0 flex-1 truncate font-normal text-muted-foreground">
                     {group.root}
                   </span>
                 ) : null}
