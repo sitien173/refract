@@ -1,4 +1,4 @@
-"""Startup imports must not load textual or tomlkit."""
+"""Startup imports must not load tomlkit."""
 
 from __future__ import annotations
 
@@ -10,14 +10,13 @@ import sys
 import refract.cli
 import refract.config.write
 import refract.runtime
-loaded = sorted(name for name in ("textual", "tomlkit") if name in sys.modules)
-print(",".join(loaded))
+print("tomlkit" in sys.modules)
 """
 
 
-def test_core_imports_do_not_load_textual_or_tomlkit() -> None:
+def test_core_imports_do_not_load_tomlkit() -> None:
     result = subprocess.run(
         [sys.executable, "-c", CHECK], capture_output=True, text=True, check=True, timeout=60
     )
 
-    assert result.stdout.strip() == ""
+    assert result.stdout.strip() == "False"

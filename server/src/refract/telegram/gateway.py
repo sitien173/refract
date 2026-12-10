@@ -24,10 +24,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from refract import daemon_control
 from refract.api.http.common import NOTHING_MODIFIED, api_error, api_json_response
 from refract.config.models import TelegramConfig
+from refract.daemon_client import ApiError, DaemonClient, DaemonUnavailable
 from refract.logging_setup import get_logger
 from refract.store.pool import run_sync
 from refract.telegram.initdata import DEFAULT_MAX_AGE_S, InitDataError, validate_init_data
-from refract.tui.client import ApiError, DaemonClient, DaemonUnavailable
 
 log = get_logger("telegram.gateway")
 

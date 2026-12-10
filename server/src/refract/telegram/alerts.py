@@ -11,11 +11,11 @@ from typing import Any, Protocol, Self
 from urllib.parse import quote
 
 from refract.config.models import TelegramConfig
+from refract.daemon_client import ApiError, DaemonUnavailable
 from refract.logging_setup import get_logger
 from refract.models import TERMINAL_STATES
 from refract.telegram.bot import TelegramBotClient, TelegramBotError, TelegramForbiddenError
 from refract.telegram.gateway import _GatewayDaemonClient
-from refract.tui.client import ApiError, DaemonUnavailable
 
 log = get_logger("telegram.alerts")
 

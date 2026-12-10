@@ -1,6 +1,6 @@
-"""Pin each dashboard API field that `refract tui` reads.
+"""Pin each dashboard API field that `DaemonClient` callers read.
 
-If one of these tests fails, the TUI reads a field that the API no longer sends.
+If one of these tests fails, a caller reads a field that the API no longer sends.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ from starlette.applications import Starlette
 
 from refract.api.http.common import DashboardState
 from refract.api.http.routes import register_dashboard_routes
-from refract.models import ActionResult, ConfigHealth, SubmissionResult, TargetView
+from refract.daemon_client import DaemonClient
+from refract.models import ConfigHealth, TargetView
 from refract.scheduling.asks import PendingQuestion
 from refract.store.database import Database
-from refract.tui.client import DaemonClient
 from tests.test_dashboard_api import api_request, valid_headers
 
 JOB_ROW = {"id", "state", "agent", "target", "project_root", "updated_at"}
@@ -88,15 +88,6 @@ class Runtime(SimpleNamespace):
             )
         ]
 
-    async def cancel(self, job_id: str) -> ActionResult:
-        return ActionResult(success=True, job_id=job_id, state="cancelled")
-
-    async def submit_from_job(self, from_job: str, **_: Any) -> SubmissionResult:
-        return SubmissionResult(job_id="job-2", state="queued")
-
-    async def job_answer(self, job_id: str, answer: str, **_: Any) -> ActionResult:
-        return ActionResult(success=True, job_id=job_id, state="running")
-
 
 @pytest.fixture
 def app(tmp_path) -> Any:
@@ -117,7 +108,7 @@ def app(tmp_path) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_job_list_and_detail_keep_the_fields_the_tui_reads(app) -> None:
+async def test_job_list_and_detail_keep_the_fields_the_client_reads(app) -> None:
     status, body, _ = await api_request(app, "/dashboard/api/jobs", method="GET")
     assert status == 200
     assert JOB_ROW <= set(body["jobs"][0])
@@ -129,16 +120,7 @@ async def test_job_list_and_detail_keep_the_fields_the_tui_reads(app) -> None:
 
 
 @pytest.mark.asyncio
-async def test_output_page_keeps_the_cursor_fields(app) -> None:
-    status, body, _ = await api_request(
-        app, "/dashboard/api/jobs/job-1/output?after=0", method="GET"
-    )
-    assert status == 200
-    assert {"events", "next", "has_more", "terminal"} <= set(body)
-
-
-@pytest.mark.asyncio
-async def test_targets_and_job_project_options_keep_the_fields_the_tui_reads(app) -> None:
+async def test_targets_and_job_project_options_keep_the_fields_the_client_reads(app) -> None:
     status, body, _ = await api_request(app, "/dashboard/api/targets", method="GET")
     assert status == 200
     assert TARGET_ROW <= set(body["targets"][0])
@@ -146,26 +128,6 @@ async def test_targets_and_job_project_options_keep_the_fields_the_tui_reads(app
     status, body, _ = await api_request(app, "/dashboard/api/jobs?limit=1", method="GET")
     assert status == 200
     assert body["options"]["projects"] == [{"id": "p1", "root": "/p1"}]
-
-
-@pytest.mark.parametrize(
-    ("path", "payload", "fields"),
-    [
-        ("/dashboard/api/jobs/job-1/cancel", b"{}", {"job_id", "state"}),
-        ("/dashboard/api/jobs", b'{"from_job": "job-1"}', {"job_id"}),
-        (
-            "/dashboard/api/jobs/job-1/answer",
-            b'{"question_id": "q-1", "answer": "yes"}',
-            {"job_id"},
-        ),
-    ],
-    ids=["cancel", "retry", "answer"],
-)
-@pytest.mark.asyncio
-async def test_actions_keep_the_reply_fields_the_tui_reads(app, path, payload, fields) -> None:
-    status, body, _ = await api_request(app, path, headers=valid_headers(), body=payload)
-    assert status == 200
-    assert fields <= set(body)
 
 
 @pytest.mark.asyncio
@@ -178,7 +140,7 @@ async def test_error_body_keeps_code_error_and_recovery(app) -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_keeps_the_fields_the_tui_reads(tmp_path) -> None:
+async def test_live_keeps_the_fields_the_client_reads(tmp_path) -> None:
     db = Database(tmp_path / "refract.db")
     try:
         project = db.upsert_project(project_id="p1", root="/p1")

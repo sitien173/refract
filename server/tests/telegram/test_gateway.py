@@ -20,9 +20,9 @@ from starlette.applications import Starlette
 
 from refract import daemon_control
 from refract.config.models import TelegramConfig
+from refract.daemon_client import ApiError, DaemonClient, DaemonUnavailable
 from refract.telegram import create_gateway_app
 from refract.telegram.gateway import DEFAULT_MINIAPP_STATIC_DIR
-from refract.tui.client import ApiError, DaemonClient, DaemonUnavailable
 
 TEST_TOKEN = "123456:SECRET-BOT-TOKEN"
 ALLOWED_USER_ID = 123456789

@@ -72,7 +72,7 @@
     <div class="diagram-container">
       <svg viewBox="0 0 1080 608" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="refract_system_architecture-title refract_system_architecture-desc">
         <title id="refract_system_architecture-title">Refract system architecture</title>
-        <desc id="refract_system_architecture-desc">The Coordinator calls the Refract daemon over MCP, and the dashboard and refract tui call its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and target executor to worker CLIs. Workers ask questions and post steps back through the HTTP API. The quota monitor reads provider usage on request.</desc>
+        <desc id="refract_system_architecture-desc">The Coordinator calls the Refract daemon over MCP, and the dashboard calls its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and target executor to worker CLIs. Workers ask questions and post steps back through the HTTP API. The quota monitor reads provider usage on request.</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
@@ -128,13 +128,13 @@
         <text x="64" y="153" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HOST</text>
         <text x="120" y="174" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Coordinator</text>
         <text x="120" y="190" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">host agent + plugin</text>
-        <!-- Node: Dashboard + TUI -->
+        <!-- Node: Dashboard -->
         <rect x="40" y="296" width="160" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="40" y="296" width="160" height="64" rx="6" fill="#4f5d75" stroke="#5a6580" stroke-width="1" fill-opacity="0.10"/>
         <rect x="48" y="304" width="32" height="12" rx="2" fill="none" stroke="#5a6580" stroke-width="0.8" stroke-opacity="0.4"/>
         <text x="64" y="313" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">USER</text>
-        <text x="120" y="334" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Dashboard + TUI</text>
-        <text x="120" y="350" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">browser · refract tui</text>
+        <text x="120" y="334" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Dashboard</text>
+        <text x="120" y="350" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">browser</text>
         <!-- Node: Provider usage -->
         <rect x="40" y="416" width="160" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="40" y="416" width="160" height="64" rx="6" fill="#2d3142" stroke="#2d3142" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>

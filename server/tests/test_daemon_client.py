@@ -19,18 +19,15 @@ import pytest
 import uvicorn
 from starlette.applications import Starlette
 
+from refract import daemon_client
 from refract.api.http.common import DashboardState
 from refract.api.http.routes import register_dashboard_routes
-from refract.models import ActionResult
+from refract.daemon_client import ApiError, DaemonClient, DaemonUnavailable
 from refract.store.database import Database
-from refract.tui import client as tui_client
-from refract.tui.client import ApiError, DaemonClient, DaemonUnavailable
 
 
 class Runtime(SimpleNamespace):
-    async def cancel(self, job_id: str) -> ActionResult:
-        self.cancelled.append(job_id)
-        return ActionResult(success=True, job_id=job_id, state="cancelled")
+    """Fake runtime that the dashboard routes read."""
 
 
 def write_daemon_file(port: int, *, host: str = "127.0.0.1") -> None:
@@ -77,7 +74,6 @@ def daemon(tmp_path: Path) -> Iterator[Runtime]:
         ask_registry=asks,
         quotas=FakeQuotas(),
         quota_calls=quota_calls,
-        cancelled=[],
     )
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
@@ -129,23 +125,6 @@ def test_reads_live_jobs_from_the_daemon(daemon: Runtime) -> None:
     assert jobs[0]["latest"][0]["kind"] == "text"
     assert jobs[0]["latest"][0]["text"] == "working"
     assert jobs[0]["pending_question"] is False
-
-
-def test_post_with_dashboard_headers_passes_the_csrf_check(daemon: Runtime) -> None:
-    reply = DaemonClient().cancel("job-1")
-    assert reply == {"job_id": "job-1", "state": "cancelled", "success": True}
-    assert daemon.cancelled == ["job-1"]
-
-
-def test_origin_mismatch_is_rejected_with_403(daemon: Runtime) -> None:
-    class WrongOrigin(DaemonClient):
-        def origin(self) -> str:
-            return "http://127.0.0.1:1"
-
-    with pytest.raises(ApiError) as raised:
-        WrongOrigin().cancel("job-1")
-    assert (raised.value.status, raised.value.code) == (403, "csrf_rejected")
-    assert daemon.cancelled == []
 
 
 def test_unknown_job_raises_api_error_with_code(daemon: Runtime) -> None:
@@ -231,9 +210,7 @@ def test_reads_overview_quotas_and_stats_with_explicit_tz_offset(daemon: Runtime
 def test_stats_uses_explicit_tz_offset_in_query_string(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[str, str]] = []
 
-    def fake_json(
-        _self: DaemonClient, method: str, path: str, body: dict[str, object] | None = None
-    ) -> dict[str, object]:
+    def fake_json(_self: DaemonClient, method: str, path: str) -> dict[str, object]:
         seen.append((method, path))
         return {"days": 30}
 
@@ -392,8 +369,8 @@ def test_events_survives_idle_polls_and_times_out_after_events_timeout(
         handler.wfile.write(b"0\r\n\r\n")
         handler.wfile.flush()
 
-    monkeypatch.setattr(tui_client, "EVENTS_TIMEOUT_S", 1.0)
-    monkeypatch.setattr(tui_client, "EVENTS_POLL_S", 0.05, raising=False)
+    monkeypatch.setattr(daemon_client, "EVENTS_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(daemon_client, "EVENTS_POLL_S", 0.05, raising=False)
     with _raw_sse_server(serve_delayed) as port:
         write_daemon_file(port)
         assert list(DaemonClient().events(threading.Event())) == [
@@ -407,8 +384,8 @@ def test_events_survives_idle_polls_and_times_out_after_events_timeout(
         handler.end_headers()
         release.wait(timeout=5.0)
 
-    monkeypatch.setattr(tui_client, "EVENTS_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(tui_client, "EVENTS_POLL_S", 0.05, raising=False)
+    monkeypatch.setattr(daemon_client, "EVENTS_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(daemon_client, "EVENTS_POLL_S", 0.05, raising=False)
     with _raw_sse_server(serve_silent) as port:
         write_daemon_file(port)
         try:
@@ -491,8 +468,8 @@ def test_events_allows_slow_headers_and_still_times_out_when_stop_unset(
         handler.wfile.write(b"0\r\n\r\n")
         handler.wfile.flush()
 
-    monkeypatch.setattr(tui_client, "EVENTS_TIMEOUT_S", 1.0)
-    monkeypatch.setattr(tui_client, "EVENTS_POLL_S", 0.05)
+    monkeypatch.setattr(daemon_client, "EVENTS_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(daemon_client, "EVENTS_POLL_S", 0.05)
     with _raw_sse_server(serve_slow_headers) as port:
         write_daemon_file(port)
         assert list(DaemonClient().events(threading.Event())) == [
@@ -503,8 +480,8 @@ def test_events_allows_slow_headers_and_still_times_out_when_stop_unset(
     def serve_withheld(_handler: BaseHTTPRequestHandler) -> None:
         release.wait(timeout=5.0)
 
-    monkeypatch.setattr(tui_client, "EVENTS_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(tui_client, "EVENTS_POLL_S", 0.05)
+    monkeypatch.setattr(daemon_client, "EVENTS_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(daemon_client, "EVENTS_POLL_S", 0.05)
     with _raw_sse_server(serve_withheld) as port:
         write_daemon_file(port)
         try:
@@ -670,9 +647,9 @@ def test_events_localhost_ipv4_timeout_falls_back_to_ipv6_within_deadline(
     def forbid_getaddrinfo(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("SSE setup must not call socket.getaddrinfo")
 
-    monkeypatch.setattr(tui_client, "EVENTS_TIMEOUT_S", 1.0)
-    monkeypatch.setattr(tui_client, "EVENTS_POLL_S", 0.05)
-    monkeypatch.setattr(tui_client.socket, "socket", TimingOutIPv4Socket)
+    monkeypatch.setattr(daemon_client, "EVENTS_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(daemon_client, "EVENTS_POLL_S", 0.05)
+    monkeypatch.setattr(daemon_client.socket, "socket", TimingOutIPv4Socket)
     monkeypatch.setattr(socket, "getaddrinfo", forbid_getaddrinfo)
     try:
         write_daemon_file(server.server_port, host="localhost")

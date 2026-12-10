@@ -42,7 +42,6 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser("doctor", help="Inspect daemon prerequisites")
     commands.add_parser("status", help="Report whether the daemon is running")
-    commands.add_parser("tui", help="Open the terminal UI to watch jobs and the daemon")
     for name in ("stop", "restart"):
         command = commands.add_parser(name, help=f"{name.capitalize()} the local daemon")
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
@@ -285,10 +284,6 @@ def _stop_daemon(
     return True
 
 
-def stop_daemon(force: bool, out: Callable[[str], object]) -> bool:
-    return _stop_daemon(force, out)
-
-
 def _stop(args: argparse.Namespace) -> int:
     return 0 if _stop_daemon(args.force, print) else 1
 
@@ -406,20 +401,6 @@ def _stats(args: argparse.Namespace) -> int:
             return 1
         sys.stdout.write("".join(lines))
     return 0
-
-
-TUI_INSTALL = (
-    'uv tool install "refract[tui] @ git+https://github.com/sitien173/refract#subdirectory=server"'
-)
-
-
-def _tui() -> int:
-    try:
-        from refract.tui.app import run
-    except ImportError:
-        sys.stderr.write(f"refract tui needs the tui extra. Install it with:\n  {TUI_INSTALL}\n")
-        return 1
-    return run()
 
 
 def _update(args: argparse.Namespace) -> int:
@@ -585,8 +566,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_doctor())
     if args.command == "status":
         raise SystemExit(_status())
-    if args.command == "tui":
-        raise SystemExit(_tui())
     if args.command == "stop":
         raise SystemExit(_stop(args))
     if args.command == "restart":
@@ -642,5 +621,5 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 __all__ = [
-    "doctor_report", "main", "restart_daemon", "start_daemon", "status_report", "stop_daemon",
+    "doctor_report", "main", "restart_daemon", "start_daemon", "status_report",
 ]

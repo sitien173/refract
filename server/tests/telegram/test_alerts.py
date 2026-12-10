@@ -21,6 +21,7 @@ import pytest
 
 from refract import daemon_control
 from refract.config.models import TelegramConfig
+from refract.daemon_client import ApiError, DaemonUnavailable
 from refract.telegram import (
     MAX_SEEN_KEYS,
     AlertWorker,
@@ -29,7 +30,6 @@ from refract.telegram import (
     TelegramForbiddenError,
 )
 from refract.telegram.gateway import _GatewayDaemonClient
-from refract.tui.client import ApiError, DaemonUnavailable
 
 TEST_TOKEN = "987654:SECRET-ALERT-TOKEN"
 ALLOWED_USER_ID = 555123456

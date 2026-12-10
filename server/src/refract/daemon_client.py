@@ -18,11 +18,9 @@ from urllib.request import HTTPHandler, ProxyHandler, Request, build_opener
 from refract import daemon_control
 
 API = "/dashboard/api"
-DASHBOARD_HEADER = "X-Refract-Dashboard"
 TIMEOUT_S = 5.0
 EVENTS_TIMEOUT_S = 30.0
 EVENTS_POLL_S = 0.1
-OUTPUT_PAGES = 10
 
 
 class DaemonUnavailable(Exception):
@@ -56,29 +54,15 @@ class DaemonClient:
             raise DaemonUnavailable("The Refract daemon is not running.")
         return "http://" + daemon_control.netloc(*endpoint)
 
-    def origin(self) -> str:
-        return self.base_url()
-
     def _open(
         self,
         method: str,
         path: str,
-        body: dict[str, Any] | None = None,
         timeout: float = TIMEOUT_S,
         *,
         stop: threading.Event | None = None,
     ) -> Any:
-        base = self.base_url()
-        headers: dict[str, str] = {}
-        data = None
-        if method == "POST":
-            headers = {
-                "Origin": self.origin(),
-                DASHBOARD_HEADER: "1",
-                "Content-Type": "application/json",
-            }
-            data = json.dumps(body or {}).encode("utf-8")
-        request = Request(base + path, data=data, headers=headers, method=method)
+        request = Request(self.base_url() + path, method=method)
         try:
             if stop is not None:
                 return _open_stop_aware(request, timeout, stop=stop, poll_s=EVENTS_POLL_S)
@@ -88,9 +72,9 @@ class DaemonClient:
         except (URLError, http.client.HTTPException, OSError) as exc:
             raise DaemonUnavailable("Cannot reach the Refract daemon.") from exc
 
-    def _json(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def _json(self, method: str, path: str) -> Any:
         try:
-            with self._open(method, path, body) as response:
+            with self._open(method, path) as response:
                 raw = response.read()
         except (http.client.HTTPException, URLError, OSError) as exc:
             raise DaemonUnavailable("Cannot reach the Refract daemon.") from exc
@@ -109,22 +93,6 @@ class DaemonClient:
 
     def job(self, job_id: str) -> dict[str, Any]:
         return self._json("GET", f"{API}/jobs/{_segment(job_id)}")
-
-    def output(self, job_id: str, after: int = 0) -> dict[str, Any]:
-        return self._json("GET", f"{API}/jobs/{_segment(job_id)}/output?after={after}")
-
-    def output_since(self, job_id: str, after: int) -> tuple[list[dict[str, Any]], int, bool]:
-        """Read output pages until no more are ready. Returns events, next cursor, and terminal."""
-        events: list[dict[str, Any]] = []
-        terminal = False
-        for _ in range(OUTPUT_PAGES):
-            page = self.output(job_id, after)
-            events += page.get("events") or []
-            after = int(page.get("next") or after)
-            terminal = bool(page.get("terminal"))
-            if not page.get("has_more"):
-                break
-        return events, after, terminal
 
     def targets(self) -> dict[str, Any]:
         return self._json("GET", f"{API}/targets")
@@ -145,23 +113,6 @@ class DaemonClient:
         else:
             minutes = tz_offset_minutes
         return self._json("GET", f"{API}/stats?days={days}&tz_offset_minutes={minutes}")
-
-    def cancel(self, job_id: str) -> dict[str, Any]:
-        return self._json("POST", f"{API}/jobs/{_segment(job_id)}/cancel")
-
-    def retry(
-        self, from_job: str, target: str | None = None, fresh: bool = False
-    ) -> dict[str, Any]:
-        body: dict[str, Any] = {"from_job": from_job}
-        if target:
-            body["target"] = target
-        if fresh:
-            body["fresh"] = True
-        return self._json("POST", f"{API}/jobs", body)
-
-    def answer(self, job_id: str, question_id: str, answer: str) -> dict[str, Any]:
-        body = {"question_id": question_id, "answer": answer}
-        return self._json("POST", f"{API}/jobs/{_segment(job_id)}/answer", body)
 
     def events(self, stop: threading.Event) -> Iterator[dict[str, Any]]:
         """Open the SSE stream and yield each data frame until it ends or `stop` is set.
