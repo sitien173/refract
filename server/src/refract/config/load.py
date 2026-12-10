@@ -164,11 +164,12 @@ def _resolve_tolerant(
     profiles: dict[str, ProfileFile],
     target_ids: set[str],
     scope: Scope,
+    default_strategy: str,
     base: DaemonConfig | None = None,
 ) -> tuple[dict[str, ProfileDeclaration], dict[str, dict[str, TargetSelection]], ProfileIssues]:
     """Resolve what can be resolved. Each problem becomes an entry in the returned issues."""
     own = collect_issues(profiles, target_ids, scope)
-    declared = valid_declarations(profiles, own)
+    declared = valid_declarations(profiles, own, default_strategy)
     base_issues = base.profile_issues if base else {}
     issues: ProfileIssues = {}
     live = dict(declared)
@@ -321,12 +322,14 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         if target.id in seen:
             issues.append(make_issue("duplicate_target", ("targets", index)))
         seen.add(target.id)
-    declarations, profiles, profile_issues = _resolve_tolerant(parsed.profiles, seen, "global")
-    default_profile = parsed.daemon.default_profile
+    daemon = parsed.daemon
+    declarations, profiles, profile_issues = _resolve_tolerant(
+        parsed.profiles, seen, "global", daemon.default_strategy
+    )
+    default_profile = daemon.default_profile
     if not issues and default_profile not in parsed.profiles:
         issues.append(make_issue("unknown_default_profile", ("daemon", "default_profile")))
     _raise_issues(issues, config_path, source)
-    daemon = parsed.daemon
     return DaemonConfig(
         home=home,
         config_path=config_path,
@@ -354,6 +357,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         ask_timeout_s=daemon.ask_timeout_s,
         mcp_auth=daemon.mcp_auth,
         quota_threshold_percent=daemon.quota_threshold_percent,
+        default_strategy=daemon.default_strategy,
     )
 
 
@@ -405,7 +409,11 @@ def _load_project_config_values(
     profile_issues = dict(base.profile_issues)
     if parsed.profiles is not None:
         project_declared, resolved, found = _resolve_tolerant(
-            parsed.profiles, {target.id for target in targets}, "project", base
+            parsed.profiles,
+            {target.id for target in targets},
+            "project",
+            base.default_strategy,
+            base,
         )
         for name in parsed.profiles:
             profiles.pop(name, None)
