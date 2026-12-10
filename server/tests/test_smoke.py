@@ -637,7 +637,12 @@ async def test_driver_threading_cancel_reaches_worker_child(tmp_path, monkeypatc
 
     assert result.outcome == "CANCELLED"
     assert result.error_code == "cancelled"
-    assert _process_gone(int(pid_file.read_text(encoding="utf-8")))
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    # Windows ends a process asynchronously, so poll until it is gone.
+    deadline = time.monotonic() + 5
+    while not _process_gone(pid) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert _process_gone(pid)
 
 
 @pytest.mark.asyncio

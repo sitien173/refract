@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ SCHEMA_VERSION = 5
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
 SIDECARS = ("", "-wal", "-shm")
+_PROBE_RETRY_DELAY_S = 0.05
 
 
 def utc_now() -> str:
@@ -186,10 +188,12 @@ def _probe_version(path: Path) -> int | None:
     for attempt in range(3):
         try:
             return _probe_scratch_copy(path)
-        except FileNotFoundError:
-            # A closing writer checkpointed the -wal into the main file and deleted it; recopy.
+        except (FileNotFoundError, PermissionError):
+            # A closing writer checkpointed the -wal into the main file and deleted it (FileNotFoundError), or
+            # Windows reports a -wal pending deletion as PermissionError; wait briefly and recopy.
             if attempt == 2:
                 raise
+            time.sleep(_PROBE_RETRY_DELAY_S)
     raise AssertionError("unreachable")
 
 

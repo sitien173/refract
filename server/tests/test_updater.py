@@ -505,6 +505,42 @@ def test_write_cache_uses_path_name_prefix_utf8_and_refuses_junctions(
     assert not junction_target.exists()
 
 
+def test_write_cache_retries_replace_on_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_replace = os.replace
+    calls: list[int] = []
+
+    def flaky_replace(src: Any, dst: Any) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(13, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(updater.os, "replace", flaky_replace)
+    target = tmp_path / "update-check.json"
+    updater.write_cache(target, {"schema": 1, "notified_version": "2.6.0"})
+    assert len(calls) == 2
+    assert json.loads(target.read_text(encoding="utf-8")) == {
+        "schema": 1,
+        "notified_version": "2.6.0",
+    }
+
+
+def test_write_cache_raises_and_cleans_up_when_replace_stays_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied_replace(_src: Any, _dst: Any) -> None:
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(updater.os, "replace", denied_replace)
+    monkeypatch.setattr(updater.time, "sleep", lambda _s: None)
+    target = tmp_path / "update-check.json"
+    with pytest.raises(PermissionError):
+        updater.write_cache(target, {"schema": 1})
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_write_cache_refuses_symlink(tmp_path: Path) -> None:
     real_file = tmp_path / "real.json"
     real_file.write_text('{"keep": true}', encoding="utf-8")

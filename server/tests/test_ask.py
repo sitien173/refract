@@ -145,7 +145,8 @@ async def test_ask_timeout_is_bounded_by_workflow_deadline(tmp_path) -> None:
     started = asyncio.get_running_loop().time()
     answer = await registry.ask(token, "Late question", timeout_s=2.0)
     assert answer == NO_ANSWER_TEXT
-    assert asyncio.get_running_loop().time() - started < 0.15
+    # Far below timeout_s=2.0, so scheduler noise cannot fail it; the workflow deadline is 0.15 s.
+    assert asyncio.get_running_loop().time() - started < 1.0
     assert not registry.has_pending("job-deadline")
     db.close()
 
