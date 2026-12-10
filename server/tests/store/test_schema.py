@@ -1149,3 +1149,34 @@ def test_v1_migration_creates_stats_index_without_bumping_version(tmp_path):
         indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='jobs'")}
         assert "jobs_state_finished_idx" in indexes
         assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
+
+
+def test_probe_version_retries_permission_error_from_pending_wal_delete(tmp_path, monkeypatch):
+    path = tmp_path / "refract.db"
+    path.write_bytes(b"x")
+    calls: list[int] = []
+
+    def flaky_copy(_path: Path) -> int:
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(13, "Permission denied")
+        return 5
+
+    monkeypatch.setattr(schema, "_probe_scratch_copy", flaky_copy)
+    assert schema._probe_version(path) == 5
+    assert len(calls) == 2
+
+
+def test_probe_version_raises_permission_error_after_three_attempts(tmp_path, monkeypatch):
+    path = tmp_path / "refract.db"
+    path.write_bytes(b"x")
+    calls: list[int] = []
+
+    def denied_copy(_path: Path) -> int:
+        calls.append(1)
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(schema, "_probe_scratch_copy", denied_copy)
+    with pytest.raises(PermissionError):
+        schema._probe_version(path)
+    assert len(calls) == 3

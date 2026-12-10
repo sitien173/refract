@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 from typing import Any
 
@@ -25,11 +26,31 @@ from refract.models import OrchestrationError
 _DAEMON_NOT_STOPPED = "The daemon was not stopped."
 _FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session")
 _FROM_JOB_FIELDS = frozenset({"from_job", "target", "fresh"})
+MAX_CSRF_DRAIN_BYTES = 64 * 1024
+
+
+async def _drain_body(request: Request) -> None:
+    """Read and discard up to ``MAX_CSRF_DRAIN_BYTES`` of the body, without buffering it.
+
+    If the server closes the connection before it reads the body, the client gets a connection
+    reset when its body arrives, and Windows then drops the 403 that the client has not read.
+    The bound is deliberate: the dashboard and CLI never send a body this large, so only an
+    abnormal client can lose the reply, and a rejected request cannot make the daemon read an
+    unbounded body.
+    """
+    drained = 0
+    # The 403 stays the result after any read error, for example ClientDisconnect.
+    with contextlib.suppress(Exception):
+        async for chunk in request.stream():
+            drained += len(chunk)
+            if drained >= MAX_CSRF_DRAIN_BYTES:
+                break
 
 
 async def _post_preamble(state: DashboardState, request: Request) -> tuple[Any, dict[str, Any]] | Response:
     csrf_err = check_csrf(request)
     if csrf_err is not None:
+        await _drain_body(request)
         return csrf_err
 
     body, body_err = await parse_json_body(request)

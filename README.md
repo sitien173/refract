@@ -21,7 +21,7 @@ Refract has two parts:
 
 ![Refract system architecture](docs/diagrams/refract_system_architecture.svg)
 
-The Coordinator calls the daemon over MCP. The dashboard and `refract tui` call its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and the target executor to worker CLIs. Workers send questions and progress steps back through the HTTP API.
+The Coordinator calls the daemon over MCP. The dashboard calls its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and the target executor to worker CLIs. Workers send questions and progress steps back through the HTTP API.
 
 ### Data flow
 
@@ -97,13 +97,6 @@ refract serve
 ```
 
 `refract doctor` exits 0 when the state directory is writable and every target executable resolves. The daemon listens on `http://127.0.0.1:8765/mcp`.
-
-`refract tui` opens a terminal UI for live observability with five tabs: Overview (default; running workers, steps, latest output, and cancel, retry, or answer actions), Jobs (list, filter, live transcripts, and job actions), Events (live daemon job events), Insights (usage stats over 1, 7, 30, or 365 days), and Daemon (target health, `doctor` output, and start, stop, force stop, or restart). To install the `tui` extra and run it:
-
-```bash
-uv tool install "refract[tui] @ git+https://github.com/sitien173/refract#subdirectory=server"
-refract tui
-```
 
 ### 4. Install the plugin
 

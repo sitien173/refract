@@ -1,7 +1,7 @@
 """Validate candidate config bytes and commit them to disk safely.
 
 This module uses the standard library only, so core imports never load an
-optional dependency. The TUI is the only caller that writes config files.
+optional dependency.
 """
 
 from __future__ import annotations

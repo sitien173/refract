@@ -17,5 +17,5 @@
     "paths": { "@/*": ["./src/*"] },
     "types": ["vite/client", "vitest/globals"]
   },
-  "include": ["src", "vite.config.ts", "vite.miniapp.config.ts"]
+  "include": ["src", "vite.config.ts"]
 }

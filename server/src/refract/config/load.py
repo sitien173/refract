@@ -36,7 +36,6 @@ from refract.config.models import (
     TargetConfig,
     TargetFile,
     TargetSelection,
-    TelegramConfig,
     args_violation,
 )
 from refract.config.profile_issues import (
@@ -349,16 +348,6 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
             backup_count=parsed.logging.backup_count,
         ),
         notifications=NotificationsConfig(enabled=parsed.notifications.enabled),
-        telegram=(
-            TelegramConfig(
-                user_id=parsed.telegram.user_id,
-                public_url=parsed.telegram.public_url,
-                port=parsed.telegram.port,
-                host=parsed.telegram.host,
-            )
-            if parsed.telegram is not None
-            else None
-        ),
         breaker_failure_threshold=daemon.breaker_failure_threshold,
         breaker_base_cooldown_s=daemon.breaker_base_cooldown_s,
         breaker_max_cooldown_s=daemon.breaker_max_cooldown_s,

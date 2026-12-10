@@ -35,6 +35,8 @@ NOTIFIED_NAME = "update-notified.json"
 _TAG_RE = re.compile(r"^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z")
 _VERSION_RE = re.compile(r"^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z")
 _DISABLED_VALUES = frozenset({"1", "true", "yes"})
+_REPLACE_ATTEMPTS = 10
+_REPLACE_RETRY_DELAY_S = 0.05
 
 UPDATE_COMMANDS: tuple[tuple[str, str], ...] = (
     ("server", 'uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"'),
@@ -176,11 +178,23 @@ def write_cache(path: Path, payload: dict[str, Any]) -> None:
             json.dump(payload, handle)
         if _is_link(path):
             raise OSError(f"{path} is a link")
-        os.replace(tmp, path)
+        _replace_with_retry(tmp, path)
     except BaseException:
         with suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _replace_with_retry(tmp: str, path: Path) -> None:
+    """Retry os.replace when Windows denies it while a reader holds the destination open."""
+    for attempt in range(_REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(_REPLACE_RETRY_DELAY_S)
 
 
 def _cache_payload(checked_at: float, result: _ReleaseResult | None) -> dict[str, Any]:

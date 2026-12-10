@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -1444,7 +1445,11 @@ async def test_retry_transition_notifies_each_job_resource(tmp_path) -> None:
         assert (await runtime.wait(submission.job_id, 10)).state == "failed"
         retried = await runtime.submit_from_job(submission.job_id, target="primary")
         assert (await runtime.wait(retried.job_id, 10)).state == "failed"
-        assert notifications == [submission.job_id] * 3 + [retried.job_id] * 3
+        # run() notifies after the terminal signal, so the last notices can arrive after wait() returns.
+        deadline = asyncio.get_running_loop().time() + 5
+        while len(notifications) < 6 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+        assert Counter(notifications) == {submission.job_id: 3, retried.job_id: 3}
     finally:
         await runtime.close()
 

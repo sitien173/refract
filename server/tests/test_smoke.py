@@ -637,7 +637,12 @@ async def test_driver_threading_cancel_reaches_worker_child(tmp_path, monkeypatc
 
     assert result.outcome == "CANCELLED"
     assert result.error_code == "cancelled"
-    assert _process_gone(int(pid_file.read_text(encoding="utf-8")))
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    # Windows ends a process asynchronously, so poll until it is gone.
+    deadline = time.monotonic() + 5
+    while not _process_gone(pid) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert _process_gone(pid)
 
 
 @pytest.mark.asyncio
@@ -723,6 +728,7 @@ def test_ask_http_rejection(monkeypatch, capsys) -> None:
 
     class RejectHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self.send_response(403)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -838,6 +844,7 @@ def test_ask_token_secrecy(monkeypatch, capsys) -> None:
 
     class EchoErrorHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self.send_response(401)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
