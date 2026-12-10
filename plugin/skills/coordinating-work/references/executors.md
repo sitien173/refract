@@ -1,6 +1,6 @@
 # Executors
 
-This file owns the Executor axis: who runs implement, review, and adviser
+This file owns the Executor axis: who runs implement, review, and advise
 work. [rigor.md](rigor.md) owns which gates run. The Refract job rules in
 [tool-contract.md](tool-contract.md) apply only to Refract jobs.
 
@@ -8,10 +8,10 @@ work. [rigor.md](rigor.md) owns which gates run. The Refract job rules in
 
 | Executor | Implement | Review | Adviser |
 |---|---|---|---|
-| `external` | `worker-implement` job through Refract | `code-review` job through Refract | `adviser` job through Refract |
+| `external` | `impl` job through Refract | `review` job through Refract | `advise` job through Refract |
 | `subagent` | A host sub-agent | A new read-only host sub-agent | A new read-only host sub-agent |
 | `inline` | The Coordinator | The Coordinator | The Coordinator |
-| `hybrid` | A host sub-agent, or the Coordinator when the host has none | `code-review` job through Refract | `adviser` job through Refract |
+| `hybrid` | A host sub-agent, or the Coordinator when the host has none | `review` job through Refract | `advise` job through Refract |
 
 `external` is the default and keeps the behavior from before Executors existed.
 
@@ -56,7 +56,7 @@ gates unchanged.
   Refract job would get: `implementer-prompt.md` and the bundled worker
   contract for implement, the reviewer contract in [review.md](review.md) for
   review.
-- Tell a review or adviser sub-agent that it is read-only. Give a review
+- Tell a review or advise sub-agent that it is read-only. Give a review
   sub-agent only the diff range, FILES MODIFIED, criteria, and check results,
   never the implementation conversation.
 - Keep secrets out of the prompt, as for a Refract job.
@@ -81,8 +81,8 @@ A sub-agent launch counts as a submission for the source freeze.
 
 | Reviewer | Highest Quality status |
 |---|---|
-| Refract `code-review` job | `PASS` |
-| Refract `code-review` job on the implementer's backend and model | `PASS_WITH_DEBT`, debt "Quality reviewed by the implementer's model", owner `user` |
+| Refract `review` job | `PASS` |
+| Refract `review` job on the implementer's backend and model | `PASS_WITH_DEBT`, debt "Quality reviewed by the implementer's model", owner `user` |
 | New sub-agent without the implementation context | `PASS` |
 | The Coordinator under `inline` | `PASS_WITH_DEBT`, debt "Quality self-reviewed", owner `user` |
 

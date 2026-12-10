@@ -20,7 +20,7 @@ async def test_automatic_retry_records_attempt_rows(daemon: ContractDaemon) -> N
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=fail_once_transient E2E_KEY=retry-1",
             },
         )
@@ -47,7 +47,7 @@ async def test_context_overflow_triggers_one_fresh_session_attempt(daemon: Contr
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=fail_once_overflow E2E_KEY=overflow-1",
             },
         )
@@ -74,7 +74,7 @@ async def test_transient_failure_falls_back_to_next_target(daemon: ContractDaemo
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "profile": "fallback",
                 "prompt": "E2E_MODE=fail_once_transient E2E_KEY=fallback-1",
             },
@@ -102,7 +102,7 @@ async def test_no_automatic_rerun_after_tool_started(daemon: ContractDaemon) -> 
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=tool_then_fail_transient",
             },
         )
@@ -126,7 +126,7 @@ async def test_no_automatic_rerun_after_question(daemon: ContractDaemon) -> None
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=ask_then_fail_transient E2E_ASK: Proceed?",
             },
         )
@@ -157,7 +157,7 @@ async def test_no_automatic_rerun_on_non_streaming_target(daemon: ContractDaemon
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "profile": "nonstream",
                 "prompt": "E2E_MODE=fail_once_transient E2E_KEY=nonstream-1",
             },
@@ -192,7 +192,7 @@ async def test_retry_fresh_session_and_fallback_keep_effective_reasoning_on_ever
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "adviser",
+                    "agent": "advise",
                     "profile": profile,
                     "session": f"reasoning-{level}",
                     "prompt": prompt,
@@ -223,7 +223,7 @@ async def test_transient_failure_after_tool_resumes_the_session_once(daemon: Con
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=tool_session_fail_once",
             },
         )
@@ -255,7 +255,7 @@ async def test_failed_resume_ends_the_job_failed_without_a_second_resume(daemon:
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=tool_session_fail_twice",
             },
         )

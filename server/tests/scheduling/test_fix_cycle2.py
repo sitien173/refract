@@ -57,7 +57,7 @@ async def test_r1_revoke_token_does_not_wait_for_blocked_registration(tmp_path) 
 async def test_r1_cancel_job_does_not_wait_for_blocked_answer_delivery(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         runtime.database.start_job(job_id)
         registry = runtime.ask_registry
@@ -158,7 +158,7 @@ async def test_r1_answer_paused_before_token_check_is_rejected_after_revocation(
 async def test_r2_cancelled_caller_still_signals_dispatch_when_runner_wins_start_cas(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         dispatch = runtime.scheduler._current[job_id]
         entered, release = threading.Event(), threading.Event()
@@ -231,7 +231,7 @@ async def test_r3_late_answer_in_cancelled_insert_cleanup_is_rejected(tmp_path) 
 async def test_detached_cancel_task_exception_is_logged(tmp_path, caplog) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         entered, release = threading.Event(), threading.Event()
 

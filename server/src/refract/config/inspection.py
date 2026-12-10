@@ -67,10 +67,7 @@ _FIXED_MESSAGES = {
 _HINTS = {
     "missing": "Add the required key.",
     "extra_forbidden": "Remove the unknown key or correct its spelling.",
-    "invalid_agent_name": (
-        "Use lowercase letters, digits, and hyphens; rename legacy workflow keys: "
-        "implement -> worker-implement, review -> code-review, consult -> adviser, other -> general."
-    ),
+    "invalid_agent_name": "Use lowercase letters, digits, and hyphens.",
     "invalid_reasoning": "Use a supported lowercase reasoning level or leave it empty.",
     "invalid_strategy": (
         "Use quota-first, round-robin, quota-balanced, weighted, or least-active, or omit strategy."
@@ -85,10 +82,7 @@ _HINTS = {
     "unreadable_file": "Check that the config file is readable.",
 }
 _DEFAULT_HINT = "Correct the value at this location in the config file."
-_SCHEMA_HINT = (
-    "Add schema_version = 4 at the top level of the config file and rename profile keys: "
-    "implement -> worker-implement, review -> code-review, consult -> adviser, other -> general."
-)
+_SCHEMA_HINT = "Add schema_version = 4 at the top level of the config file."
 
 
 @dataclass(frozen=True, slots=True)

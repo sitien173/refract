@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Removed the `target`, `profile`, and `agent` MCP tools. Edit `~/.refract/config.toml`, `<repo>/.refract/config.toml`, and the agent files in `~/.refract/agents` or `<repo>/.refract/agents` by hand. The daemon reloads them on the next tool call. Refract now writes nothing into the project checkout, and the server no longer depends on `tomlkit`.
+- Shortened the MCP tool descriptions and the server instructions.
+- Removed agent files and rules. Refract no longer reads `~/.refract/agents`, `~/.refract/rules`, `<repo>/.refract/agents`, or `<repo>/.refract/rules`, and no longer creates starter files. An agent is now a name that a profile maps. The Coordinator sends all worker instructions in the prompt. Refract still adds the `refract update-steps` instruction to the worker system prompt.
+- Renamed the plugin agents: `worker-implement` to `impl`, `code-review` to `review`, and `adviser` to `advise`. Rename these keys in each profile. A name that no profile maps returns `agent_unrouted`.
+- Removed agent `fallback`, `job.route_agent` in `wait`, the `unknown_agent` error, the `agent_issues` key of `refract doctor`, and the profile key rename hint for 3.x names. `list` now returns `agents` as a list of names.
+
 ## 4.1.8 - 2026-12-10
 
 - Added the hook-only `publish_progress` MCP tool, an in-memory per-repository `ProgressBoard` in `Runtime` (expiring finished snapshots 10 minutes after completion), the `progress` SSE hub signal, and `coordinator_progress` on `GET /dashboard/api/overview`.

@@ -155,7 +155,7 @@ async def test_a_running_rival_job_keeps_its_probe_when_the_other_job_fails(tmp_
     selection = TargetSelection((a.id,))
     catalog = replace(
         config(tmp_path / "home"), targets=(a,),
-        profiles={"balanced": {name: selection for name in ("worker-implement", "code-review", "adviser", "general")}},
+        profiles={"balanced": {name: selection for name in ("impl", "review", "advise", "general")}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = drivers
@@ -164,12 +164,12 @@ async def test_a_running_rival_job_keeps_its_probe_when_the_other_job_fails(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(repository(tmp_path)))
-        job_a = (await runtime.submit(project.id, "implement", "a", session="session-a")).job_id
+        job_a = (await runtime.submit(project.id, "impl", "a", session="session-a")).job_id
         await asyncio.wait_for(drivers.entered[0].wait(), 10)
 
         # The circuit becomes half-open while A runs, so B takes the probe and A does not hold it.
         _half_open(runtime, a)
-        job_b = (await runtime.submit(project.id, "implement", "b", session="session-b")).job_id
+        job_b = (await runtime.submit(project.id, "impl", "b", session="session-b")).job_id
         await asyncio.wait_for(drivers.entered[1].wait(), 10)
         assert runtime.database.target_health(key)["probe_job_id"] == job_b
 

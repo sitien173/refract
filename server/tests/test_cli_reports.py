@@ -25,7 +25,7 @@ id = "other"
 backend = "claude"
 
 [profiles.balanced]
-worker-implement = "primary"
+impl = "primary"
 """
 
 DOCTOR = """\
@@ -46,8 +46,7 @@ DOCTOR = """\
       "executable": "OTHER"
     }
   },
-  "profile_issues": [],
-  "agent_issues": []
+  "profile_issues": []
 }
 """
 

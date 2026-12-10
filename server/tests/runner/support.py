@@ -65,7 +65,7 @@ async def run_job(
     selection = TargetSelection(tuple(target.id for target in targets))
     catalog = replace(
         config(tmp_path / "home"), targets=targets,
-        profiles={"balanced": {name: selection for name in ("worker-implement", "code-review", "adviser", "general")}},
+        profiles={"balanced": {name: selection for name in ("impl", "review", "advise", "general")}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = drivers
@@ -75,7 +75,7 @@ async def run_job(
     project = register_project(runtime, str(repository(tmp_path)))
     if prepare:
         prepare(runtime, project)
-    sub = await runtime.submit(project.id, "implement", "prompt", fresh=fresh, **({"session": session} if session else {}))
+    sub = await runtime.submit(project.id, "impl", "prompt", fresh=fresh, **({"session": session} if session else {}))
     job = await runtime.wait(sub.job_id, 10)
     rows = [tuple(row) for row in runtime.database._connection.execute(
         "SELECT reason, target, state, failure_kind, replay_safe FROM attempts WHERE job_id=? ORDER BY seq", (job.id,))]

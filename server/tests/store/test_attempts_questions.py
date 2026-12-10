@@ -18,7 +18,7 @@ def conn(tmp_path):
     pool = Pool(path)
     connection = pool.connection
     jobs.upsert_project(connection, "p", "/p")
-    jobs.create(connection, job_id="j", project_id="p", agent="consult", profile="prof",
+    jobs.create(connection, job_id="j", project_id="p", agent="advise", profile="prof",
                 prompt="hello", plan_json="{}", session="s")
     connection.commit()
     yield connection
@@ -91,7 +91,7 @@ def test_finishing_an_attempt_expires_its_open_questions_only(tmp_path):
     try:
         database.upsert_project(project_id="p", root="/p")
         for job_id in ("a", "b"):
-            database.create_job(job_id=job_id, project_id="p", agent="consult", profile="prof",
+            database.create_job(job_id=job_id, project_id="p", agent="advise", profile="prof",
                                 prompt="hello", plan_json="{}", session="s")
             database.start_job(job_id)
         first = database.begin_attempt("a", "t1", "initial")
@@ -112,7 +112,7 @@ def test_finishing_an_attempt_keeps_its_answered_questions(tmp_path):
     database = Database(tmp_path / "refract.db")
     try:
         database.upsert_project(project_id="p", root="/p")
-        database.create_job(job_id="a", project_id="p", agent="consult", profile="prof",
+        database.create_job(job_id="a", project_id="p", agent="advise", profile="prof",
                             prompt="hello", plan_json="{}", session="s")
         database.start_job("a")
         attempt = database.begin_attempt("a", "t1", "initial")

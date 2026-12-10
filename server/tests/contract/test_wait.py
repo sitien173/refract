@@ -16,7 +16,7 @@ async def test_wait_long_result_truncates_with_result_path(daemon: ContractDaemo
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "agent": "adviser", "prompt": "E2E_MODE=long"},
+            {"path": str(daemon.repo), "agent": "advise", "prompt": "E2E_MODE=long"},
         )
         job_id = submitted["job"]["id"]
         waited = await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})
@@ -35,7 +35,7 @@ async def test_wait_multibyte_result_fits_without_response_too_large(daemon: Con
         submitted = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "agent": "adviser", "prompt": "E2E_MODE=unicode"},
+            {"path": str(daemon.repo), "agent": "advise", "prompt": "E2E_MODE=unicode"},
         )
         job_id = submitted["job"]["id"]
         waited = await call_tool_json(session, "wait", {"job_ids": [job_id], "timeout_s": 15})
@@ -54,7 +54,7 @@ async def test_wait_multi_job_ids_returns_first_ready(daemon: ContractDaemon) ->
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "session": "slow-session",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=block.ready",
             },
@@ -65,7 +65,7 @@ async def test_wait_multi_job_ids_returns_first_ready(daemon: ContractDaemon) ->
         fast = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "agent": "adviser", "session": "fast-session", "prompt": "Fast job"},
+            {"path": str(daemon.repo), "agent": "advise", "session": "fast-session", "prompt": "Fast job"},
         )
         fast_id = fast["job"]["id"]
 
@@ -119,7 +119,7 @@ async def test_wait_after_restart_mid_job_sees_interrupted(daemon: ContractDaemo
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "adviser",
+                "agent": "advise",
                 "prompt": "E2E_MODE=block E2E_READY_NAME=restart.ready",
             },
         )

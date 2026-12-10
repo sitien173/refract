@@ -54,8 +54,8 @@ def _add_jobs(connection, rows):
 def metrics_db():
     connection = _connect()
     rows = [
-        ("bad", "2026-01-01T23:30:00+00:00", "implement", "a", "claude", "priced", "failed", None, 3600000, 100, 20, 0, 0, 1, 0, ""),
-        ("ok", "2026-01-02T00:30:00+00:00", "implement", "a", "codex", "priced", "succeeded", None, 1800000, 100, 10, 40, 5, 2, 1, "bad"),
+        ("bad", "2026-01-01T23:30:00+00:00", "impl", "a", "claude", "priced", "failed", None, 3600000, 100, 20, 0, 0, 1, 0, ""),
+        ("ok", "2026-01-02T00:30:00+00:00", "impl", "a", "codex", "priced", "succeeded", None, 1800000, 100, 10, 40, 5, 2, 1, "bad"),
         ("other", "2026-01-02T00:30:00+00:00", "review", "", "pi", "unpriced", "succeeded", None, 600000, 50, 5, 10, 0, None, None, ""),
     ]
     _add_jobs(connection, rows)
@@ -66,7 +66,7 @@ def metrics_db():
 def test_stats_aggregates_work_failover_tokens_and_normalizes_codex(metrics_db):
     result = get_stats(metrics_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))
     work = result["work_delegated"]
-    assert work["by_agent"] == {"implement": {"failed": 1, "succeeded": 1}, "review": {"succeeded": 1}}
+    assert work["by_agent"] == {"impl": {"failed": 1, "succeeded": 1}, "review": {"succeeded": 1}}
     assert work["by_state"] == {"failed": 1, "succeeded": 2}
     assert work["worker_hours"] == pytest.approx(1.5)  # the job without attempt rows carries no duration
     assert work["success_rate"] == pytest.approx(2 / 3)
@@ -120,12 +120,12 @@ def test_retry_after_failed_job_outside_window_counts_as_failover_save(metrics_d
     metrics_db._connection.execute("DELETE FROM jobs")
     _add_job(
         metrics_db._connection,
-        ("old-failure", "2025-12-30T00:00:00+00:00", "implement", "a", "codex",
+        ("old-failure", "2025-12-30T00:00:00+00:00", "impl", "a", "codex",
          "priced", "failed", None, 0, 0, 0, 0, 0, 1, 0, ""),
     )
     _add_job(
         metrics_db._connection,
-        ("recent-retry", "2026-01-02T00:00:00+00:00", "implement", "a", "codex",
+        ("recent-retry", "2026-01-02T00:00:00+00:00", "impl", "a", "codex",
          "priced", "succeeded", None, 0, 0, 0, 0, 0, 1, 0, "old-failure"),
     )
     result = get_stats(
@@ -220,11 +220,11 @@ def breakdown_db():
     connection = _connect()
     rows = [
         ("b1", "balanced", "review", "t2", "failed"),
-        ("b2", "balanced", "implement", "t1", "succeeded"),
-        ("b3", "balanced", "implement", "t1", "succeeded"),
-        ("b4", "balanced", "implement", "t1", "failed"),
+        ("b2", "balanced", "impl", "t1", "succeeded"),
+        ("b3", "balanced", "impl", "t1", "succeeded"),
+        ("b4", "balanced", "impl", "t1", "failed"),
         ("a1", "alpha", "review", "t1", "succeeded"),
-        ("u1", "", "implement", "", "succeeded"),
+        ("u1", "", "impl", "", "succeeded"),
     ]
     for job_id, profile, agent, target, state in rows:
         _add_job(connection, (job_id, "2026-01-02T00:30:00+00:00", agent, target, "claude", "m", state,
@@ -239,17 +239,17 @@ def test_breakdown_counts_rows_sorted_with_unknown_fallbacks(breakdown_db):
     result = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))
     assert result["work_delegated"]["breakdown"] == [
         {"profile": "alpha", "agent": "review", "target": "t1", "state": "succeeded", "jobs": 1},
-        {"profile": "balanced", "agent": "implement", "target": "t1", "state": "failed", "jobs": 1},
-        {"profile": "balanced", "agent": "implement", "target": "t1", "state": "succeeded", "jobs": 2},
+        {"profile": "balanced", "agent": "impl", "target": "t1", "state": "failed", "jobs": 1},
+        {"profile": "balanced", "agent": "impl", "target": "t1", "state": "succeeded", "jobs": 2},
         {"profile": "balanced", "agent": "review", "target": "t2", "state": "failed", "jobs": 1},
-        {"profile": "unknown", "agent": "implement", "target": "unknown", "state": "succeeded", "jobs": 1},
+        {"profile": "unknown", "agent": "impl", "target": "unknown", "state": "succeeded", "jobs": 1},
     ]
 
 
 def test_breakdown_leaves_by_agent_and_by_state_unchanged(breakdown_db):
     work = get_stats(breakdown_db, 7, 0, now=datetime(2026, 1, 3, tzinfo=UTC))["work_delegated"]
     assert work["by_agent"] == {
-        "implement": {"failed": 1, "succeeded": 3},
+        "impl": {"failed": 1, "succeeded": 3},
         "review": {"failed": 1, "succeeded": 1},
     }
     assert work["by_state"] == {"failed": 2, "succeeded": 4}
@@ -276,7 +276,7 @@ def test_stats_query_uses_stats_index_and_handles_zero_and_multiple_attempts(met
     conn.execute(
         "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
         " created_at, finished_at, updated_at)"
-        " VALUES ('multi-att', 'p', 'implement', 'balanced', 's', 'succeeded', '{}',"
+        " VALUES ('multi-att', 'p', 'impl', 'balanced', 's', 'succeeded', '{}',"
         " '2026-01-02T00:00:00+00:00', '2026-01-02T02:00:00+00:00', '2026-01-02T02:00:00+00:00')"
     )
     # Insert out of seq order to verify the latest seq determines target, backend, and model.
@@ -387,7 +387,7 @@ def _insert_job_row(
     finished_at: str | None,
     *,
     updated_at: str | None = None,
-    agent: str = "implement",
+    agent: str = "impl",
     profile: str = "balanced",
 ) -> None:
     stamp = updated_at or finished_at or "2026-01-01T00:00:00+00:00"
@@ -805,7 +805,7 @@ def test_stats_series_mean_attempt_duration_by_project_merges_worktrees_removed_
         ) -> None:
             conn.execute(
                 "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
-                " created_at, finished_at, updated_at) VALUES (?, ?, 'implement', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
+                " created_at, finished_at, updated_at) VALUES (?, ?, 'impl', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
                 (job_id, project_id, finished_at, finished_at, finished_at),
             )
             _insert_attempt_row(

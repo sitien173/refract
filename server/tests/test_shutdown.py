@@ -75,7 +75,7 @@ async def test_submit_racing_shutdown_is_never_admitted_after_latch(tmp_path) ->
     admitted: list[str] = []
     try:
         try:
-            admitted.append((await runtime.submit(project_id, "consult", "hello")).job_id)
+            admitted.append((await runtime.submit(project_id, "advise", "hello")).job_id)
         except OrchestrationError as error:
             assert error.code == "daemon_stopping"
         for thread in runtime._race_threads:  # type: ignore[attr-defined]
@@ -90,7 +90,7 @@ async def test_submit_racing_shutdown_is_never_admitted_after_latch(tmp_path) ->
 async def test_retry_racing_shutdown_is_never_admitted_after_latch(tmp_path) -> None:
     runtime, project_id = _runtime(tmp_path)
     try:
-        source = await runtime.submit(project_id, "consult", "hello")
+        source = await runtime.submit(project_id, "advise", "hello")
         _finish(runtime, source.job_id)
         results = _race_create_job(runtime)
         admitted: list[str] = []
@@ -111,13 +111,13 @@ async def test_concurrent_submit_retry_and_shutdown_never_interrupt_a_job(tmp_pa
     for round_index in range(8):
         runtime, project_id = _runtime(tmp_path / f"round-{round_index}")
         try:
-            source = await runtime.submit(project_id, "consult", "seed")
+            source = await runtime.submit(project_id, "advise", "seed")
             _finish(runtime, source.job_id)
             # The seed job is terminal, so the daemon is idle until a racer is admitted.
             outcomes = await asyncio.gather(
-                runtime.submit(project_id, "consult", "one"),
+                runtime.submit(project_id, "advise", "one"),
                 runtime.submit_from_job(source.job_id, target="primary"),
-                runtime.submit(project_id, "consult", "two"),
+                runtime.submit(project_id, "advise", "two"),
                 run_sync(runtime.shutdown_if_idle),
                 return_exceptions=True,
             )
@@ -141,7 +141,7 @@ async def test_concurrent_submit_retry_and_shutdown_never_interrupt_a_job(tmp_pa
 async def test_shutdown_if_idle_counts_queued_and_running_and_latches_when_idle(tmp_path) -> None:
     runtime, project_id = _runtime(tmp_path)
     try:
-        queued = await runtime.submit(project_id, "consult", "queued")
+        queued = await runtime.submit(project_id, "advise", "queued")
         busy = runtime.shutdown_if_idle()
         assert busy["stopping"] is False
         assert busy["queued"] >= 1
@@ -151,14 +151,14 @@ async def test_shutdown_if_idle_counts_queued_and_running_and_latches_when_idle(
         assert busy["stopping"] is False
         assert busy["running"] >= 1
         # A refused latch leaves admission open.
-        again = await runtime.submit(project_id, "consult", "still open")
+        again = await runtime.submit(project_id, "advise", "still open")
         runtime.database.finish_job(queued.job_id, "failed", target="primary")
         runtime.database.finish_job(again.job_id, "failed", target="primary")
         runtime.scheduler._queue.clear()
         runtime.scheduler._active.clear()
         assert runtime.shutdown_if_idle() == {"stopping": True, "running": 0, "queued": 0}
         with pytest.raises(OrchestrationError) as raised:
-            await runtime.submit(project_id, "consult", "too late")
+            await runtime.submit(project_id, "advise", "too late")
         assert raised.value.code == "daemon_stopping"
     finally:
         await runtime.close()
@@ -168,15 +168,15 @@ async def test_shutdown_if_idle_counts_queued_and_running_and_latches_when_idle(
 async def test_forced_shutdown_reports_real_counts_and_latches_admission(tmp_path) -> None:
     runtime, project_id = _runtime(tmp_path)
     try:
-        running = await runtime.submit(project_id, "consult", "running")
+        running = await runtime.submit(project_id, "advise", "running")
         runtime.database.start_job(running.job_id)
-        await runtime.submit(project_id, "consult", "queued")
+        await runtime.submit(project_id, "advise", "queued")
         latch = runtime.shutdown_if_idle(force=True)
         assert latch["stopping"] is True
         assert latch["running"] >= 1
         assert latch["queued"] >= 1
         with pytest.raises(OrchestrationError) as raised:
-            await runtime.submit(project_id, "consult", "too late")
+            await runtime.submit(project_id, "advise", "too late")
         assert raised.value.code == "daemon_stopping"
     finally:
         await runtime.close()
@@ -460,8 +460,8 @@ async def test_active_job_counts_reports_queued_and_running(tmp_path) -> None:
     runtime, project_id = _runtime(tmp_path)
     try:
         assert runtime.database.active_job_counts() == {"queued": 0, "running": 0}
-        first = await runtime.submit(project_id, "consult", "one")
-        await runtime.submit(project_id, "consult", "two")
+        first = await runtime.submit(project_id, "advise", "one")
+        await runtime.submit(project_id, "advise", "two")
         assert runtime.database.active_job_counts() == {"queued": 2, "running": 0}
         runtime.database.start_job(first.job_id)
         assert runtime.database.active_job_counts() == {"queued": 1, "running": 1}
@@ -493,7 +493,7 @@ async def test_forced_shutdown_interrupts_a_running_job_and_ends_its_worker(tmp_
     await runtime.start()
     worker_pid = 0
     try:
-        submitted = await runtime.submit(project_id, "consult", "long")
+        submitted = await runtime.submit(project_id, "advise", "long")
         # The fake CLI also runs for short probes that overwrite the file, so wait for a live PID.
         for _ in range(200):
             text = pid_file.read_text(encoding="utf-8") if pid_file.exists() else ""

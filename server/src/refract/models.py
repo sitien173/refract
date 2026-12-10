@@ -16,16 +16,9 @@ ERROR_CODES = Literal[
     "unknown_project", "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
     "daemon_stopping", "invalid_request", "response_too_large", "internal_error", "targets_unavailable",
     "csrf_rejected", "forbidden", "unauthorized", "conflict", "invalid_args", "not_found",
-    "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type", "unknown_agent", "agent_unrouted",
-    "already_exists", "in_use", "revision_conflict",
+    "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type", "agent_unrouted",
 ]
 FAILURE_KINDS = ("cancelled", "circuit_open", "context_overflow", "request_fatal", "target_fatal", "transient")
-LEGACY_AGENT_NAMES: dict[str, str] = {
-    "implement": "worker-implement",
-    "review": "code-review",
-    "consult": "adviser",
-    "other": "general",
-}
 class ProjectView(BaseModel):
     id: str
     root: str
@@ -71,7 +64,6 @@ class JobView(BaseModel):
     created_at: str
     updated_at: str
     result: JobResult = Field(default_factory=JobResult)
-    route_agent: str = ""
     reasoning: str = ""
 
 
@@ -156,7 +148,6 @@ class DashboardJob(BaseModel):
 __all__ = [
     "ERROR_CODES",
     "FAILURE_KINDS",
-    "LEGACY_AGENT_NAMES",
     "LIST_JOB_ID_ACTION",
     "TERMINAL_STATES",
     "UNKNOWN_JOB_MESSAGE",

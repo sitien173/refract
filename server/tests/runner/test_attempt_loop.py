@@ -27,7 +27,7 @@ from tests.runner.support import (
 
 RETRY = RetryPolicy(2, ("rate_limit",), ())
 _REAL_READ_PROVIDER = routing.read_provider
-_AGENTS = ("worker-implement", "code-review", "adviser", "general")
+_AGENTS = ("impl", "review", "advise", "general")
 _FULL = {
     "id": "codex", "label": "Codex", "status": "ok", "stale": False, "fetched_at": None, "hint": "",
     "windows": [{"id": "5h", "label": "5h", "used_percent": 99, "window_minutes": 300, "resets_at": None}],
@@ -87,7 +87,7 @@ async def test_row3_context_overflow_starts_fresh_session(tmp_path) -> None:
     def prepare(runtime, project):
         from refract.runner.planning import target_execution_key
         runtime.database.store_session(
-            project_id=project.id, session="s", agent="worker-implement",
+            project_id=project.id, session="s", agent="impl",
             target_key=target_execution_key(runtime.config.targets[0]), backend_session_id="old",
         )
 
@@ -192,7 +192,7 @@ async def test_row5_no_next_target_when_none_remains(tmp_path) -> None:
 def _make_b_sticky(runtime, project) -> None:
     from refract.store import sessions
     with runtime.database._connection:
-        sessions.set_sticky_target(runtime.database._connection, project.id, "s", "worker-implement", "b")
+        sessions.set_sticky_target(runtime.database._connection, project.id, "s", "impl", "b")
 
 
 @pytest.mark.asyncio
@@ -223,7 +223,7 @@ async def test_row5_reported_next_target_ignores_a_config_change_after_submissio
         assert runtime.live_routing(job)["retry"]["next_target"] == "b"
         reordered = TargetSelection(("b", "a"))
         runtime.catalogs.current = replace(runtime.catalogs.current, profiles={"balanced": {
-            name: reordered for name in ("worker-implement", "code-review", "adviser", "general")}})
+            name: reordered for name in ("impl", "review", "advise", "general")}})
         again = runtime.database.job(job.id)
         assert runtime.live_routing(again)["retry"]["next_target"] == "b"
         assert again.result.next_target == "b"
@@ -277,7 +277,7 @@ async def test_reasoning_override_reaches_every_attempt_through_retry_fresh_sess
     catalog = replace(
         config(tmp_path / "home"),
         targets=(a, b),
-        profiles={"balanced": {name: selection for name in ("worker-implement", "code-review", "adviser", "general")}},
+        profiles={"balanced": {name: selection for name in ("impl", "review", "advise", "general")}},
     )
     drivers = ReasoningProbe(TRANSIENT, OVERFLOW, TRANSIENT, OK)
     runtime = Runtime(catalog)
@@ -287,7 +287,7 @@ async def test_reasoning_override_reaches_every_attempt_through_retry_fresh_sess
     await runtime.start()
     try:
         project = register_project(runtime, str(repository(tmp_path)))
-        sub = await runtime.submit(project.id, "implement", "prompt")
+        sub = await runtime.submit(project.id, "impl", "prompt")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         assert drivers.seen == [("a", "max"), ("a", "max"), ("a", "max"), ("b", "max")]
@@ -341,7 +341,7 @@ async def test_attempt_records_target_reasoning_without_override_and_empty_for_u
         config(tmp_path / "home"),
         targets=(claude_target, agy_target),
         profiles={
-            "balanced": {"worker-implement": TargetSelection(("c1",)), "adviser": TargetSelection(("a1",))},
+            "balanced": {"impl": TargetSelection(("c1",)), "advise": TargetSelection(("a1",))},
         },
     )
     drivers = ReasoningProbe(OK, OK)
@@ -352,13 +352,13 @@ async def test_attempt_records_target_reasoning_without_override_and_empty_for_u
     await runtime.start()
     try:
         project = register_project(runtime, str(repository(tmp_path)))
-        claude_sub = await runtime.submit(project.id, "worker-implement", "prompt")
+        claude_sub = await runtime.submit(project.id, "impl", "prompt")
         claude_job = await runtime.wait(claude_sub.job_id, 10)
         claude_attempts = runtime.database.job_attempts(claude_job.id)
         assert [row.get("reasoning") for row in claude_attempts] == ["medium"]
         assert claude_job.reasoning == ""
 
-        agy_sub = await runtime.submit(project.id, "adviser", "prompt")
+        agy_sub = await runtime.submit(project.id, "advise", "prompt")
         agy_job = await runtime.wait(agy_sub.job_id, 10)
         agy_attempts = runtime.database.job_attempts(agy_job.id)
         assert [row.get("reasoning") for row in agy_attempts] == [""]
@@ -413,8 +413,8 @@ async def test_agy_rewrite_keeps_keys_records_level_and_variant_fallback(tmp_pat
         targets=(argon, carbon),
         profiles={
             "balanced": {
-                "worker-implement": TargetSelection(("agy-argon",)),
-                "adviser": TargetSelection(("agy-carbon",)),
+                "impl": TargetSelection(("agy-argon",)),
+                "advise": TargetSelection(("agy-carbon",)),
             },
         },
     )
@@ -429,7 +429,7 @@ async def test_agy_rewrite_keeps_keys_records_level_and_variant_fallback(tmp_pat
         project = register_project(runtime, str(repository(tmp_path)))
 
         # Submit override rewrites level display name while preserving execution/session keys.
-        sub1 = await runtime.submit(project.id, "worker-implement", "prompt", reasoning="medium")
+        sub1 = await runtime.submit(project.id, "impl", "prompt", reasoning="medium")
         job1 = await runtime.wait(sub1.job_id, 10)
         assert job1.state == "succeeded"
         assert job1.reasoning == "medium"
@@ -440,17 +440,17 @@ async def test_agy_rewrite_keeps_keys_records_level_and_variant_fallback(tmp_pat
         assert raw_plan1["targets"][0]["model"] == "Gemini 4 Argon (High)"
         assert raw_plan1["model_overrides"] == {"agy-argon": "Gemini 4 Argon (Medium)"}
         assert runtime.database.session(
-            project.id, "worker-implement", "worker-implement", target_execution_key(argon)
+            project.id, "impl", "impl", target_execution_key(argon)
         ) == "sess-1"
         assert runtime.database.session(
             project.id,
-            "worker-implement",
-            "worker-implement",
+            "impl",
+            "impl",
             target_execution_key(replace(argon, model="Gemini 4 Argon (Medium)")),
         ) == ""
 
         # target.reasoning on agy rewrites base display name without submit/profile override.
-        sub2 = await runtime.submit(project.id, "adviser", "prompt")
+        sub2 = await runtime.submit(project.id, "advise", "prompt")
         job2 = await runtime.wait(sub2.job_id, 10)
         assert job2.state == "succeeded"
         assert job2.reasoning == ""
@@ -489,7 +489,7 @@ async def test_agy_invalid_model_selection_clears_cache_without_changing_classif
     catalog = replace(
         config(tmp_path / "home"),
         targets=(agy_target,),
-        profiles={"balanced": {"worker-implement": TargetSelection(("agy-carbon",))}},
+        profiles={"balanced": {"impl": TargetSelection(("agy-carbon",))}},
     )
     stale_err = Step(
         DriverResult(
@@ -510,14 +510,14 @@ async def test_agy_invalid_model_selection_clears_cache_without_changing_classif
         project = register_project(runtime, str(repository(tmp_path)))
 
         # Unrelated transient failure leaves the catalog cache intact.
-        sub_ok_cache = await runtime.submit(project.id, "worker-implement", "first", reasoning="low")
+        sub_ok_cache = await runtime.submit(project.id, "impl", "first", reasoning="low")
         job_transient = await runtime.wait(sub_ok_cache.job_id, 10)
         assert job_transient.state == "failed"
         assert calls == 1
         assert get_cached_catalog() is not None
 
         # invalid model selection clears cache while preserving TARGET_FATAL -> target_fatal.
-        sub_stale = await runtime.submit(project.id, "worker-implement", "second", reasoning="low")
+        sub_stale = await runtime.submit(project.id, "impl", "second", reasoning="low")
         job_stale = await runtime.wait(sub_stale.job_id, 10)
         assert job_stale.state == "failed"
         assert job_stale.result.failure_kind == "target_fatal"
@@ -543,7 +543,7 @@ async def test_agy_catalog_read_does_not_hold_admission_lock(tmp_path) -> None:
     catalog = replace(
         config(tmp_path / "home"),
         targets=(agy_target,),
-        profiles={"balanced": {"worker-implement": TargetSelection(("agy-carbon",))}},
+        profiles={"balanced": {"impl": TargetSelection(("agy-carbon",))}},
     )
     runtime = Runtime(catalog)
     drivers = ScriptedDrivers(OK)
@@ -571,7 +571,7 @@ async def test_agy_catalog_read_does_not_hold_admission_lock(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(repository(tmp_path)))
-        sub = await runtime.submit(project.id, "worker-implement", "prompt", reasoning="medium")
+        sub = await runtime.submit(project.id, "impl", "prompt", reasoning="medium")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         assert lock_free_during_fetch is True
@@ -606,20 +606,20 @@ async def test_review_of_matches_agy_base_model_names_and_stored_variants(tmp_pa
         targets=targets,
         profiles={
             "argon": {
-                "worker-implement": TargetSelection(("agy-argon-base",)),
-                "code-review": TargetSelection(("agy-argon-med", "agy-carbon-id-low")),
+                "impl": TargetSelection(("agy-argon-base",)),
+                "review": TargetSelection(("agy-argon-med", "agy-carbon-id-low")),
             },
             "carbon-id": {
-                "worker-implement": TargetSelection(("agy-carbon-id",)),
-                "code-review": TargetSelection(("agy-carbon-id-low", "agy-orch-carbon")),
+                "impl": TargetSelection(("agy-carbon-id",)),
+                "review": TargetSelection(("agy-carbon-id-low", "agy-orch-carbon")),
             },
             "orch": {
-                "worker-implement": TargetSelection(("agy-orch-neon",)),
-                "code-review": TargetSelection(("agy-orch-neon", "agy-orch-carbon")),
+                "impl": TargetSelection(("agy-orch-neon",)),
+                "review": TargetSelection(("agy-orch-neon", "agy-orch-carbon")),
             },
             "codex": {
-                "worker-implement": TargetSelection(("codex-high",)),
-                "code-review": TargetSelection(("codex-high", "codex-low")),
+                "impl": TargetSelection(("codex-high",)),
+                "review": TargetSelection(("codex-high", "codex-low")),
             },
         },
     )
@@ -634,11 +634,11 @@ async def test_review_of_matches_agy_base_model_names_and_stored_variants(tmp_pa
 
         # Display name variant in model_overrides excludes same-base agy (Medium).
         impl_argon = await runtime.submit(
-            project.id, "worker-implement", "impl", profile="argon", reasoning="high"
+            project.id, "impl", "impl", profile="argon", reasoning="high"
         )
         await runtime.wait(impl_argon.job_id, 10)
         rev_argon = await runtime.submit(
-            project.id, "code-review", "rev", profile="argon", review_of=[impl_argon.job_id]
+            project.id, "review", "rev", profile="argon", review_of=[impl_argon.job_id]
         )
         rev_argon_job = await runtime.wait(rev_argon.job_id, 10)
         assert rev_argon_job.target_id == "agy-carbon-id-low"
@@ -647,29 +647,29 @@ async def test_review_of_matches_agy_base_model_names_and_stored_variants(tmp_pa
 
         # ID form variant in model_overrides excludes same-base agy id-low.
         impl_carbon = await runtime.submit(
-            project.id, "worker-implement", "impl", profile="carbon-id", reasoning="high"
+            project.id, "impl", "impl", profile="carbon-id", reasoning="high"
         )
         await runtime.wait(impl_carbon.job_id, 10)
         rev_carbon = await runtime.submit(
-            project.id, "code-review", "rev", profile="carbon-id", review_of=[impl_carbon.job_id]
+            project.id, "review", "rev", profile="carbon-id", review_of=[impl_carbon.job_id]
         )
         rev_carbon_job = await runtime.wait(rev_carbon.job_id, 10)
         assert rev_carbon_job.target_id == "agy-orch-carbon"
 
         # Non-level parentheses like Orchestrator (Neon) vs Orchestrator (Carbon) stay distinct.
-        impl_orch = await runtime.submit(project.id, "worker-implement", "impl", profile="orch")
+        impl_orch = await runtime.submit(project.id, "impl", "impl", profile="orch")
         await runtime.wait(impl_orch.job_id, 10)
         rev_orch = await runtime.submit(
-            project.id, "code-review", "rev", profile="orch", review_of=[impl_orch.job_id]
+            project.id, "review", "rev", profile="orch", review_of=[impl_orch.job_id]
         )
         rev_orch_job = await runtime.wait(rev_orch.job_id, 10)
         assert rev_orch_job.target_id == "agy-orch-carbon"
 
         # Non-agy keeps exact matching (gpt-5-high does not exclude gpt-5-low).
-        impl_codex = await runtime.submit(project.id, "worker-implement", "impl", profile="codex")
+        impl_codex = await runtime.submit(project.id, "impl", "impl", profile="codex")
         await runtime.wait(impl_codex.job_id, 10)
         rev_codex = await runtime.submit(
-            project.id, "code-review", "rev", profile="codex", review_of=[impl_codex.job_id]
+            project.id, "review", "rev", profile="codex", review_of=[impl_codex.job_id]
         )
         rev_codex_job = await runtime.wait(rev_codex.job_id, 10)
         assert rev_codex_job.target_id == "codex-low"
@@ -695,7 +695,7 @@ async def test_from_job_copies_legacy_plan_without_selection_reasoning_and_allow
         targets=(target_a,),
         profiles={
             "balanced": {
-                "worker-implement": TargetSelection(("a",), reasoning="high"),
+                "impl": TargetSelection(("a",), reasoning="high"),
             },
         },
     )
@@ -707,7 +707,7 @@ async def test_from_job_copies_legacy_plan_without_selection_reasoning_and_allow
     await runtime.start()
     try:
         project = register_project(runtime, str(repository(tmp_path)))
-        first = await runtime.submit(project.id, "worker-implement", "prompt")
+        first = await runtime.submit(project.id, "impl", "prompt")
         first_job = await runtime.wait(first.job_id, 10)
         assert first_job.state == "succeeded"
 
@@ -727,7 +727,7 @@ async def test_from_job_copies_legacy_plan_without_selection_reasoning_and_allow
         assert copied_job.reasoning == ""
 
         # Explicit reasoning="" replaces a non-empty source override with no override.
-        second = await runtime.submit(project.id, "worker-implement", "prompt")
+        second = await runtime.submit(project.id, "impl", "prompt")
         second_job = await runtime.wait(second.job_id, 10)
         assert second_job.reasoning == "high"
         cleared = await runtime.submit_from_job(second_job.id, project_id=project.id, target="a", reasoning="")
@@ -810,7 +810,7 @@ async def test_round_robin_rotates_the_start_and_the_fallback_across_jobs_and_a_
     try:
         assert _attempts(runtime, first) == [("initial", "a"), ("fallback", "b")]
         runtime.target_executor.refresh_configuration(runtime.catalogs.current)
-        second = await runtime.wait((await runtime.submit(first.project_id, "implement", "again", fresh=True)).job_id, 10)
+        second = await runtime.wait((await runtime.submit(first.project_id, "impl", "again", fresh=True)).job_id, 10)
         assert _attempts(runtime, second) == [("initial", "b"), ("fallback", "c")]
     finally:
         await runtime.close()
@@ -870,10 +870,10 @@ async def test_a_cancel_while_the_quota_is_read_returns_the_cancelled_result_bef
     database = Database(catalog.database_path)
     executor = TargetExecutor(catalog, database, FakeDrivers(), quota_reader=lambda _provider: _DISABLED)
     project = database.upsert_project(project_id="p1", root=repository(tmp_path).as_posix())
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     cancel_event = CancelEvent()
     job = asyncio.create_task(executor.execute(
-        job_id="j1", project=project, agent="worker-implement", session="s", plan=plan, prompt="x",
+        job_id="j1", project=project, agent="impl", session="s", plan=plan, prompt="x",
         cwd=tmp_path, cancel_event=cancel_event,
     ))
     try:
@@ -1033,7 +1033,7 @@ async def test_a_fresh_job_stores_the_resumed_session_when_the_driver_returns_no
     try:
         assert job.state == "succeeded"
         assert [r[0] for r in rows] == ["initial", "resume"]
-        assert runtime.database.session(job.project_id, "s", "worker-implement", target_execution_key(tgt)) == "sid-1"
+        assert runtime.database.session(job.project_id, "s", "impl", target_execution_key(tgt)) == "sid-1"
     finally:
         await runtime.close()
 
@@ -1046,7 +1046,7 @@ async def test_a_fresh_job_with_a_failed_resume_stores_no_session(tmp_path) -> N
     try:
         assert job.state == "failed"
         assert [r[0] for r in rows] == ["initial", "resume"]
-        assert runtime.database.session(job.project_id, "s", "worker-implement", target_execution_key(tgt)) == ""
+        assert runtime.database.session(job.project_id, "s", "impl", target_execution_key(tgt)) == ""
     finally:
         await runtime.close()
 

@@ -24,7 +24,7 @@ def _make(tmp_path: Path, *job_ids: str) -> tuple[AskRegistry, Database, Hub]:
             job_id=job_id,
             project_id="proj",
             session=job_id,
-            agent="implement",
+            agent="impl",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -261,11 +261,9 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     from tests.orchestration_helpers import config
 
     caplog.set_level(logging.DEBUG)
-    from refract.agents import seed_starter_files
 
     home = tmp_path / "home"
     home.mkdir()
-    seed_starter_files(home)
     cfg = config(home)
     db = Database(cfg.database_path)
     registry = AskRegistry(db, Hub())
@@ -293,7 +291,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
         job_id=job_id,
         project_id="proj-1",
         session="main",
-        agent="implement",
+        agent="impl",
         profile="balanced",
         prompt="do work",
         plan_json="{}",
@@ -306,7 +304,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     from refract.runner.planning import ExecutionPlan
     plan = ExecutionPlan(
         profile="balanced",
-        agent="implement",
+        agent="impl",
         selection=TargetSelection(targets=("primary",)),
         targets=(target,),
     )
@@ -316,7 +314,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     result = await executor.execute(
         job_id=job_id,
         project=project,
-        agent="implement",
+        agent="impl",
         session="main",
         plan=plan,
         prompt="do work",
@@ -359,7 +357,7 @@ async def test_runtime_cancel_releases_pending_ask(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-cancel-test",
             project_id="proj-c",
-            agent="implement",
+            agent="impl",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -411,7 +409,7 @@ async def test_runtime_job_answer_with_expected_question_id(tmp_path) -> None:
         runtime.database.create_job(
             job_id=job_id,
             project_id="proj-qid",
-            agent="implement",
+            agent="impl",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -464,7 +462,6 @@ async def test_ask_with_no_time_left_returns_no_answer_without_writing_a_row(tmp
 
 @pytest.mark.asyncio
 async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None:
-    from refract.agents import seed_starter_files
     from refract.config import TargetConfig, TargetSelection
     from refract.runner.attempts import TargetExecutor
     from refract.runner.drivers import DriverResult
@@ -474,7 +471,6 @@ async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None
 
     home = tmp_path / "home"
     home.mkdir()
-    seed_starter_files(home)
     cfg = config(home)
     db = Database(cfg.database_path)
     registry = AskRegistry(db, Hub())
@@ -499,7 +495,7 @@ async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None
             job_id="job-bind-attempt",
             project_id="proj-bind",
             session="main",
-            agent="implement",
+            agent="impl",
             profile="balanced",
             prompt="do work",
             plan_json="{}",
@@ -509,14 +505,14 @@ async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None
         target = TargetConfig(id="primary", backend="codex")
         plan = ExecutionPlan(
             profile="balanced",
-            agent="implement",
+            agent="impl",
             selection=TargetSelection(targets=("primary",)),
             targets=(target,),
         )
         result = await executor.execute(
             job_id="job-bind-attempt",
             project=project,
-            agent="implement",
+            agent="impl",
             session="main",
             plan=plan,
             prompt="do work",

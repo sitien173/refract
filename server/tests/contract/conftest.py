@@ -76,33 +76,33 @@ model = "fake-codex"
 retry = {{ attempts = 2, codes = ["service_error"] }}
 
 [profiles.contract]
-adviser = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
-worker-implement = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
-code-review = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+advise = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+impl = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+review = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
 general = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
 
 [profiles.nonstream]
-adviser = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
-worker-implement = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
-code-review = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+advise = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+impl = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+review = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
 general = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
 
 [profiles.codex]
-adviser = {{ targets = ["codex-primary"], timeout_s = 30 }}
-worker-implement = {{ targets = ["codex-primary"], timeout_s = 30 }}
-code-review = {{ targets = ["codex-primary"], timeout_s = 30 }}
+advise = {{ targets = ["codex-primary"], timeout_s = 30 }}
+impl = {{ targets = ["codex-primary"], timeout_s = 30 }}
+review = {{ targets = ["codex-primary"], timeout_s = 30 }}
 general = {{ targets = ["codex-primary"], timeout_s = 30 }}
 
 [profiles.codex-retry]
-adviser = {{ targets = ["codex-retry"], timeout_s = 30 }}
-worker-implement = {{ targets = ["codex-retry"], timeout_s = 30 }}
-code-review = {{ targets = ["codex-retry"], timeout_s = 30 }}
+advise = {{ targets = ["codex-retry"], timeout_s = 30 }}
+impl = {{ targets = ["codex-retry"], timeout_s = 30 }}
+review = {{ targets = ["codex-retry"], timeout_s = 30 }}
 general = {{ targets = ["codex-retry"], timeout_s = 30 }}
 
 [profiles.fallback]
-adviser = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
-worker-implement = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
-code-review = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+advise = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+impl = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+review = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
 general = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
 """
     if extra_toml:

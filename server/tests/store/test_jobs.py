@@ -22,7 +22,7 @@ def pool(tmp_path):
 
 
 def make_job(conn, job_id="j", **extra):
-    jobs.create(conn, job_id=job_id, project_id="p", agent="consult", profile="prof",
+    jobs.create(conn, job_id=job_id, project_id="p", agent="advise", profile="prof",
                 prompt="hello", plan_json="{}", session="s", **extra)
 
 
@@ -152,15 +152,15 @@ def test_two_tier_retention_prunes_content_then_rows(pool, tmp_path):
 
 def test_session_routes_and_backend_sessions(pool):
     conn = pool.connection
-    assert sessions.sticky_target(conn, "p", "s", "consult") == ""
-    sessions.set_sticky_target(conn, "p", "s", "consult", "t1")
-    assert sessions.sticky_target(conn, "p", "s", "consult") == "t1"
-    sessions.store_backend_session(conn, "p", "s", "consult", "k1", "b1")
-    sessions.store_backend_session(conn, "p", "s", "consult", "k2", "b2")
-    assert sessions.backend_session(conn, "p", "s", "consult", "k1") == "b1"
-    sessions.store_backend_session(conn, "p", "s", "consult", "k3", "b3", clear=True)
-    assert sessions.backend_session(conn, "p", "s", "consult", "k1") == ""
-    assert sessions.backend_session(conn, "p", "s", "consult", "k3") == "b3"
+    assert sessions.sticky_target(conn, "p", "s", "advise") == ""
+    sessions.set_sticky_target(conn, "p", "s", "advise", "t1")
+    assert sessions.sticky_target(conn, "p", "s", "advise") == "t1"
+    sessions.store_backend_session(conn, "p", "s", "advise", "k1", "b1")
+    sessions.store_backend_session(conn, "p", "s", "advise", "k2", "b2")
+    assert sessions.backend_session(conn, "p", "s", "advise", "k1") == "b1"
+    sessions.store_backend_session(conn, "p", "s", "advise", "k3", "b3", clear=True)
+    assert sessions.backend_session(conn, "p", "s", "advise", "k1") == ""
+    assert sessions.backend_session(conn, "p", "s", "advise", "k3") == "b3"
 
 
 def test_target_health_probe_claim_and_cooldown_cap(pool):
@@ -285,7 +285,7 @@ def test_pruned_job_never_returns_a_leftover_result_file(tmp_path):
     database = Database(tmp_path / "refract.db")
     try:
         database.upsert_project(project_id="p", root="/p")
-        database.create_job(job_id="j", project_id="p", agent="consult", profile="prof", prompt="hello",
+        database.create_job(job_id="j", project_id="p", agent="advise", profile="prof", prompt="hello",
                             plan_json="{}", session="s")
         database.start_job("j")
         database.finish_job("j", "succeeded", text="secret", target="t")

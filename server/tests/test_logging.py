@@ -30,9 +30,9 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = "primary"
-adviser = "primary"
+impl = "primary"
+review = "primary"
+advise = "primary"
 
 [logging]
 {logging}

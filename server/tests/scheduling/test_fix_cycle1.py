@@ -31,7 +31,7 @@ def _registry(tmp_path: Path, job_id: str = "job-1", *, start: bool = True, **kw
     db = Database(tmp_path / "refract.db")
     db.upsert_project(project_id="proj", root=str(tmp_path))
     db.create_job(
-        job_id=job_id, project_id="proj", session=job_id, agent="implement", profile="balanced",
+        job_id=job_id, project_id="proj", session=job_id, agent="impl", profile="balanced",
         prompt="work", plan_json="{}", fresh=True,
     )
     if start:
@@ -62,7 +62,7 @@ async def _wait_open(registry: AskRegistry, job_id: str) -> None:
 async def test_finding1_queued_cancel_loses_to_runner_start_and_signals_dispatch(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         dispatch = runtime.scheduler._current[job_id]
         signals = runtime.hub.subscribe({job_id})
@@ -101,7 +101,7 @@ async def test_finding1_runner_stops_when_start_cas_fails(tmp_path) -> None:
 
     runtime, project = await _runtime(tmp_path, CountingDrivers(), start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         original = runtime.database.start_job
 
@@ -150,7 +150,7 @@ async def test_finding2_cancel_during_blocked_insert_leaves_no_open_question(tmp
 async def test_finding3_terminal_published_when_cancel_caller_is_cancelled_after_write(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         waiter = asyncio.create_task(runtime.wait_jobs([job_id], 10))
         while runtime.hub.subscriber_count == 0:
@@ -183,7 +183,7 @@ async def test_finding3_terminal_published_when_cancel_caller_is_cancelled_after
 async def test_finding3_no_terminal_published_for_reserved_dispatch_returning_in_shutdown(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         signals = runtime.hub.subscribe({job_id})
         runtime._closing = True
@@ -251,7 +251,7 @@ async def test_finding5_answer_after_deadline_before_expiry_is_rejected(tmp_path
 async def test_finding5_runtime_reports_invalid_state_for_late_answer(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         runtime.database.start_job(job_id)
         now = [0.0]
@@ -276,7 +276,7 @@ async def test_finding5_runtime_reports_invalid_state_for_late_answer(tmp_path) 
 async def test_finding6_unknown_id_rejected_in_both_orders(tmp_path, unknown_first) -> None:
     runtime, project = await _runtime(tmp_path)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert (await runtime.wait(submission.job_id, 10)).state == "succeeded"
         ids = ["missing", submission.job_id] if unknown_first else [submission.job_id, "missing"]
         with pytest.raises(OrchestrationError) as raised:
@@ -335,7 +335,7 @@ async def test_finding8_from_job_prepare_runs_on_store_executor_when_saturated(t
     runtime, project = await _runtime(tmp_path)
     release = threading.Event()
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert (await runtime.wait(submission.job_id, 10)).state == "succeeded"
         threads: list[str] = []
         original = runtime.admission.prepare_from_job
@@ -364,7 +364,7 @@ async def test_finding8_wait_response_reads_pending_question_on_store_executor(t
 
     runtime, project = await _runtime(tmp_path)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job = await runtime.wait(submission.job_id, 10)
         threads: list[str] = []
         original = runtime.ask_registry.get_pending

@@ -32,9 +32,9 @@ model = "sonnet"
 args = ["--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 
 [profiles.base]
-worker-implement = "codex-code"
-code-review = "claude-review"
-adviser = ["claude-review", "codex-code"]
+impl = "codex-code"
+review = "claude-review"
+advise = ["claude-review", "codex-code"]
 ```
 
 > In Claude Code, run `/refract:setting-up-refract` after installing the plugin. It scans your worker CLIs and writes this file with you.

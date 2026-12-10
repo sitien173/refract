@@ -41,7 +41,7 @@ order on the main checkout. Never review inside a phase worktree.
    wave created, report once, and run the whole wave
    sequentially in the main checkout. Never share one checkout between wave jobs.
    Never fall back to the current directory for a wave phase.
-3. **Implement in parallel.** Submit one `worker-implement` job per worktree with
+3. **Implement in parallel.** Submit one `impl` job per worktree with
    `path` set to that worktree. Set each entry's `implementation_job` and state
    `implementing`. The worker edits code only in its worktree and writes
    `notes.md` and `journal.md` to the main checkout by absolute path; each

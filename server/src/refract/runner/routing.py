@@ -190,7 +190,7 @@ class Router:
             load_ratios = {
                 target: self._load(target) / plan.target(target).max_concurrency for target in targets
             }
-        key = (plan.profile, plan.route_agent or plan.agent)
+        key = (plan.profile, plan.agent)
         counter = self._counters.get(key, 0)
         order, moved = order_targets(
             strategy, targets, sticky=sticky, fresh=fresh, counter=counter, providers=providers, gated=gated,

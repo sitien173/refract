@@ -14,7 +14,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from refract.agents import load_catalog
 from refract.config import DEFAULT_ASK_TIMEOUT_S, ConfigurationLoadError, DaemonConfig, load_config
 from refract.logging_setup import configure as configure_logging
 from refract.logging_setup import get_logger, resolve_config
@@ -223,12 +222,8 @@ def doctor_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
             }
             for (profile, agent), issue in config.profile_issues.items()
         ],
-        "agent_issues": [
-            {"path": issue.path.as_posix(), "loc": ".".join(str(part) for part in issue.loc[1:]), "message": issue.msg}
-            for issue in load_catalog(config.home).issues
-        ],
     }
-    ok = home_writable and all(target["executable"] for target in targets.values()) and not payload["agent_issues"] and not payload["profile_issues"]
+    ok = home_writable and all(target["executable"] for target in targets.values()) and not payload["profile_issues"]
     return payload, 0 if ok else 1
 
 

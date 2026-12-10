@@ -47,7 +47,7 @@ def _spawn_group(env_job_id: str | None) -> subprocess.Popen[bytes]:
 
 def _running_job(runtime: Runtime, root: Path, pgid: int, job_id: str) -> str:
     project = register_project(runtime, str(root))
-    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="consult", profile="balanced",
+    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="advise", profile="balanced",
                                 prompt="p", plan_json="{}", session="s")
     with runtime.database._connection:
         runtime.database._connection.execute("UPDATE jobs SET state='running', pgid=? WHERE id=?", (pgid, job_id))
@@ -62,7 +62,7 @@ async def test_worker_runs_with_job_id_and_records_process_group(tmp_path: Path)
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "consult", "p")
+        submitted = await runtime.submit(project.id, "advise", "p")
         job = await runtime.wait(submitted.job_id, 5)
         assert job.state == "succeeded"
         assert job.result.text == submitted.job_id

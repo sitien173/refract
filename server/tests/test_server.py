@@ -44,9 +44,9 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = "primary"
-adviser = "primary"
+impl = "primary"
+review = "primary"
+advise = "primary"
 general = "primary"
 """
 
@@ -90,9 +90,6 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
         "answer": {"job_id", "answer"},
         "cancel": {"job_id"},
         "list": {"path"},
-        "target": {"path", "action", "scope", "id", "values"},
-        "profile": {"path", "action", "scope", "id", "extends", "agents"},
-        "agent": {"path", "action", "scope", "name", "description", "body", "body_path", "rules", "fallback"},
         "publish_progress": {"path", "title", "steps"},
     }
     tools = {tool.name: tool for tool in await mcp.list_tools()}
@@ -256,7 +253,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert set(tools) == {
         "submit", "wait", "answer", "cancel", "list",
-        "target", "profile", "agent", "publish_progress",
+        "publish_progress",
     }
     assert "list" in tools["submit"].input_schema["properties"]["agent"]["description"]
     assert tools["wait"].input_schema["properties"]["timeout_s"]["minimum"] == 0
@@ -273,9 +270,6 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         "answer": (False, False, False, False),
         "cancel": (False, True, True, False),
         "list": (True, False, True, False),
-        "target": (False, True, False, False),
-        "profile": (False, True, False, False),
-        "agent": (False, True, False, False),
         "publish_progress": (False, False, True, False),
     }
     for name, expected_hints in expected_annotations.items():
@@ -352,7 +346,7 @@ async def test_mcp_client_completes_v3_cycle_in_three_calls(tmp_path, monkeypatc
         assert json.loads(listed.content[0].text)["profiles"]["default"] == "balanced"
         submitted = await client.call_tool(
             "submit",
-            {"path": str(root), "agent": "adviser", "prompt": "inspect"},
+            {"path": str(root), "agent": "advise", "prompt": "inspect"},
         )
         job_id = json.loads(submitted.content[0].text)["job"]["id"]
         waited = await client.call_tool("wait", {"job_ids": [job_id], "timeout_s": 5})
@@ -372,8 +366,8 @@ async def test_actual_client_rejects_sdk_coercions_before_dispatch(tmp_path, mon
         invalid_calls = [
             ("wait", {"job_ids": ["missing"], "timeout_s": True}),
             ("wait", {"job_ids": ["missing"], "timeout_s": "0"}),
-            ("submit", {"path": str(root), "agent": "worker-implement", "prompt": "must not queue", "fresh": 1}),
-            ("submit", {"path": str(root), "agent": "worker-implement", "prompt": "must not queue", "fresh": "false"}),
+            ("submit", {"path": str(root), "agent": "impl", "prompt": "must not queue", "fresh": 1}),
+            ("submit", {"path": str(root), "agent": "impl", "prompt": "must not queue", "fresh": "false"}),
         ]
         for name, arguments in invalid_calls:
             response = await client.call_tool(name, arguments)
@@ -421,7 +415,7 @@ async def test_expected_runtime_error_families_are_compact_json(tmp_path, monkey
         await check("list", {"path": str(root / "missing")}, "invalid_path")
         await check("wait", {"job_ids": ["missing-job"], "timeout_s": 0}, "unknown_job")
         await check("cancel", {"job_id": "missing-job"}, "unknown_job")
-        await check("submit", {"path": str(root), "agent": "worker-implement", "prompt": "x", "profile": "missing-profile"}, "unknown_profile")
+        await check("submit", {"path": str(root), "agent": "impl", "prompt": "x", "profile": "missing-profile"}, "unknown_profile")
 
         runtime.database.create_job(
             job_id="failed-parent", project_id=project.id, agent="review", profile="balanced",
@@ -441,7 +435,7 @@ async def test_expected_runtime_error_families_are_compact_json(tmp_path, monkey
         (root / ".refract" / "config.toml").unlink()
 
         runtime._closing = True
-        await check("submit", {"path": str(root), "agent": "worker-implement", "prompt": "stopping"}, "daemon_stopping")
+        await check("submit", {"path": str(root), "agent": "impl", "prompt": "stopping"}, "daemon_stopping")
         runtime._closing = False
 
 
@@ -460,7 +454,7 @@ async def test_mcp_submit_all_open_returns_retry_delay(tmp_path, monkeypatch) ->
             (target_execution_key(target),),
         )
         runtime.database._connection.commit()
-        response = await client.call_tool("submit", {"path": str(root), "agent": "adviser", "prompt": "blocked"})
+        response = await client.call_tool("submit", {"path": str(root), "agent": "advise", "prompt": "blocked"})
         assert response.is_error
         payload = json.loads(response.content[0].text)
         assert payload["code"] == "targets_unavailable"
@@ -480,7 +474,7 @@ async def test_all_tool_success_payloads_are_private_and_single_text_content(tmp
         responses = []
         responses.append(await client.call_tool("list", {"path": str(root)}))
         runtime.drivers = FakeDrivers()
-        submitted = await client.call_tool("submit", {"path": str(root), "agent": "adviser", "prompt": "inspect"})
+        submitted = await client.call_tool("submit", {"path": str(root), "agent": "advise", "prompt": "inspect"})
         responses.append(submitted)
         submitted_id = json.loads(submitted.content[0].text)["job"]["id"]
         responses.append(await client.call_tool("wait", {"job_ids": [submitted_id], "timeout_s": 5}))
@@ -527,7 +521,7 @@ async def test_submit_from_job_cancel_overflow_reports_applied_root_ids(tmp_path
         project = register_project(runtime, str(root))
 
         submitted = await client.call_tool("submit", {
-            "path": str(root), "agent": "worker-implement", "prompt": "submit",
+            "path": str(root), "agent": "impl", "prompt": "submit",
             "session": "s" * 10000,
         })
         assert submitted.is_error
@@ -590,7 +584,7 @@ async def test_failed_driver_diagnostic_is_capped_in_wait_and_whole_in_operator_
         git(root, "init", "-q")
         runtime.drivers = PrivateFailureDrivers()
         submitted = await client.call_tool("submit", {
-            "path": str(root), "agent": "worker-implement", "prompt": "fail safely",
+            "path": str(root), "agent": "impl", "prompt": "fail safely",
         })
         job_id = json.loads(submitted.content[0].text)["job"]["id"]
         response = await client.call_tool("wait", {"job_ids": [job_id], "timeout_s": 10})
@@ -615,10 +609,10 @@ def _job_view(state: str) -> JobView:
     return JobView(
         id="job-1",
         project_id="project-1",
-        agent="implement",
+        agent="impl",
         profile="balanced",
         state=state,
-        session="implement",
+        session="impl",
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
     )
@@ -1142,7 +1136,7 @@ async def test_runtime_wait_and_wait_tool_wake_early_with_pending_question(tmp_p
         runtime.database.create_job(
             job_id="job-q-1",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1205,7 +1199,7 @@ async def test_answer_errors(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-running",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1214,7 +1208,7 @@ async def test_answer_errors(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-succeeded",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1259,7 +1253,7 @@ async def test_wait_nonterminal_without_question(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-running-no-q",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1290,7 +1284,7 @@ async def test_connected_client_answer_and_wait(tmp_path, monkeypatch) -> None:
         runtime.database.create_job(
             job_id="job-client-test",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1331,7 +1325,7 @@ async def test_answer_bounds_and_unicode_acceptance(tmp_path, monkeypatch) -> No
         runtime.database.create_job(
             job_id="job-bounds-test",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1382,7 +1376,7 @@ async def test_wait_oversized_pending_question_raises_response_too_large(tmp_pat
         runtime.database.create_job(
             job_id="job-oversized-q",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1426,7 +1420,7 @@ async def test_real_asgi_ask_and_mcp_wait_answer_integration(tmp_path, monkeypat
         runtime.database.create_job(
             job_id="job-asgi-1",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1501,7 +1495,7 @@ async def test_runtime_wait_scheduler_exception_and_task_cleanup(tmp_path) -> No
         runtime.database.create_job(
             job_id="job-err-1",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1536,7 +1530,7 @@ async def test_runtime_wait_indefinite_on_timeout_zero_until_question(tmp_path) 
         runtime.database.create_job(
             job_id="job-t0-1",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1577,7 +1571,7 @@ async def test_wait_subscriber_cleanup_on_timeout_and_cancellation(tmp_path) -> 
         runtime.database.create_job(
             job_id="job-waiter-1",
             project_id=project.id,
-            agent="consult",
+            agent="advise",
             profile="balanced",
             prompt="Do work",
             plan_json="{}",
@@ -1811,16 +1805,16 @@ def test_v2026_http_discover_lists_protocol_version(v2026_http) -> None:
     assert _V2026_VERSION in _v2026_messages(response)[-1]["result"]["supportedVersions"]
 
 
-def test_v2026_http_tools_list_returns_the_nine_tools(v2026_http) -> None:
+def test_v2026_http_tools_list_returns_the_six_tools(v2026_http) -> None:
     client, _runtime = v2026_http
     response = _v2026_post(client, "tools/list")
     assert response.status_code == 200, response.text
     tools = _v2026_messages(response)[-1]["result"]["tools"]
     assert {tool["name"] for tool in tools} == {
         "submit", "wait", "answer", "cancel", "list",
-        "target", "profile", "agent", "publish_progress",
+        "publish_progress",
     }
-    assert len(tools) == 9
+    assert len(tools) == 6
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
@@ -1831,7 +1825,7 @@ def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkey
     runtime.drivers = BlockingDrivers()
     root = repository(tmp_path)
 
-    submitted = _v2026_call(client, "submit", {"path": str(root), "agent": "adviser", "prompt": "inspect"})[-1]
+    submitted = _v2026_call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "inspect"})[-1]
     job_id = json.loads(submitted["result"]["content"][0]["text"])["job"]["id"]
 
     messages = _v2026_call(client, "wait", {"job_ids": [job_id], "timeout_s": 1}, progress_token="p1")
@@ -1911,4 +1905,4 @@ def test_2025_http_session_round_trip(v2026_http) -> None:
 
     listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
     assert listed.status_code == 200, listed.text
-    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 9
+    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 6

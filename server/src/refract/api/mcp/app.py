@@ -33,20 +33,20 @@ from refract.store.pool import run_db, run_sync
 log = get_logger("server")
 
 INSTRUCTIONS = """
-
-Standard cycle: list(path) -> active and recent jobs (active rows carry a steps summary), agents, profiles; submit(path, agent, prompt) -> job.id; wait(job_ids) -> result, error, steps, and attempts. Prompts are self-contained. wait blocks up to 3600 s and returns the first of 1 to 16 jobs that is ready; timeout_s=0 reads a job at once. Read result; when truncated is true, read the full text at result_path. A failed, cancelled, or interrupted job has its error text in error, at most 2000 characters.
+Cycle: list(path), then submit(path, agent, prompt), then wait(job_ids), then read result.
 
 Rules:
-- A nonterminal wait and dropped connections are normal; wait again on the same job_ids.
-- Use session to resume a worker session; fresh=true starts a new one. After failure_kind context_overflow, submit again with fresh=true.
-- On session resume, call list(path) and reconcile active jobs before submitting.
-- When wait returns pending_question, call answer(job_id, answer).
-- cancel(job_id) returns cancel_status: terminated for queued work, requested for running work, already_terminal for finished work.
-- To run a succeeded, failed, cancelled, or interrupted job again, call submit(path, from_job=job_id). The new job copies agent, profile, session, and prompt, and uses next_target or the target after the last attempt. Add target=X to pin a target, or fresh=true for a new worker session. from_job excludes prompt, agent, profile, session, and review_of.
-- Pass review_of with 1 to 16 distinct terminal job IDs on reviews to exclude attempted backend and model. None left returns agent_unrouted.
-- Manage configuration with target, profile, and agent. Each takes path, action (list, get, add, edit, delete), and scope (global or project). target masks env values as '***'; pass '***' on edit to keep. An agent without a profile entry routes through its fallback agent. Each write is checked first, and a new agent works at once with no restart.
-- publish_progress is for the hook only; do not call it.
-- On targets_unavailable, wait retry_after_s seconds before submitting again. Follow each error next_action."""
+- Write each prompt so that the worker needs no other context.
+- A wait that returns a running job is normal. Call wait again with the same job_ids.
+- If wait returns pending_question, call answer(job_id, answer).
+- If truncated is true, read the full result at result_path.
+- To run a terminal job again, call submit(path, from_job=job_id). Add target to pin a target, or fresh=true for a new worker session.
+- After failure_kind context_overflow, submit again with fresh=true.
+- For a review job, pass review_of to exclude the backend and model of the reviewed jobs.
+- cancel(job_id) stops a queued or running job.
+- On session resume, call list(path) and reconcile active jobs before you submit.
+- On targets_unavailable, wait retry_after_s seconds. For other errors, follow next_action.
+- publish_progress is for the hook only. Do not call it."""
 
 
 def create_mcp(

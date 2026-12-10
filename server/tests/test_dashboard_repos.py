@@ -419,7 +419,7 @@ async def test_jobs_request_never_calls_subprocess_and_signals_refresher_on_unma
         db.create_job(
             job_id="j1",
             project_id=project.id,
-            agent="worker-implement",
+            agent="impl",
             profile="base",
             prompt="hello",
             plan_json="{}",
@@ -573,7 +573,7 @@ async def test_repo_options_pruning_and_windows_paths_with_show_removed(tmp_path
             db.create_job(
                 job_id=f"j-{idx}",
                 project_id=pid,
-                agent="adviser",
+                agent="advise",
                 profile="base",
                 prompt="p",
                 plan_json="{}",

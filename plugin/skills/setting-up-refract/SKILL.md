@@ -41,8 +41,8 @@ Each step ends on its stated completion criterion.
    targets to the isolation and read-only `args` in `backends.md` where
    supported. Done
    when the user confirms the target list.
-5. **Profiles.** Propose `[profiles.base]` mapping the agents `worker-implement`,
-   `code-review`, and `adviser`. Review uses a target other than the implement
+5. **Profiles.** Propose `[profiles.base]` mapping the agents `impl`,
+   `review`, and `advise`. Review uses a target other than the implement
    target when one exists, so review stays independent. Offer extra profiles
    that `extends = "base"` and override one agent. Add `general` or a user
    agent only on request. Set

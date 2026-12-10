@@ -25,7 +25,7 @@ Refract has two parts:
 
 - **Three-gate workflow.** Brainstorm a design, write a phase plan, then execute and review each phase.
 - **Four worker backends.** Route jobs to Codex, Claude Code, Pi, or Antigravity CLIs.
-- **Agents and rules.** Define worker roles in `~/.refract/agents` and shared instructions in `~/.refract/rules`. Refract adds them to every backend run.
+- **Agents.** Name worker roles in your profiles. The Coordinator sends the worker instructions in each prompt.
 - **Profiles with fallback.** Map each agent to an ordered list of targets. A circuit breaker skips unhealthy targets.
 - **Independent review.** Profiles can send review to a different target from implementation.
 - **Parallel waves.** Plan phases can declare dependencies. Independent phases run in separate Git worktrees.

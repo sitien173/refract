@@ -1,12 +1,12 @@
 # Review Findings
 
-This file owns the rules that every `code-review` prompt carries and the triage
+This file owns the rules that every `review` prompt carries and the triage
 of review findings before a fix batch. [review.md](review.md) owns when reviews
 and fix batches run.
 
 ## Reviewer prompt
 
-Add these rules to every `code-review` prompt:
+Add these rules to every `review` prompt:
 
 - Give each finding one severity. `blocking` is a correctness, security, or
   data-loss defect, an unmet acceptance criterion, or a change outside the

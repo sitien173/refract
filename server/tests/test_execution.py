@@ -67,7 +67,7 @@ async def test_legacy_snapshot_ignores_current_target_environment(tmp_path: Path
     catalog = replace(base, targets=(target,))
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan_data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    plan_data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
     plan_data.pop("environment_targets")
     calls = []
     resolver = runtime.target_executor.environment_resolver
@@ -76,7 +76,7 @@ async def test_legacy_snapshot_ignores_current_target_environment(tmp_path: Path
         return resolver(*args)
     runtime.target_executor.environment_resolver = tracking_resolver
     runtime.database.create_job(
-        job_id="legacy-env-snapshot", project_id=project.id, agent="worker-implement",
+        job_id="legacy-env-snapshot", project_id=project.id, agent="impl",
         profile="balanced", prompt="legacy", plan_json=json.dumps(plan_data),
         session="legacy",
     )
@@ -128,7 +128,7 @@ async def test_concurrent_projects_keep_environment_bindings_isolated(tmp_path: 
             config_path.write_text(f'[[targets]]\nid = "primary"\nenv = {{ PROJECT_BINDING = "{value}" }}\n', encoding="utf-8")
             projects.append(register_project(runtime, str(root)))
         submissions = await asyncio.gather(*(
-            runtime.submit(project.id, "implement", "isolated") for project in projects
+            runtime.submit(project.id, "impl", "isolated") for project in projects
         ))
         jobs = await asyncio.gather(*(runtime.wait(sub.job_id, 10) for sub in submissions))
         assert all(job.state == "succeeded" for job in jobs)
@@ -149,9 +149,9 @@ async def test_queued_restart_binds_current_project_environment(tmp_path: Path) 
     catalog = replace(base, targets=(target,))
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     runtime.database.create_job(
-        job_id="queued-env-restart", project_id=project.id, agent="worker-implement",
+        job_id="queued-env-restart", project_id=project.id, agent="impl",
         profile="balanced", prompt="restart", plan_json=json.dumps(execution_plan_data(plan)),
         session="restart",
     )
@@ -201,7 +201,7 @@ async def test_explicit_retry_rebinds_rotated_project_environment(tmp_path: Path
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "rotate")
+        submitted = await runtime.submit(project.id, "impl", "rotate")
         assert (await runtime.wait(submitted.job_id, 10)).state == "failed"
         project_config.write_text('[[targets]]\nid = "primary"\nenv = { ROTATION = "second" }\n', encoding="utf-8")
         retried = await runtime.submit_from_job(submitted.job_id, target="primary")
@@ -223,9 +223,9 @@ async def test_cancellation_during_environment_resolution_releases_probe(tmp_pat
     runtime = Runtime(catalog)
     runtime.drivers = FakeDrivers()
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     runtime.database.create_job(
-        job_id="cancel-env-resolution", project_id=project.id, agent="worker-implement",
+        job_id="cancel-env-resolution", project_id=project.id, agent="impl",
         profile="balanced", prompt="cancel", plan_json=json.dumps(execution_plan_data(plan)),
         session="cancel",
     )
@@ -242,7 +242,7 @@ async def test_cancellation_during_environment_resolution_releases_probe(tmp_pat
     try:
         with pytest.raises(asyncio.CancelledError):
             await runtime.target_executor.execute(
-                job_id="cancel-env-resolution", project=project, agent="worker-implement",
+                job_id="cancel-env-resolution", project=project, agent="impl",
                 session="cancel", plan=plan, prompt="cancel", cwd=root,
                 cancel_event=cancel_event,
             )
@@ -302,7 +302,7 @@ env = { SHARED_ONLY = "project-value", PROJECT_ONLY = "project-only", LAYERED = 
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "exercise fake codex")
+        submitted = await runtime.submit(project.id, "impl", "exercise fake codex")
         job = await runtime.wait(submitted.job_id, 15)
         assert job.state == "succeeded"
         child_environment = json.loads(captured_path.read_text(encoding="utf-8"))
@@ -350,7 +350,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
+impl = "primary"
 """,
         encoding="utf-8",
     )
@@ -407,7 +407,7 @@ print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'agent_message', 
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "worker-implement", "check scrubbed env")
+        submitted = await runtime.submit(project.id, "impl", "check scrubbed env")
         job = await runtime.wait(submitted.job_id, 15)
         assert job.state == "succeeded"
         child_env = json.loads(captured_path.read_text(encoding="utf-8"))
@@ -445,7 +445,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-worker-implement = "primary"
+impl = "primary"
 """,
         encoding="utf-8",
     )
@@ -491,7 +491,7 @@ async def test_environment_configuration_failure_is_sanitized_and_not_provider_f
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "bad config")
+        submitted = await runtime.submit(project.id, "impl", "bad config")
         job = await runtime.wait(submitted.job_id, 10)
         assert job.state == "failed"
         assert calls == []
@@ -539,7 +539,7 @@ async def test_environment_binding_reaches_driver_without_persisting_values(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "bind env")
+        submitted = await runtime.submit(project.id, "impl", "bind env")
         job = await runtime.wait(submitted.job_id, 10)
         assert job.state == "succeeded"
         assert received[0]["SHARED_ONLY"] == received[1]["SHARED_ONLY"] == "SYNTHETIC_PROJECT_VALUE"
@@ -566,16 +566,16 @@ async def _dispatch_claimed_probe(tmp_path, drivers, runtime_holder=None):
     target = catalog.targets[0]
     key = target_execution_key(target)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     job_id = "probe-job"
-    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
+    runtime.database.create_job(job_id=job_id, project_id=project.id, agent="impl", profile="balanced", prompt="probe", plan_json="{}", session="probe")
     with runtime.database._connection:
         runtime.database._connection.execute(
             "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s) VALUES (?, 1, '2000-01-01T00:00:00+00:00', 77)",
             (key,),
         )
     result = await runtime.target_executor.execute(
-        job_id=job_id, project=project, agent="worker-implement", session="probe", plan=plan,
+        job_id=job_id, project=project, agent="impl", session="probe", plan=plan,
         prompt="probe", cwd=root, cancel_event=CancelEvent(),
     )
     return runtime, key, result
@@ -592,14 +592,14 @@ async def test_driver_exception_releases_claimed_probe(tmp_path):
     project = register_project(runtime, str(root))
     catalog = runtime.config
     key = target_execution_key(catalog.targets[0])
-    plan = resolve_execution_plan("implement", catalog, "balanced")
-    runtime.database.create_job(job_id="probe-job", project_id=project.id, agent="worker-implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
+    runtime.database.create_job(job_id="probe-job", project_id=project.id, agent="impl", profile="balanced", prompt="probe", plan_json="{}", session="probe")
     with runtime.database._connection:
         runtime.database._connection.execute("INSERT INTO target_health(target_id,circuit_open_until,cooldown_s) VALUES (?, '2000-01-01T00:00:00+00:00', 77)", (key,))
     runtime.drivers = Exploding()
     cancel_event = CancelEvent()
     with pytest.raises(RuntimeError, match="backend exploded"):
-        await runtime.target_executor.execute(job_id="probe-job", project=project, agent="worker-implement", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
+        await runtime.target_executor.execute(job_id="probe-job", project=project, agent="impl", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
     assert runtime.database.target_health(key)["probe_job_id"] == ""
     runtime.database.close()
 
@@ -611,8 +611,8 @@ async def test_capacity_acquire_cancellation_releases_claimed_probe(tmp_path, mo
     root = repository(tmp_path)
     project = register_project(runtime, str(root))
     key = target_execution_key(runtime.config.targets[0])
-    plan = resolve_execution_plan("implement", runtime.config, "balanced")
-    runtime.database.create_job(job_id="probe-job", project_id=project.id, agent="worker-implement", profile="balanced", prompt="probe", plan_json="{}", session="probe")
+    plan = resolve_execution_plan("impl", runtime.config, "balanced")
+    runtime.database.create_job(job_id="probe-job", project_id=project.id, agent="impl", profile="balanced", prompt="probe", plan_json="{}", session="probe")
     with runtime.database._connection:
         runtime.database._connection.execute("INSERT INTO target_health(target_id,circuit_open_until,cooldown_s) VALUES (?, '2000-01-01T00:00:00+00:00', 77)", (key,))
 
@@ -622,7 +622,7 @@ async def test_capacity_acquire_cancellation_releases_claimed_probe(tmp_path, mo
     runtime.target_executor._acquire_target = cancelled_acquire
     cancel_event = CancelEvent()
     with pytest.raises(asyncio.CancelledError):
-        await runtime.target_executor.execute(job_id="probe-job", project=project, agent="worker-implement", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
+        await runtime.target_executor.execute(job_id="probe-job", project=project, agent="impl", session="probe", plan=plan, prompt="probe", cwd=root, cancel_event=cancel_event)
     assert runtime.database.target_health(key)["probe_job_id"] == ""
     runtime.database.close()
 
@@ -663,7 +663,7 @@ async def test_noncounted_probe_outcomes_release_probe(tmp_path, result) -> None
                 (target_key,),
             )
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "probe")
+        submitted = await runtime.submit(project.id, "impl", "probe")
         await runtime.wait(submitted.job_id, 5)
         health = runtime.database.target_health(target_key)
         assert health["consecutive_failures"] == 2
@@ -685,7 +685,7 @@ def test_half_open_probe_claim_is_not_leaked_when_target_at_capacity(tmp_path) -
             (probe_key,),
         )
     executor._target_active[targets[0].id] = targets[0].max_concurrency
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
 
     selected, skipped = executor._select_target(plan.selection.targets, plan, "probe-job")
 
@@ -716,7 +716,7 @@ async def test_transient_failure_falls_back_and_persists_last_attempt_metadata(t
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        job = await runtime.wait((await runtime.submit(project.id, "implement", "fail once")).job_id, 5)
+        job = await runtime.wait((await runtime.submit(project.id, "impl", "fail once")).job_id, 5)
         job_result = job.result
         assert drivers.called == ["one", "two"]
         assert job.state == "failed"
@@ -748,7 +748,7 @@ async def test_retry_overwrites_previous_run_metadata_after_driver_exception(tmp
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "retry")
+        submission = await runtime.submit(project.id, "impl", "retry")
         first = await runtime.wait(submission.job_id, 5)
         assert first.result.model == "old-model"
         retried = await runtime.submit_from_job(submission.job_id, target="primary")
@@ -788,15 +788,15 @@ async def test_all_open_targets_fail_dispatch_without_counting_or_invoking_drive
                     "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s) VALUES (?, 2, '2999-01-01T00:00:00+00:00', 60)",
                     (key,),
                 )
-        plan = resolve_execution_plan("implement", catalog, "balanced")
+        plan = resolve_execution_plan("impl", catalog, "balanced")
         job_id = "dispatch-all-open"
         runtime.database.create_job(
-            job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced",
+            job_id=job_id, project_id=project.id, agent="impl", profile="balanced",
             prompt="blocked", plan_json=json.dumps(execution_plan_data(plan)),
-            session="implement",
+            session="impl",
         )
         outcome = await runtime.target_executor.execute(
-            job_id=job_id, project=project, agent="worker-implement", session="implement",
+            job_id=job_id, project=project, agent="impl", session="impl",
             plan=plan, prompt="blocked", cwd=root, cancel_event=CancelEvent(),
         )
         runtime.database.finish_job(
@@ -877,9 +877,9 @@ async def test_global_project_and_target_capacities_apply_together(tmp_path) -> 
         project_a = register_project(runtime, str(root_a))
         project_b = register_project(runtime, str(root_b))
         project_c = register_project(runtime, str(root_c))
-        first = await runtime.submit(project_a.id, "consult", "first", session="first")
+        first = await runtime.submit(project_a.id, "advise", "first", session="first")
         await first_driver_started.wait()
-        second = await runtime.submit(project_b.id, "consult", "second", session="second")
+        second = await runtime.submit(project_b.id, "advise", "second", session="second")
         second_job_id = second.job_id
         if second_job_id in running_job_ids:
             second_runner_started.set()
@@ -887,8 +887,8 @@ async def test_global_project_and_target_capacities_apply_together(tmp_path) -> 
         assert runtime.scheduler.active_jobs == 2
         assert drivers.calls == 1
 
-        third = await runtime.submit(project_c.id, "consult", "third", session="third")
-        fourth = await runtime.submit(project_a.id, "consult", "fourth", session="fourth")
+        third = await runtime.submit(project_c.id, "advise", "third", session="third")
+        fourth = await runtime.submit(project_a.id, "advise", "fourth", session="fourth")
         assert runtime.database.job(third.job_id).state == "queued"
         assert runtime.database.job(fourth.job_id).state == "queued"
 
@@ -924,7 +924,7 @@ async def test_submission_preserves_fallback_targets_beyond_attempt_limit(tmp_pa
     selection = TargetSelection(("safe", "fallback"))
     catalog = replace(
         config(tmp_path / "home", (safe, fallback)),
-        profiles={"balanced": {workflow: selection for workflow in ("adviser", "worker-implement", "code-review", "general")}},
+        profiles={"balanced": {workflow: selection for workflow in ("advise", "impl", "review", "general")}},
     )
     runtime = Runtime(catalog)
     try:
@@ -950,15 +950,15 @@ async def test_job_runner_task_cancellation_persists_terminal_state(tmp_path) ->
     catalog = config(tmp_path / "home", (TargetConfig(id="primary", backend="codex", model="cancel-model"),))
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan("consult", catalog, "balanced")
+    plan = resolve_execution_plan("advise", catalog, "balanced")
     runtime.database.create_job(
         job_id="runner-cancel",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="cancel me",
         plan_json=json.dumps(execution_plan_data(plan)),
-        session="consult",
+        session="advise",
     )
     started = asyncio.Event()
 
@@ -1034,7 +1034,7 @@ async def test_cancel_reserved_unstarted_dispatch_then_retry_uses_fresh_event_on
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        blocker = await runtime.submit(project.id, "implement", "blocker")
+        blocker = await runtime.submit(project.id, "impl", "blocker")
         blocker_job_id = blocker.job_id
         await blocker_driver_started.wait()
         release_blocker_driver.set()
@@ -1116,7 +1116,7 @@ async def test_retry_is_not_lost_while_terminal_notifier_is_paused(tmp_path) -> 
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "retry race")
+        submitted = await runtime.submit(project.id, "impl", "retry race")
         await driver_started.wait()
         allow_first_failure.set()
         await asyncio.wait_for(terminal_notice_entered.wait(), 2)
@@ -1138,10 +1138,10 @@ async def test_startup_recovers_interrupted_jobs_before_admission(tmp_path) -> N
     catalog = config(tmp_path / "home")
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="p", root=root.as_posix())
-    plan = execution_plan_data(resolve_execution_plan("consult", catalog, "balanced"))
+    plan = execution_plan_data(resolve_execution_plan("advise", catalog, "balanced"))
     database.create_job(
-        job_id="interrupted-job", project_id=project.id, agent="consult", profile="balanced",
-        prompt="interrupted", plan_json=json.dumps(plan), session="consult",
+        job_id="interrupted-job", project_id=project.id, agent="advise", profile="balanced",
+        prompt="interrupted", plan_json=json.dumps(plan), session="advise",
     )
     database.start_job("interrupted-job")
     database.close()
@@ -1166,15 +1166,15 @@ async def test_target_semaphore_released_after_post_acquire_failures(tmp_path, m
     catalog = config(tmp_path / "home")
     runtime = Runtime(catalog)
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan("consult", catalog, "balanced")
+    plan = resolve_execution_plan("advise", catalog, "balanced")
     runtime.database.create_job(
         job_id="target-lease",
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="test target lease",
         plan_json=json.dumps(execution_plan_data(plan)),
-        session="consult",
+        session="advise",
     )
 
     class CapabilityFailureDrivers(FakeDrivers):
@@ -1189,8 +1189,8 @@ async def test_target_semaphore_released_after_post_acquire_failures(tmp_path, m
             await runtime.target_executor.execute(
                 job_id="target-lease",
                 project=project,
-                agent="consult",
-                session="consult",
+                agent="advise",
+                session="advise",
                 plan=plan,
                 prompt="test target lease",
                 cwd=root,
@@ -1211,7 +1211,7 @@ async def test_submission_result_has_no_resource_uri(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert submission.job_id
         assert "resource_uri" not in submission.model_dump()
     finally:
@@ -1231,7 +1231,7 @@ async def test_job_state_transitions_notify_after_persistence(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         await runtime.wait(submission.job_id, 10)
         assert notifications == [submission.job_id] * 3
         assert runtime.database.job(submission.job_id).state == "succeeded"
@@ -1251,7 +1251,7 @@ async def test_notification_failure_does_not_change_job_outcome(tmp_path) -> Non
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert (await runtime.wait(submission.job_id, 10)).state == "succeeded"
     finally:
         await runtime.close()
@@ -1267,7 +1267,7 @@ async def test_implement_succeeds_with_dirty_worktree_and_leaves_changes(tmp_pat
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "create the result")
+        submission = await runtime.submit(project.id, "impl", "create the result")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
         assert (root / "result.txt").exists()
@@ -1286,14 +1286,14 @@ async def test_implement_without_changes_uses_empty_result_placeholder(tmp_path)
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        job = await runtime.wait((await runtime.submit(project.id, "implement", "inspect only")).job_id, 10)
+        job = await runtime.wait((await runtime.submit(project.id, "impl", "inspect only")).job_id, 10)
         assert job.state == "succeeded"
     finally:
         await runtime.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("workflow", ["review", "consult", "other"])
+@pytest.mark.parametrize("workflow", ["review", "advise", "general"])
 async def test_read_workflows_store_empty_commit_placeholder(tmp_path, workflow) -> None:
     root = repository(tmp_path)
     runtime = Runtime(config(tmp_path / "home"))
@@ -1331,7 +1331,7 @@ async def test_other_job_plan_and_context_retain_role(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "other", "inspect", session="shared")
+        submitted = await runtime.submit(project.id, "general", "inspect", session="shared")
         job = await runtime.wait(submitted.job_id, 10)
         record = runtime.database.job_record(submitted.job_id)
         assert job.agent == "general"
@@ -1387,12 +1387,12 @@ async def test_failed_execution_leaves_changes_and_preserves_dirty_preflight(tmp
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        job = await runtime.wait((await runtime.submit(project.id, "implement", "change")).job_id, 10)
+        job = await runtime.wait((await runtime.submit(project.id, "impl", "change")).job_id, 10)
         assert job.state == "failed"
         assert (root / "README.md").read_text(encoding="utf-8") == "agent change\n"
         assert (root / "partial.txt").exists()
         (root / "README.md").write_text("operator change\n", encoding="utf-8")
-        job = await runtime.wait((await runtime.submit(project.id, "implement", "change")).job_id, 10)
+        job = await runtime.wait((await runtime.submit(project.id, "impl", "change")).job_id, 10)
         assert job.state == "failed"
         assert (root / "README.md").read_text(encoding="utf-8") == "agent change\n"
     finally:
@@ -1407,9 +1407,9 @@ async def test_transient_failure_does_not_schedule_another_attempt(tmp_path) -> 
         config(tmp_path / "home"),
         profiles={
             "balanced": {
-                "worker-implement": selection,
-                "code-review": selection,
-                "adviser": selection,
+                "impl": selection,
+                "review": selection,
+                "advise": selection,
             }
         },
     )
@@ -1419,7 +1419,7 @@ async def test_transient_failure_does_not_schedule_another_attempt(tmp_path) -> 
     try:
         project = register_project(runtime, str(root))
         job = await runtime.wait(
-            (await runtime.submit(project.id, "implement", "retry")).job_id,
+            (await runtime.submit(project.id, "impl", "retry")).job_id,
             10,
         )
         assert job.state == "failed"
@@ -1441,7 +1441,7 @@ async def test_retry_transition_notifies_each_job_resource(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "retry")
+        submission = await runtime.submit(project.id, "impl", "retry")
         assert (await runtime.wait(submission.job_id, 10)).state == "failed"
         retried = await runtime.submit_from_job(submission.job_id, target="primary")
         assert (await runtime.wait(retried.job_id, 10)).state == "failed"
@@ -1462,9 +1462,9 @@ async def test_transient_failure_returns_without_retry_backoff(tmp_path) -> None
         config(tmp_path / "home"),
         profiles={
             "balanced": {
-                "worker-implement": selection,
-                "code-review": selection,
-                "adviser": selection,
+                "impl": selection,
+                "review": selection,
+                "advise": selection,
             }
         },
     )
@@ -1474,7 +1474,7 @@ async def test_transient_failure_returns_without_retry_backoff(tmp_path) -> None
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "retry")
+        submitted = await runtime.submit(project.id, "impl", "retry")
         assert (await runtime.wait(submitted.job_id, 5)).state == "failed"
         assert drivers.calls == 1
     finally:
@@ -1495,7 +1495,7 @@ async def test_queued_and_running_cancellation(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        first = await runtime.submit(project.id, "implement", "block")
+        first = await runtime.submit(project.id, "impl", "block")
         second = await runtime.submit(project.id, "review", "never run")
         await drivers.started.wait()
         queued_cancel = await runtime.cancel(second.job_id)
@@ -1544,7 +1544,7 @@ async def test_shutdown_leaves_unstarted_queued_job_durable_for_restart(tmp_path
     runtime.drivers = drivers
     await runtime.start()
     project = register_project(runtime, str(root))
-    active = await runtime.submit(project.id, "implement", "block active")
+    active = await runtime.submit(project.id, "impl", "block active")
     queued = await runtime.submit(project.id, "review", "run after restart")
     await drivers.started.wait()
 
@@ -1572,7 +1572,7 @@ async def test_shutdown_interrupts_active_job(tmp_path) -> None:
     runtime.drivers = drivers
     await runtime.start()
     project = register_project(runtime, str(root))
-    submitted = await runtime.submit(project.id, "implement", "block")
+    submitted = await runtime.submit(project.id, "impl", "block")
     await drivers.started.wait()
 
     await runtime.close()
@@ -1599,9 +1599,9 @@ async def test_cancel_interrupts_target_capacity_wait(tmp_path) -> None:
     try:
         first_project = register_project(runtime, str(first_root))
         second_project = register_project(runtime, str(second_root))
-        first = await runtime.submit(first_project.id, "implement", "block")
+        first = await runtime.submit(first_project.id, "impl", "block")
         await drivers.started.wait()
-        second = await runtime.submit(second_project.id, "implement", "wait")
+        second = await runtime.submit(second_project.id, "impl", "wait")
         while runtime.database.job(second.job_id).state != "running":
             await asyncio.sleep(0)
 
@@ -1628,9 +1628,9 @@ async def test_shutdown_interrupts_target_capacity_wait(tmp_path) -> None:
     await runtime.start()
     first_project = register_project(runtime, str(first_root))
     second_project = register_project(runtime, str(second_root))
-    first = await runtime.submit(first_project.id, "implement", "block")
+    first = await runtime.submit(first_project.id, "impl", "block")
     await drivers.started.wait()
-    second = await runtime.submit(second_project.id, "implement", "wait")
+    second = await runtime.submit(second_project.id, "impl", "wait")
     while runtime.database.job(second.job_id).state != "running":
         await asyncio.sleep(0)
 
@@ -1652,8 +1652,8 @@ async def test_startup_interrupts_persisted_running_job_without_reset(tmp_path) 
     catalog = config(home)
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="project", root=root.as_posix())
-    plan = resolve_execution_plan("implement", catalog, "balanced")
-    database.create_job(job_id="running", project_id=project.id, agent="worker-implement", profile="balanced", prompt="change", plan_json=json.dumps(execution_plan_data(plan)), session="implement")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
+    database.create_job(job_id="running", project_id=project.id, agent="impl", profile="balanced", prompt="change", plan_json=json.dumps(execution_plan_data(plan)), session="impl")
     database.start_job("running")
     (root / "partial.txt").write_text("partial\n", encoding="utf-8")
     database.close()
@@ -1716,7 +1716,7 @@ async def test_plain_directory_execution_spawns_no_git(monkeypatch, tmp_path) ->
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        job = await runtime.wait((await runtime.submit(project.id, "consult", "inspect")).job_id, 10)
+        job = await runtime.wait((await runtime.submit(project.id, "advise", "inspect")).job_id, 10)
         assert job.state == "succeeded"
     finally:
         await runtime.close()
@@ -1734,9 +1734,9 @@ async def test_retry_attempts_recompile_argv_per_backend(tmp_path) -> None:
         ),
         profiles={
             "balanced": {
-                "worker-implement": selection,
-                "code-review": selection,
-                "adviser": selection,
+                "impl": selection,
+                "review": selection,
+                "advise": selection,
             }
         },
     )
@@ -1757,7 +1757,7 @@ async def test_retry_attempts_recompile_argv_per_backend(tmp_path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        job = await runtime.wait((await runtime.submit(project.id, "implement", "retry")).job_id, 10)
+        job = await runtime.wait((await runtime.submit(project.id, "impl", "retry")).job_id, 10)
         assert job.state == "failed"
         assert compiled == ["claude-target", "pi-target"]
     finally:
@@ -1787,9 +1787,9 @@ backend = "codex"
 model = "old-model"
 
 [profiles.balanced]
-worker-implement = "primary"
-code-review = "primary"
-adviser = "primary"
+impl = "primary"
+review = "primary"
+advise = "primary"
 """,
         encoding="utf-8",
     )
@@ -1799,7 +1799,7 @@ adviser = "primary"
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "implement", "first task")
+        submitted = await runtime.submit(project.id, "impl", "first task")
         plan_before = json.loads(runtime.database.job_record(submitted.job_id)["plan_json"])
         assert plan_before["targets"][0]["model"] == "old-model"
 
@@ -1814,7 +1814,7 @@ adviser = "primary"
         assert runtime.catalog.targets[0].model == "new-model"
 
         # A new submission resolves against the refreshed catalog.
-        fresh = await runtime.submit(project.id, "implement", "second task")
+        fresh = await runtime.submit(project.id, "impl", "second task")
         plan_after = json.loads(runtime.database.job_record(fresh.job_id)["plan_json"])
         assert plan_after["targets"][0]["model"] == "new-model"
 
@@ -1853,32 +1853,32 @@ async def test_fresh_job_bypasses_session_and_history_and_clears_prior_sessions(
         runtime.database.store_session(
             project_id=project.id,
             session="feature",
-            agent="worker-implement",
+            agent="impl",
                         target_key=tkey,
             backend_session_id="old-session-1",
         )
         runtime.database.store_session(
             project_id=project.id,
             session="feature",
-            agent="worker-implement",
+            agent="impl",
             target_key="secondary-key",
             backend_session_id="old-session-2",
         )
         runtime.database.store_session(
             project_id=project.id,
             session="unrelated",
-            agent="worker-implement",
+            agent="impl",
                         target_key=tkey,
             backend_session_id="unrelated-session",
         )
 
-        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "old-session-1"
-        assert runtime.database.session(project.id, "feature", "worker-implement", "secondary-key") == "old-session-2"
+        assert runtime.database.session(project.id, "feature", "impl", tkey) == "old-session-1"
+        assert runtime.database.session(project.id, "feature", "impl", "secondary-key") == "old-session-2"
 
         # Submit fresh job
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "fresh request prompt",
             session="feature",
             fresh=True,
@@ -1891,16 +1891,16 @@ async def test_fresh_job_bypasses_session_and_history_and_clears_prior_sessions(
         assert drivers.recorded_prompts[0] == "fresh request prompt"
 
         # Old sessions for this project, session, workflow are cleared
-        assert runtime.database.session(project.id, "feature", "worker-implement", "secondary-key") == ""
+        assert runtime.database.session(project.id, "feature", "impl", "secondary-key") == ""
         # The new session is the only resumable session
-        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "new-session-1"
+        assert runtime.database.session(project.id, "feature", "impl", tkey) == "new-session-1"
         # Unrelated stream is unaffected
-        assert runtime.database.session(project.id, "unrelated", "worker-implement", tkey) == "unrelated-session"
+        assert runtime.database.session(project.id, "unrelated", "impl", tkey) == "unrelated-session"
 
         # Next standard job resumes only the newly returned session
         standard_sub = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "next standard prompt",
             session="feature",
             fresh=False,
@@ -1952,14 +1952,14 @@ async def test_fresh_job_failure_falls_back_fresh_and_success_resets_sessions(tm
             runtime.database.store_session(
                 project_id=project.id,
                 session="stream",
-                agent="worker-implement",
+                agent="impl",
                                 target_key=target_key,
                 backend_session_id=f"old-{target.id}-session",
             )
 
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "failover prompt",
             session="stream",
             fresh=True,
@@ -1969,8 +1969,8 @@ async def test_fresh_job_failure_falls_back_fresh_and_success_resets_sessions(tm
 
         assert drivers.attempts == [("primary", "", "failover prompt"), ("secondary", "", "failover prompt")]
         # A fresh success replaces the conversation, so the other target's stored session is cleared.
-        assert runtime.database.session(project.id, "stream", "worker-implement", primary_key) == ""
-        assert runtime.database.session(project.id, "stream", "worker-implement", secondary_key) == "secondary-session"
+        assert runtime.database.session(project.id, "stream", "impl", primary_key) == ""
+        assert runtime.database.session(project.id, "stream", "impl", secondary_key) == "secondary-session"
     finally:
         await runtime.close()
 
@@ -2005,14 +2005,14 @@ async def test_fresh_job_retry_survives_and_runs_fresh(tmp_path) -> None:
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            agent="worker-implement",
+            agent="impl",
             target_key=tkey,
             backend_session_id="old-session",
         )
 
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "retry prompt",
             session="stream",
             fresh=True,
@@ -2021,7 +2021,7 @@ async def test_fresh_job_retry_survives_and_runs_fresh(tmp_path) -> None:
         assert failed_job.state == "failed"
 
         # Failed fresh job does not clear preexisting sessions
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
 
         # Retry the job
         retried = await runtime.submit_from_job(submitted.job_id, target="primary")
@@ -2036,7 +2036,7 @@ async def test_fresh_job_retry_survives_and_runs_fresh(tmp_path) -> None:
         # Both attempts (initial and retry) received empty session and exact prompt
         assert drivers.recorded_sessions == ["", ""]
         assert drivers.recorded_prompts == ["retry prompt", "retry prompt"]
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "retry-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "retry-session"
     finally:
         await runtime.close()
 
@@ -2059,15 +2059,15 @@ async def test_fresh_job_without_returned_session_clears_old_session(tmp_path) -
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            agent="worker-implement",
+            agent="impl",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
 
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "stateless prompt",
             session="stream",
             fresh=True,
@@ -2076,7 +2076,7 @@ async def test_fresh_job_without_returned_session_clears_old_session(tmp_path) -
         assert job.state == "succeeded"
 
         # Old session removed, no new session stored
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == ""
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == ""
     finally:
         await runtime.close()
 
@@ -2088,15 +2088,15 @@ async def test_fresh_flag_survives_daemon_restart(tmp_path) -> None:
     catalog = config(home)
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="project", root=root.as_posix())
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     database.create_job(
         job_id="queued-fresh",
         project_id=project.id,
-        agent="worker-implement",
+        agent="impl",
         profile="balanced",
         prompt="fresh restart prompt",
         plan_json=json.dumps(execution_plan_data(plan)),
-        session="implement",
+        session="impl",
         fresh=True,
     )
     database.close()
@@ -2146,15 +2146,15 @@ async def test_cancelled_fresh_job_preserves_old_sessions_when_backend_reports_s
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            agent="worker-implement",
+            agent="impl",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
 
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "cancelled prompt",
             session="stream",
             fresh=True,
@@ -2163,7 +2163,7 @@ async def test_cancelled_fresh_job_preserves_old_sessions_when_backend_reports_s
         assert job.state in {"cancelled", "interrupted"}
 
         # Preserves old context sessions on cancellation race
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
     finally:
         await runtime.close()
 
@@ -2186,11 +2186,11 @@ async def test_fresh_job_persistence_failure_rolls_back_and_preserves_old_sessio
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            agent="worker-implement",
+            agent="impl",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
 
         runtime.database._connection.execute("""
             CREATE TRIGGER fail_fresh BEFORE INSERT ON backend_sessions
@@ -2201,7 +2201,7 @@ async def test_fresh_job_persistence_failure_rolls_back_and_preserves_old_sessio
 
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "failing persistence prompt",
             session="stream",
             fresh=True,
@@ -2212,7 +2212,7 @@ async def test_fresh_job_persistence_failure_rolls_back_and_preserves_old_sessio
         runtime.database._connection.execute("DROP TRIGGER fail_fresh")
 
         # Atomic rollback preserves old session on persistence failure
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
     finally:
         await runtime.close()
 
@@ -2235,11 +2235,11 @@ async def test_fresh_job_failure_updating_state_to_succeeded_preserves_old_sessi
         runtime.database.store_session(
             project_id=project.id,
             session="stream",
-            agent="worker-implement",
+            agent="impl",
             target_key=tkey,
             backend_session_id="old-session",
         )
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
 
         # Reject only state='succeeded'
         runtime.database._connection.execute("""
@@ -2253,7 +2253,7 @@ async def test_fresh_job_failure_updating_state_to_succeeded_preserves_old_sessi
 
         submitted = await runtime.submit(
             project.id,
-            "implement",
+            "impl",
             "failing state update prompt",
             session="stream",
             fresh=True,
@@ -2264,7 +2264,7 @@ async def test_fresh_job_failure_updating_state_to_succeeded_preserves_old_sessi
         runtime.database._connection.execute("DROP TRIGGER reject_succeeded")
 
         # Preserves old session
-        assert runtime.database.session(project.id, "stream", "worker-implement", tkey) == "old-session"
+        assert runtime.database.session(project.id, "stream", "impl", tkey) == "old-session"
     finally:
         await runtime.close()
 
@@ -2288,7 +2288,7 @@ async def test_accepted_events_flush_before_lifecycle_completion(tmp_path) -> No
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "do streaming")
+        sub = await runtime.submit(project.id, "impl", "do streaming")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "succeeded"
 
@@ -2335,7 +2335,7 @@ async def test_attempt_finished_cancelled_status_on_job_cancellation(tmp_path) -
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "cancel test")
+        sub = await runtime.submit(project.id, "impl", "cancel test")
         await drivers.started.wait()
         await runtime.cancel(sub.job_id)
         job = await runtime.wait(sub.job_id, 5)
@@ -2373,7 +2373,7 @@ async def test_attempt_finished_records_cancelled_status_when_cancel_event_set(t
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "test cancel race")
+        sub = await runtime.submit(project.id, "impl", "test cancel race")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state in {"cancelled", "interrupted"}
 
@@ -2393,7 +2393,7 @@ async def test_single_failed_attempt_transcript_uses_attempt_one(tmp_path) -> No
     selection = TargetSelection(("primary",))
     cat = replace(
         config(tmp_path / "home"),
-        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
+        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
     )
 
     class MultiAttemptDrivers(FakeDrivers):
@@ -2416,7 +2416,7 @@ async def test_single_failed_attempt_transcript_uses_attempt_one(tmp_path) -> No
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "do attempts")
+        sub = await runtime.submit(project.id, "impl", "do attempts")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "failed"
         events = _stream_events(runtime.database, sub.job_id)
@@ -2457,7 +2457,7 @@ async def test_attempt_finished_records_driver_exception_as_request_failure(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "do crashing attempt")
+        sub = await runtime.submit(project.id, "impl", "do crashing attempt")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "failed"
         job_result = job.result
@@ -2532,7 +2532,7 @@ async def test_capability_check_before_submission_with_final_only_fallback(tmp_p
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "test fallback")
+        sub = await runtime.submit(project.id, "impl", "test fallback")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "succeeded"
         assert job.result.text == "fallback output"
@@ -2637,7 +2637,7 @@ async def test_single_failed_execution_metadata_survives_runtime_reload(tmp_path
     selection = TargetSelection(("primary",))
     cfg = replace(
         config(tmp_path / "home"),
-        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
+        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
     )
 
     class RetryDrivers(FakeDrivers):
@@ -2660,7 +2660,7 @@ async def test_single_failed_execution_metadata_survives_runtime_reload(tmp_path
     await runtime1.start()
     try:
         project = register_project(runtime1, str(root))
-        sub = await runtime1.submit(project.id, "implement", "retry test")
+        sub = await runtime1.submit(project.id, "impl", "retry test")
         job = await runtime1.wait(sub.job_id, 5)
         assert job.state == "failed"
         assert job.result.failure_kind == "transient"
@@ -2709,7 +2709,7 @@ async def test_execution_persistence_failure_does_not_corrupt_stream_or_fail_job
             return orig_append(job_id, events)
 
         runtime.database.append_stream = fragile_append
-        sub = await runtime.submit(project.id, "implement", "persistence fail test")
+        sub = await runtime.submit(project.id, "impl", "persistence fail test")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "succeeded"
         assert job.result.text == "terminal result text"
@@ -2749,7 +2749,7 @@ async def test_execution_security_regression_fixtures_strip_forbidden_content(tm
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", f"run with {forbidden_secrets[0]}")
+        sub = await runtime.submit(project.id, "impl", f"run with {forbidden_secrets[0]}")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "succeeded"
         assert job.result.text == "Safe verified response."
@@ -2835,7 +2835,7 @@ async def test_execution_all_provider_fixtures_persistence_and_authoritative_res
         await runtime.start()
         try:
             project = register_project(runtime, str(root))
-            sub = await runtime.submit(project.id, "implement", f"run {backend_name}")
+            sub = await runtime.submit(project.id, "impl", f"run {backend_name}")
             job = await runtime.wait(sub.job_id, 5)
             assert job.state == "succeeded"
             assert "verified clean." in job.result.text
@@ -2945,15 +2945,15 @@ async def test_resumed_context_overflow_starts_one_fresh_session(tmp_path) -> No
     try:
         project = register_project(runtime, str(root))
         runtime.database.store_session(
-            project_id=project.id, session="feature", agent="worker-implement",
+            project_id=project.id, session="feature", agent="impl",
             target_key=tkey, backend_session_id="old-sess-1",
         )
-        sub = await runtime.submit(project.id, "implement", "turn 2 prompt", session="feature")
+        sub = await runtime.submit(project.id, "impl", "turn 2 prompt", session="feature")
         job = await runtime.wait(sub.job_id, 5)
 
         assert job.state == "succeeded"
         assert [(c.session_id, c.prompt) for c in drivers.calls] == [("old-sess-1", "turn 2 prompt"), ("", "turn 2 prompt")]
-        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "fresh-sess"
+        assert runtime.database.session(project.id, "feature", "impl", tkey) == "fresh-sess"
     finally:
         await runtime.close()
 
@@ -2974,10 +2974,10 @@ async def test_resumed_failure_after_tool_activity_is_not_rerun(tmp_path) -> Non
     try:
         project = register_project(runtime, str(root))
         runtime.database.store_session(
-            project_id=project.id, session="feature", agent="worker-implement",
+            project_id=project.id, session="feature", agent="impl",
             target_key=tkey, backend_session_id="old-sess-1",
         )
-        sub = await runtime.submit(project.id, "implement", "turn 2 prompt", session="feature")
+        sub = await runtime.submit(project.id, "impl", "turn 2 prompt", session="feature")
         job = await runtime.wait(sub.job_id, 5)
 
         assert job.state == "failed"
@@ -2986,7 +2986,7 @@ async def test_resumed_failure_after_tool_activity_is_not_rerun(tmp_path) -> Non
         rows = runtime.database._connection.execute(
             "SELECT replay_safe FROM attempts WHERE job_id=? ORDER BY seq", (job.id,)).fetchall()
         assert [row["replay_safe"] for row in rows] == [0]
-        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "old-sess-1"
+        assert runtime.database.session(project.id, "feature", "impl", tkey) == "old-sess-1"
     finally:
         await runtime.close()
 
@@ -3005,7 +3005,7 @@ async def test_sessionless_job_sends_prompt_without_history(tmp_path) -> None:
     try:
         project = register_project(runtime, str(root))
         for prompt in ("first prompt", "second prompt"):
-            sub = await runtime.submit(project.id, "implement", prompt, session="feature")
+            sub = await runtime.submit(project.id, "impl", prompt, session="feature")
             assert (await runtime.wait(sub.job_id, 5)).state == "succeeded"
 
         assert [(c.session_id, c.prompt) for c in drivers.calls] == [("", "first prompt"), ("", "second prompt")]
@@ -3034,11 +3034,11 @@ async def test_recovery_tool_activity_during_resumed_call(tmp_path) -> None:
         runtime.database.store_session(
             project_id=project.id,
             session="feature",
-            agent="worker-implement",
+            agent="impl",
             target_key=tkey,
             backend_session_id="old-sess-1",
         )
-        sub = await runtime.submit(project.id, "implement", "turn 2 prompt", session="feature")
+        sub = await runtime.submit(project.id, "impl", "turn 2 prompt", session="feature")
         job = await runtime.wait(sub.job_id, 5)
         assert job.state == "failed"
 
@@ -3048,7 +3048,7 @@ async def test_recovery_tool_activity_during_resumed_call(tmp_path) -> None:
         assert drivers.calls[0].emitted_tool_activity is True
 
         # Old session preserved
-        assert runtime.database.session(project.id, "feature", "worker-implement", tkey) == "old-sess-1"
+        assert runtime.database.session(project.id, "feature", "impl", tkey) == "old-sess-1"
 
         # Overflow does not penalize health
         assert runtime.database.target_health(tkey)["consecutive_failures"] == 0
@@ -3070,7 +3070,7 @@ async def test_terminal_desktop_notifications_succeeded_and_failed(
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
         assert mock_send.call_count == 1
@@ -3081,7 +3081,7 @@ async def test_terminal_desktop_notifications_succeeded_and_failed(
 
         mock_send.reset_mock()
         runtime.drivers = MutatingFailureDrivers()
-        fail_sub = await runtime.submit(project.id, "implement", "fail")
+        fail_sub = await runtime.submit(project.id, "impl", "fail")
         fail_job = await runtime.wait(fail_sub.job_id, 10)
         assert fail_job.state == "failed"
         assert mock_send.call_count == 1
@@ -3108,7 +3108,7 @@ async def test_terminal_desktop_notifications_queued_cancel_and_startup_recovery
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        first = await runtime.submit(project.id, "implement", "block")
+        first = await runtime.submit(project.id, "impl", "block")
         second = await runtime.submit(project.id, "review", "never run")
         await drivers.started.wait()
         cancelled_action = await runtime.cancel(second.job_id)
@@ -3130,11 +3130,11 @@ async def test_terminal_desktop_notifications_queued_cancel_and_startup_recovery
     rec_catalog = replace(config(rec_home), notifications=NotificationsConfig(enabled=True))
     database = Database(rec_catalog.database_path)
     rec_proj = database.upsert_project(project_id="rec-proj", root=root.as_posix())
-    plan = resolve_execution_plan("implement", rec_catalog, "balanced")
+    plan = resolve_execution_plan("impl", rec_catalog, "balanced")
     database.create_job(
         job_id="interrupted-job",
         project_id=rec_proj.id,
-        agent="worker-implement",
+        agent="impl",
         profile="balanced",
         prompt="interrupted",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -3171,7 +3171,7 @@ async def test_terminal_desktop_notifications_disabled_by_default(
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         await runtime.wait(submission.job_id, 10)
         assert mock_send.call_count == 0
     finally:
@@ -3192,7 +3192,7 @@ async def test_terminal_desktop_notifications_no_call_on_queued_running_retry(
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "retry")
+        submission = await runtime.submit(project.id, "impl", "retry")
         assert (await runtime.wait(submission.job_id, 10)).state == "failed"
         assert mock_send.call_count == 1
 
@@ -3225,7 +3225,7 @@ async def test_terminal_desktop_notifications_failure_isolation(
     try:
         project = register_project(runtime, str(root))
         caplog.clear()
-        sub1 = await runtime.submit(project.id, "implement", "inspect")
+        sub1 = await runtime.submit(project.id, "impl", "inspect")
         job1 = await runtime.wait(sub1.job_id, 10)
         assert job1.state == "succeeded"
         assert notifications == [sub1.job_id] * 3
@@ -3241,7 +3241,7 @@ async def test_terminal_desktop_notifications_failure_isolation(
         notifications.clear()
         caplog.clear()
 
-        sub2 = await runtime.submit(project.id, "implement", "inspect2")
+        sub2 = await runtime.submit(project.id, "impl", "inspect2")
         job2 = await runtime.wait(sub2.job_id, 10)
         assert job2.state == "succeeded"
         assert notifications == [sub2.job_id] * 3
@@ -3268,17 +3268,17 @@ async def test_terminal_desktop_notifications_live_catalog_toggle(
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub1 = await runtime.submit(project.id, "implement", "inspect1")
+        sub1 = await runtime.submit(project.id, "impl", "inspect1")
         await runtime.wait(sub1.job_id, 10)
         assert mock_send.call_count == 0
 
         runtime.catalogs.current = replace(runtime.catalogs.current, notifications=NotificationsConfig(enabled=True))
-        sub2 = await runtime.submit(project.id, "implement", "inspect2")
+        sub2 = await runtime.submit(project.id, "impl", "inspect2")
         await runtime.wait(sub2.job_id, 10)
         assert mock_send.call_count == 1
 
         runtime.catalogs.current = replace(runtime.catalogs.current, notifications=NotificationsConfig(enabled=False))
-        sub3 = await runtime.submit(project.id, "implement", "inspect3")
+        sub3 = await runtime.submit(project.id, "impl", "inspect3")
         await runtime.wait(sub3.job_id, 10)
         assert mock_send.call_count == 1
     finally:
@@ -3296,11 +3296,11 @@ async def test_concurrent_retry_preserves_terminal_notification(
 
     database = Database(catalog.database_path)
     project = database.upsert_project(project_id="proj-1", root=root.as_posix())
-    plan = resolve_execution_plan("implement", catalog, "balanced")
+    plan = resolve_execution_plan("impl", catalog, "balanced")
     database.create_job(
         job_id="failed-1",
         project_id=project.id,
-        agent="worker-implement",
+        agent="impl",
         profile="balanced",
         prompt="fail",
         plan_json=json.dumps(execution_plan_data(plan)),
@@ -3428,7 +3428,7 @@ async def test_telemetry_updated_routes_through_execution_before_stream_recordin
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         assert job.state == "succeeded"
         telemetry = job.result.tokens
@@ -3464,7 +3464,7 @@ async def test_library_usage_event_converted_by_adapter_updates_job_tokens(tmp_p
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         assert job.state == "succeeded"
         assert job.result.tokens is not None
@@ -3494,7 +3494,7 @@ async def test_context_invalidation_persists_nulls_without_clearing_consumption(
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         telemetry = job.result.tokens
         assert telemetry["context_used"] == 120
@@ -3539,7 +3539,7 @@ async def test_telemetry_survives_transcript_quota_exhaustion_in_execution(tmp_p
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         assert job.state == "succeeded"
         telemetry = job.result.tokens
@@ -3575,7 +3575,7 @@ async def test_cancellation_and_failure_retain_partial_telemetry(tmp_path: Path)
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         assert job.state == "failed"
         telemetry = job.result.tokens
@@ -3610,7 +3610,7 @@ async def test_telemetry_updated_dispatches_cumulative_totals_before_cache_field
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test")
+        submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         assert job.state == "succeeded"
         telemetry = job.result.tokens
@@ -3661,7 +3661,7 @@ async def test_resumed_session_history_is_not_counted_as_subsequent_job_consumpt
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub1 = await runtime.submit(project.id, "implement", "turn 1", session="feature")
+        sub1 = await runtime.submit(project.id, "impl", "turn 1", session="feature")
         job1 = await runtime.wait(sub1.job_id, 5)
         assert job1.state == "succeeded"
         tel1 = job1.result.tokens
@@ -3669,7 +3669,7 @@ async def test_resumed_session_history_is_not_counted_as_subsequent_job_consumpt
         assert tel1["input"] == 500
         assert tel1["output"] == 200
 
-        sub2 = await runtime.submit(project.id, "implement", "turn 2", session="feature")
+        sub2 = await runtime.submit(project.id, "impl", "turn 2", session="feature")
         job2 = await runtime.wait(sub2.job_id, 5)
         assert job2.state == "succeeded"
         tel2 = job2.result.tokens
@@ -3688,7 +3688,7 @@ async def test_telemetry_streaming_enabled_does_not_double_count_returned_teleme
     catalog = replace(
         base,
         targets=(target,),
-        profiles={"balanced": {"worker-implement": TargetSelection((target.id,)), "code-review": TargetSelection((target.id,)), "adviser": TargetSelection((target.id,))}},
+        profiles={"balanced": {"impl": TargetSelection((target.id,)), "review": TargetSelection((target.id,)), "advise": TargetSelection((target.id,))}},
     )
 
     backend_tokens = {
@@ -3721,7 +3721,7 @@ async def test_telemetry_streaming_enabled_does_not_double_count_returned_teleme
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "test streaming double count")
+        sub = await runtime.submit(project.id, "impl", "test streaming double count")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         tel = job.result.tokens
@@ -3741,7 +3741,7 @@ async def test_telemetry_fallback_preserves_cumulative_totals_across_retries(tmp
     catalog = replace(
         base,
         targets=(target,),
-        profiles={"balanced": {"worker-implement": TargetSelection(("t_retry",)), "code-review": TargetSelection(("t_retry",)), "adviser": TargetSelection(("t_retry",))}},
+        profiles={"balanced": {"impl": TargetSelection(("t_retry",)), "review": TargetSelection(("t_retry",)), "advise": TargetSelection(("t_retry",))}},
     )
 
     attempt_1_tokens = {
@@ -3773,7 +3773,7 @@ async def test_telemetry_fallback_preserves_cumulative_totals_across_retries(tmp
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "test retry fallback")
+        sub = await runtime.submit(project.id, "impl", "test retry fallback")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         tel = job.result.tokens
@@ -3792,7 +3792,7 @@ async def test_telemetry_malformed_fallback_does_not_change_outcome(tmp_path: Pa
     catalog = replace(
         base,
         targets=(target,),
-        profiles={"balanced": {"worker-implement": TargetSelection((target.id,)), "code-review": TargetSelection((target.id,)), "adviser": TargetSelection((target.id,))}},
+        profiles={"balanced": {"impl": TargetSelection((target.id,)), "review": TargetSelection((target.id,)), "advise": TargetSelection((target.id,))}},
     )
 
     class MalformedDriver(FakeDrivers):
@@ -3807,7 +3807,7 @@ async def test_telemetry_malformed_fallback_does_not_change_outcome(tmp_path: Pa
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "test malformed telemetry")
+        sub = await runtime.submit(project.id, "impl", "test malformed telemetry")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         tel = job.result.tokens
@@ -3843,7 +3843,7 @@ async def test_same_target_retry_records_two_attempt_rows(tmp_path: Path) -> Non
     selection = TargetSelection((target.id,))
     catalog = replace(
         config(tmp_path / "home"), targets=(target,),
-        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
+        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = StreamingSequenceDrivers([
@@ -3853,7 +3853,7 @@ async def test_same_target_retry_records_two_attempt_rows(tmp_path: Path) -> Non
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "retry metrics")
+        submission = await runtime.submit(project.id, "impl", "retry metrics")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
         row = runtime.database._connection.execute(
@@ -3871,7 +3871,7 @@ async def test_breaker_open_first_target_records_one_skipped_target(tmp_path: Pa
     selection = TargetSelection(("blocked", "available"))
     catalog = replace(
         config(tmp_path / "home"), targets=targets,
-        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
+        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
     )
     runtime = Runtime(catalog)
     runtime.drivers = StreamingSequenceDrivers([DriverResult("SUCCESS", "sid", "done", "", "")])
@@ -3884,7 +3884,7 @@ async def test_breaker_open_first_target_records_one_skipped_target(tmp_path: Pa
                 "INSERT INTO target_health(target_id, circuit_open_until, cooldown_s) VALUES (?, '2999-01-01T00:00:00+00:00', 60)",
                 (first_key,),
             )
-        submission = await runtime.submit(project.id, "implement", "failover metrics")
+        submission = await runtime.submit(project.id, "impl", "failover metrics")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
         row = runtime.database._connection.execute(
@@ -3909,8 +3909,8 @@ async def test_retry_policy_matching_code_or_pattern_and_empty_rules(tmp_path: P
             TargetConfig(id="t_all", backend="codex", retry=RetryPolicy(1, (), ())),
         ),
         profiles={
-            "p_match": {"worker-implement": TargetSelection(("t_match",)), "code-review": TargetSelection(("t_match",)), "adviser": TargetSelection(("t_match",))},
-            "p_all": {"worker-implement": TargetSelection(("t_all",)), "code-review": TargetSelection(("t_all",)), "adviser": TargetSelection(("t_all",))},
+            "p_match": {"impl": TargetSelection(("t_match",)), "review": TargetSelection(("t_match",)), "advise": TargetSelection(("t_match",))},
+            "p_all": {"impl": TargetSelection(("t_all",)), "review": TargetSelection(("t_all",)), "advise": TargetSelection(("t_all",))},
         },
     )
 
@@ -3924,7 +3924,7 @@ async def test_retry_policy_matching_code_or_pattern_and_empty_rules(tmp_path: P
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "test code match", profile="p_match")
+        sub = await runtime.submit(project.id, "impl", "test code match", profile="p_match")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         assert len(drivers.invocations) == 2
@@ -3941,7 +3941,7 @@ async def test_retry_policy_matching_code_or_pattern_and_empty_rules(tmp_path: P
     await runtime2.start()
     try:
         project2 = register_project(runtime2, str(root))
-        sub2 = await runtime2.submit(project2.id, "implement", "test pattern match", profile="p_match")
+        sub2 = await runtime2.submit(project2.id, "impl", "test pattern match", profile="p_match")
         job2 = await runtime2.wait(sub2.job_id, 10)
         assert job2.state == "succeeded"
         assert len(drivers2.invocations) == 2
@@ -3958,7 +3958,7 @@ async def test_retry_policy_matching_code_or_pattern_and_empty_rules(tmp_path: P
     await runtime3.start()
     try:
         project3 = register_project(runtime3, str(root))
-        sub3 = await runtime3.submit(project3.id, "implement", "test catchall", profile="p_all")
+        sub3 = await runtime3.submit(project3.id, "impl", "test catchall", profile="p_all")
         job3 = await runtime3.wait(sub3.job_id, 10)
         assert job3.state == "failed"
         assert len(drivers3.invocations) == 1
@@ -3975,7 +3975,7 @@ async def test_retry_policy_matching_code_or_pattern_and_empty_rules(tmp_path: P
     await runtime4.start()
     try:
         project4 = register_project(runtime4, str(root))
-        sub4 = await runtime4.submit(project4.id, "implement", "test unmatched", profile="p_match")
+        sub4 = await runtime4.submit(project4.id, "impl", "test unmatched", profile="p_match")
         job4 = await runtime4.wait(sub4.job_id, 10)
         assert job4.state == "failed"
         assert len(drivers4.invocations) == 1
@@ -3992,7 +3992,7 @@ async def test_retry_policy_bounded_attempts_and_budget_exhaustion(tmp_path: Pat
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     # retryAttempt = 2 permits at most 3 attempts (1 initial + 2 retries)
@@ -4007,7 +4007,7 @@ async def test_retry_policy_bounded_attempts_and_budget_exhaustion(tmp_path: Pat
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "exhaustion test")
+        sub = await runtime.submit(project.id, "impl", "exhaustion test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "failed"
         assert len(drivers.invocations) == 3
@@ -4025,7 +4025,7 @@ async def test_retry_policy_exclusions_fatal_and_cancellation(tmp_path: Path) ->
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     # DESIGN.md row 2 retries only on a retry.codes or patterns match, so a REQUEST_FATAL error whose code is not listed does not retry
@@ -4038,7 +4038,7 @@ async def test_retry_policy_exclusions_fatal_and_cancellation(tmp_path: Path) ->
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "fatal test")
+        sub = await runtime.submit(project.id, "impl", "fatal test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "failed"
         assert len(drivers.invocations) == 1
@@ -4055,7 +4055,7 @@ async def test_retry_policy_exclusions_fatal_and_cancellation(tmp_path: Path) ->
     await runtime2.start()
     try:
         project2 = register_project(runtime2, str(root))
-        sub2 = await runtime2.submit(project2.id, "implement", "target fatal test")
+        sub2 = await runtime2.submit(project2.id, "impl", "target fatal test")
         job2 = await runtime2.wait(sub2.job_id, 10)
         assert job2.state == "succeeded"
         assert len(drivers2.invocations) == 2
@@ -4075,7 +4075,7 @@ async def test_retry_releases_probe_between_attempts_and_records_final_only_heal
         base,
         breaker_failure_threshold=1,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     probe_during_retry = []
@@ -4114,7 +4114,7 @@ async def test_retry_releases_probe_between_attempts_and_records_final_only_heal
                 (target_key,),
             )
 
-        sub = await runtime.submit(project.id, "implement", "probe held test")
+        sub = await runtime.submit(project.id, "impl", "probe held test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
 
@@ -4145,7 +4145,7 @@ async def test_retry_telemetry_rollover_cumulative_consumption(tmp_path: Path) -
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     class TelemetryStreamingDrivers(FakeDrivers):
@@ -4179,7 +4179,7 @@ async def test_retry_telemetry_rollover_cumulative_consumption(tmp_path: Path) -
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "telemetry rollover test")
+        sub = await runtime.submit(project.id, "impl", "telemetry rollover test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
 
@@ -4200,7 +4200,7 @@ async def test_retry_ten_attempts_budget_bound(tmp_path: Path) -> None:
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     drivers = StreamingSequenceDrivers([
@@ -4212,7 +4212,7 @@ async def test_retry_ten_attempts_budget_bound(tmp_path: Path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "max budget test")
+        sub = await runtime.submit(project.id, "impl", "max budget test")
         job = await runtime.wait(sub.job_id, 15)
         assert job.state == "failed"
         assert len(drivers.invocations) == 10
@@ -4229,7 +4229,7 @@ async def test_retry_tool_activity_after_truncation_blocks_rerun(tmp_path: Path)
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     class TruncatedToolDriver(FakeDrivers):
@@ -4253,7 +4253,7 @@ async def test_retry_tool_activity_after_truncation_blocks_rerun(tmp_path: Path)
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "tool truncation test")
+        sub = await runtime.submit(project.id, "impl", "tool truncation test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "failed"
         assert len(drivers.invocations) == 1
@@ -4273,7 +4273,7 @@ async def test_retry_cancellation_before_retry_invocation_releases_resources(tmp
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     invocations = []
@@ -4302,7 +4302,7 @@ async def test_retry_cancellation_before_retry_invocation_releases_resources(tmp
                 "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, probe_job_id) VALUES (?, 1, '2000-01-01T00:00:00+00:00', 60, '')",
                 (target_key,),
             )
-        sub = await runtime.submit(project.id, "implement", "cancel prompt")
+        sub = await runtime.submit(project.id, "impl", "cancel prompt")
         job_holder.append(sub.job_id)
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "cancelled"
@@ -4322,7 +4322,7 @@ async def test_retry_injected_cleanup_failures_releases_resources(tmp_path: Path
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     runtime = Runtime(catalog)
@@ -4333,7 +4333,7 @@ async def test_retry_injected_cleanup_failures_releases_resources(tmp_path: Path
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan("implement", catalog, "balanced")
+        plan = resolve_execution_plan("impl", catalog, "balanced")
 
         # 1. Injected failure in prepare_session releases probe
         with runtime.database._connection:
@@ -4347,7 +4347,7 @@ async def test_retry_injected_cleanup_failures_releases_resources(tmp_path: Path
         cancel_event = CancelEvent()
         with pytest.raises(RuntimeError, match="prepare session injected error"):
             await runtime.target_executor.execute(
-                job_id="fail-prep-job", project=project, agent="worker-implement", session="prep",
+                job_id="fail-prep-job", project=project, agent="impl", session="prep",
                 plan=plan, prompt="p", cwd=root, cancel_event=cancel_event,
             )
         assert runtime.database.target_health(target_key)["probe_job_id"] == ""
@@ -4372,12 +4372,12 @@ async def test_retry_ask_token_issue_failure_propagates_without_driver_call(tmp_
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan("implement", catalog, "balanced")
-        runtime.database.create_job(job_id="ask-issue-fault", project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
+        plan = resolve_execution_plan("impl", catalog, "balanced")
+        runtime.database.create_job(job_id="ask-issue-fault", project_id=project.id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="ctx")
         cancel_event = CancelEvent()
         with pytest.raises(RuntimeError, match="issue token fault"):
             await runtime.target_executor.execute(
-                job_id="ask-issue-fault", project=project, agent="worker-implement", session="ctx",
+                job_id="ask-issue-fault", project=project, agent="impl", session="ctx",
                 plan=plan, prompt="p", cwd=root, cancel_event=cancel_event,
             )
         assert not drivers.sessions
@@ -4392,7 +4392,7 @@ async def test_retry_driver_exception_does_not_reuse_previous_result(tmp_path: P
     base = config(tmp_path / "home")
     catalog = replace(base, 
         targets=(TargetConfig(id="primary", backend="codex", retry=RetryPolicy(1, ("rate_limit",), ())),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}})
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}})
     class ResultThenException(StreamingSequenceDrivers):
         def __init__(self):
             super().__init__([DriverResult("RETRYABLE", "", "", "transient", "rate_limit")])
@@ -4408,7 +4408,7 @@ async def test_retry_driver_exception_does_not_reuse_previous_result(tmp_path: P
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "p")
+        sub = await runtime.submit(project.id, "impl", "p")
         job = await runtime.wait(sub.job_id, 10)
         events = _stream_events(runtime.database, sub.job_id)
         finishes = [event["data"] for event in events if event["kind"] == "attempt.finished"]
@@ -4430,9 +4430,9 @@ async def test_retry_finalization_faults_release_target_resources(tmp_path: Path
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan("implement", catalog, "balanced")
+        plan = resolve_execution_plan("impl", catalog, "balanced")
         job_id = f"finalize-{fault}"
-        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
+        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="ctx")
         if fault == "revoke":
             class RevokeFault:
                 def issue_token(self, *_args, **_kwargs): return "token"
@@ -4447,7 +4447,7 @@ async def test_retry_finalization_faults_release_target_resources(tmp_path: Path
         cancel_event = CancelEvent()
         with pytest.raises(RuntimeError, match=f"{fault} fault"):
             await runtime.target_executor.execute(
-                job_id=job_id, project=project, agent="worker-implement", session="ctx", plan=plan,
+                job_id=job_id, project=project, agent="impl", session="ctx", plan=plan,
                 prompt="p", cwd=root, cancel_event=cancel_event,
             )
         assert not runtime.target_executor._target_active
@@ -4462,7 +4462,7 @@ async def test_retry_cancellation_during_attempt_setup_prevents_driver_invocatio
     base = config(tmp_path / "home")
     catalog = replace(base, 
         targets=(TargetConfig(id="primary", backend="codex", retry=RetryPolicy(1, ("rate_limit",), ())),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}})
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}})
     runtime = Runtime(catalog)
     drivers = ScriptedRecoveryDrivers([
         (DriverResult("RETRYABLE", "", "", "transient", "rate_limit"), False),
@@ -4472,9 +4472,9 @@ async def test_retry_cancellation_during_attempt_setup_prevents_driver_invocatio
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan("implement", catalog, "balanced")
+        plan = resolve_execution_plan("impl", catalog, "balanced")
         job_id = "cancel-setup-race"
-        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="ctx")
+        runtime.database.create_job(job_id=job_id, project_id=project.id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="ctx")
         cancel_event = CancelEvent()
         starts = 0
         original_start = runtime.target_executor._start_attempt
@@ -4497,7 +4497,7 @@ async def test_retry_cancellation_during_attempt_setup_prevents_driver_invocatio
         ask = TrackingAsk()
         runtime.target_executor.ask_registry = ask
         result = await runtime.target_executor.execute(
-            job_id=job_id, project=project, agent="worker-implement", session="ctx", plan=plan,
+            job_id=job_id, project=project, agent="impl", session="ctx", plan=plan,
             prompt="p", cwd=root, cancel_event=cancel_event,
         )
         assert len(drivers.calls) == 1
@@ -4526,11 +4526,11 @@ async def test_stored_target_policy_survives_current_policy_changes(tmp_path: Pa
     old_catalog = replace(base, targets=(old_target,))
     runtime = Runtime(old_catalog)
     project = register_project(runtime, str(root))
-    stored_plan = resolve_execution_plan("implement", old_catalog, "balanced")
+    stored_plan = resolve_execution_plan("impl", old_catalog, "balanced")
     plan_json = json.dumps(execution_plan_data(stored_plan))
     job_id = "stored-policy-environment"
     runtime.database.create_job(
-        job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced",
+        job_id=job_id, project_id=project.id, agent="impl", profile="balanced",
         prompt="stored policy", plan_json=plan_json, session="stored-policy",
     )
     current_target = replace(
@@ -4653,14 +4653,14 @@ async def test_real_adapter_observations_through_execution_persist_reported_cons
     catalog = replace(
         config(tmp_path / "home"),
         targets=(target,),
-        profiles={"balanced": {"worker-implement": selection, "code-review": selection, "adviser": selection}},
+        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
     )
 
     runtime = Runtime(catalog)
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "implement", "test task")
+        submission = await runtime.submit(project.id, "impl", "test task")
         completed_job = await runtime.wait(submission.job_id, 10)
         assert completed_job.state == "succeeded"
         final_telemetry = completed_job.result.tokens
@@ -4689,7 +4689,7 @@ async def test_retry_sequential_streams_and_ask_tokens(tmp_path: Path) -> None:
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     observed_ask_tokens = []
@@ -4718,7 +4718,7 @@ async def test_retry_sequential_streams_and_ask_tokens(tmp_path: Path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "retry stream test")
+        sub = await runtime.submit(project.id, "impl", "retry stream test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
 
@@ -4747,7 +4747,7 @@ async def test_retry_sequential_streams_and_ask_tokens(tmp_path: Path) -> None:
 
         # 4. Successful attempt's session stored in DB
         tkey = target_execution_key(catalog.targets[0])
-        assert runtime.database.session(project.id, "worker-implement", "worker-implement", tkey) == "sess-1"
+        assert runtime.database.session(project.id, "impl", "impl", tkey) == "sess-1"
     finally:
         await runtime.close()
 
@@ -4761,7 +4761,7 @@ async def test_retry_unknown_observation_blocks_replay(tmp_path: Path) -> None:
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="agy", retry=policy),),
-        profiles={"balanced": {"worker-implement": TargetSelection(("primary",)), "code-review": TargetSelection(("primary",)), "adviser": TargetSelection(("primary",))}},
+        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     class NonStreamingDriver(FakeDrivers):
@@ -4782,7 +4782,7 @@ async def test_retry_unknown_observation_blocks_replay(tmp_path: Path) -> None:
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "implement", "unknown observation test")
+        sub = await runtime.submit(project.id, "impl", "unknown observation test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "failed"
         assert len(drivers.invocations) == 1
@@ -4800,10 +4800,10 @@ def _attempt_runtime(tmp_path, drivers) -> tuple[Runtime, Path]:
 
 async def _execute_primary(runtime: Runtime, root: Path, cancel_event: CancelEvent | None = None):
     project = register_project(runtime, str(root))
-    plan = resolve_execution_plan("implement", runtime.config, "balanced")
-    runtime.database.create_job(job_id="attempt-job", project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+    plan = resolve_execution_plan("impl", runtime.config, "balanced")
+    runtime.database.create_job(job_id="attempt-job", project_id=project.id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="s")
     return await runtime.target_executor.execute(
-        job_id="attempt-job", project=project, agent="worker-implement", session="s", plan=plan,
+        job_id="attempt-job", project=project, agent="impl", session="s", plan=plan,
         prompt="p", cwd=root, cancel_event=cancel_event or CancelEvent(),
     )
 
@@ -4886,7 +4886,8 @@ async def test_attempt_passes_steps_instruction_only_with_ask_registry(tmp_path:
     assert len(without_ask_seen) == 1
     assert STEPS_INSTRUCTION in with_ask_seen[0]
     assert STEPS_INSTRUCTION not in without_ask_seen[0]
-    assert with_ask_seen[0] == f"{without_ask_seen[0]}\n\n{STEPS_INSTRUCTION}"
+    assert with_ask_seen[0] == STEPS_INSTRUCTION
+    assert without_ask_seen[0] == ""
 
 
 @pytest.mark.asyncio
@@ -4904,11 +4905,11 @@ async def test_agy_jobs_of_one_session_keep_the_same_instruction_folder(tmp_path
     runtime.drivers = runtime.target_executor.drivers = AgyDrivers()
     try:
         project = register_project(runtime, str(root))
-        plan = resolve_execution_plan("implement", runtime.config, "balanced")
+        plan = resolve_execution_plan("impl", runtime.config, "balanced")
         for job_id in ("agy-job-1", "agy-job-2"):
-            runtime.database.create_job(job_id=job_id, project_id=project.id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+            runtime.database.create_job(job_id=job_id, project_id=project.id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="s")
             result = await runtime.target_executor.execute(
-                job_id=job_id, project=project, agent="worker-implement", session="s", plan=plan,
+                job_id=job_id, project=project, agent="impl", session="s", plan=plan,
                 prompt="p", cwd=root, cancel_event=CancelEvent(),
             )
             assert result.result.outcome == "SUCCESS"
@@ -5099,7 +5100,7 @@ async def test_invocation_reports_tool_activity_and_stream_events(tmp_path) -> N
 
     runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
     try:
-        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="s")
         tokens: list = []
         result, tool_activity = await _invoke(runtime, root, Streaming(), tokens)
         assert (result.outcome, tool_activity) == ("SUCCESS", True)
@@ -5113,7 +5114,7 @@ async def test_invocation_reports_tool_activity_and_stream_events(tmp_path) -> N
 def _reasoning_runtime(tmp_path):
     runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
     runtime.database.create_job(
-        job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="worker-implement",
+        job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="impl",
         profile="balanced", prompt="p", plan_json="{}", session="s",
     )
     return runtime, root
@@ -5450,7 +5451,7 @@ async def test_invocation_telemetry_failure_is_logged_and_run_continues(tmp_path
 
     runtime, root = _attempt_runtime(tmp_path, FakeDrivers())
     try:
-        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="worker-implement", profile="balanced", prompt="p", plan_json="{}", session="s")
+        runtime.database.create_job(job_id="inv-job", project_id=register_project(runtime, str(root)).id, agent="impl", profile="balanced", prompt="p", plan_json="{}", session="s")
         monkeypatch.setattr(execution_module, "counters_from", broken)
         with caplog.at_level("WARNING"):
             result, _ = await _invoke(runtime, root, Streaming(), [])

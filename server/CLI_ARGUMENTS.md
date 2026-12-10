@@ -40,11 +40,11 @@ not map the agent.
 
 ```toml
 [profiles.base]
-worker-implement = "codex-audit"
+impl = "codex-audit"
 
-[profiles.adviser-only]
+[profiles.advise-only]
 extends = "base"
-adviser = "pi-offline"
+advise = "pi-offline"
 ```
 
 ## Worker coordinator questions

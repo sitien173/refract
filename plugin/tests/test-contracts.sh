@@ -88,7 +88,7 @@ assert [row[1:] for row in tool_rows] == [
     ("`path`", "`{active, recent, agents, profiles}` (`active` rows carry `steps`)"),
 ], tool_rows
 for detail in (
-    "Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters.",
+    "Call only these tools, each with only its own parameters.",
     "`job`: `id, project, agent, profile, target_id, session, state, from_job, reasoning, created_at, updated_at`.",
     "`result` is the job text. `truncated`, `result_path`, `pending_question`, `failure_kind`, `error`, `next_target`, `model`, `duration_ms`, `tokens`, `attempts`, and `steps` sit beside `job` and `result`.",
     "`steps` is the latest attempt's step list or null; active `list` rows carry `steps` as `{done, total, current}` or null and terminal rows omit it.",
@@ -124,7 +124,7 @@ for removed in (
 approved_errors = {
     "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
     "daemon_stopping", "invalid_request", "targets_unavailable", "response_too_large", "internal_error",
-    "unknown_agent", "agent_unrouted",
+    "agent_unrouted",
 }
 error_section = contract.split("## Errors", 1)[1].split("## ", 1)[0]
 error_codes = set(re.findall(r"^\| `([a-z_]+)` \|", error_section, re.M))
@@ -275,7 +275,7 @@ review_later_list = review_quality.split("scoped to the phase delta with:", 1)[1
 assert "refract update-steps" in review_later_list, "review.md later-review prompt list missing refract update-steps"
 
 readme = (repository / "server/README.md").read_text()
-assert "Nine self-describing MCP tools" in readme
+assert "Six self-describing MCP tools" in readme
 assert "refract update-steps" in readme
 assert "### Recovery and Routing" in readme
 assert "### Diagnostic Reporting" not in readme
@@ -466,7 +466,6 @@ coordinator = (root / "skills/coordinating-work/SKILL.md").read_text()
 writing = (root / "skills/writing-plans/SKILL.md").read_text()
 executors = (root / "skills/coordinating-work/references/executors.md").read_text()
 rigor = (root / "skills/coordinating-work/references/rigor.md").read_text()
-config_tools = (root / "skills/coordinating-work/references/config-tools.md").read_text()
 
 assert "progress.md" in executing, "skills/executing-plans/SKILL.md missing progress.md"
 assert "progress.md" in autonomous, "skills/executing-plans-autonomously/SKILL.md missing progress.md"
@@ -480,13 +479,12 @@ for name, text in (
     ("handover", handover),
     ("executors", executors),
     ("rigor", rigor),
-    ("config-tools", config_tools),
 ):
     assert "board.md" not in text, f"{name} still links board.md"
     assert "card_refs" not in text, f"{name} still mentions card_refs"
 assert "## Cards" not in executors, "executors.md still has Cards section"
 assert "| Cards |" not in rigor, "rigor.md still has Cards column"
-assert "a card" not in config_tools, "config-tools.md still mentions a card"
+assert not (root / "skills/coordinating-work/references/config-tools.md").exists(), "config-tools.md still exists"
 PY
 grep -q 'Do not call `list` for routes during an active phase' skills/executing-plans/SKILL.md
 for skill in skills/executing-plans/SKILL.md skills/executing-plans-autonomously/SKILL.md; do

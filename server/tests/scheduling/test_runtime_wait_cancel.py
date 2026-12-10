@@ -29,7 +29,7 @@ async def _runtime(tmp_path: Path, drivers=None, *, start: bool = True, **overri
 async def test_wait_jobs_returns_job_that_finished_before_the_call(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert (await runtime.wait(submission.job_id, 10)).state == "succeeded"
         result = await asyncio.wait_for(runtime.wait_jobs([submission.job_id], 0), 1)
         assert result.ready
@@ -42,7 +42,7 @@ async def test_wait_jobs_returns_job_that_finished_before_the_call(tmp_path) -> 
 async def test_wait_jobs_returns_first_ready_job_in_input_order(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path)
     try:
-        first = await runtime.submit(project.id, "implement", "one")
+        first = await runtime.submit(project.id, "impl", "one")
         second = await runtime.submit(project.id, "review", "two")
         await runtime.wait(first.job_id, 10)
         await runtime.wait(second.job_id, 10)
@@ -67,7 +67,7 @@ async def test_wait_jobs_rejects_more_than_sixteen_ids(tmp_path) -> None:
 async def test_wait_jobs_reports_job_interrupted_by_simulated_restart(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         runtime.database.start_job(submission.job_id)
         waiter = asyncio.create_task(runtime.wait_jobs([submission.job_id], 10))
         await asyncio.sleep(0.05)
@@ -95,7 +95,7 @@ async def test_terminal_is_published_after_session_lock_and_slot_are_released(tm
 
     runtime.hub.publish = recording_publish
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert (await runtime.wait(submission.job_id, 10)).state == "succeeded"
         assert seen == [(0, 0)]
     finally:
@@ -106,7 +106,7 @@ async def test_terminal_is_published_after_session_lock_and_slot_are_released(tm
 async def test_cancel_status_terminated_for_queued_job(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert await runtime.cancel_job(submission.job_id) == "terminated"
         assert runtime.database.job(submission.job_id).state == "cancelled"
         assert (await runtime.wait_jobs([submission.job_id], 1)).job.state == "cancelled"
@@ -119,7 +119,7 @@ async def test_cancel_status_requested_for_running_job(tmp_path) -> None:
     drivers = BlockingDrivers()
     runtime, project = await _runtime(tmp_path, drivers)
     try:
-        submission = await runtime.submit(project.id, "implement", "block")
+        submission = await runtime.submit(project.id, "impl", "block")
         await asyncio.wait_for(drivers.started.wait(), 5)
         assert await runtime.cancel_job(submission.job_id) == "requested"
         assert (await runtime.wait_jobs([submission.job_id], 10)).job.state == "cancelled"
@@ -131,7 +131,7 @@ async def test_cancel_status_requested_for_running_job(tmp_path) -> None:
 async def test_cancel_status_already_terminal_never_overwrites(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         assert (await runtime.wait(submission.job_id, 10)).state == "succeeded"
         assert await runtime.cancel_job(submission.job_id) == "already_terminal"
         assert runtime.database.job(submission.job_id).state == "succeeded"
@@ -155,7 +155,7 @@ async def test_cancel_unknown_job_raises(tmp_path) -> None:
 async def test_hub_subscribers_removed_after_return_timeout_and_cancellation(tmp_path) -> None:
     runtime, project = await _runtime(tmp_path, start=False)
     try:
-        submission = await runtime.submit(project.id, "implement", "inspect")
+        submission = await runtime.submit(project.id, "impl", "inspect")
         job_id = submission.job_id
         hub = runtime.hub
 

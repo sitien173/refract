@@ -28,7 +28,7 @@ and handover. Workers edit files. You judge, commit, and report.
 
 ## Executor and Rigor
 
-- **Executor** decides who runs implement, review, and adviser work:
+- **Executor** decides who runs implement, review, and advise work:
   `external`, `subagent`, `inline`, or `hybrid`. Read
   [references/executors.md](references/executors.md) for selection, fallback,
   and how each Executor runs a job.
@@ -46,13 +46,13 @@ first Refract call in a session. It owns routing, admission, privacy, session
 reuse, waiting, result truncation, and recovery. Apply it to every submit,
 wait, and recovery.
 
-Canonical gates use the `worker-implement` and `code-review` agents; `brainstorming` uses `adviser`.
+Canonical gates use the `impl` and `review` agents; `brainstorming` uses `advise`.
 Use the plan slug as `session`. Call `list(path)` once per phase.
 Put the complete phase request in a self-contained `submit.prompt`:
 
-- repository change → `worker-implement`
-- code-quality review → `code-review`
-- analysis or advice → `adviser`
+- repository change → `impl`
+- code-quality review → `review`
+- analysis or advice → `advise`
 - other explicitly supported work → `general` or another agent that `list` returns
 
 Use a recommended profile or omit it for the default.
@@ -136,7 +136,7 @@ Emit:
 # ROUTE
 - Executor: external | subagent | inline | hybrid
 - Rigor: reviewed | planned | full
-- Sequence: worker-implement -> code-review
+- Sequence: impl -> review
 - Implement Profile: <name | default>
 - Review Profile: <name | default>
 - Implement Reasoning: <value | default>
@@ -149,7 +149,7 @@ Emit:
 
 For folder plans, `executing-plans` owns the phase-file checkpoint.
 
-1. Submit one prompt-only `worker-implement` job with the saved route, built from
+1. Submit one prompt-only `impl` job with the saved route, built from
    [implementer-prompt.md](../executing-plans/implementer-prompt.md). Pass
    `Implement Reasoning` as `submit(reasoning=...)`; `default` sends no override. Its
    prompt names the absolute `phase-<NN>/prompt.md` path. Under another

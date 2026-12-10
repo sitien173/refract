@@ -33,7 +33,7 @@ Each step ends on its stated completion criterion.
 2. **Clarify.** Resolve purpose, users, constraints, preserved invariants,
    non-goals, success criteria, and risks. Done when each has a user-confirmed
    answer or an explicit `n/a`.
-3. **Consult.** For non-trivial design, run one focused `adviser` job
+3. **Consult.** For non-trivial design, run one focused `advise` job
    through the Coordinator's Executor. Non-trivial means any of: a new
    component, a cross-component change, a data or API contract change, a
    security impact, or two defensible approaches. Skip it for fully specified,

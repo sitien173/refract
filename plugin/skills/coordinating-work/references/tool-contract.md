@@ -12,7 +12,7 @@ Follow these rules for every Refract MCP call. Default endpoint is `http://127.0
 | `answer` | `job_id`, `answer` | `{job}` |
 | `list` | `path` | `{active, recent, agents, profiles}` (`active` rows carry `steps`) |
 
-Call only these tools and the config tools in [config-tools.md](config-tools.md), each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
+Call only these tools, each with only its own parameters. They belong to the `refract` MCP server; never call a same-named tool from another server. Unknown tool arguments return `invalid_request`. A `submit` call with the removed `workflow` argument also returns `invalid_request`. Capture `job.id` from returned envelopes.
 
 **Hook-only tool (separate from the five job tools):** `publish_progress` is used only by the Claude Code progress hook to push Coordinator checklists to the dashboard; Coordinators must not call it.
 
@@ -31,8 +31,8 @@ Call only these tools and the config tools in [config-tools.md](config-tools.md)
 ## Choosing agent and profile
 
 - `list` takes no phase argument. Put the complete request in `submit.prompt`. Choose `agent` from `agents` and `profile` from `profiles.available`. Omit `profile` to use `profiles.default`.
-- Each `agents` entry has `name, description, source, rules, fallback`. `source` is `global` or `project`. `rules` is null when the agent gets all rules. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`.
-- A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. An agent with a `fallback` uses the route of that other agent when its own route is missing. Follow the error; never invent a replacement. To write an agent, read [writing-agents.md](writing-agents.md).
+- `agents` lists each agent name that a profile maps. The plugin uses `impl`, `review`, `advise`, and `general`.
+- A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. Follow the error; never invent a replacement.
 
 ## Admission
 
@@ -79,7 +79,6 @@ Expected failures return compact JSON with `isError: true` and `code`, `message`
 | `invalid_path` | Supply a directory inside a Git repository. |
 | `unknown_job` | Reconcile with `list`; do not duplicate. |
 | `unknown_profile` | Call `list` and select a listed profile. |
-| `unknown_agent` | Call `list` and select a listed agent. |
 | `agent_unrouted` | Choose another profile, or add the agent to the profile. |
 | `invalid_state` | Inspect with `wait` and `timeout_s=0`; submit a new job if needed. |
 | `config_invalid` | Report for correction. For an agent or rule file, fix the file named in the message. |

@@ -16,7 +16,7 @@ def _create_job(db: Database, job_id: str = "job-1") -> str:
     db.create_job(
         job_id=job_id,
         project_id=project.id,
-        agent="consult",
+        agent="advise",
         profile="balanced",
         prompt="hello",
         plan_json="{}",
