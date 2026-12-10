@@ -49,14 +49,14 @@ it("renders single-worktree repository groups directly with details open, path, 
   expect(summaries[0]).toHaveTextContent("alpha");
   expect(summaries[0]).toHaveTextContent("/path/to/alpha");
   expect(summaries[0]).toHaveTextContent(/2 loaded$/);
-  expect(within(summaries[0]).getByText("alpha")).toHaveClass("shrink-0", "whitespace-nowrap");
-  expect(summaries[0].querySelector("span[title]")).toHaveAttribute("title", "/path/to/alpha");
-  expect(summaries[0].querySelector("span[title]")).toHaveClass("min-w-0", "truncate");
+  expect(within(summaries[0]).getByText("alpha")).toHaveClass("min-w-0", "truncate");
+  expect(summaries[0].querySelector('span[title^="/"]')).toHaveAttribute("title", "/path/to/alpha");
+  expect(summaries[0].querySelector('span[title^="/"]')).toHaveClass("min-w-0", "truncate");
 
   expect(summaries[1]).toHaveTextContent("beta");
   expect(summaries[1]).toHaveTextContent("/path/to/beta");
   expect(summaries[1]).toHaveTextContent(/1 loaded$/);
-  expect(summaries[1].querySelector("span[title]")).toHaveAttribute("title", "/path/to/beta");
+  expect(summaries[1].querySelector('span[title^="/"]')).toHaveAttribute("title", "/path/to/beta");
 
   expect(summaries[2]).toHaveTextContent("No project");
   expect(summaries[2]).toHaveTextContent(/1 loaded$/);
@@ -356,4 +356,13 @@ it("opens an all-removed repository group and sentinel group when they contain t
   closedRepo.open = true;
   secondRender.rerender(<JobList jobs={[...jobs]} selectedId={null} onSelect={vi.fn()} />);
   expect(closedRepo).toHaveAttribute("open");
+});
+
+it("lets the repository path take the remaining width and exposes the full repository name as a title", () => {
+  const root = "/path/to/a-very-long-repository-directory/with/many/nested/folders/alpha";
+  const { container } = render(<JobList jobs={[makeJob({ id: "job-1111111111", project_root: root })]} selectedId={null} onSelect={vi.fn()} />);
+  const summary = container.querySelector("summary") as HTMLElement;
+  expect(within(summary).getByText("alpha")).toHaveAttribute("title", "alpha");
+  expect(summary.querySelector('span[title^="/"]')).toHaveClass("min-w-0", "flex-1", "truncate");
+  expect(summary).toHaveTextContent(/1 loaded$/);
 });

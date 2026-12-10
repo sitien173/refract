@@ -69,7 +69,7 @@ function ConfigurationHealth({ config, error, loading }: { config: ConfigHealth 
         <div className="callout callout-error" role="alert">
           <h4 className="font-semibold">Configuration error</h4>
           <p>{config.latest_error || "Configuration is not loaded."}</p>
-          <p>Source: {config.source_path}</p>
+          <p className="break-all">Source: {config.source_path}</p>
         </div>
       )}
     </div>

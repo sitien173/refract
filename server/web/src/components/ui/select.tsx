@@ -13,7 +13,7 @@ export function SelectTrigger({ className, children, ...props }: SelectPrimitive
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        "flex h-9 min-w-40 items-center justify-between gap-2 rounded-md border border-input bg-card px-3 text-sm text-foreground disabled:pointer-events-none disabled:opacity-50",
+        "flex h-9 min-w-40 max-w-full items-center justify-between gap-2 rounded-md border border-input bg-card px-3 text-sm text-foreground max-sm:text-base disabled:pointer-events-none disabled:opacity-50",
         className,
       )}
       {...props}
@@ -32,7 +32,10 @@ export function SelectContent({ className, children, ...props }: SelectPrimitive
       <SelectPrimitive.Positioner className="z-50 outline-none" sideOffset={6} alignItemWithTrigger={false}>
         <SelectPrimitive.Popup
           data-slot="select-content"
-          className={cn("max-h-(--available-height) min-w-(--anchor-width) overflow-y-auto rounded-md bg-popover p-1 text-popover-foreground shadow-popover", className)}
+          className={cn(
+            "max-h-(--available-height) max-w-[calc(100vw-2rem)] min-w-(--anchor-width) overflow-y-auto rounded-md bg-popover p-1 text-popover-foreground shadow-popover",
+            className,
+          )}
           {...props}
         >
           <SelectPrimitive.List>{children}</SelectPrimitive.List>
@@ -52,7 +55,7 @@ export function SelectItem({ className, children, ...props }: SelectPrimitive.It
       )}
       {...props}
     >
-      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      <SelectPrimitive.ItemText className="min-w-0 truncate">{children}</SelectPrimitive.ItemText>
       <SelectPrimitive.ItemIndicator>
         <Check className="size-4" aria-hidden="true" />
       </SelectPrimitive.ItemIndicator>

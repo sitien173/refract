@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Quotas } from "../api";
 import { headerWindow, QuotaStrip, quotaIndicatorClass } from "./QuotaStrip";
 
@@ -7,6 +7,7 @@ const NOW = Date.parse("2026-12-08T10:00:00Z");
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 it("shows the 5h window as percent used in the strip and lists every window and reset time in the tooltip", async () => {
@@ -173,4 +174,33 @@ it("shows loading and query-error states when no quota data is loaded", () => {
 
   rerender(<QuotaStrip quotas={null} error="Server offline" now={NOW} />);
   expect(screen.getByRole("region", { name: "Quota summary" })).toHaveTextContent("Quotas unavailable");
+});
+
+it("navigates in the app on a plain tap of a phone pill and leaves modified clicks to the browser", () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
+  const quotas: Quotas = {
+    probing: false,
+    providers: [
+      {
+        id: "claude",
+        label: "Claude",
+        status: "ok",
+        stale: false,
+        fetched_at: null,
+        hint: null,
+        windows: [{ id: "five_hour", label: "5h", used_percent: 22, window_minutes: 300, resets_at: null }],
+      },
+    ],
+  };
+  const onNavigate = vi.fn();
+  render(<QuotaStrip quotas={quotas} now={NOW} onNavigate={onNavigate} />);
+
+  const pill = within(screen.getByRole("region", { name: "Quota summary" })).getByRole("link");
+  expect(pill).toHaveAttribute("href", "/dashboard/#quotas");
+  expect(fireEvent.click(pill)).toBe(false);
+  expect(onNavigate).toHaveBeenCalledWith("/dashboard/#quotas");
+
+  onNavigate.mockClear();
+  fireEvent.click(pill, { ctrlKey: true });
+  expect(onNavigate).not.toHaveBeenCalled();
 });

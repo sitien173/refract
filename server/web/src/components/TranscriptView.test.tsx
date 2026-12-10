@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import ReactMarkdown from "react-markdown";
 import { expect, it, vi } from "vitest";
 import { reduceTranscript, type TranscriptRow } from "../transcript/reduce";
@@ -469,4 +469,13 @@ it("resets scrollTop to 0 when a finished transcript mounts in a previously scro
   );
   await settle();
   expect(s.top()).toBe(0);
+});
+
+it("lets the row detail take the remaining width so a long detail does not shrink the title", () => {
+  const tool = row({ id: "tool-0", kind: "tool", text: "Read", state: "completed", input: { file_path: "/repo/src/a.ts" }, durationMs: 1234 });
+  render(<TranscriptView rows={[tool]} />);
+  const label = trigger(/^Read/);
+  expect(within(label).getByText("Read")).toHaveClass("min-w-0", "truncate");
+  expect(within(label).getByText("/repo/src/a.ts")).toHaveClass("min-w-0", "flex-1", "truncate");
+  expect(within(label).getByText(/1\.2s/)).toHaveClass("ml-auto", "shrink-0");
 });

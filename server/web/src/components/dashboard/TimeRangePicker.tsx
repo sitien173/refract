@@ -24,7 +24,7 @@ export function TimeRangePicker({ value, onChange, disabled = false, className }
           variant={option === value ? "default" : "ghost"}
           aria-pressed={option === value}
           disabled={disabled}
-          className="h-7 px-2.5 text-xs"
+          className="h-7 px-2.5 text-xs max-sm:min-h-10"
           onClick={() => onChange(option)}
         >
           {formatDaysLabel(option)}

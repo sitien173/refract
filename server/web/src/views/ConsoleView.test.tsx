@@ -1,6 +1,26 @@
-import { render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
-import { ConsoleView } from "./ConsoleView";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ConsoleView, type ConsoleViewProps } from "./ConsoleView";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const narrowProps: ConsoleViewProps = {
+  jobs: [],
+  selectedId: null,
+  onSelect: () => {},
+  onBack: () => {},
+  filters: {},
+  options: { states: [], projects: [], agents: [], targets: [] },
+  onFilter: () => {},
+  detail: null,
+  events: [],
+  tab: "transcript",
+  onTabChange: () => {},
+  actions: null,
+  announcement: "Retry started",
+};
+
+const stubNarrowScreen = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
 
 it("renders job navigation, a resizable split pane, and an announcements region", () => {
   render(
@@ -8,6 +28,7 @@ it("renders job navigation, a resizable split pane, and an announcements region"
       jobs={[]}
       selectedId={null}
       onSelect={() => {}}
+      onBack={() => {}}
       filters={{}}
       options={{ states: [], projects: [], agents: [], targets: [] }}
       onFilter={() => {}}
@@ -31,6 +52,7 @@ it("uses a fixed-frame flex layout where only the job list panel scrolls at the 
       jobs={[]}
       selectedId={null}
       onSelect={() => {}}
+      onBack={() => {}}
       filters={{}}
       options={{ states: [], projects: [], agents: [], targets: [] }}
       onFilter={() => {}}
@@ -63,4 +85,28 @@ it("uses a fixed-frame flex layout where only the job list panel scrolls at the 
   expect(detailPanel).not.toHaveClass("overflow-y-auto");
 
   expect(screen.getByRole("status", { name: "Announcements" })).toHaveClass("shrink-0");
+});
+
+it("shows one column on a narrow screen without a selected job: collapsed filters, the job list, and announcements", () => {
+  stubNarrowScreen();
+  render(<ConsoleView {...narrowProps} filters={{ state: "failed", q: "" }} />);
+  const summary = screen.getByText("Filters (1)");
+  expect(summary.tagName).toBe("SUMMARY");
+  expect(summary.closest("details")).toContainElement(screen.getByLabelText("Search"));
+  expect(screen.getByRole("navigation", { name: "Jobs" })).toBeInTheDocument();
+  expect(screen.queryByRole("separator", { name: "Resize job list and detail" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "All jobs" })).not.toBeInTheDocument();
+  expect(screen.getByRole("status", { name: "Announcements" })).toHaveTextContent("Retry started");
+});
+
+it("shows only the job detail and an All jobs button on a narrow screen with a selected job", () => {
+  stubNarrowScreen();
+  const onBack = vi.fn();
+  render(<ConsoleView {...narrowProps} selectedId="job-1" onBack={onBack} />);
+  expect(screen.getByRole("region", { name: "Job detail" })).toBeInTheDocument();
+  expect(screen.queryByRole("navigation", { name: "Jobs" })).not.toBeInTheDocument();
+  expect(screen.queryByText("Filters")).not.toBeInTheDocument();
+  expect(screen.getByRole("status", { name: "Announcements" })).toHaveTextContent("Retry started");
+  fireEvent.click(screen.getByRole("button", { name: "All jobs" }));
+  expect(onBack).toHaveBeenCalledTimes(1);
 });

@@ -191,9 +191,9 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
         </div>
       </div>
       <Tabs value={tab} onValueChange={(value) => onTabChange(value as DashboardTab)} className="relative flex min-h-0 flex-1 flex-col gap-2.5">
-        <TabsList aria-label="Job sections" className="shrink-0">
+        <TabsList aria-label="Job sections" className="shrink-0 max-sm:max-w-full max-sm:overflow-x-auto">
           {TABS.map((value) => (
-            <TabsTrigger key={value} value={value}>
+            <TabsTrigger key={value} value={value} className="max-sm:min-h-10 shrink-0">
               {TAB_LABELS[value]}
             </TabsTrigger>
           ))}

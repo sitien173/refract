@@ -110,11 +110,11 @@ const TranscriptRowItem = memo(function TranscriptRowItem({ row, open, complete,
   return (
     <li data-attempt={row.attempt} data-entity={row.entity} className={itemClass}>
       <Collapsible open={open} onOpenChange={(next) => onToggle(row.id, next)}>
-        <CollapsibleTrigger className="rounded-sm">
+        <CollapsibleTrigger className="min-w-0 rounded-sm">
           <ChevronRight aria-hidden="true" className="transcript-chevron size-4 shrink-0 text-muted-foreground" />
           <KindIcon row={row} />
-          <span className="shrink-0 font-semibold">{title}</span>
-          {detail && <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{detail}</span>}
+          <span className="min-w-0 truncate font-semibold">{title}</span>
+          {detail && <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{detail}</span>}
           {meta && <span className="ml-auto shrink-0 text-xs text-muted-foreground">{meta}</span>}
         </CollapsibleTrigger>
         <CollapsibleContent className="mt-2 flex flex-col gap-2">{rowBody(row, complete)}</CollapsibleContent>

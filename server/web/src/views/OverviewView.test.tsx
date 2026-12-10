@@ -991,4 +991,47 @@ describe("OverviewView", () => {
       expect(screen.queryByRole("table", { name: "Tokens by model" })).not.toBeInTheDocument();
     });
   });
+
+  describe("anchor", () => {
+    const scrolled = () => vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+
+    it("scrolls the named section into view once the overview data has loaded, and once per navigation", () => {
+      const spy = scrolled();
+      const { rerender, onNavigate } = renderOverview({ statsLoading: true, anchor: { id: "quotas", seq: 1 } });
+      expect(spy).not.toHaveBeenCalled();
+
+      const props = {
+        overview: makeOverview(),
+        overviewLoading: false,
+        overviewError: null,
+        targets: makeTargetsResponse(),
+        targetsLoading: false,
+        targetsError: null,
+        stats: makeStats(),
+        statsLoading: false,
+        statsError: null,
+        days: 7 as const,
+        onDaysChange: vi.fn(),
+        onNavigate,
+      };
+      rerender(<OverviewView {...props} anchor={{ id: "quotas", seq: 1 }} />);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.contexts[0]).toBe(document.getElementById("quotas"));
+
+      rerender(<OverviewView {...props} anchor={{ id: "quotas", seq: 1 }} nowMs={CLIENT_5M_AHEAD + 1000} />);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      rerender(<OverviewView {...props} anchor={{ id: "quotas", seq: 2 }} />);
+      expect(spy).toHaveBeenCalledTimes(2);
+      spy.mockRestore();
+    });
+
+    it("does not scroll without an anchor or for an id that names no section", () => {
+      const spy = scrolled();
+      renderOverview();
+      renderOverview({ anchor: { id: "missing", seq: 1 } });
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    });
+  });
 });

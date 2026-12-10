@@ -64,12 +64,12 @@ export function UpdateBanner({ update }: UpdateBannerProps) {
 
   return (
     <section aria-label="Update available" className="shrink-0 border-b border-primary/20 bg-primary/8 text-foreground">
-      <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-6 py-2">
+      <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-4 py-2 sm:px-6">
         <div className="flex min-w-0 items-center gap-2">
           <ArrowUpCircle aria-hidden="true" className="size-4 shrink-0 text-primary" />
           <p className="text-sm">{`Refract ${version} is available. Run: refract update`}</p>
         </div>
-        <Button variant="ghost" size="icon" className="size-7 shrink-0" aria-label="Close update notice" onClick={dismiss}>
+        <Button variant="ghost" size="icon" className="size-7 shrink-0 max-sm:size-10" aria-label="Close update notice" onClick={dismiss}>
           <X aria-hidden="true" className="size-4" />
         </Button>
       </div>

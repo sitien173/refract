@@ -53,7 +53,9 @@ export function LegendTable({ ariaLabel, series, formatValue = defaultFormatValu
                 <td className="py-1 pr-3">
                   <span className="inline-flex min-w-0 items-center gap-1.5">
                     <span aria-hidden="true" className="size-2 shrink-0 rounded-[2px]" style={{ backgroundColor: item.color }} />
-                    <span className="truncate font-medium text-foreground">{item.label}</span>
+                    <span title={item.label} className="max-sm:max-w-36 truncate font-medium text-foreground">
+                      {item.label}
+                    </span>
                   </span>
                 </td>
                 <td className="py-1 px-2 text-right tabular-nums text-foreground">{minText}</td>
