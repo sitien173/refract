@@ -1050,3 +1050,22 @@ it("clears selection after dismissing a job when hidden, and keeps direct URLs t
   expect(announcements()).toHaveTextContent("Job dismissed");
   expect(screen.getByText("Select a job to view its details.")).toBeInTheDocument();
 });
+
+it("keeps a direct URL open after dismissing a job that the list did not show", async () => {
+  let dismissed = false;
+  api.getJobs.mockImplementation(() => Promise.resolve(jobsPage(dismissed ? ["other", "newer"] : ["other"], null, "failed")));
+  api.getJob.mockImplementation((id: string) => Promise.resolve({ ...detailOf(id, "failed"), dismissed }));
+  api.dismissJob.mockImplementation(async (id: string, next: boolean) => {
+    dismissed = next;
+    return { job_id: id, dismissed: next };
+  });
+
+  history.replaceState({}, "", "/dashboard/jobs/old");
+  renderApp();
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  await settle();
+  expect(announcements()).toHaveTextContent("Job dismissed");
+  expect(location.pathname).toBe("/dashboard/jobs/old");
+  expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
+});

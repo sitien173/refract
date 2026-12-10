@@ -92,7 +92,7 @@ export function App() {
   latestJobsRef.current = pages.jobs;
   const showDismissedRef = useRef(route.filters.show_dismissed === "1");
   showDismissedRef.current = route.filters.show_dismissed === "1";
-  const pendingHideCheckRef = useRef<{ jobId: string; prevJobs: JobSummary[]; requireWasInList: boolean } | null>(null);
+  const pendingHideCheckRef = useRef<{ jobId: string; prevJobs: JobSummary[] } | null>(null);
 
   const overviewQuery = useOverview({ enabled: isOverview });
   const overviewError = overviewQuery.error ? (messageOf(overviewQuery.error) ?? "Unable to load overview.") : null;
@@ -167,7 +167,7 @@ export function App() {
 
   const handleDismissed = useCallback((jobId: string, dismissed: boolean) => {
     if (dismissed && !showDismissedRef.current) {
-      pendingHideCheckRef.current = { jobId, prevJobs: latestJobsRef.current, requireWasInList: false };
+      pendingHideCheckRef.current = { jobId, prevJobs: latestJobsRef.current };
     }
   }, []);
 
@@ -181,7 +181,7 @@ export function App() {
   const changeFilter = useCallback(
     (key: string, value: string) => {
       if ((key === "show_dismissed" || key === "show_removed") && !value && route.jobId) {
-        pendingHideCheckRef.current = { jobId: route.jobId, prevJobs: latestJobsRef.current, requireWasInList: true };
+        pendingHideCheckRef.current = { jobId: route.jobId, prevJobs: latestJobsRef.current };
       }
       const url = new URL(location.href);
       if (value) url.searchParams.set(key, value);
@@ -204,7 +204,7 @@ export function App() {
     pendingHideCheckRef.current = null;
     const stillVisible = pages.jobs.some((job) => job.id === pending.jobId);
     const wasInList = pending.prevJobs.some((job) => job.id === pending.jobId);
-    if (!stillVisible && (!pending.requireWasInList || wasInList)) {
+    if (!stillVisible && wasInList) {
       clearHiddenSelection();
     }
   }, [route.jobId, pages.jobs, pages.loading, pages.error, clearHiddenSelection]);
