@@ -34,6 +34,9 @@ async def _drain_body(request: Request) -> None:
 
     If the server closes the connection before it reads the body, the client gets a connection
     reset when its body arrives, and Windows then drops the 403 that the client has not read.
+    The bound is deliberate: the dashboard and CLI never send a body this large, so only an
+    abnormal client can lose the reply, and a rejected request cannot make the daemon read an
+    unbounded body.
     """
     drained = 0
     # The 403 stays the result after any read error, for example ClientDisconnect.
