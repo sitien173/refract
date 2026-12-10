@@ -1,6 +1,6 @@
 # Non-interactive backend CLI arguments
 
-Refract 4.1.8 · [Repository](https://github.com/sitien173/refract)
+Refract 4.1.9 · [Repository](https://github.com/sitien173/refract)
 
 Flags were last checked on 2026-10-26 against the versions below. The `agy`
 flags were checked again against 1.5.26 on 2026-12-08:

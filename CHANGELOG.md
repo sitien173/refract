@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.9 - 2026-12-10
+
 - Removed the `target`, `profile`, and `agent` MCP tools. Edit `~/.refract/config.toml` and `<repo>/.refract/config.toml` by hand. The daemon reloads them on the next tool call. Refract now writes nothing into the project checkout, and the server no longer depends on `tomlkit`.
 - Shortened the MCP tool descriptions and the server instructions.
 - Removed agent files and rules. Refract no longer reads `~/.refract/agents`, `~/.refract/rules`, `<repo>/.refract/agents`, or `<repo>/.refract/rules`, and no longer creates starter files. An agent is now a name that a profile maps. The Coordinator sends all worker instructions in the prompt. Refract still adds the `refract update-steps` instruction to the worker system prompt.
