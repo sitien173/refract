@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -61,20 +62,25 @@ def _used_percent(window: object, now: datetime) -> float | None:
     return None if _reset_has_passed(window.get("resets_at"), now) else float(used)
 
 
-def gate_percent(reading: Mapping[str, Any], threshold: int, now: datetime) -> float | None:
-    """The highest counted window usage when the provider is gated, else None."""
+def usage_percent(reading: Mapping[str, Any], now: datetime) -> float | None:
+    """The highest counted window usage for a usable reading, else None."""
     if reading.get("status") != "ok" or reading.get("stale"):
         return None
     windows = reading.get("windows")
     if not isinstance(windows, Sequence) or isinstance(windows, str):
         return None
     counted = [used for window in windows if (used := _used_percent(window, now)) is not None]
-    highest = max(counted, default=None)
+    return max(counted, default=None)
+
+
+def gate_percent(reading: Mapping[str, Any], threshold: int, now: datetime) -> float | None:
+    """The highest counted window usage when the provider is gated, else None."""
+    highest = usage_percent(reading, now)
     return highest if highest is not None and highest >= threshold else None
 
 
 def _uses_sticky(strategy: str, targets: Sequence[str], *, sticky: str, fresh: bool) -> bool:
-    return strategy != ROUND_ROBIN or (not fresh and sticky in targets)
+    return strategy == "quota-first" or (not fresh and sticky in targets)
 
 
 def advances_counter(strategy: str, targets: Sequence[str], *, sticky: str, fresh: bool) -> bool:
@@ -82,21 +88,43 @@ def advances_counter(strategy: str, targets: Sequence[str], *, sticky: str, fres
     return strategy == ROUND_ROBIN and not _uses_sticky(strategy, targets, sticky=sticky, fresh=fresh)
 
 
-def _base_order(strategy: str, targets: Sequence[str], *, sticky: str, fresh: bool, counter: int) -> tuple[str, ...]:
-    if _uses_sticky(strategy, targets, sticky=sticky, fresh=fresh):
-        if sticky not in targets:
-            return tuple(targets)
+def _base_order(
+    strategy: str, targets: Sequence[str], *, sticky: str, fresh: bool, counter: int,
+    usage: Mapping[str, float] | None, weights: tuple[tuple[str, int], ...],
+    randbelow: Callable[[int], int], load_ratios: Mapping[str, float] | None,
+) -> tuple[str, ...]:
+    sticky_first = _uses_sticky(strategy, targets, sticky=sticky, fresh=fresh) and sticky in targets
+    if strategy == ROUND_ROBIN and not sticky_first:
+        offset = counter % len(targets)
+        return (*targets[offset:], *targets[:offset])
+    if strategy == "quota-balanced" and usage:
+        targets = sorted(targets, key=lambda target: (target not in usage, usage.get(target, 0.0)))
+    elif strategy == "least-active" and load_ratios:
+        targets = sorted(targets, key=load_ratios.__getitem__)
+    if sticky_first:
         return (sticky, *(target for target in targets if target != sticky))
-    offset = counter % len(targets)
-    return (*targets[offset:], *targets[:offset])
+    if strategy == "weighted" and len(targets) > 1:
+        configured_weights = dict(weights)
+        target_weights = [configured_weights.get(target, 1) for target in targets]
+        ticket = randbelow(sum(target_weights))
+        for index, weight in enumerate(target_weights):
+            if ticket < weight:
+                return (targets[index], *targets[:index], *targets[index + 1:])
+            ticket -= weight
+    return tuple(targets)
 
 
 def order_targets(
     strategy: str, targets: Sequence[str], *, sticky: str, fresh: bool, counter: int,
-    providers: Mapping[str, str], gated: Mapping[str, float],
+    providers: Mapping[str, str], gated: Mapping[str, float], usage: Mapping[str, float] | None = None,
+    weights: tuple[tuple[str, int], ...] = (), randbelow: Callable[[int], int] = random.randrange,
+    load_ratios: Mapping[str, float] | None = None,
 ) -> tuple[tuple[str, ...], tuple[Demotion, ...]]:
     """Apply the strategy, then move targets of gated providers behind the others, keeping each group's order."""
-    base = _base_order(strategy, targets, sticky=sticky, fresh=fresh, counter=counter)
+    base = _base_order(
+        strategy, targets, sticky=sticky, fresh=fresh, counter=counter, usage=usage,
+        weights=weights, randbelow=randbelow, load_ratios=load_ratios,
+    )
     moved = tuple(
         Demotion(target, providers[target], gated[providers[target]])
         for target in base if providers.get(target) in gated
@@ -113,8 +141,13 @@ def read_provider(reader: QuotaReader, provider: str) -> Mapping[str, Any]:
 class Router:
     """Computes each job's target order once, at job start, and owns the round-robin counters."""
 
-    def __init__(self, reader: QuotaReader | None) -> None:
+    def __init__(
+        self, reader: QuotaReader | None, *, load: Callable[[str], int] | None = None,
+        randbelow: Callable[[int], int] = random.randrange,
+    ) -> None:
         self._reader = reader
+        self._load = load
+        self._randbelow = randbelow
         self._counters: dict[tuple[str, str], int] = {}
         # A cancelled job stops waiting for its reads, but the worker threads finish; keep their tasks alive.
         self._reads: set[asyncio.Task[Mapping[str, Any] | None]] = set()
@@ -142,10 +175,26 @@ class Router:
             if reading is not None and (percent := gate_percent(reading, threshold, now)) is not None
         }
         strategy = plan.selection.strategy
+        usage: dict[str, float] = {}
+        if strategy == "quota-balanced":
+            provider_usage = {
+                provider: percent for provider, reading in readings.items()
+                if reading is not None and (percent := usage_percent(reading, now)) is not None
+            }
+            usage = {
+                target: provider_usage[provider] for target, provider in providers.items()
+                if provider in provider_usage
+            }
+        load_ratios = None
+        if strategy == "least-active" and self._load is not None and len(targets) > 1:
+            load_ratios = {
+                target: self._load(target) / plan.target(target).max_concurrency for target in targets
+            }
         key = (plan.profile, plan.route_agent or plan.agent)
         counter = self._counters.get(key, 0)
         order, moved = order_targets(
             strategy, targets, sticky=sticky, fresh=fresh, counter=counter, providers=providers, gated=gated,
+            usage=usage, weights=plan.selection.weights, randbelow=self._randbelow, load_ratios=load_ratios,
         )
         if advances_counter(strategy, targets, sticky=sticky, fresh=fresh):
             self._counters[key] = counter + 1

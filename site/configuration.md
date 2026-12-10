@@ -76,7 +76,7 @@ A request fatal failure is not retried and does not count toward the circuit bre
 
 ## `[profiles.*]`
 
-A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`; a profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets`, `timeout_s`, and `strategy`. `timeout_s` limits each attempt in seconds; `0` means no limit. `strategy` is `"quota-first"` (default) or `"round-robin"`. It sets how the daemon orders the targets at job start, and `[daemon]` `quota_threshold_percent` (default `95`) sets the quota percent at which a provider's targets move to the end.
+A profile maps agent names to targets. The starter agents are `worker-implement`, `code-review`, `adviser`, and `general`. A profile can also map a user agent. A value can be one target id, an ordered list where later ids are fallbacks, or a table with `targets`, `timeout_s`, `reasoning`, `strategy`, and `weights`. `timeout_s` limits each attempt in seconds. Use `0` for no limit. `reasoning` sets a default reasoning override for that agent in this profile.
 
 ```toml
 [profiles.base]
@@ -90,6 +90,22 @@ worker-implement = "claude-opus-code"
 ```
 
 `extends` inherits one parent profile. An agent that no profile in the chain maps fails with `agent_unrouted`.
+
+### Route strategy
+
+The daemon uses `strategy` to order the targets once, when a job starts.
+
+- `quota-first` is the default. It keeps the configured order and puts the sticky target first if it is in the list, even for a fresh job.
+- `round-robin` rotates the configured order for each new job. The daemon keeps one in-memory counter per profile and route agent. The counter resets at daemon restart.
+- `quota-balanced` ranks targets by cached quota usage. It uses the highest counted window for each provider and puts the lowest usage first. Targets with no usable reading follow. These include `pi` targets, targets with `env`, and targets with failed or stale reads. The quota gate puts gated targets last. Gated targets keep their usage order unless the sticky rule moves one ahead of the others. This strategy does not spread bursts. Jobs can prefer the same target until the quota cache refreshes.
+- `weighted` uses one weighted random draw to pick the first target. The other targets keep the configured order. There is no draw with only one target. The strategy keeps no state.
+- `least-active` uses a snapshot of running attempts at job start. It sorts targets by running attempts divided by `max_concurrency`, lowest first. Jobs that start together can prefer the same target.
+
+Ties keep the configured order when sorting by quota usage or load. With any strategy except `quota-first`, the sticky target goes first only when `fresh=false` and the target is in the list. The rest keep their strategy order. When the sticky target goes first, the daemon does not advance the `round-robin` counter or make a weighted draw. The quota gate runs after every strategy. It moves the targets of gated providers to the end and keeps their relative order.
+
+The optional `weights` table is keyed by target id. Each weight must be an integer of 1 or more. A target without a weight uses weight `1`. An invalid weight gives `invalid_weight`. A key not listed in `targets` gives `unknown_weight_target`. Setting `weights` with any strategy other than `weighted` gives `weights_strategy_mismatch`.
+
+The `[daemon]` key `quota_threshold_percent` sets the quota gate threshold. The default is `95`.
 
 A profile with an error does not stop the daemon. The loader reports each error as a profile issue and removes only the broken part:
 

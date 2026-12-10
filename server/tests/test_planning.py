@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from refract.config import load_config
@@ -25,7 +27,10 @@ def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
         "strategy": "quota-first",
     }
     assert "capabilities" not in data["targets"][0]
-    assert parse_execution_plan(data) == plan
+    restored = parse_execution_plan(data)
+    assert restored.selection.weights == ()
+    assert restored == plan
+    assert execution_plan_data(restored) == data
 
 
 def test_plan_ignores_legacy_persisted_context_window(tmp_path) -> None:
@@ -685,6 +690,52 @@ code-review = "primary"
     explicit = dict(legacy)
     explicit["selection"] = {**legacy["selection"], "strategy": "quota-first"}
     assert parse_execution_plan(explicit).selection.strategy == "quota-first"
+
+
+@pytest.mark.parametrize("strategy", ["quota-balanced", "weighted", "least-active"])
+def test_plan_accepts_new_selection_strategies(tmp_path, strategy: str) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["selection"]["strategy"] = strategy
+
+    assert parse_execution_plan(data).selection.strategy == strategy
+
+
+def test_plan_selection_weights_round_trip(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    plan = resolve_execution_plan("implement", catalog, "balanced")
+    selection = replace(plan.selection, strategy="weighted", weights=(("primary", 3),))
+    plan = replace(plan, selection=selection)
+
+    data = execution_plan_data(plan)
+
+    assert data["selection"].get("weights") == {"primary": 3}
+    assert parse_execution_plan(data) == plan
+
+
+def test_plan_keeps_weights_for_targets_removed_from_the_selection(tmp_path) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["selection"]["strategy"] = "weighted"
+    data["selection"]["weights"] = {"removed": 3, "primary": 1}
+
+    restored = parse_execution_plan(data)
+
+    assert restored.selection.weights == (("removed", 3), ("primary", 1))
+    assert execution_plan_data(restored) == data
+
+
+@pytest.mark.parametrize(
+    "weight", [0, -1, True, 1.0, "1"], ids=["zero", "negative", "bool", "float", "string"],
+)
+def test_plan_rejects_invalid_selection_weights(tmp_path, weight: object) -> None:
+    catalog = config(tmp_path / "home")
+    data = execution_plan_data(resolve_execution_plan("implement", catalog, "balanced"))
+    data["selection"]["strategy"] = "weighted"
+    data["selection"]["weights"] = {"primary": weight}
+
+    with pytest.raises(ValueError, match="invalid target selection"):
+        parse_execution_plan(data)
 
 
 @pytest.mark.parametrize(

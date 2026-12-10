@@ -47,12 +47,15 @@ def _target_data(target: TargetConfig) -> dict[str, Any]:
 
 
 def _selection_data(selection: TargetSelection) -> dict[str, Any]:
-    return {
+    value: dict[str, Any] = {
         "targets": list(selection.targets),
         "timeout_s": selection.timeout_s,
         "reasoning": selection.reasoning,
         "strategy": selection.strategy,
     }
+    if selection.weights:
+        value["weights"] = dict(selection.weights)
+    return value
 
 
 def _parse_selection(value: Any) -> TargetSelection:
@@ -67,6 +70,7 @@ def _parse_selection(value: Any) -> TargetSelection:
     timeout_s = value.get("timeout_s", 0)
     reasoning = value.get("reasoning", "")
     strategy = value.get("strategy", DEFAULT_STRATEGY)
+    weights = value.get("weights", {})
     if (
         not target_ids
         or len(set(target_ids)) != len(target_ids)
@@ -76,9 +80,18 @@ def _parse_selection(value: Any) -> TargetSelection:
         or not isinstance(reasoning, str)
         or not isinstance(strategy, str)
         or strategy not in ROUTE_STRATEGIES
+        or not isinstance(weights, dict)
+        or any(
+            not isinstance(target_id, str)
+            or isinstance(weight, bool)
+            or not isinstance(weight, int)
+            or weight < 1
+            for target_id, weight in weights.items()
+        )
     ):
         raise ValueError("Execution plan has an invalid target selection")
-    return TargetSelection(target_ids, timeout_s, reasoning, strategy)
+    # Pinning and filtering can remove targets after config validation.
+    return TargetSelection(target_ids, timeout_s, reasoning, strategy, tuple(weights.items()))
 
 
 def _parse_retry(raw: Any) -> RetryPolicy:

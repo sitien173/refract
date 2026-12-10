@@ -324,7 +324,7 @@ code-review = "agy-gemini-hydrogen-high"
 extends = "base"
 adviser = ["codex/sol-high", "codex/astra-medium"]
 worker-implement = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high", strategy = "round-robin" }
-code-review = ["codex/terra-high"]
+code-review = { targets = ["codex/terra-high", "codex/sol-medium"], strategy = "weighted", weights = { "codex/terra-high" = 3 } }
 
 [profiles."anthropic"]
 extends = "base"

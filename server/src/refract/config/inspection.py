@@ -52,6 +52,9 @@ _FIXED_MESSAGES = {
     "duplicate_selection_target": "Profile agent has invalid targets",
     "invalid_reasoning": "Profile agent has invalid reasoning",
     "invalid_strategy": "Profile agent has invalid strategy",
+    "invalid_weight": "Profile agent has invalid weights",
+    "unknown_weight_target": "Profile agent weights reference an unselected target",
+    "weights_strategy_mismatch": "Profile agent weights require the weighted strategy",
     "unknown_parent": "Profile extends unknown parent",
     "profile_cycle": "Profile inheritance cycle",
     "project_unknown_target": "Project config cannot add targets",
@@ -65,7 +68,12 @@ _HINTS = {
         "implement -> worker-implement, review -> code-review, consult -> adviser, other -> general."
     ),
     "invalid_reasoning": "Use a supported lowercase reasoning level or leave it empty.",
-    "invalid_strategy": "Use quota-first or round-robin, or omit strategy.",
+    "invalid_strategy": (
+        "Use quota-first, round-robin, quota-balanced, weighted, or least-active, or omit strategy."
+    ),
+    "invalid_weight": "Use an integer of at least 1 for each target weight.",
+    "unknown_weight_target": "Use only target identifiers listed in targets.",
+    "weights_strategy_mismatch": "Set strategy to weighted or remove weights.",
     "literal_error": "Use one of the supported values.",
     "toml_syntax": "Fix the TOML syntax at the reported line and column.",
     "invalid_utf8": "Save the config file as UTF-8.",

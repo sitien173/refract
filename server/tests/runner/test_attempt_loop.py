@@ -1122,3 +1122,18 @@ async def test_an_open_question_of_the_failed_attempt_is_expired_before_the_resu
         assert drivers.question_states == [[], ["expired"]]
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_least_active_executor_routes_using_current_attempt_counts(tmp_path) -> None:
+    def prepare(runtime, project) -> None:
+        _prepare("least-active")(runtime, project)
+        runtime.target_executor._target_active["a"] = 1
+
+    targets = (replace(target("a"), max_concurrency=2), target("b"))
+    runtime, job, rows = await _run(tmp_path, ScriptedDrivers(OK), targets, prepare=prepare)
+    try:
+        assert job.state == "succeeded"
+        assert [(row[0], row[1]) for row in rows] == [("initial", "b")]
+    finally:
+        await runtime.close()

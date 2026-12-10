@@ -285,6 +285,9 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     ) == set(SelectionFile.model_fields)
     assert config.profile_issues == {}
     assert config.profiles["openai"]["worker-implement"].strategy == "round-robin"
+    selection = config.profiles["openai"]["code-review"]
+    assert selection.strategy == "weighted"
+    assert selection.weights == (("codex/terra-high", 3),)
     assert any(
         selection.reasoning
         for mapping in config.profiles.values()
@@ -827,6 +830,31 @@ custom-agent = { targets = ["primary"], timeout_s = 30 }
     assert catalog.profiles["balanced"]["adviser"].strategy == "round-robin"
     assert catalog.profiles["balanced"]["general"].strategy == "quota-first"
     assert catalog.profiles["balanced"]["custom-agent"].strategy == "quota-first"
+
+
+@pytest.mark.parametrize("strategy", ["quota-balanced", "weighted", "least-active"])
+def test_new_profile_entry_strategy_loads(tmp_path, strategy: str) -> None:
+    entry = f'general = {{ targets = ["primary"], strategy = "{strategy}" }}'
+    catalog = _load_global(tmp_path, _global(profile_extra=entry))
+
+    assert catalog.profile_issues == {}
+    assert catalog.profiles["balanced"]["general"].strategy == strategy
+
+
+def test_weighted_profile_entry_keeps_weights_in_table_order(tmp_path) -> None:
+    text = _global(
+        target_extra='\n[[targets]]\nid = "secondary"\nbackend = "codex"\n',
+        profile_extra=(
+            'general = { targets = ["primary", "secondary"], strategy = "weighted", '
+            'weights = { secondary = 3, primary = 1 } }'
+        ),
+    )
+    catalog = _load_global(tmp_path, text)
+
+    assert catalog.profile_issues == {}
+    selection = catalog.profiles["balanced"]["general"]
+    assert selection.weights == (("secondary", 3), ("primary", 1))
+    assert selection in {selection}
 
 
 def test_extends_inherits_entry_strategy_unless_child_maps_agent_again(tmp_path) -> None:

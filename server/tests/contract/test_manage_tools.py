@@ -329,8 +329,9 @@ async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon:
     async with daemon.mcp_session() as session:
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
         profile_tool = tools["profile"]
-        assert "{targets, timeout_s, reasoning, strategy}" in (profile_tool.description or "")
-        assert "{targets, timeout_s, reasoning, strategy}" in profile_tool.input_schema["properties"]["agents"]["description"]
+        shape = "{targets, timeout_s, reasoning, strategy, weights}"
+        assert shape in (profile_tool.description or "")
+        assert shape in profile_tool.input_schema["properties"]["agents"]["description"]
 
         edited = await _call(
             daemon,
@@ -392,7 +393,7 @@ async def test_profile_reasoning_writes_reads_and_rejects_invalid_values(daemon:
     assert "loc=profiles.contract.code-review.reasoning" in bad_value["message"]
     assert after_bad_value == after_child
     assert bad_type["code"] == "invalid_request"
-    assert "{targets, timeout_s, reasoning, strategy}" in bad_type["message"]
+    assert "{targets, timeout_s, reasoning, strategy, weights}" in bad_type["message"]
     assert after_bad_type == after_child
     assert cleared["profile"]["entries"]["code-review"] == {
         "targets": ["claude-primary"],
@@ -482,7 +483,7 @@ async def test_profile_strategy_writes_reads_and_rejects_invalid_values(daemon: 
     assert "loc=profiles.contract.code-review.strategy" in empty_value["message"]
     assert after_empty_value == after_child
     assert bad_type["code"] == "invalid_request"
-    assert "{targets, timeout_s, reasoning, strategy}" in bad_type["message"]
+    assert "{targets, timeout_s, reasoning, strategy, weights}" in bad_type["message"]
     assert after_bad_type == after_child
     expected_default = {
         "targets": ["claude-primary"],
@@ -493,6 +494,77 @@ async def test_profile_strategy_writes_reads_and_rejects_invalid_values(daemon: 
     assert cleared["profile"]["entries"]["code-review"] == expected_default
     assert cleared["profile"]["routes"]["code-review"] == expected_default
     assert "strategy" not in after_clear["profiles"]["contract"]["code-review"]
+
+
+@pytest.mark.asyncio
+async def test_profile_weights_round_trip_and_clear(daemon: ContractDaemon) -> None:
+    entry = {"targets": ["claude-primary"], "strategy": "weighted"}
+    async with daemon.mcp_session() as session:
+        first = await _call(
+            daemon, session, "profile", action="add", id="weighted-review",
+            agents={"code-review": {**entry, "weights": {"claude-primary": 2}}},
+        )
+        assert first.get("code") is None, first
+
+        weights = {"claude-primary": 3}
+        edited = await _call(
+            daemon, session, "profile", action="edit", id="weighted-review",
+            agents={"code-review": {**entry, "weights": weights}},
+        )
+        got = await _call(daemon, session, "profile", action="get", id="weighted-review")
+        weighted_toml = _global_bytes(daemon).decode("utf-8")
+        cleared = await _call(
+            daemon, session, "profile", action="edit", id="weighted-review",
+            agents={"code-review": entry},
+        )
+        cleared_toml = tomllib.loads(_global_bytes(daemon).decode("utf-8"))
+
+    for section in ("entries", "routes"):
+        assert first["profile"][section]["code-review"]["weights"] == {"claude-primary": 2}
+        assert edited["profile"][section]["code-review"]["weights"] == weights
+        assert got["profile"][section]["code-review"]["weights"] == weights
+        assert cleared["profile"][section]["code-review"] == {
+            **entry,
+            "timeout_s": 0,
+            "reasoning": "",
+        }
+    assert "weights = {claude-primary = 3}" in weighted_toml
+    assert cleared_toml["profiles"]["weighted-review"]["code-review"] == entry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("weights", "strategy", "error", "detail"),
+    [
+        ({"claude-primary": 0}, "weighted", "config_invalid", "invalid weights"),
+        ({"claude-primary": True}, "weighted", "config_invalid", "invalid weights"),
+        ({"claude-primary": None}, "weighted", "config_invalid", "invalid weights"),
+        ({"claude-secondary": 2}, "weighted", "config_invalid", "reference an unselected target"),
+        ({"claude-primary": 2}, "quota-first", "config_invalid", "require the weighted strategy"),
+        ([2], "weighted", "invalid_request", "{targets, timeout_s, reasoning, strategy, weights}"),
+        (None, "weighted", "invalid_request", "{targets, timeout_s, reasoning, strategy, weights}"),
+    ],
+    ids=["zero", "boolean", "null-weight", "unselected-target", "wrong-strategy", "list", "null"],
+)
+async def test_profile_weights_reject_invalid_values_without_writing(
+    daemon: ContractDaemon, weights: object, strategy: str, error: str, detail: str,
+) -> None:
+    before = _global_bytes(daemon)
+    async with daemon.mcp_session() as session:
+        result = await _call(
+            daemon, session, "profile", action="edit", id="contract",
+            agents={
+                "code-review": {
+                    "targets": ["claude-primary"], "strategy": strategy, "weights": weights,
+                },
+            },
+        )
+
+    assert result["code"] == error
+    assert detail in result["message"]
+    if error == "config_invalid":
+        assert "loc=profiles.contract.code-review.weights" in result["message"]
+    assert _global_bytes(daemon) == before
 
 
 # agent

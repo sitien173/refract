@@ -21,17 +21,20 @@ from refract.runtime import Runtime
 
 _SHAPE = (
     "A profile agent must be a target id, a list of target ids, "
-    "or {targets, timeout_s, reasoning, strategy}."
+    "or {targets, timeout_s, reasoning, strategy, weights}."
 )
 
 
 def _selection(selection: TargetSelection) -> dict[str, Any]:
-    return {
+    entry = {
         "targets": list(selection.targets),
         "timeout_s": selection.timeout_s,
         "reasoning": selection.reasoning,
         "strategy": selection.strategy,
     }
+    if selection.weights:
+        entry["weights"] = dict(selection.weights)
+    return entry
 
 
 def profile_view(config: DaemonConfig, profile_id: str) -> dict[str, Any]:
@@ -61,29 +64,38 @@ def _item(config: DaemonConfig, profile_id: str) -> dict[str, Any]:
 
 def normalize_selection(
     agent: str, value: Any
-) -> tuple[list[str], int | None, str | None, str | None]:
-    """Turn an agents value into the target ids, optional timeout, reasoning, and strategy."""
+) -> tuple[list[str], int | None, str | None, str | None, dict[str, int] | None]:
+    """Turn an agents value into target ids and optional selection settings."""
     if isinstance(value, str):
-        return [value], None, None, None
+        return [value], None, None, None, None
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return list(value), None, None, None
+        return list(value), None, None, None, None
     if (
         isinstance(value, dict)
         and "targets" in value
-        and set(value) <= {"targets", "timeout_s", "reasoning", "strategy"}
+        and set(value) <= {"targets", "timeout_s", "reasoning", "strategy", "weights"}
     ):
         targets = [value["targets"]] if isinstance(value["targets"], str) else value["targets"]
         timeout = value.get("timeout_s")
         reasoning = value.get("reasoning")
         strategy = value.get("strategy")
+        weights = value.get("weights")
         if (
             isinstance(targets, list)
             and all(isinstance(item, str) for item in targets)
             and (timeout is None or (isinstance(timeout, int) and not isinstance(timeout, bool) and timeout >= 0))
             and (reasoning is None or isinstance(reasoning, str))
             and (strategy is None or isinstance(strategy, str))
+            and ("weights" not in value or isinstance(weights, dict))
         ):
-            return targets, timeout, reasoning or None, strategy
+            # Represent non-integers (including JSON null) as an invalid TOML
+            # weight so the strict writer reports the config issue.
+            normalized_weights = (
+                {target: weight if type(weight) is int else 0 for target, weight in weights.items()}
+                if weights is not None
+                else None
+            )
+            return targets, timeout, reasoning or None, strategy, normalized_weights
     raise fail("invalid_request", f"agents.{agent}: {_SHAPE}")
 
 
@@ -140,5 +152,7 @@ def _apply(
         if value is None:
             document.set_profile_agent(profile_id, agent, None)
         else:
-            targets, timeout, reasoning, strategy = normalize_selection(agent, value)
-            document.set_profile_agent(profile_id, agent, targets, timeout, reasoning, strategy)
+            targets, timeout, reasoning, strategy, weights = normalize_selection(agent, value)
+            document.set_profile_agent(
+                profile_id, agent, targets, timeout, reasoning, strategy, weights,
+            )
