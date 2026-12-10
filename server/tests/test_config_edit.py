@@ -376,6 +376,45 @@ def test_profile_agent_table_keeps_updates_and_removes_strategy_in_place() -> No
     assert "# list comment" in document.dumps().decode()
 
 
+def test_profile_agent_table_adds_changes_and_removes_inline_weights() -> None:
+    entry = 'code-review = { targets = ["a"], timeout_s = 60 }'
+    document = doc(SMALL.replace(entry, f"{entry} # table comment"))
+    targets = ["a", "codex/terra-high"]
+
+    document.set_profile_agent(
+        "base", "code-review", targets, 60, strategy="weighted", weights={"a": 1},
+    )
+    assert "weights = {a = 1}" in document.dumps().decode()
+    assert "# table comment" in document.dumps().decode()
+
+    weights = {"codex/terra-high": 3}
+    document.set_profile_agent(
+        "base", "code-review", targets, 60, strategy="weighted", weights=weights,
+    )
+    assert 'weights = {"codex/terra-high" = 3}' in document.dumps().decode()
+    assert document.get_profile("base")["code-review"]["weights"] == weights
+    assert "# table comment" in document.dumps().decode()
+
+    document.set_profile_agent("base", "code-review", targets, 60, strategy="weighted")
+    assert document.get_profile("base")["code-review"] == {
+        "targets": targets,
+        "timeout_s": 60,
+        "strategy": "weighted",
+    }
+    assert "weights" not in document.dumps().decode()
+    assert "# table comment" in document.dumps().decode()
+
+
+def test_profile_agent_list_promotes_to_table_with_weights_and_keeps_comment() -> None:
+    document = doc()
+
+    document.set_profile_agent("base", "worker-implement", ["a"], weights={"a": 3})
+
+    assert 'worker-implement = {targets = ["a"], weights = {a = 3}} # list comment' in (
+        document.dumps().decode()
+    )
+
+
 def test_quoted_and_dotted_profile_keys_are_listed_and_kept() -> None:
     document = doc()
 

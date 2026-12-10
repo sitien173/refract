@@ -121,6 +121,53 @@ def test_entry_issue_removes_only_that_entry(tmp_path, entry, agent, code, loc) 
     assert set(config.profiles["b"]) == {"worker-implement", "adviser"}
 
 
+@pytest.mark.parametrize(
+    ("settings", "code", "message", "hint"),
+    [
+        *(
+            (
+                f'strategy = "weighted", weights = {{ t1 = {weight} }}',
+                "invalid_weight",
+                "Profile agent has invalid weights",
+                "Use an integer of at least 1 for each target weight.",
+            )
+            for weight in ("0", "-1", "true", "1.0", '"1"')
+        ),
+        (
+            'strategy = "weighted", weights = { t2 = 3 }',
+            "unknown_weight_target",
+            "Profile agent weights reference an unselected target",
+            "Use only target identifiers listed in targets.",
+        ),
+        *(
+            (
+                settings,
+                "weights_strategy_mismatch",
+                "Profile agent weights require the weighted strategy",
+                "Set strategy to weighted or remove weights.",
+            )
+            for settings in ('strategy = "round-robin", weights = { t1 = 3 }', "weights = {}")
+        ),
+    ],
+    ids=["zero", "negative", "bool", "float", "string", "unselected", "round-robin", "default"],
+)
+def test_invalid_weights_drop_only_that_entry(
+    tmp_path: Path, settings: str, code: str, message: str, hint: str,
+) -> None:
+    config = _load(
+        tmp_path,
+        f'[profiles.a]\nadviser = "t1"\nx = {{ targets = ["t1"], {settings} }}\n',
+    )
+
+    assert list(config.profile_issues) == [("a", "x")]
+    issue = config.profile_issues[("a", "x")]
+    assert issue.code == code
+    assert issue.loc == ("profiles", "a", "x", "weights")
+    assert (issue.msg, issue.hint) == (message, hint)
+    assert config.profiles["a"] == {"adviser": TargetSelection(("t1",))}
+    assert set(config.profiles["b"]) == {"worker-implement", "adviser"}
+
+
 @pytest.mark.parametrize("legacy", ["implement", "review", "consult", "other"])
 def test_v3_key_issue_keeps_the_rename_hint(tmp_path, legacy) -> None:
     config = _load(tmp_path, f'[profiles.a]\nadviser = "t1"\n{legacy} = "t1"\n')
@@ -187,8 +234,8 @@ def test_invalid_strategy_entry_produces_fixed_message_and_keeps_other_entries(
     assert issue.code == "invalid_strategy"
     assert issue.loc == ("profiles", "a", "code-review", "strategy")
     assert issue.msg == "Profile agent has invalid strategy"
-    assert "quota-first" in issue.hint
-    assert "round-robin" in issue.hint
+    for strategy in ("quota-first", "round-robin", "quota-balanced", "weighted", "least-active"):
+        assert strategy in issue.hint
     raw_value = raw_strategy.strip('"')
     if raw_value:
         assert raw_value not in issue.msg

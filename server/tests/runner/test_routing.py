@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,9 +23,10 @@ Demotion = routing.Demotion
 def _plan(
     *backends: tuple[str, str], strategy: str = "quota-first", environment: tuple[str, ...] = (),
     profile: str = "balanced", agent: str = "worker-implement", route_agent: str = "",
+    weights: tuple[tuple[str, int], ...] = (),
 ) -> ExecutionPlan:
     targets = tuple(TargetConfig(id=target_id, backend=backend) for target_id, backend in backends)
-    selection = TargetSelection(tuple(target.id for target in targets), strategy=strategy)
+    selection = TargetSelection(tuple(target.id for target in targets), strategy=strategy, weights=weights)
     return ExecutionPlan(
         profile, agent, selection, targets, environment_targets=environment, route_agent=route_agent,
     )
@@ -532,3 +534,196 @@ async def test_resume_gated_logs_one_event_only_when_it_gates(caplog) -> None:
     record = records[0]
     assert record.levelno == logging.INFO
     assert (record.job_id, record.target, record.provider, record.used_percent) == ("job-8", "codex-a", "codex", 97.0)
+
+
+@pytest.mark.parametrize("strategy", ["quota-balanced", "weighted", "least-active"])
+@pytest.mark.parametrize(
+    ("fresh", "gated", "expected"),
+    [
+        (False, {}, ("c", "a", "b")),
+        (True, {}, ("a", "b", "c")),
+        (False, {"codex": 99.0}, ("a", "b", "c")),
+    ],
+    ids=["sticky-first", "fresh-ignores-sticky", "gate-demotes-sticky"],
+)
+def test_new_strategies_apply_the_sticky_rule_before_the_gate(
+    strategy: str, fresh: bool, gated: dict[str, float], expected: tuple[str, ...],
+) -> None:
+    order, _ = routing.order_targets(
+        strategy, ("a", "b", "c"), sticky="c", fresh=fresh, counter=1,
+        providers={"c": "codex"}, gated=gated, randbelow=lambda _stop: 0,
+    )
+    assert order == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [True, False], ids=["usage-first", "sticky-first"])
+async def test_quota_balanced_ranks_counted_usage_and_keeps_ties_in_configured_order(
+    fresh: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    reader = FakeReader({
+        "claude": _reading((5, None), (60, None)),
+        "codex": _reading((98, "2025-12-31T00:00:00Z"), (20, None)),
+    })
+    plan = _plan(
+        ("pi", "pi"), ("high", "claude"), ("low-z", "codex"), ("low-a", "codex"),
+        strategy="quota-balanced",
+    )
+    expected = ("low-z", "low-a", "high", "pi") if fresh else ("pi", "low-z", "low-a", "high")
+    caplog.set_level(logging.INFO, logger="refract")
+    assert await _route(routing.Router(reader), plan, sticky="pi", fresh=fresh) == expected
+    records = [record for record in caplog.records if getattr(record, "event", "") == "routing.order"]
+    assert [(record.strategy, record.order) for record in records] == [("quota-balanced", list(expected))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unusable", [_reading((1, None), status="error"), _reading((1, None), stale=True)],
+    ids=["failed", "stale"],
+)
+async def test_quota_balanced_puts_targets_without_usage_last(unusable: dict) -> None:
+    reader = FakeReader({"claude": unusable, "codex": _reading((20, None)), "antigravity": _reading((1, None))})
+    plan = _plan(
+        ("pi", "pi"), ("env", "agy"), ("no-usage", "claude"), ("known", "codex"),
+        strategy="quota-balanced", environment=("env",),
+    )
+    assert await _route(routing.Router(reader), plan) == ("known", "pi", "env", "no-usage")
+    assert reader.providers == ["claude", "codex"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["pi", "claude"], ids=["pi", "env"])
+async def test_quota_balanced_reads_one_provider_when_some_targets_are_not_gateable(backend: str) -> None:
+    reader = FakeReader({"claude": _reading((20, None))})
+    plan = _plan(
+        ("other", backend), ("known", "claude"), strategy="quota-balanced",
+        environment=("other",) if backend == "claude" else (),
+    )
+    assert await _route(routing.Router(reader), plan) == ("known", "other")
+    assert reader.providers == ["claude"]
+
+
+@pytest.mark.asyncio
+async def test_quota_balanced_puts_gated_targets_last_in_usage_order() -> None:
+    reader = FakeReader({"claude": FULL, "codex": _reading((96, None)), "antigravity": _reading((20, None))})
+    plan = _plan(
+        ("high", "claude"), ("lower", "codex"), ("pi", "pi"), ("known", "agy"),
+        strategy="quota-balanced",
+    )
+    assert await _route(routing.Router(reader), plan) == ("known", "pi", "lower", "high")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reader", [None, FakeReader()], ids=["no-reader", "no-usage"])
+async def test_quota_balanced_keeps_configured_order_without_any_usage(reader: FakeReader | None) -> None:
+    plan = _plan(("z", "claude"), ("a", "codex"), ("pi", "pi"), strategy="quota-balanced")
+    assert await _route(routing.Router(reader), plan) == ("z", "a", "pi")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("targets", [(("a", "claude"),), (("a", "claude"), ("b", "claude"))])
+async def test_quota_balanced_skips_the_probe_when_every_target_shares_one_provider(
+    targets: tuple[tuple[str, str], ...],
+) -> None:
+    reader = FakeReader({"claude": FULL})
+    plan = _plan(*targets, strategy="quota-balanced")
+    assert await _route(routing.Router(reader), plan) == plan.selection.targets
+    assert reader.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ticket", "expected"),
+    [
+        (0, ("a", "b", "c", "d")),
+        (1, ("a", "b", "c", "d")),
+        (2, ("b", "a", "c", "d")),
+        (4, ("b", "a", "c", "d")),
+        (5, ("c", "a", "b", "d")),
+        (6, ("d", "a", "b", "c")),
+        (7, ("d", "a", "b", "c")),
+    ],
+)
+async def test_weighted_draw_uses_ticket_ranges_and_leaves_the_rest_in_configured_order(
+    ticket: int, expected: tuple[str, ...],
+) -> None:
+    draws: list[int] = []
+
+    def randbelow(stop: int) -> int:
+        draws.append(stop)
+        return ticket
+
+    plan = _plan(
+        ("a", "pi"), ("b", "pi"), ("c", "pi"), ("d", "pi"), strategy="weighted",
+        weights=(("d", 2), ("removed", 100), ("a", 2), ("b", 3)),
+    )
+    assert await _route(routing.Router(None, randbelow=randbelow), plan, sticky="d") == expected
+    assert draws == [8]
+
+
+@pytest.mark.asyncio
+async def test_weighted_one_remaining_target_never_draws() -> None:
+    def randbelow(_stop: int) -> int:
+        pytest.fail("A one-target route must not draw a ticket")
+
+    plan = _plan(("a", "pi"), strategy="weighted", weights=(("removed", 10),))
+    assert await _route(routing.Router(None, randbelow=randbelow), plan) == ("a",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [True, False], ids=["weighted-pick", "sticky-without-draw"])
+async def test_weighted_gate_runs_after_the_first_target_is_picked(
+    fresh: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    draws: list[int] = []
+
+    def randbelow(stop: int) -> int:
+        draws.append(stop)
+        return 2
+
+    plan = _plan(("a", "codex"), ("b", "pi"), ("c", "codex"), ("d", "pi"), strategy="weighted")
+    router = routing.Router(FakeReader({"codex": FULL}), randbelow=randbelow)
+    caplog.set_level(logging.INFO, logger="refract")
+    expected = ("b", "d", "c", "a")
+    assert await _route(router, plan, sticky="c", fresh=fresh) == expected
+    assert draws == ([4] if fresh else [])
+    records = [record for record in caplog.records if getattr(record, "event", "") == "routing.order"]
+    assert [(record.strategy, record.order) for record in records] == [("weighted", list(expected))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fresh", "gated", "expected"),
+    [(True, False, ("zero", "tie-z", "tie-a", "busy")), (False, True, ("tie-a", "tie-z", "busy", "zero"))],
+    ids=["load-first", "sticky-first-with-gate"],
+)
+async def test_least_active_sorts_by_load_ratio_and_keeps_ties_in_configured_order(
+    fresh: bool, gated: bool, expected: tuple[str, ...], caplog: pytest.LogCaptureFixture,
+) -> None:
+    plan = _plan(
+        ("busy", "pi"), ("tie-z", "pi"), ("tie-a", "pi"), ("zero", "codex"), strategy="least-active",
+    )
+    plan = replace(plan, targets=tuple(
+        replace(target, max_concurrency=capacity)
+        for target, capacity in zip(plan.targets, (2, 8, 4, 1), strict=True)
+    ))
+    counts = {"busy": 1, "tie-z": 2, "tie-a": 1, "zero": 0}
+
+    def load(target_id: str) -> int:
+        return counts[target_id]
+
+    reader = FakeReader({"codex": FULL}) if gated else None
+    router = routing.Router(reader, load=load)
+    caplog.set_level(logging.INFO, logger="refract")
+    assert await _route(router, plan, sticky="tie-a", fresh=fresh) == expected
+    records = [record for record in caplog.records if getattr(record, "event", "") == "routing.order"]
+    assert [(record.strategy, record.order) for record in records] == [("least-active", list(expected))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("targets", [(("z", "pi"), ("a", "pi")), (("z", "pi"),)])
+async def test_least_active_keeps_configured_order_without_a_load_reader(
+    targets: tuple[tuple[str, str], ...],
+) -> None:
+    plan = _plan(*targets, strategy="least-active")
+    assert await _route(routing.Router(None), plan) == plan.selection.targets

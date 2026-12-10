@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -38,9 +38,9 @@ RetryCode = Literal[
 ]
 Backend = Literal["agy", "codex", "pi", "claude"]
 LogLevel = Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
-Strategy = Literal["quota-first", "round-robin"]
+Strategy = Literal["quota-first", "round-robin", "quota-balanced", "weighted", "least-active"]
 DEFAULT_STRATEGY: Strategy = "quota-first"
-ROUTE_STRATEGIES = frozenset({"quota-first", "round-robin"})
+ROUTE_STRATEGIES = frozenset(get_args(Strategy))
 
 
 # Runtime values built from a validated file. Other modules import these names.
@@ -75,6 +75,7 @@ class TargetSelection:
     timeout_s: int = 0
     reasoning: str = ""
     strategy: str = DEFAULT_STRATEGY
+    weights: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -182,6 +183,7 @@ class SelectionFile(_Model):
     timeout_s: Annotated[int, Field(ge=0)] = 0
     reasoning: str = ""
     strategy: str = DEFAULT_STRATEGY
+    weights: dict[str, int] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -212,6 +214,22 @@ class SelectionFile(_Model):
     def _strategy(cls, value: str) -> str:
         if value not in ROUTE_STRATEGIES:
             raise PydanticCustomError("invalid_strategy", "invalid route strategy")
+        return value
+
+    @field_validator("weights", mode="before")
+    @classmethod
+    def _weights(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, dict) or any(
+            isinstance(weight, bool) or not isinstance(weight, int) or weight < 1
+            for weight in value.values()
+        ):
+            raise PydanticCustomError("invalid_weight", "invalid target weights")
+        if "strategy" in info.data and info.data["strategy"] != "weighted":
+            raise PydanticCustomError("weights_strategy_mismatch", "weights require weighted strategy")
+        if "targets" in info.data and any(target not in info.data["targets"] for target in value):
+            raise PydanticCustomError("unknown_weight_target", "weight target is not selected")
         return value
 
 

@@ -117,7 +117,7 @@ class TargetExecutor(Invocation, TargetPool):
         super().__init__(config, database, drivers)
         self.ask_registry = ask_registry
         self.environment_resolver = environment_resolver
-        self.router = Router(quota_reader)
+        self.router = Router(quota_reader, load=lambda target_id: self._target_active.get(target_id, 0))
 
     async def execute(
         self, *, job_id: str, project: ProjectView, agent: str, session: str, plan: ExecutionPlan, prompt: str,
