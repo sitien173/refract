@@ -210,7 +210,7 @@ test("Overview Targets row shows configuration health and the 9-column target ta
   await expect(page).toHaveURL(/\/dashboard\/jobs$/);
   await expect(nav.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
-  await expect(page.getByText("consult · e2e-seed-100")).toBeVisible();
+  await expect(page.getByText("advise · e2e-seed-100")).toBeVisible();
   expect(jobListRequests.length).toBeGreaterThan(0);
 
   await page.goBack();
@@ -538,7 +538,7 @@ test("opens the Attempts tab of a seeded job by click and by ?tab=attempts deep 
   await page.goto("/dashboard/jobs/e2e-seed-100");
   await expect(page.getByRole("heading", { name: "Job e2e-seed-100" })).toBeVisible();
 
-  const seededRow = page.getByRole("button", { name: /^consult · e2e-seed-100\s+/ });
+  const seededRow = page.getByRole("button", { name: /^advise · e2e-seed-100\s+/ });
   await expect(seededRow).toContainText("succeeded");
   await expect(seededRow).toContainText(/ago|now|second|minute|hour|day/);
 

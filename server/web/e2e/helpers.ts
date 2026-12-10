@@ -14,7 +14,7 @@ function eventData(text: string) {
   return JSON.parse(data) as { result: { content: { text: string }[] } };
 }
 
-/** Submits a consult job through the daemon's MCP endpoint and returns its id. */
+/** Submits an advise job through the daemon's MCP endpoint and returns its id. */
 export async function submitJob(request: APIRequestContext, prompt: string): Promise<string> {
   const initialized = await request.post("/mcp", {
     headers: MCP_HEADERS,
