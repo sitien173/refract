@@ -457,8 +457,8 @@ Each job stores six nullable token counters. Values a backend does not report re
 
 | Counter | Meaning | Codex | Claude Code | Pi | Agy |
 |---|---|---|---|---|---|
-| `context_window` | Context capacity limit | Not reported, stays null | Observed in `modelUsage` | Unavailable null | Not reported, stays null |
-| `context_used` | Current occupied context | Not reported, stays null | Derived response usage | Derived response usage | Not reported, stays null |
+| `context_window` | Context capacity limit | Rollout `model_context_window` | Observed in `modelUsage` | Unavailable null | Not reported, stays null |
+| `context_used` | Current occupied context | Rollout `last_token_usage` | Derived response usage | Derived response usage | Derived step usage |
 | `input` | Normalized input tokens | `turn.completed.usage` | Response and result | Message and summary | Step and result |
 | `output` | Normalized output tokens | `turn.completed.usage` | Response and result | Message and summary | Step and result |
 | `cache_read` | Cached input read tokens | `turn.completed.usage` | Response and result | Message and summary | Step and result |
@@ -466,10 +466,10 @@ Each job stores six nullable token counters. Values a backend does not report re
 
 ### Backend notes
 
-- **Codex:** The backend reports no context size. `context_window` and `context_used` stay null. The `input` counter is a total over every model request in the job, so Refract does not use it as context occupancy.
+- **Codex:** `context_used` and `context_window` come from the last `token_count` entry in the session rollout file when present; otherwise both stay null. The `input` counter is a total over every model request in the job, so Refract does not use it as context occupancy.
 - **Claude Code:** Capacity comes from `modelUsage.contextWindow` when the model matches; otherwise it stays null.
 - **Pi:** Capacity is not reported and stays null.
-- **Antigravity:** The backend reports no context size. `context_window` and `context_used` stay null. The `input` counter is cumulative consumption from step usage or the final result, so Refract does not use it as context occupancy.
+- **Antigravity:** `context_used` is derived from the latest completed `step_update` usage (`input_tokens + cache_read_tokens + output_tokens`), and stays null if only the final cumulative `result` reports usage. `context_window` is not reported and stays null.
 
 ### Semantics, cache accounting, and observation timing
 
