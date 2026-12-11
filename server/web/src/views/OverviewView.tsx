@@ -2,7 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { CoordinatorProgress, Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, TargetsResponse } from "../api";
+import type { CoordinatorProgress, Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, Step, TargetsResponse } from "../api";
 import { CoordinatorProgressCard } from "../components/CoordinatorProgressCard";
 import { DashboardRow } from "../components/dashboard/DashboardRow";
 import { Panel } from "../components/dashboard/Panel";
@@ -12,7 +12,7 @@ import { TimeSeriesPanel } from "../components/dashboard/TimeSeriesPanel";
 import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
 import { TargetsTable } from "../components/TargetsTable";
 import { fixed } from "../lib/format";
-import { formatReasoning, type JobStateTone, jobStateTone } from "../lib/jobs";
+import { formatReasoning, type JobStateTone, jobStateTone, normalizePathCompare } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
 import { buildChartSeries, type ChartSeriesData, extractCacheHitRatios, extractTokenTotals } from "../lib/series";
 import { jobPath } from "../router";
@@ -295,6 +295,128 @@ function CardError({ error, hasData }: { error: string | null; hasData: boolean 
   );
 }
 
+function ActiveJobRow({ job, nowMs, offsetMs, onNavigate }: { job: OverviewActiveJob; nowMs: number; offsetMs: number; onNavigate: (path: string) => void }) {
+  const href = jobPath(job.id);
+  const tone = jobStateTone(job.state);
+  const elapsed = formatDurationCompact(elapsedMs(job.started_at, nowMs, offsetMs));
+  const hasTimeout = job.timeout_s > 0 && job.deadline_at !== null;
+  const left = hasTimeout ? formatDurationCompact(timeLeftMs(job.deadline_at, nowMs, offsetMs)) : "-";
+  const nearTimeout = isNearTimeout(job, nowMs, offsetMs);
+  return (
+    <tr className="border-t border-border">
+      <td className="py-2.5 pr-3">
+        <a
+          href={href}
+          onClick={(e) => handleLinkClick(e, href, onNavigate)}
+          className="inline-flex max-w-[10rem] items-center font-medium text-foreground hover:text-primary hover:underline"
+        >
+          <span title={job.id} className="truncate font-mono text-xs">
+            {job.id}
+          </span>
+        </a>
+      </td>
+      <td className="py-2.5 pr-3 whitespace-nowrap">
+        <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium", stateBadgeClass(tone))}>
+          <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateToneDotClass(tone))} />
+          <span>{formatActiveState(job.state)}</span>
+        </span>
+      </td>
+      <td className="py-2.5 pr-3 whitespace-nowrap">{job.agent || "-"}</td>
+      <td className="py-2.5 pr-3 whitespace-nowrap">{job.target || "-"}</td>
+      <td className="py-2.5 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
+      <td className="py-2.5 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
+      <td className="py-2.5 pr-3">
+        {job.steps ? (
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 tabular-nums font-medium">
+              {job.steps.done}/{job.steps.total}
+            </span>
+            {job.steps.current && (
+              <>
+                {" "}
+                <span title={job.steps.current} className="max-w-[12rem] truncate text-xs text-muted-foreground">
+                  {job.steps.current}
+                </span>
+              </>
+            )}
+          </div>
+        ) : (
+          <span className="text-muted-foreground">-</span>
+        )}
+      </td>
+      <td className="py-2.5 tabular-nums whitespace-nowrap">
+        <span className="inline-flex items-center gap-1.5">
+          <span>{left}</span>
+          {nearTimeout && (
+            <>
+              {" "}
+              <span className="rounded-full bg-warning-surface px-2 py-0.5 text-[11px] font-medium text-warning-foreground">Near timeout</span>
+            </>
+          )}
+        </span>
+      </td>
+    </tr>
+  );
+}
+
+const ACTIVE_JOB_COLUMNS = ["Job", "State", "Agent", "Target", "Reasoning", "Elapsed", "Steps", "Left"];
+
+function ActiveJobsTable({
+  label,
+  jobs,
+  nowMs,
+  offsetMs,
+  onNavigate,
+}: {
+  label: string;
+  jobs: readonly OverviewActiveJob[];
+  nowMs: number;
+  offsetMs: number;
+  onNavigate: (path: string) => void;
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <table aria-label={label} className="w-full text-left text-sm">
+        <thead className="text-muted-foreground">
+          <tr>
+            {ACTIVE_JOB_COLUMNS.map((column, index) => (
+              <th key={column} scope="col" className={cn("py-2 font-medium", index < ACTIVE_JOB_COLUMNS.length - 1 && "pr-3")}>
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => (
+            <ActiveJobRow key={job.id} job={job} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** The step that owns a snapshot's running jobs: the first `in_progress` step, else the first `pending` step. */
+function anchorStepIndex(steps: readonly Step[]): number {
+  const inProgress = steps.findIndex((step) => step.status === "in_progress");
+  return inProgress >= 0 ? inProgress : steps.findIndex((step) => step.status === "pending");
+}
+
+type CoordinatorGroup = { snapshot: CoordinatorProgress; anchorIndex: number; jobs: OverviewActiveJob[] };
+
+/** Gives each job to the first snapshot with the same repo root and an anchor step; the rest are unmatched. */
+function groupActiveJobs(snapshots: readonly CoordinatorProgress[], active: readonly OverviewActiveJob[]): { groups: CoordinatorGroup[]; unmatched: OverviewActiveJob[] } {
+  const groups = snapshots.map((snapshot) => ({ snapshot, anchorIndex: anchorStepIndex(snapshot.steps), jobs: [] as OverviewActiveJob[] }));
+  const unmatched: OverviewActiveJob[] = [];
+  for (const job of active) {
+    const root = job.project_root ? normalizePathCompare(job.project_root) : null;
+    const group = root === null ? undefined : groups.find((g) => g.anchorIndex >= 0 && g.snapshot.repo_root && normalizePathCompare(g.snapshot.repo_root) === root);
+    if (group) group.jobs.push(job);
+    else unmatched.push(job);
+  }
+  return { groups, unmatched };
+}
+
 function NowRunningCard({
   overview,
   loading,
@@ -312,6 +434,8 @@ function NowRunningCard({
 }) {
   const hasData = overview !== null;
   const active = overview?.active ?? [];
+  const snapshots = overview?.coordinator_progress ?? [];
+  const { groups, unmatched } = groupActiveJobs(snapshots, active);
 
   return (
     <section aria-labelledby="now-running-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
@@ -333,106 +457,23 @@ function NowRunningCard({
           Loading active jobs…
         </p>
       )}
-      {hasData && active.length === 0 && <p className="text-sm text-muted-foreground">No jobs are running.</p>}
-      {hasData && active.length > 0 && (
-        <div className="overflow-x-auto">
-          <table aria-label="Now running jobs" className="w-full text-left text-sm">
-            <thead className="text-muted-foreground">
-              <tr>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  Job
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  State
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  Agent
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  Target
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  Reasoning
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  Elapsed
-                </th>
-                <th scope="col" className="py-2 pr-3 font-medium">
-                  Steps
-                </th>
-                <th scope="col" className="py-2 font-medium">
-                  Left
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {active.map((job) => {
-                const href = jobPath(job.id);
-                const tone = jobStateTone(job.state);
-                const elapsed = formatDurationCompact(elapsedMs(job.started_at, nowMs, offsetMs));
-                const hasTimeout = job.timeout_s > 0 && job.deadline_at !== null;
-                const left = hasTimeout ? formatDurationCompact(timeLeftMs(job.deadline_at, nowMs, offsetMs)) : "-";
-                const nearTimeout = isNearTimeout(job, nowMs, offsetMs);
-                return (
-                  <tr key={job.id} className="border-t border-border">
-                    <td className="py-2.5 pr-3">
-                      <a
-                        href={href}
-                        onClick={(e) => handleLinkClick(e, href, onNavigate)}
-                        className="inline-flex max-w-[10rem] items-center font-medium text-foreground hover:text-primary hover:underline"
-                      >
-                        <span title={job.id} className="truncate font-mono text-xs">
-                          {job.id}
-                        </span>
-                      </a>
-                    </td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">
-                      <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium", stateBadgeClass(tone))}>
-                        <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateToneDotClass(tone))} />
-                        <span>{formatActiveState(job.state)}</span>
-                      </span>
-                    </td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{job.agent || "-"}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{job.target || "-"}</td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
-                    <td className="py-2.5 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
-                    <td className="py-2.5 pr-3">
-                      {job.steps ? (
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="shrink-0 tabular-nums font-medium">
-                            {job.steps.done}/{job.steps.total}
-                          </span>
-                          {job.steps.current && (
-                            <>
-                              {" "}
-                              <span title={job.steps.current} className="max-w-[12rem] truncate text-xs text-muted-foreground">
-                                {job.steps.current}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-muted-foreground">-</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 tabular-nums whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1.5">
-                        <span>{left}</span>
-                        {nearTimeout && (
-                          <>
-                            {" "}
-                            <span className="rounded-full bg-warning-surface px-2 py-0.5 text-[11px] font-medium text-warning-foreground">Near timeout</span>
-                          </>
-                        )}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      {hasData && active.length === 0 && snapshots.length === 0 && <p className="text-sm text-muted-foreground">No jobs are running.</p>}
+      {groups.length > 0 && (
+        <div className="flex flex-col gap-3">
+          {groups.map(({ snapshot, anchorIndex, jobs }) => (
+            <CoordinatorProgressCard
+              key={snapshot.repo_root}
+              snapshot={snapshot}
+              renderStepChildren={(step, index) =>
+                index === anchorIndex && jobs.length > 0 ? (
+                  <ActiveJobsTable label={`${step.title} jobs`} jobs={jobs} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+                ) : null
+              }
+            />
+          ))}
         </div>
       )}
+      {unmatched.length > 0 && <ActiveJobsTable label="Now running jobs" jobs={unmatched} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />}
     </section>
   );
 }
@@ -647,19 +688,6 @@ function StatusStatPanels({ stats, panel }: { stats: StatsResponse | null; panel
       <StatPanel {...shared} title="Cache hit ratio" value={total && hasTokenData ? percent(total.cache_hit_ratio) : "No token data"} muted={!hasTokenData} />
       <StatPanel {...shared} title="Failover saves" value={count(failoverSaves)} />
     </>
-  );
-}
-
-function CoordinatorProgressRow({ snapshots }: { snapshots: readonly CoordinatorProgress[] }) {
-  if (snapshots.length === 0) return null;
-  return (
-    <DashboardRow id="coordinator-progress" title="Coordinator progress">
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {snapshots.map((snapshot) => (
-          <CoordinatorProgressCard key={snapshot.repo_root} snapshot={snapshot} />
-        ))}
-      </div>
-    </DashboardRow>
   );
 }
 
@@ -925,8 +953,6 @@ export function OverviewView({
       </StatusRow>
 
       <QuotasRow quotas={quotas} loading={quotasLoading} error={quotasError} refreshing={quotasRefreshing} onRefresh={onRefreshQuotas} nowMs={nowMs} />
-
-      <CoordinatorProgressRow snapshots={overview?.coordinator_progress ?? []} />
 
       <JobsRow charts={charts} panel={panel} />
       <TokensRow charts={charts} panel={panel} />

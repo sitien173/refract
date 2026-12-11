@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Moved the dashboard Coordinator progress panel into Now running. Each running job now appears under the first in-progress step (or the first pending step) of the Coordinator progress list that has the same repository root. Jobs with no match stay in the Now running jobs table.
+
 ## 4.1.9 - 2026-12-10
 
 - Removed the `target`, `profile`, and `agent` MCP tools. Edit `~/.refract/config.toml` and `<repo>/.refract/config.toml` by hand. The daemon reloads them on the next tool call. Refract now writes nothing into the project checkout, and the server no longer depends on `tomlkit`.

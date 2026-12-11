@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { groupJobsByRepo, jobFailureKind, jobLabel, jobStateTone, REMOVED_WORKTREES_GROUP, stateBadgeClass, stateDotClass } from "./jobs";
+import { groupJobsByRepo, jobFailureKind, jobLabel, jobStateTone, normalizePathCompare, REMOVED_WORKTREES_GROUP, stateBadgeClass, stateDotClass } from "./jobs";
 
 describe("jobs logic", () => {
   describe("jobLabel", () => {
@@ -182,6 +182,14 @@ describe("jobs logic", () => {
       expect(first.map((g) => g.root)).toEqual(["/work/a", "/work/b"]);
       expect(combined.map((g) => g.root)).toEqual(["/work/a", "/work/b", "/work/c"]);
       expect(combined[0].worktrees[0].items.map((j) => j.id)).toEqual(["j4", "j2"]);
+    });
+  });
+
+  describe("normalizePathCompare", () => {
+    it("converts backslashes to slashes and drops trailing slashes but keeps a lone root", () => {
+      expect(normalizePathCompare("C:\\work\\alpha\\")).toBe("C:/work/alpha");
+      expect(normalizePathCompare("/work/alpha///")).toBe("/work/alpha");
+      expect(normalizePathCompare("/")).toBe("/");
     });
   });
 

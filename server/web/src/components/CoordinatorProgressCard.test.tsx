@@ -130,4 +130,12 @@ describe("CoordinatorProgressCard", () => {
     expect(screen.getByRole("region", { name: "Phase A steps" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Phase B steps" })).toBeInTheDocument();
   });
+
+  it("renders step children from renderStepChildren inside the matching step of the steps region", () => {
+    render(<CoordinatorProgressCard snapshot={makeSnapshot()} renderStepChildren={(step, index) => (index === 1 ? <p>{`jobs of ${step.title}`}</p> : null)} />);
+    const checklist = screen.getByRole("region", { name: "Implement Phase 4 steps" });
+    const items = within(checklist).getAllByRole("listitem");
+    expect(within(items[1]).getByText("jobs of Build progress card")).toBeInTheDocument();
+    expect(within(checklist).getAllByText(/jobs of/)).toHaveLength(1);
+  });
 });

@@ -1,4 +1,5 @@
 import { ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import type { Step, StepStatus } from "../api";
 
 export type StepsChecklistProps = {
@@ -55,16 +56,37 @@ function keyedSteps(steps: readonly Step[]): { key: string; step: Step }[] {
   });
 }
 
-export function StepList({ steps, className }: { steps: readonly Step[]; className?: string }) {
+export type StepListProps = {
+  steps: readonly Step[];
+  className?: string;
+  /** Content shown under a step, such as the jobs that run it. `index` is the position in `steps`. */
+  renderChildren?: (step: Step, index: number) => ReactNode;
+};
+
+export function StepList({ steps, className, renderChildren }: StepListProps) {
   return (
     <ol className={className ? `flex flex-col gap-1.5 ${className}` : "flex flex-col gap-1.5"}>
-      {keyedSteps(steps).map(({ key, step }) => {
+      {keyedSteps(steps).map(({ key, step }, index) => {
         const { icon: Icon, label, iconClass, titleClass } = STEP_STATUS_CONFIG[step.status];
-        return (
-          <li key={key} data-status={step.status} className="flex items-start gap-2">
+        const children = renderChildren?.(step, index);
+        const row = (
+          <>
             <Icon aria-hidden="true" className={iconClass} />
             <span className="sr-only">{label}: </span>
             <span className={titleClass}>{step.title}</span>
+          </>
+        );
+        if (!children) {
+          return (
+            <li key={key} data-status={step.status} className="flex items-start gap-2">
+              {row}
+            </li>
+          );
+        }
+        return (
+          <li key={key} data-status={step.status} className="min-w-0">
+            <div className="flex items-start gap-2">{row}</div>
+            <div className="min-w-0 pl-6">{children}</div>
           </li>
         );
       })}
