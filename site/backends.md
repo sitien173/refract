@@ -250,8 +250,8 @@ Each job stores six nullable token counters. Values a backend does not report re
 
 | Counter | Meaning | Codex | Claude Code | Pi | Agy |
 |---|---|---|---|---|---|
-| `context_window` | Context capacity limit | Reported in latest rollout `token_count` when present | Observed in `modelUsage` | Unavailable null | Unavailable null |
-| `context_used` | Current occupied context | Derived from latest `token_count.last_token_usage` response | Derived response usage | Derived response usage | Derived step usage |
+| `context_window` | Context capacity limit | Not reported, stays null | Observed in `modelUsage` | Unavailable null | Not reported, stays null |
+| `context_used` | Current occupied context | Not reported, stays null | Derived response usage | Derived response usage | Not reported, stays null |
 | `input` | Normalized input tokens | `turn.completed.usage` | Response and result | Message and summary | Step and result |
 | `output` | Normalized output tokens | `turn.completed.usage` | Response and result | Message and summary | Step and result |
 | `cache_read` | Cached input read tokens | `turn.completed.usage` | Response and result | Message and summary | Step and result |
@@ -259,10 +259,10 @@ Each job stores six nullable token counters. Values a backend does not report re
 
 ### Backend notes
 
-- **Codex:** The library reads only the rollout session of the current job. Capacity comes from `model_context_window` when present. Occupancy is derived from the latest `last_token_usage` as `input + output - reasoning`; cumulative `total_token_usage` is never treated as occupancy.
+- **Codex:** The backend reports no context size. `context_window` and `context_used` stay null. The `input` counter is a total over every model request in the job, so Refract does not use it as context occupancy.
 - **Claude Code:** Capacity comes from `modelUsage.contextWindow` when the model matches; otherwise it stays null.
 - **Pi:** Capacity is not reported and stays null.
-- **Antigravity:** Capacity is accepted only when the stream reports it explicitly; otherwise it stays null.
+- **Antigravity:** The backend reports no context size. `context_window` and `context_used` stay null. The `input` counter is cumulative consumption from step usage or the final result, so Refract does not use it as context occupancy.
 
 ### Semantics, cache accounting, and observation timing
 
