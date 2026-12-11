@@ -4689,12 +4689,16 @@ async def test_real_adapter_observations_through_execution_persist_reported_cons
         assert completed_job.state == "succeeded"
         final_telemetry = completed_job.result.tokens
         assert final_telemetry is not None
-        # Codex and agy report no context size, so their context_used stays null
-        if backend_name in ("codex", "agy"):
+        # Codex reports no context size without a rollout file, so context_used stays null;
+        # claude, pi, and agy (from per-step usage) derive context_used.
+        if backend_name == "codex":
             assert final_telemetry["context_used"] is None
             assert final_telemetry["input"] is not None
         else:
             assert final_telemetry["context_used"] is not None
+        if backend_name == "agy":
+            assert final_telemetry["context_used"] == 400
+            assert final_telemetry["context_window"] is None
         if backend_name == "pi":
             assert final_telemetry["context_window"] is None
 
