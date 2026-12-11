@@ -3521,7 +3521,7 @@ async def test_context_invalidation_persists_nulls_without_clearing_consumption(
         submission = await runtime.submit(project.id, "impl", "test")
         job = await runtime.wait(submission.job_id, 5)
         telemetry = job.result.tokens
-        assert telemetry["context_used"] == 120
+        assert telemetry["context_used"] is None
         assert telemetry["context_window"] == 64000
         assert telemetry["input"] == 100
         assert telemetry["output"] == 20
@@ -4689,8 +4689,12 @@ async def test_real_adapter_observations_through_execution_persist_reported_cons
         assert completed_job.state == "succeeded"
         final_telemetry = completed_job.result.tokens
         assert final_telemetry is not None
-        # Assert reported consumption is preserved alongside derived context
-        assert final_telemetry["context_used"] is not None
+        # Codex and agy report no context size, so their context_used stays null
+        if backend_name in ("codex", "agy"):
+            assert final_telemetry["context_used"] is None
+            assert final_telemetry["input"] is not None
+        else:
+            assert final_telemetry["context_used"] is not None
         if backend_name == "pi":
             assert final_telemetry["context_window"] is None
 
