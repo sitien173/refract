@@ -61,12 +61,10 @@ def counters_from(values: dict[str, Any]) -> TokenCounters:
 
 
 def attempt_tokens(counters: TokenCounters | None) -> dict[str, int | None] | None:
-    """One attempt's tokens; context used never exceeds the reported window."""
+    """One attempt's tokens; context used is null if unreported and capped at the window."""
     if counters is None:
         return None
     tokens = counters.as_dict()
-    if tokens["context_used"] is None and tokens["input"] is not None and tokens["output"] is not None:
-        tokens["context_used"] = tokens["input"] + tokens["output"]
     if tokens["context_used"] is not None and tokens["context_window"] is not None:
         tokens["context_used"] = min(tokens["context_used"], tokens["context_window"])
     return tokens

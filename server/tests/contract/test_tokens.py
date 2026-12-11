@@ -8,8 +8,8 @@ from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 
 
 @pytest.mark.asyncio
-async def test_codex_context_used_falls_back_to_input_plus_output(daemon: ContractDaemon) -> None:
-    """Codex reports no context window, so context_used is input plus output and the window stays null."""
+async def test_codex_context_used_is_null_when_unreported(daemon: ContractDaemon) -> None:
+    """Codex reports no context size: context_used and window stay null, input and output stay."""
     async with daemon.mcp_session() as session:
         submitted = await call_tool_json(
             session,
@@ -32,16 +32,18 @@ async def test_codex_context_used_falls_back_to_input_plus_output(daemon: Contra
     assert len(rows) == 1
     row = rows[0]
     assert row["tok_input"] is not None
-    assert row["tok_context_used"] == row["tok_input"] + row["tok_output"]
+    assert row["tok_output"] is not None
+    assert row["tok_context_used"] is None
     assert row["tok_context_window"] is None
 
     detail = await daemon.async_http_request("GET", f"/dashboard/api/jobs/{job_id}")
     assert detail.status == 200
     job_data = detail.json()
     tokens = job_data.get("result", {}).get("tokens") or job_data.get("tokens") or {}
-    context_used = tokens.get("context_used")
-    assert context_used is not None, f"Missing context_used in job detail: {job_data}"
-    assert context_used == row["tok_context_used"]
+    assert tokens, f"Missing tokens in job detail: {job_data}"
+    assert tokens["context_used"] is None
+    assert tokens["input"] == row["tok_input"]
+    assert tokens["output"] == row["tok_output"]
 
 
 @pytest.mark.asyncio

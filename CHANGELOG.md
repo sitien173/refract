@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Codex and agy attempts now report null `context_used` instead of input plus output, so cumulative token totals no longer trigger a fresh session by themselves. The telemetry docs now describe what each backend reports, and `server/README.md` documents `CLAUDE_CODE_PROMPT_CACHE_TTL` for a 1-hour Claude prompt cache.
+
 ## 4.1.9 - 2026-12-10
 
 - Removed the `target`, `profile`, and `agent` MCP tools. Edit `~/.refract/config.toml` and `<repo>/.refract/config.toml` by hand. The daemon reloads them on the next tool call. Refract now writes nothing into the project checkout, and the server no longer depends on `tomlkit`.

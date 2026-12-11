@@ -83,6 +83,8 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 > [!IMPORTANT]
 > Put credentials in each CLI's own login or in `env`. Every target setting except `env` is copied into job records.
 
+A Claude target billed by API key or usage credits gets a 5-minute prompt cache. Set `CLAUDE_CODE_PROMPT_CACHE_TTL = "1h"` in its `env` to keep the cache for 1 hour at a higher cache-write price. This needs Claude Code v2.1.242 or later.
+
 [`CLI_ARGUMENTS.md`](CLI_ARGUMENTS.md) lists the flags each backend accepts and which ones the `coding_agent_cli` library or Refract owns.
 
 ### Retry Codes
