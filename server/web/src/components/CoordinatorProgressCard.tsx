@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import type { CoordinatorProgress, Step } from "../api";
 import { pathFolderName } from "../lib/jobs";
 import { StepList } from "./StepsChecklist";
@@ -11,7 +11,13 @@ function currentStep(steps: readonly Step[]): Step | null {
   return null;
 }
 
-export function CoordinatorProgressCard({ snapshot }: { snapshot: CoordinatorProgress }) {
+export type CoordinatorProgressCardProps = {
+  snapshot: CoordinatorProgress;
+  /** Content shown under a step, such as the jobs that run it. */
+  renderStepChildren?: (step: Step, index: number) => ReactNode;
+};
+
+export function CoordinatorProgressCard({ snapshot, renderStepChildren }: CoordinatorProgressCardProps) {
   const headingId = useId();
   const doneCount = snapshot.steps.filter((step) => step.status === "done").length;
   const current = currentStep(snapshot.steps);
@@ -41,7 +47,7 @@ export function CoordinatorProgressCard({ snapshot }: { snapshot: CoordinatorPro
       </div>
 
       <section aria-label={`${snapshot.title} steps`} className="min-w-0 rounded-md bg-muted/50 p-3 text-sm [overflow-anchor:none]">
-        <StepList steps={snapshot.steps} />
+        <StepList steps={snapshot.steps} renderChildren={renderStepChildren} />
       </section>
     </article>
   );

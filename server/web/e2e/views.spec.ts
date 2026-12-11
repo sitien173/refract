@@ -736,7 +736,7 @@ test("update banner shows across views without scrolling the console frame and s
   await expect(updateBanner).toHaveCount(0);
 });
 
-test("overview shows Coordinator progress cards when snapshots exist", async ({ page }) => {
+test("overview nests running jobs under Coordinator steps inside Now running", async ({ page }) => {
   await page.route("**/dashboard/api/overview", async (route) => {
     const response = await route.fetch();
     const overview = (await response.json()) as Record<string, unknown>;
@@ -744,6 +744,24 @@ test("overview shows Coordinator progress cards when snapshots exist", async ({ 
       response,
       json: {
         ...overview,
+        active: [
+          {
+            id: "job-demo-1",
+            state: "running",
+            agent: "worker-implement",
+            profile: "base",
+            target: "e2e",
+            project_root: "/work/refract-demo/",
+            created_at: "2026-12-10T09:00:00Z",
+            started_at: "2026-12-10T09:01:00Z",
+            attempt_seq: 1,
+            attempt_started_at: "2026-12-10T09:01:00Z",
+            timeout_s: 0,
+            deadline_at: null,
+            steps: null,
+            pending_question: null,
+          },
+        ],
         coordinator_progress: [
           {
             repo_root: "/work/refract-demo",
@@ -764,13 +782,15 @@ test("overview shows Coordinator progress cards when snapshots exist", async ({ 
   await page.goto("/dashboard/");
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 
-  const progressRow = page.getByRole("region", { name: "Coordinator progress" });
-  await expect(progressRow).toBeVisible();
-  const card = progressRow.getByRole("article", { name: "Phase 4 rollout" });
+  await expect(page.getByRole("region", { name: "Coordinator progress" })).toHaveCount(0);
+  const nowRunning = page.getByRole("region", { name: "Now running" });
+  const card = nowRunning.getByRole("article", { name: "Phase 4 rollout" });
   await expect(card).toBeVisible();
   await expect(card).toContainText("1/2");
   await expect(card.getByText("refract-demo")).toHaveAttribute("title", "/work/refract-demo");
   await expect(card).toContainText("Current: UI cards");
   await expect(card.getByRole("listitem").first()).toContainText("Schemas");
   await expect(card.getByRole("listitem").nth(1)).toContainText("UI cards");
+  await expect(card.getByRole("listitem").nth(1).getByRole("table", { name: "UI cards jobs" }).getByRole("link", { name: "job-demo-1" })).toBeVisible();
+  await expect(nowRunning.getByRole("table", { name: "Now running jobs" })).toHaveCount(0);
 });

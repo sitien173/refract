@@ -209,4 +209,41 @@ describe("StepsChecklist", () => {
     const list = screen.getByRole("list");
     expect(within(list).getAllByRole("listitem")).toHaveLength(5);
   });
+
+  it("renders optional per-step children inside that step item and leaves other items unchanged", () => {
+    const { container } = render(<StepList steps={ALL_STATUS_STEPS} renderChildren={(step, index) => (index === 1 ? <p>{`child of ${step.title}`}</p> : null)} />);
+    const items = within(screen.getByRole("list")).getAllByRole("listitem");
+    expect(items).toHaveLength(5);
+    expect(within(items[1]).getByText("child of Implement checklist")).toBeInTheDocument();
+    expect(items[0]).not.toHaveTextContent("child of");
+    expect(container.querySelectorAll("p")).toHaveLength(1);
+    const plain = render(<StepList steps={ALL_STATUS_STEPS} />);
+    expect(items[0].outerHTML).toBe(within(plain.container).getAllByRole("listitem")[0].outerHTML);
+  });
+
+  it("keeps the icon, label, and title of a step without children directly in the item", () => {
+    render(<StepList steps={ALL_STATUS_STEPS} renderChildren={() => null} />);
+    const item = within(screen.getByRole("list")).getAllByRole("listitem")[0];
+    expect(item).toHaveAttribute("data-status", "done");
+    expect(item.className).toBe("flex items-start gap-2");
+    expect(Array.from(item.children).map((child) => child.tagName)).toEqual(["svg", "SPAN", "SPAN"]);
+  });
+
+  it("puts the icon and title in one non-wrapping row and renders children below that row", () => {
+    render(<StepList steps={ALL_STATUS_STEPS} renderChildren={(step, index) => (index === 1 ? <p>{`child of ${step.title}`}</p> : null)} />);
+    const item = within(screen.getByRole("list")).getAllByRole("listitem")[1];
+    const title = within(item).getByText("Implement checklist");
+    const row = title.parentElement as HTMLElement;
+    expect(row).not.toBe(item);
+    expect(row.parentElement).toBe(item);
+    expect(row).toHaveClass("flex", "items-start", "gap-2");
+    expect(row).not.toHaveClass("flex-wrap");
+    expect(item).not.toHaveClass("flex-wrap");
+    expect(row.querySelector("svg")).not.toBeNull();
+    expect(row).toHaveTextContent("In progress: Implement checklist");
+    const child = within(item).getByText("child of Implement checklist");
+    expect(row.contains(child)).toBe(false);
+    expect(row.nextElementSibling?.contains(child)).toBe(true);
+    expect(row.nextElementSibling).toHaveClass("pl-6");
+  });
 });

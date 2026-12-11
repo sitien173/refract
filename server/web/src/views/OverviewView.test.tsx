@@ -1,6 +1,6 @@
 import { createEvent, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Overview, OverviewActiveJob, StatsResponse, StatsSeriesBucket, TargetsResponse, TargetView } from "../api";
+import type { CoordinatorProgress, Overview, OverviewActiveJob, StatsResponse, StatsSeriesBucket, TargetsResponse, TargetView } from "../api";
 import { dashboardRowStorageKey } from "../components/dashboard/DashboardRow";
 import { OverviewView, type OverviewViewProps } from "./OverviewView";
 
@@ -1008,34 +1008,37 @@ describe("OverviewView", () => {
   });
 
   describe("coordinator progress", () => {
-    it("hides the Coordinator progress row when empty and renders one card per snapshot when present", () => {
-      const { rerender } = renderOverview({ overview: makeOverview({ coordinator_progress: [] }) });
+    const snapshot = (overrides: Partial<CoordinatorProgress> = {}): CoordinatorProgress => ({
+      repo_root: "/work/alpha",
+      title: "Alpha rollout",
+      steps: [
+        { title: "Prep", status: "done" },
+        { title: "Deploy", status: "in_progress" },
+        { title: "Verify", status: "pending" },
+      ],
+      first_seen_at: "2026-12-10T09:00:00Z",
+      updated_at: "2026-12-10T09:05:00Z",
+      finished_at: null,
+      ...overrides,
+    });
+
+    const renderProgress = (coordinator_progress: CoordinatorProgress[], active: OverviewActiveJob[]) =>
+      renderOverview({ overview: makeOverview({ coordinator_progress, active }) });
+
+    const alphaJob = (overrides: Partial<OverviewActiveJob> = {}) => makeActiveJob({ project_root: "/work/alpha", ...overrides });
+
+    const nowRunning = () => screen.getByRole("region", { name: "Now running" });
+
+    it("has no Coordinator progress region and renders one group per snapshot inside Now running, in order, even with no matching job", () => {
+      const { rerender } = renderProgress([], [makeActiveJob()]);
       expect(screen.queryByRole("region", { name: "Coordinator progress" })).not.toBeInTheDocument();
+      expect(within(nowRunning()).queryByRole("article")).not.toBeInTheDocument();
 
       rerender(
         <OverviewView
           overview={makeOverview({
-            coordinator_progress: [
-              {
-                repo_root: "/work/alpha",
-                title: "Alpha rollout",
-                steps: [
-                  { title: "Prep", status: "done" },
-                  { title: "Deploy", status: "in_progress" },
-                ],
-                first_seen_at: "2026-12-10T09:00:00Z",
-                updated_at: "2026-12-10T09:05:00Z",
-                finished_at: null,
-              },
-              {
-                repo_root: "/work/beta",
-                title: "Beta audit",
-                steps: [{ title: "Audit", status: "pending" }],
-                first_seen_at: "2026-12-10T09:01:00Z",
-                updated_at: "2026-12-10T09:04:00Z",
-                finished_at: null,
-              },
-            ],
+            coordinator_progress: [snapshot(), snapshot({ repo_root: "/work/beta", title: "Beta audit", steps: [{ title: "Audit", status: "pending" }] })],
+            active: [makeActiveJob({ project_root: "/elsewhere" })],
           })}
           overviewFetchedAt={CLIENT_5M_AHEAD}
           overviewLoading={false}
@@ -1053,15 +1056,138 @@ describe("OverviewView", () => {
         />,
       );
 
-      const row = screen.getByRole("region", { name: "Coordinator progress" });
-      const cards = within(row).getAllByRole("article");
+      expect(screen.queryByRole("region", { name: "Coordinator progress" })).not.toBeInTheDocument();
+      const cards = within(nowRunning()).getAllByRole("article");
       expect(cards).toHaveLength(2);
       expect(cards[0]).toHaveTextContent("Alpha rollout");
       expect(within(cards[0]).getByText("alpha")).toHaveAttribute("title", "/work/alpha");
-      expect(cards[0]).toHaveTextContent("1/2");
+      expect(cards[0]).toHaveTextContent("1/3");
+      expect(within(cards[0]).getByRole("region", { name: "Alpha rollout steps" })).toBeInTheDocument();
       expect(cards[1]).toHaveTextContent("Beta audit");
-      expect(within(cards[1]).getByText("beta")).toHaveAttribute("title", "/work/beta");
       expect(cards[1]).toHaveTextContent("0/1");
+      expect(within(cards[0]).queryByRole("table")).not.toBeInTheDocument();
+    });
+
+    it("nests a matched job under the in_progress step with the same cells as a flat row", () => {
+      renderProgress([snapshot()], [alphaJob({ id: "job-nested", effective_reasoning: "high", deadline_at: "2026-12-08T10:01:00Z" })]);
+
+      const steps = within(nowRunning()).getByRole("region", { name: "Alpha rollout steps" });
+      const items = within(steps)
+        .getAllByRole("listitem")
+        .filter((li) => li.hasAttribute("data-status"));
+      expect(within(items[0]).queryByRole("table")).not.toBeInTheDocument();
+      expect(within(items[2]).queryByRole("table")).not.toBeInTheDocument();
+      const nested = within(items[1]).getByRole("table", { name: "Deploy jobs" });
+      const cells = within(within(nested).getAllByRole("row").at(-1) as HTMLElement).getAllByRole("cell");
+      expect(cells.map((cell) => cell.textContent)).toEqual(["job-nested", "Running", "worker-implement", "codex-main", "high", "5m 00s", "2/5 Run tests", "1m 00s Near timeout"]);
+      expect(within(nested).getByRole("link", { name: "job-nested" })).toHaveAttribute("href", "/dashboard/jobs/job-nested");
+      expect(within(nowRunning()).queryByRole("table", { name: "Now running jobs" })).not.toBeInTheDocument();
+    });
+
+    it("shows visible column headings in the nested job table", () => {
+      renderProgress([snapshot()], [alphaJob({ id: "job-nested" })]);
+      const nested = screen.getByRole("table", { name: "Deploy jobs" });
+      const thead = nested.querySelector("thead") as HTMLElement;
+      expect(thead).not.toHaveClass("sr-only");
+      expect(
+        within(thead)
+          .getAllByRole("columnheader")
+          .map((th) => th.textContent),
+      ).toEqual(["Job", "State", "Agent", "Target", "Reasoning", "Elapsed", "Steps", "Left"]);
+    });
+
+    it("navigates through onNavigate when a nested job link is clicked", () => {
+      const { onNavigate } = renderProgress([snapshot()], [alphaJob({ id: "job-nested" })]);
+      fireEvent.click(within(screen.getByRole("table", { name: "Deploy jobs" })).getByRole("link", { name: "job-nested" }));
+      expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-nested");
+    });
+
+    it("falls back to the first pending step when no step is in_progress", () => {
+      renderProgress(
+        [
+          snapshot({
+            steps: [
+              { title: "Prep", status: "done" },
+              { title: "Deploy", status: "pending" },
+              { title: "Verify", status: "pending" },
+            ],
+          }),
+        ],
+        [alphaJob({ id: "job-nested" })],
+      );
+      const items = within(screen.getByRole("region", { name: "Alpha rollout steps" }))
+        .getAllByRole("listitem")
+        .filter((li) => li.hasAttribute("data-status"));
+      expect(within(items[1]).getByRole("table", { name: "Deploy jobs" })).toBeInTheDocument();
+      expect(within(nowRunning()).getAllByRole("table")).toHaveLength(1);
+    });
+
+    it("keeps jobs in the flat table when the snapshot has no in_progress or pending step", () => {
+      renderProgress(
+        [
+          snapshot({
+            steps: [
+              { title: "Prep", status: "done" },
+              { title: "Deploy", status: "failed" },
+            ],
+          }),
+        ],
+        [alphaJob({ id: "job-flat" })],
+      );
+      const flat = within(nowRunning()).getByRole("table", { name: "Now running jobs" });
+      expect(within(flat).getByRole("link", { name: "job-flat" })).toBeInTheDocument();
+      expect(within(screen.getByRole("region", { name: "Alpha rollout steps" })).queryByRole("table")).not.toBeInTheDocument();
+    });
+
+    it("shows unmatched and null-root jobs in the flat table and hides it when every job is nested", () => {
+      renderProgress(
+        [snapshot()],
+        [alphaJob({ id: "job-nested" }), makeActiveJob({ id: "job-other", project_root: "/work/other" }), makeActiveJob({ id: "job-null", project_root: null })],
+      );
+      const flat = within(nowRunning()).getByRole("table", { name: "Now running jobs" });
+      const flatIds = within(flat)
+        .getAllByRole("link")
+        .map((link) => link.textContent);
+      expect(flatIds).toEqual(["job-other", "job-null"]);
+      expect(within(screen.getByRole("table", { name: "Deploy jobs" })).getByRole("link", { name: "job-nested" })).toBeInTheDocument();
+    });
+
+    it("hides the flat table when every job is nested", () => {
+      renderProgress([snapshot()], [alphaJob({ id: "job-nested" })]);
+      expect(screen.queryByRole("table", { name: "Now running jobs" })).not.toBeInTheDocument();
+    });
+
+    it("matches paths while ignoring a trailing slash and backslashes", () => {
+      renderProgress([snapshot({ repo_root: "C:/work/alpha" })], [makeActiveJob({ id: "job-win", project_root: "C:\\work\\alpha\\" })]);
+      expect(within(screen.getByRole("table", { name: "Deploy jobs" })).getByRole("link", { name: "job-win" })).toBeInTheDocument();
+      expect(screen.queryByRole("table", { name: "Now running jobs" })).not.toBeInTheDocument();
+    });
+
+    it("shows No jobs are running only when there are no jobs and no snapshots", () => {
+      const { rerender } = renderProgress([snapshot()], []);
+      expect(screen.queryByText("No jobs are running.")).not.toBeInTheDocument();
+      expect(screen.getByRole("article", { name: "Alpha rollout" })).toBeInTheDocument();
+      expect(within(nowRunning()).queryByRole("table")).not.toBeInTheDocument();
+
+      rerender(
+        <OverviewView
+          overview={makeOverview({ coordinator_progress: [], active: [] })}
+          overviewFetchedAt={CLIENT_5M_AHEAD}
+          overviewLoading={false}
+          overviewError={null}
+          targets={makeTargetsResponse()}
+          targetsLoading={false}
+          targetsError={null}
+          stats={makeStats()}
+          statsLoading={false}
+          statsError={null}
+          days={7}
+          onDaysChange={vi.fn()}
+          onNavigate={vi.fn()}
+          nowMs={CLIENT_5M_AHEAD}
+        />,
+      );
+      expect(screen.getByText("No jobs are running.")).toBeInTheDocument();
     });
 
     it("renders the Reasoning column in Now running with effective_reasoning or default", () => {

@@ -178,7 +178,7 @@ export function pathFolderName(path: string): string {
   return getProjectName(path);
 }
 
-function normalizePathCompare(path: string): string {
+export function normalizePathCompare(path: string): string {
   const normalized = path.replace(/\\/g, "/");
   return normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
 }

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Codex and agy attempts now report null `context_used` instead of input plus output, so cumulative token totals no longer trigger a fresh session by themselves. The telemetry docs now describe what each backend reports, and `server/README.md` documents `CLAUDE_CODE_PROMPT_CACHE_TTL` for a 1-hour Claude prompt cache.
+- Moved the dashboard Coordinator progress panel into Now running. Each running job now appears under the first in-progress step (or the first pending step) of the Coordinator progress list that has the same repository root. Jobs with no match stay in the Now running jobs table.
 
 ## 4.1.9 - 2026-12-10
 
