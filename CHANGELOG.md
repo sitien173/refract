@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.10 - 2026-12-11
+
 - Upgraded `coding-agent-cli` from 0.2.3 to 0.3.0. Antigravity attempts now derive `context_used` from per-step usage, and Codex attempts read `context_used` and `context_window` from the session rollout file when available.
 
 - Codex and agy attempts now report null `context_used` instead of input plus output, so cumulative token totals no longer trigger a fresh session by themselves. The telemetry docs now describe what each backend reports, and `server/README.md` documents `CLAUDE_CODE_PROMPT_CACHE_TTL` for a 1-hour Claude prompt cache.
