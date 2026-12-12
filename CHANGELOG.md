@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.12 - 2026-12-12
+
 - The steps list on each Coordinator progress card in the dashboard Now running panel can now collapse and expand. It starts expanded.
 
 ## 4.1.11 - 2026-12-12
