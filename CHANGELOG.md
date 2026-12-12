@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The steps list on each Coordinator progress card in the dashboard Now running panel can now collapse and expand. It starts expanded.
+
 ## 4.1.11 - 2026-12-12
 
 - Changed the Coordinator session rule in `coordinating-work`. A follow-up job now starts a fresh worker session when the previous job's `tokens.context_used` exceeds 60% of `tokens.context_window`, instead of above a fixed 150,000 tokens, or when the next task does not continue the stored session. When either value is null, the Coordinator decides from the task alone.

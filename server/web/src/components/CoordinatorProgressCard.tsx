@@ -1,4 +1,5 @@
-import { type ReactNode, useId } from "react";
+import { ChevronRight } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
 import type { CoordinatorProgress, Step } from "../api";
 import { pathFolderName } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact } from "../lib/overview";
@@ -36,6 +37,7 @@ export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepC
   const trimmedRoot = snapshot.repo_root.replace(/[/\\]+$/, "");
   const parentPath = trimmedRoot.endsWith(folderName) ? trimmedRoot.slice(0, trimmedRoot.length - folderName.length) : "";
   const elapsed = runElapsedMs(snapshot, nowMs, offsetMs);
+  const [stepsOpen, setStepsOpen] = useState(true);
 
   return (
     <article aria-labelledby={headingId} className="flex flex-col gap-3 rounded-lg bg-card p-4 shadow-card">
@@ -75,8 +77,14 @@ export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepC
         )}
       </div>
 
-      <section aria-label={`${snapshot.title} steps`} className="min-w-0 rounded-md bg-muted/50 p-3 text-sm [overflow-anchor:none]">
-        <StepList steps={snapshot.steps} renderChildren={renderStepChildren} />
+      <section aria-label={`${snapshot.title} steps`} className="min-w-0 rounded-md bg-muted/50 text-sm [overflow-anchor:none]">
+        <details className="group/steps" open={stepsOpen} onToggle={(e) => setStepsOpen(e.currentTarget.open)}>
+          <summary className="flex cursor-pointer select-none items-center gap-1.5 list-none px-3 py-2 text-xs font-medium text-muted-foreground [&::-webkit-details-marker]:hidden">
+            <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/steps:rotate-90" />
+            <span>Steps</span>
+          </summary>
+          <StepList steps={snapshot.steps} renderChildren={renderStepChildren} className="px-3 pb-3" />
+        </details>
       </section>
     </article>
   );

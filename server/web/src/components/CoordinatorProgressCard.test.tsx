@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CoordinatorProgress } from "../api";
 import { CoordinatorProgressCard } from "./CoordinatorProgressCard";
@@ -207,5 +207,22 @@ describe("CoordinatorProgressCard", () => {
     const items = within(checklist).getAllByRole("listitem");
     expect(within(items[1]).getByText("jobs of Build progress card")).toBeInTheDocument();
     expect(within(checklist).getAllByText(/jobs of/)).toHaveLength(1);
+  });
+
+  it("starts with the steps expanded and collapses and expands them from the Steps summary", () => {
+    const { container, rerender } = render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} />);
+    const details = container.querySelector("details");
+    if (!details) throw new Error("missing details");
+    expect(details.open).toBe(true);
+
+    details.open = false;
+    fireEvent(details, new Event("toggle"));
+    rerender(<CoordinatorProgressCard snapshot={makeSnapshot()} nowMs={NOW_MS + 1_000} offsetMs={0} />);
+    expect(details.open).toBe(false);
+
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(details.open).toBe(true);
+    expect(screen.getByText("Steps", { selector: "summary span" })).toBeInTheDocument();
   });
 });
