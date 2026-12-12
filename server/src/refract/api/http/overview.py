@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from refract.api.http.repos import RepoMap
 from refract.api.mcp.listing import steps_summary
 
 _FAILURE_WINDOW = timedelta(hours=24)
@@ -36,12 +38,36 @@ def _pending_question(ask_registry: Any, job_id: str) -> dict[str, str] | None:
     return {"question_id": pending.question_id, "text": pending.text}
 
 
+def _annotate_progress_branches(
+    snapshots: list[dict[str, Any]],
+    repos: RepoMap | None,
+    on_unmapped: Callable[[], None] | None,
+) -> list[dict[str, Any]]:
+    annotated: list[dict[str, Any]] = []
+    unmapped = False
+    for item in snapshots:
+        root = item.get("repo_root") or ""
+        info = repos.lookup(root) if (repos is not None and root) else None
+        if info is None:
+            if repos is not None and root:
+                unmapped = True
+            branch: str | None = None
+        else:
+            branch = info.branch or None
+        annotated.append({**item, "branch": branch})
+    if unmapped and on_unmapped is not None:
+        on_unmapped()
+    return annotated
+
+
 def get_overview(
     database: Any,
     ask_registry: Any,
     *,
     now: datetime | None = None,
     progress_board: Any = None,
+    repos: RepoMap | None = None,
+    on_unmapped: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Build the live overview snapshot: active jobs, counts, and 24-hour failures."""
     current = now or _utc_now()
@@ -81,11 +107,12 @@ def get_overview(
             "pending_question": _pending_question(ask_registry, row["id"]),
         })
 
-    coordinator_progress = (
+    snapshots = (
         progress_board.snapshots(now=current.timestamp())
         if progress_board is not None
         else []
     )
+    coordinator_progress = _annotate_progress_branches(snapshots, repos, on_unmapped)
     return {
         "now": current.isoformat(),
         "counts": {"running": running, "queued": queued},

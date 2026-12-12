@@ -633,3 +633,50 @@ async def test_repo_options_pruning_and_windows_paths_with_show_removed(tmp_path
         assert len(shown["options"]["repos"][1]["worktrees"]) == 2
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_project_roots_includes_progress_only_roots_and_project_roots(tmp_path: Path) -> None:
+    from refract.api.mcp import app as server_app
+    from refract.scheduling.progress import ProgressBoard
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        project_root = _norm(tmp_path / "with-job")
+        progress_only_root = _norm(tmp_path / "progress-only")
+        db.upsert_project(project_id="p1", root=project_root)
+
+        board = ProgressBoard()
+        board.publish(progress_only_root, "Phase 1", [{"title": "Step 1", "status": "in_progress"}])
+
+        runtime = SimpleNamespace(database=db, progress_board=board)
+        roots = await server_app._project_roots(runtime)
+        assert project_root in roots
+        assert progress_only_root in roots
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_project_roots_does_not_prune_expired_progress_entry(tmp_path: Path) -> None:
+    from refract.api.mcp import app as server_app
+    from refract.scheduling import progress as progress_mod
+    from refract.scheduling.progress import ProgressBoard
+
+    db = Database(tmp_path / "refract.db")
+    try:
+        board = ProgressBoard()
+        root = _norm(tmp_path / "expired")
+        board.publish(root, "Phase 1", [{"title": "Step 1", "status": "done"}], now=1.0)
+        target = board.expiry_target(root)
+        assert target is not None
+        version, finished_at = target
+
+        runtime = SimpleNamespace(database=db, progress_board=board)
+        roots = await server_app._project_roots(runtime)
+        assert root in roots
+        assert board.expiry_target(root) == target
+        expired_at = finished_at + progress_mod.EXPIRY_SECONDS + 1.0
+        assert board.expire_if_matching(root, version, expired_at) == (True, 0.0)
+    finally:
+        db.close()

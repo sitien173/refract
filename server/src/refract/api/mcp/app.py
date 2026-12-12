@@ -220,6 +220,15 @@ class _McpBearerAuth:
         await self._app(scope, receive, send)
 
 
+async def _project_roots(runtime: Any) -> list[str]:
+    """Return tracked project roots plus active Coordinator progress snapshot roots."""
+    roots = [project.root for project in await run_db(runtime.database.projects)]
+    progress_board = getattr(runtime, "progress_board", None)
+    if progress_board is not None:
+        roots.extend(root for root in progress_board.roots() if root)
+    return roots
+
+
 def create_application(
     config: DaemonConfig | None = None,
     *,
@@ -267,10 +276,10 @@ def create_application(
                 refresher: RepoRefresher | None = None
                 runtime = state.runtime
                 if runtime is not None:
-                    async def _project_roots() -> list[str]:
-                        return [project.root for project in await run_db(runtime.database.projects)]
+                    async def _load_project_roots() -> list[str]:
+                        return await _project_roots(runtime)
 
-                    refresher = RepoRefresher(state.repos, _project_roots)
+                    refresher = RepoRefresher(state.repos, _load_project_roots)
                     state.repo_refresher = refresher
                     refresher.start()
                 try:

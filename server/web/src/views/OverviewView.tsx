@@ -60,7 +60,7 @@ const TARGETS_ANCHOR = "#targets";
 const percent = (ratio: number) => `${fixed(ratio * 100, 1)}%`;
 const count = (value: number) => value.toLocaleString();
 
-/** Current client time, ticking once per second only while active jobs exist and the tab is visible. */
+/** Current client time, ticking once per second only while active jobs or unfinished Coordinator runs exist and the tab is visible. */
 function useNow(active: boolean, overrideNowMs?: number): number {
   const [now, setNow] = useState(() => overrideNowMs ?? Date.now());
   useEffect(() => {
@@ -464,6 +464,8 @@ function NowRunningCard({
             <CoordinatorProgressCard
               key={snapshot.repo_root}
               snapshot={snapshot}
+              nowMs={nowMs}
+              offsetMs={offsetMs}
               renderStepChildren={(step, index) =>
                 index === anchorIndex && jobs.length > 0 ? (
                   <ActiveJobsTable label={`${step.title} jobs`} jobs={jobs} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
@@ -905,7 +907,8 @@ export function OverviewView({
 }: OverviewViewProps) {
   useScrollToAnchor(anchor, !overviewLoading && !statsLoading && !targetsLoading);
   const hasActive = (overview?.active.length ?? 0) > 0;
-  const nowMs = useNow(hasActive, overrideNowMs);
+  const hasLiveRun = overview?.coordinator_progress?.some((snapshot) => snapshot.finished_at === null) ?? false;
+  const nowMs = useNow(hasActive || hasLiveRun, overrideNowMs);
   const offsetMs = overview ? serverClockOffsetMs(overview.now, overviewFetchedAt ?? nowMs) : 0;
 
   const active = overview?.active ?? [];

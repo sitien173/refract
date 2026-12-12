@@ -304,6 +304,8 @@ def _overview(state: DashboardState, request: Request) -> Response:
             runtime.database,
             runtime.ask_registry,
             progress_board=getattr(runtime, "progress_board", None),
+            repos=state.repos,
+            on_unmapped=state.signal_repo_refresh,
         )
     )
 

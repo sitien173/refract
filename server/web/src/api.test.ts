@@ -906,6 +906,22 @@ describe("overview API", () => {
     expect(OverviewActiveJobSchema.parse({ ...sampleOverview.active[0], effective_reasoning: null }).effective_reasoning).toBeNull();
   });
 
+  it("parses coordinator_progress branch as a string, as null, and when absent", () => {
+    const base = {
+      repo_root: "/work/refract",
+      title: "Phase 2",
+      steps: [{ title: "Card", status: "in_progress" }],
+      first_seen_at: "2026-12-10T09:00:00+00:00",
+      updated_at: "2026-12-10T09:05:00+00:00",
+      finished_at: null,
+    };
+    expect(CoordinatorProgressSchema.parse({ ...base, branch: "feat/x" }).branch).toBe("feat/x");
+    expect(CoordinatorProgressSchema.parse({ ...base, branch: null }).branch).toBeNull();
+    const absent = CoordinatorProgressSchema.safeParse(base);
+    expect(absent.success).toBe(true);
+    expect(absent.data?.branch).toBeUndefined();
+  });
+
   it("parses effective_reasoning on job summary and detail, and reasoning on attempts", () => {
     expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: "medium" }).effective_reasoning).toBe("medium");
     expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: "" }).effective_reasoning).toBe("");

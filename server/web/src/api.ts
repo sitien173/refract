@@ -271,6 +271,7 @@ export const CoordinatorProgressSchema = z.object({
   first_seen_at: z.string(),
   updated_at: z.string(),
   finished_at: z.string().nullable(),
+  branch: z.string().nullish(),
 });
 export type CoordinatorProgress = z.infer<typeof CoordinatorProgressSchema>;
 
