@@ -15,20 +15,24 @@ function makeSnapshot(overrides: Partial<CoordinatorProgress> = {}): Coordinator
     first_seen_at: "2026-12-10T09:00:00+00:00",
     updated_at: "2026-12-10T09:05:00+00:00",
     finished_at: null,
+    branch: null,
     ...overrides,
   };
 }
 
+const NOW_MS = Date.parse("2026-12-10T09:05:00+00:00");
+const props = { nowMs: NOW_MS, offsetMs: 0 };
+
 describe("CoordinatorProgressCard", () => {
-  it("renders title, done/total count, folder name with full root tooltip, current step, and styled checklist", () => {
-    render(<CoordinatorProgressCard snapshot={makeSnapshot()} />);
+  it("renders title, done/total count, full path with root tooltip, current step, and styled checklist", () => {
+    render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} />);
 
     const card = screen.getByRole("article", { name: "Implement Phase 4" });
     expect(within(card).getByRole("heading", { name: "Implement Phase 4" })).toBeInTheDocument();
     expect(within(card).getByText("1/3")).toBeInTheDocument();
 
     const repoLabel = within(card).getByText("refract");
-    expect(repoLabel).toHaveAttribute("title", "/home/dev/projects/refract");
+    expect(within(card).getByTitle("/home/dev/projects/refract")).toContainElement(repoLabel);
 
     expect(within(card).getByText(/Current:/)).toHaveTextContent("Current: Build progress card");
 
@@ -54,6 +58,7 @@ describe("CoordinatorProgressCard", () => {
             { title: "Queued step", status: "pending" },
           ],
         })}
+        {...props}
       />,
     );
     expect(screen.getByText(/Current:/)).toHaveTextContent("Current: Active step");
@@ -67,6 +72,7 @@ describe("CoordinatorProgressCard", () => {
             { title: "Step C", status: "pending" },
           ],
         })}
+        {...props}
       />,
     );
     expect(screen.getByText(/Current:/)).toHaveTextContent("Current: Step B");
@@ -80,6 +86,7 @@ describe("CoordinatorProgressCard", () => {
             { title: "Step C", status: "pending" },
           ],
         })}
+        {...props}
       />,
     );
     expect(screen.getByText(/Current:/)).toHaveTextContent("Current: Step C");
@@ -93,6 +100,7 @@ describe("CoordinatorProgressCard", () => {
           ],
           finished_at: "2026-12-10T09:10:00+00:00",
         })}
+        {...props}
       />,
     );
     expect(screen.getByText("1/2")).toBeInTheDocument();
@@ -100,7 +108,7 @@ describe("CoordinatorProgressCard", () => {
     expect(screen.getByText("Step B")).toHaveClass("line-through");
   });
 
-  it("extracts folder name from Windows paths with full root tooltip and handles duplicate step titles", () => {
+  it("splits Windows paths into parent and last folder with full root tooltip and handles duplicate step titles", () => {
     render(
       <CoordinatorProgressCard
         snapshot={makeSnapshot({
@@ -110,20 +118,82 @@ describe("CoordinatorProgressCard", () => {
             { title: "Check", status: "failed" },
           ],
         })}
+        {...props}
       />,
     );
-    const repoLabel = screen.getByText("my-app");
-    expect(repoLabel).toHaveAttribute("title", "C:\\Users\\dev\\work\\my-app");
+    expect(screen.getByText("C:\\Users\\dev\\work\\")).toBeInTheDocument();
+    expect(screen.getByTitle("C:\\Users\\dev\\work\\my-app")).toContainElement(screen.getByText("my-app"));
     const items = screen.getAllByRole("listitem");
     expect(items).toHaveLength(2);
     expect(items[1]).toHaveAttribute("data-status", "failed");
   });
 
+  it("keeps the path line inside the card: the parent shrinks first and the last folder truncates only after that", () => {
+    render(<CoordinatorProgressCard snapshot={makeSnapshot({ repo_root: "/home/dev/very/long/parent/path/refract" })} {...props} />);
+    const parent = screen.getByText("/home/dev/very/long/parent/path/");
+    const folder = screen.getByText("refract");
+    const shrinkFactor = (el: HTMLElement) => Number(/(?:^|\s)shrink-\[(\d+)\](?:\s|$)/.exec(el.className)?.[1] ?? (el.classList.contains("shrink-0") ? 0 : 1));
+
+    for (const el of [parent, folder]) {
+      expect(el).toHaveClass("min-w-0", "truncate");
+    }
+    expect(folder).not.toHaveClass("shrink-0");
+    expect(shrinkFactor(folder)).toBeGreaterThan(0);
+    expect(shrinkFactor(parent)).toBeGreaterThan(shrinkFactor(folder));
+    expect(screen.getByTitle("/home/dev/very/long/parent/path/refract")).toHaveClass("min-w-0");
+  });
+
+  it("splits a forward-slash Windows path into the parent part and the last folder", () => {
+    render(<CoordinatorProgressCard snapshot={makeSnapshot({ repo_root: "C:/work/repo" })} {...props} />);
+    expect(screen.getByText("C:/work/")).toBeInTheDocument();
+    expect(screen.getByText("repo")).toBeInTheDocument();
+    expect(screen.getByTitle("C:/work/repo")).toBeInTheDocument();
+  });
+
+  it("shows the branch only for a non-empty string", () => {
+    const { rerender } = render(<CoordinatorProgressCard snapshot={makeSnapshot({ branch: "feat/adaptive" })} {...props} />);
+    expect(screen.getByText("feat/adaptive")).toBeInTheDocument();
+
+    for (const branch of [null, undefined, ""]) {
+      rerender(<CoordinatorProgressCard snapshot={makeSnapshot({ branch })} {...props} />);
+      expect(screen.queryByText("feat/adaptive")).toBeNull();
+      expect(screen.queryByTestId("coordinator-branch")).toBeNull();
+    }
+  });
+
+  it("shows live elapsed time from first_seen_at that follows the client time and the server clock offset", () => {
+    const { rerender } = render(<CoordinatorProgressCard snapshot={makeSnapshot({ first_seen_at: "2026-12-10T09:03:15+00:00" })} {...props} />);
+    expect(screen.getByTestId("coordinator-elapsed")).toHaveTextContent("1m 45s");
+
+    rerender(<CoordinatorProgressCard snapshot={makeSnapshot({ first_seen_at: "2026-12-10T09:03:15+00:00" })} nowMs={NOW_MS + 15_000} offsetMs={0} />);
+    expect(screen.getByTestId("coordinator-elapsed")).toHaveTextContent("2m 00s");
+
+    rerender(<CoordinatorProgressCard snapshot={makeSnapshot({ first_seen_at: "2026-12-10T09:03:15+00:00" })} nowMs={NOW_MS} offsetMs={60_000} />);
+    expect(screen.getByTestId("coordinator-elapsed")).toHaveTextContent("2m 45s");
+  });
+
+  it("freezes elapsed at finished_at minus first_seen_at once the run is finished", () => {
+    const snapshot = makeSnapshot({ first_seen_at: "2026-12-10T09:00:00+00:00", finished_at: "2026-12-10T09:02:05+00:00" });
+    const { rerender } = render(<CoordinatorProgressCard snapshot={snapshot} {...props} />);
+    expect(screen.getByTestId("coordinator-elapsed")).toHaveTextContent("2m 05s");
+
+    rerender(<CoordinatorProgressCard snapshot={snapshot} nowMs={NOW_MS + 3_600_000} offsetMs={0} />);
+    expect(screen.getByTestId("coordinator-elapsed")).toHaveTextContent("2m 05s");
+  });
+
+  it("hides elapsed when a timestamp is invalid", () => {
+    const { rerender } = render(<CoordinatorProgressCard snapshot={makeSnapshot({ first_seen_at: "not a date" })} {...props} />);
+    expect(screen.queryByTestId("coordinator-elapsed")).toBeNull();
+
+    rerender(<CoordinatorProgressCard snapshot={makeSnapshot({ finished_at: "not a date" })} {...props} />);
+    expect(screen.queryByTestId("coordinator-elapsed")).toBeNull();
+  });
+
   it("gives each progress card a distinct steps region label instead of a shared Steps landmark", () => {
     render(
       <>
-        <CoordinatorProgressCard snapshot={makeSnapshot({ title: "Phase A", repo_root: "/work/a" })} />
-        <CoordinatorProgressCard snapshot={makeSnapshot({ title: "Phase B", repo_root: "/work/b" })} />
+        <CoordinatorProgressCard snapshot={makeSnapshot({ title: "Phase A", repo_root: "/work/a" })} {...props} />
+        <CoordinatorProgressCard snapshot={makeSnapshot({ title: "Phase B", repo_root: "/work/b" })} {...props} />
       </>,
     );
     expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();
@@ -132,7 +202,7 @@ describe("CoordinatorProgressCard", () => {
   });
 
   it("renders step children from renderStepChildren inside the matching step of the steps region", () => {
-    render(<CoordinatorProgressCard snapshot={makeSnapshot()} renderStepChildren={(step, index) => (index === 1 ? <p>{`jobs of ${step.title}`}</p> : null)} />);
+    render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} renderStepChildren={(step, index) => (index === 1 ? <p>{`jobs of ${step.title}`}</p> : null)} />);
     const checklist = screen.getByRole("region", { name: "Implement Phase 4 steps" });
     const items = within(checklist).getAllByRole("listitem");
     expect(within(items[1]).getByText("jobs of Build progress card")).toBeInTheDocument();

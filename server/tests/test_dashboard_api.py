@@ -3605,3 +3605,101 @@ async def test_overview_includes_coordinator_progress_ordered_newest_first_and_s
         ]
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_overview_annotates_coordinator_progress_branch_and_signals_once_without_subprocess(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import time
+    from types import SimpleNamespace
+
+    from refract.api.http.overview import get_overview
+    from refract.api.http.repos import RepoInfo, RepoMap
+    from refract.scheduling.progress import ProgressBoard
+    from refract.store.database import Database
+
+    def fail_subprocess(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run must never be called during overview requests")
+
+    monkeypatch.setattr(subprocess, "run", fail_subprocess)
+
+    db = Database(tmp_path / "branch.db")
+    try:
+        base_ts = time.time()
+        board = ProgressBoard()
+        board.publish("/repo/mapped", "Run A", [{"title": "Step 1", "status": "in_progress"}], now=base_ts - 30.0)
+        board.publish("/repo/detached", "Run B", [{"title": "Step 1", "status": "in_progress"}], now=base_ts - 20.0)
+        board.publish("/repo/unmapped-1", "Run C", [{"title": "Step 1", "status": "in_progress"}], now=base_ts - 10.0)
+        board.publish("/repo/unmapped-2", "Run D", [{"title": "Step 1", "status": "done"}], now=base_ts - 5.0)
+
+        repos = RepoMap()
+        repos._entries = {
+            "/repo/mapped": RepoInfo(repo_root="/repo/mapped", branch="feat/progress", removed=False),
+            "/repo/detached": RepoInfo(repo_root="/repo/detached", branch="", removed=False),
+        }
+
+        class SpyRefresher:
+            def __init__(self) -> None:
+                self.signals = 0
+
+            def signal(self) -> None:
+                self.signals += 1
+
+        refresher = SpyRefresher()
+        dashboard_state = DashboardState(
+            runtime=SimpleNamespace(
+                database=db,
+                ask_registry=None,
+                progress_board=board,
+            ),
+            repos=repos,
+            repo_refresher=refresher,  # type: ignore[arg-type]
+        )
+        app = Starlette(routes=register_dashboard_routes(dashboard_state))
+
+        status, body, _ = await api_request(app, "/dashboard/api/overview", method="GET")
+        assert status == 200
+        by_root = {item["repo_root"]: item for item in body["coordinator_progress"]}
+        assert by_root["/repo/mapped"]["branch"] == "feat/progress"
+        assert by_root["/repo/detached"]["branch"] is None
+        assert by_root["/repo/unmapped-1"]["branch"] is None
+        assert by_root["/repo/unmapped-2"]["branch"] is None
+        # Two unmapped roots in one request trigger at most one refresh signal.
+        assert refresher.signals == 1
+
+        # Detached HEAD + mapped root only -> branch is null for detached, no refresh signal.
+        board_mapped = ProgressBoard()
+        board_mapped.publish("/repo/mapped", "Run A", [{"title": "Step 1", "status": "in_progress"}], now=100.0)
+        board_mapped.publish("/repo/detached", "Run B", [{"title": "Step 1", "status": "in_progress"}], now=200.0)
+        direct_calls = 0
+
+        def on_unmapped() -> None:
+            nonlocal direct_calls
+            direct_calls += 1
+
+        overview_mapped = get_overview(
+            db,
+            None,
+            progress_board=board_mapped,
+            repos=repos,
+            on_unmapped=on_unmapped,
+        )
+        by_root_mapped = {item["repo_root"]: item for item in overview_mapped["coordinator_progress"]}
+        assert by_root_mapped["/repo/mapped"]["branch"] == "feat/progress"
+        assert by_root_mapped["/repo/detached"]["branch"] is None
+        assert direct_calls == 0
+
+        # When repos is None, branch is None and on_unmapped is not triggered.
+        overview_no_repos = get_overview(
+            db,
+            None,
+            progress_board=board_mapped,
+            repos=None,
+            on_unmapped=on_unmapped,
+        )
+        assert all(item["branch"] is None for item in overview_no_repos["coordinator_progress"])
+        assert direct_calls == 0
+    finally:
+        db.close()

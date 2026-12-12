@@ -1,5 +1,5 @@
-import { createEvent, fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CoordinatorProgress, Overview, OverviewActiveJob, StatsResponse, StatsSeriesBucket, TargetsResponse, TargetView } from "../api";
 import { dashboardRowStorageKey } from "../components/dashboard/DashboardRow";
 import { OverviewView, type OverviewViewProps } from "./OverviewView";
@@ -1016,9 +1016,10 @@ describe("OverviewView", () => {
         { title: "Deploy", status: "in_progress" },
         { title: "Verify", status: "pending" },
       ],
-      first_seen_at: "2026-12-10T09:00:00Z",
-      updated_at: "2026-12-10T09:05:00Z",
+      first_seen_at: "2026-12-08T09:55:00Z",
+      updated_at: "2026-12-08T09:58:00Z",
       finished_at: null,
+      branch: "feat/alpha",
       ...overrides,
     });
 
@@ -1037,7 +1038,7 @@ describe("OverviewView", () => {
       rerender(
         <OverviewView
           overview={makeOverview({
-            coordinator_progress: [snapshot(), snapshot({ repo_root: "/work/beta", title: "Beta audit", steps: [{ title: "Audit", status: "pending" }] })],
+            coordinator_progress: [snapshot(), snapshot({ repo_root: "/work/beta", title: "Beta audit", branch: null, steps: [{ title: "Audit", status: "pending" }] })],
             active: [makeActiveJob({ project_root: "/elsewhere" })],
           })}
           overviewFetchedAt={CLIENT_5M_AHEAD}
@@ -1060,12 +1061,53 @@ describe("OverviewView", () => {
       const cards = within(nowRunning()).getAllByRole("article");
       expect(cards).toHaveLength(2);
       expect(cards[0]).toHaveTextContent("Alpha rollout");
-      expect(within(cards[0]).getByText("alpha")).toHaveAttribute("title", "/work/alpha");
+      expect(within(cards[0]).getByTitle("/work/alpha")).toHaveTextContent("/work/alpha");
+      expect(within(cards[0]).getByText("/work/")).toBeInTheDocument();
+      expect(within(cards[0]).getByText("alpha")).toBeInTheDocument();
+      expect(within(cards[0]).getByTestId("coordinator-branch")).toHaveTextContent("feat/alpha");
+      expect(within(cards[0]).getByTestId("coordinator-elapsed")).toHaveTextContent("5m 00s");
+      expect(within(cards[1]).getByTestId("coordinator-elapsed")).toHaveTextContent("5m 00s");
+      expect(within(cards[1]).queryByTestId("coordinator-branch")).toBeNull();
       expect(cards[0]).toHaveTextContent("1/3");
       expect(within(cards[0]).getByRole("region", { name: "Alpha rollout steps" })).toBeInTheDocument();
       expect(cards[1]).toHaveTextContent("Beta audit");
       expect(cards[1]).toHaveTextContent("0/1");
       expect(within(cards[0]).queryByRole("table")).not.toBeInTheDocument();
+    });
+
+    describe("elapsed clock", () => {
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      const renderLive = (coordinator_progress: CoordinatorProgress[]) => {
+        vi.useFakeTimers({ now: Date.parse(SERVER_NOW), toFake: ["setInterval", "clearInterval", "Date"] });
+        return renderOverview({
+          overview: makeOverview({ coordinator_progress, active: [] }),
+          overviewFetchedAt: Date.parse(SERVER_NOW),
+          nowMs: undefined,
+        });
+      };
+      const elapsed = () => within(nowRunning()).getByTestId("coordinator-elapsed");
+
+      it("ticks every second for an unfinished run when no job is active", () => {
+        renderLive([snapshot({ first_seen_at: "2026-12-08T09:59:50Z" })]);
+        expect(elapsed()).toHaveTextContent("10s");
+        act(() => {
+          vi.advanceTimersByTime(3000);
+        });
+        expect(elapsed()).toHaveTextContent("13s");
+      });
+
+      it("keeps a finished run fixed at finished_at minus first_seen_at and starts no clock", () => {
+        renderLive([snapshot({ first_seen_at: "2026-12-08T09:59:40Z", finished_at: "2026-12-08T10:00:00Z" })]);
+        expect(elapsed()).toHaveTextContent("20s");
+        expect(vi.getTimerCount()).toBe(0);
+        act(() => {
+          vi.advanceTimersByTime(5000);
+        });
+        expect(elapsed()).toHaveTextContent("20s");
+      });
     });
 
     it("nests a matched job under the in_progress step with the same cells as a flat row", () => {

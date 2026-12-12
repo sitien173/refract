@@ -1,6 +1,7 @@
 import { type ReactNode, useId } from "react";
 import type { CoordinatorProgress, Step } from "../api";
 import { pathFolderName } from "../lib/jobs";
+import { elapsedMs, formatDurationCompact } from "../lib/overview";
 import { StepList } from "./StepsChecklist";
 
 function currentStep(steps: readonly Step[]): Step | null {
@@ -11,17 +12,30 @@ function currentStep(steps: readonly Step[]): Step | null {
   return null;
 }
 
+/** Elapsed time of the current run: frozen at `finished_at`, else live. Null when a timestamp is invalid. */
+function runElapsedMs(snapshot: CoordinatorProgress, nowMs: number, offsetMs: number): number | null {
+  const ms = snapshot.finished_at ? Date.parse(snapshot.finished_at) - Date.parse(snapshot.first_seen_at) : elapsedMs(snapshot.first_seen_at, nowMs, offsetMs);
+  return ms !== null && Number.isFinite(ms) ? ms : null;
+}
+
 export type CoordinatorProgressCardProps = {
   snapshot: CoordinatorProgress;
+  /** Client time in milliseconds. */
+  nowMs: number;
+  /** Server clock minus client clock in milliseconds. */
+  offsetMs: number;
   /** Content shown under a step, such as the jobs that run it. */
   renderStepChildren?: (step: Step, index: number) => ReactNode;
 };
 
-export function CoordinatorProgressCard({ snapshot, renderStepChildren }: CoordinatorProgressCardProps) {
+export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepChildren }: CoordinatorProgressCardProps) {
   const headingId = useId();
   const doneCount = snapshot.steps.filter((step) => step.status === "done").length;
   const current = currentStep(snapshot.steps);
   const folderName = snapshot.repo_root ? pathFolderName(snapshot.repo_root) : "";
+  const trimmedRoot = snapshot.repo_root.replace(/[/\\]+$/, "");
+  const parentPath = trimmedRoot.endsWith(folderName) ? trimmedRoot.slice(0, trimmedRoot.length - folderName.length) : "";
+  const elapsed = runElapsedMs(snapshot, nowMs, offsetMs);
 
   return (
     <article aria-labelledby={headingId} className="flex flex-col gap-3 rounded-lg bg-card p-4 shadow-card">
@@ -34,10 +48,25 @@ export function CoordinatorProgressCard({ snapshot, renderStepChildren }: Coordi
             {doneCount}/{snapshot.steps.length}
           </span>
         </div>
-        {snapshot.repo_root && (
-          <span title={snapshot.repo_root} className="min-w-0 truncate text-xs text-muted-foreground">
-            {folderName}
-          </span>
+        {(snapshot.repo_root || snapshot.branch || elapsed !== null) && (
+          <div className="flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">
+            {snapshot.repo_root && (
+              <span title={snapshot.repo_root} className="flex min-w-0 items-baseline">
+                <span className="min-w-0 shrink-[1000] truncate">{parentPath}</span>
+                <span className="min-w-0 truncate">{folderName}</span>
+              </span>
+            )}
+            {snapshot.branch && (
+              <span data-testid="coordinator-branch" className="max-w-[40%] shrink-0 truncate font-medium text-foreground">
+                {snapshot.branch}
+              </span>
+            )}
+            {elapsed !== null && (
+              <span data-testid="coordinator-elapsed" className="shrink-0 tabular-nums">
+                {formatDurationCompact(elapsed)}
+              </span>
+            )}
+          </div>
         )}
         {current && (
           <p className="truncate text-xs text-muted-foreground">

@@ -152,3 +152,55 @@ def test_runtime_publish_progress_without_running_loop(tmp_path: Path) -> None:
     snaps = runtime.progress_board.snapshots(now=55.0)
     assert len(snaps) == 1
     assert snaps[0]["title"] == "Run offline"
+
+
+def test_progress_board_restarts_first_seen_at_for_new_run_and_keeps_on_resend() -> None:
+    board = ProgressBoard()
+
+    # Initial publish during a run sets first_seen_at; subsequent in-run updates keep it.
+    board.publish("/repo/a", "Run 1", _steps("in_progress", "pending"), now=100.0)
+    board.publish("/repo/a", "Run 1", _steps("done", "in_progress"), now=120.0)
+    snap = board.snapshots(now=120.0)[0]
+    first_run_start = snap["first_seen_at"]
+    assert snap["updated_at"] != first_run_start
+
+    # Completing the run keeps first_seen_at from the start of Run 1.
+    board.publish("/repo/a", "Run 1", _steps("done", "done"), now=150.0)
+    snap = board.snapshots(now=150.0)[0]
+    assert snap["first_seen_at"] == first_run_start
+    finished_iso = snap["finished_at"]
+    assert finished_iso is not None
+
+    # Identical finished resend keeps both first_seen_at and finished_at.
+    board.publish("/repo/a", "Run 1", _steps("done", "done"), now=180.0)
+    snap = board.snapshots(now=180.0)[0]
+    assert snap["first_seen_at"] == first_run_start
+    assert snap["finished_at"] == finished_iso
+
+    # New unfinished publish after a finished run restarts first_seen_at.
+    board.publish("/repo/a", "Run 2", _steps("in_progress", "pending"), now=220.0)
+    snap = board.snapshots(now=220.0)[0]
+    assert snap["first_seen_at"] == snap["updated_at"]
+    assert snap["first_seen_at"] != first_run_start
+    assert snap["finished_at"] is None
+
+    # Finishing Run 2, then publishing a different finished run also restarts first_seen_at.
+    board.publish("/repo/a", "Run 2", _steps("done", "done"), now=250.0)
+    run2_start = board.snapshots(now=250.0)[0]["first_seen_at"]
+    board.publish("/repo/a", "Run 3", _steps("done"), now=300.0)
+    snap = board.snapshots(now=300.0)[0]
+    assert snap["first_seen_at"] == snap["updated_at"]
+    assert snap["first_seen_at"] != run2_start
+
+
+def test_progress_board_roots_does_not_prune_expired_entry() -> None:
+    board = ProgressBoard()
+    board.publish("/repo/a", "Run", _steps("done"), now=100.0)
+    target = board.expiry_target("/repo/a")
+    assert target is not None
+    version, finished_at = target
+    expired_at = finished_at + progress_mod.EXPIRY_SECONDS + 1.0
+
+    assert board.roots() == ["/repo/a"]
+    assert board.expire_if_matching("/repo/a", version, expired_at) == (True, 0.0)
+    assert board.roots() == []

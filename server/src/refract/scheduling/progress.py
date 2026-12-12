@@ -58,7 +58,7 @@ class ProgressBoard:
         steps: list[dict[str, str]],
         now: float | None = None,
     ) -> None:
-        """Record the latest progress snapshot for `root`, preserving `finished_at` on identical resend."""
+        """Record the latest progress snapshot for `root`, restarting `first_seen_at` on a new run."""
         ts = time.time() if now is None else now
         key = repo_compare_key(root)
         copied_steps = _copy_steps(steps)
@@ -68,19 +68,22 @@ class ProgressBoard:
         with self._lock:
             self._prune_locked(ts)
             existing = self._entries.get(key)
-            first_seen = existing.first_seen_at if existing is not None else ts
-            if finished:
-                if (
-                    existing is not None
-                    and existing.finished_at is not None
-                    and existing.title == title
-                    and existing.steps == copied_steps
-                ):
-                    finished_at = existing.finished_at
-                else:
-                    finished_at = ts
+            identical_resend = (
+                finished
+                and existing is not None
+                and existing.finished_at is not None
+                and existing.title == title
+                and existing.steps == copied_steps
+            )
+            if existing is not None and identical_resend:
+                first_seen = existing.first_seen_at
+                finished_at = existing.finished_at
+            elif existing is None or existing.finished_at is not None:
+                first_seen = ts
+                finished_at = ts if finished else None
             else:
-                finished_at = None
+                first_seen = existing.first_seen_at
+                finished_at = ts if finished else None
             self._version += 1
             self._entries[key] = _ProgressEntry(
                 repo_root=root,
@@ -114,6 +117,11 @@ class ProgressBoard:
                 }
                 for entry in ordered
             ]
+
+    def roots(self) -> list[str]:
+        """Return the `repo_root` of each stored entry without pruning or changing any entry."""
+        with self._lock:
+            return [entry.repo_root for entry in self._entries.values()]
 
     def expiry_target(self, root: str) -> tuple[int, float] | None:
         """Return `(version, finished_at)` when `root` has a finished snapshot, else None."""

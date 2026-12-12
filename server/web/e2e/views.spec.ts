@@ -772,7 +772,8 @@ test("overview nests running jobs under Coordinator steps inside Now running", a
             ],
             first_seen_at: "2026-12-10T09:00:00Z",
             updated_at: "2026-12-10T09:05:00Z",
-            finished_at: null,
+            finished_at: "2026-12-10T09:07:30Z",
+            branch: "feat/demo",
           },
         ],
       },
@@ -787,7 +788,10 @@ test("overview nests running jobs under Coordinator steps inside Now running", a
   const card = nowRunning.getByRole("article", { name: "Phase 4 rollout" });
   await expect(card).toBeVisible();
   await expect(card).toContainText("1/2");
-  await expect(card.getByText("refract-demo")).toHaveAttribute("title", "/work/refract-demo");
+  await expect(card.getByTitle("/work/refract-demo")).toHaveText("/work/refract-demo");
+  await expect(card.getByText("refract-demo")).toBeVisible();
+  await expect(card.getByTestId("coordinator-branch")).toHaveText("feat/demo");
+  await expect(card.getByTestId("coordinator-elapsed")).toHaveText("7m 30s");
   await expect(card).toContainText("Current: UI cards");
   await expect(card.getByRole("listitem").first()).toContainText("Schemas");
   await expect(card.getByRole("listitem").nth(1)).toContainText("UI cards");
