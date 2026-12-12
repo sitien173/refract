@@ -40,8 +40,22 @@ Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the sam
 
 ## Sessions
 
-- Always start every phase with `fresh=true`, summarizing prior state and including full role contracts plus the phase prompt path. Also start with `fresh=true` after `failure_kind` `context_overflow` or when `tokens.context_used` exceeds 150,000.
-- For follow-up jobs within the same phase, agent, and `session`: if `context_used` is below 150,000 or null, omit `fresh` and send only the delta; do not invent usage.
+- Always start every phase with `fresh=true`, summarizing prior state and including full role contracts plus the phase prompt path.
+- For follow-up jobs within the same phase, agent, and `session`, decide fresh or resume from the previous job result and this table:
+
+| Next job | Decision |
+|---|---|
+| New task on a file set that differs from the previous job | Fresh |
+| Previous job took a wrong direction that the worker must drop | Fresh |
+| Previous job failed with `failure_kind` `context_overflow` | Fresh |
+| Previous job `tokens.context_used` exceeds 60% of `tokens.context_window` | Fresh |
+| Fix of review findings on the same task | Resume |
+| Answer to a `BLOCKED` job with missing context or a ruling | Resume |
+| Small follow-up change on the same file set | Resume |
+
+- When `tokens.context_used` or `tokens.context_window` is null, skip the ratio row and decide from the other rows. Do not invent usage.
+- When a job matches a Fresh row and a Resume row, choose Fresh.
+- For Fresh, pass `fresh=true` with a summary of prior state, the full role contracts, and the phase prompt path. For Resume, omit `fresh` and send only the delta.
 - A fresh job runs your prompt without a stored session and replaces the stored session on success.
 - A resumed job uses the stored worker session. Refract stores no prompt or response history.
 - A successful job makes its target the session's preferred target; later jobs in that session try it first, then profile order.

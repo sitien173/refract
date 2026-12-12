@@ -372,7 +372,7 @@ for skill in skills/*/SKILL.md; do
     fi
 done
 test "$(wc -l < skills/coordinating-work/SKILL.md)" -le 265
-test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 90
+test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 105
 test "$(wc -l < skills/coordinating-work/references/review.md)" -le 100
 test "$(wc -l < skills/executing-plans/implementer-prompt.md)" -le 100
 test "$(wc -l < skills/coordinating-work/references/executors.md)" -le 120
@@ -556,7 +556,11 @@ if grep -qF 'result.metadata.' skills/coordinating-work/SKILL.md skills/coordina
     printf 'v2 result.metadata path found in coordinator guidance\n' >&2
     exit 1
 fi
-grep -qF '`tokens.context_used` exceeds 150,000' skills/coordinating-work/references/tool-contract.md
+grep -qF '`tokens.context_used` exceeds 60% of `tokens.context_window`' skills/coordinating-work/references/tool-contract.md
+if grep -qF '150,000' skills/coordinating-work/references/tool-contract.md; then
+    printf 'fixed 150,000 context threshold found in tool contract\n' >&2
+    exit 1
+fi
 grep -q 'Always start every phase with `fresh=true`' skills/coordinating-work/references/tool-contract.md
 grep -qF 'For follow-up jobs within the same phase' skills/coordinating-work/references/tool-contract.md
 if grep -q -E 'result\.metadata\.failure_kind|result\.metadata\.context_window_used' skills/coordinating-work/SKILL.md skills/coordinating-work/references/tool-contract.md; then
