@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.11 - 2026-12-12
+
 - Changed the Coordinator session rule in `coordinating-work`. A follow-up job now starts a fresh worker session when the previous job's `tokens.context_used` exceeds 60% of `tokens.context_window`, instead of above a fixed 150,000 tokens, or when the next task does not continue the stored session. When either value is null, the Coordinator decides from the task alone.
 
 - The dashboard Overview now shows one metadata line on each Coordinator progress card: the full project path, the Git branch when known, and the elapsed time of the current run. The overview response gives each `coordinator_progress` item a `branch` field.
