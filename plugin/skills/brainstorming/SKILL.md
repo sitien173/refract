@@ -18,8 +18,12 @@ for Refract calls, Git anchors, and the plan slug.
 
 - User requirements and actual repository code override consultation advice.
   Verify existing symbols, schemas, and contracts before adopting proposals.
-- Ask one question per message. Offer two to four bounded choices when the
-  answer space allows it.
+- Ask each question through the host's question tool, such as
+  `AskUserQuestion` in Claude Code, or in chat with numbered options when the
+  tool is missing or fails. Write trade-offs or a design section before the
+  call. Offer two to four one-line options, the recommended one first and
+  labeled `(Recommended)`. For an open question, offer the likeliest answers.
+  Batch up to four questions per call only when no answer changes another.
 - Produce design only. Product code, plans, and task lists belong to later
   skills.
 - Apply YAGNI: cut every feature the confirmed purpose does not need.

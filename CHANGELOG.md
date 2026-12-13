@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `brainstorming` skill now asks each question through the host's structured question tool, such as `AskUserQuestion` in Claude Code, with the recommended option first. It falls back to chat text with numbered options when the host has no such tool. It can batch up to four independent questions in one call.
+
 ## 4.1.12 - 2026-12-12
 
 - The steps list on each Coordinator progress card in the dashboard Now running panel can now collapse and expand. It starts expanded.
