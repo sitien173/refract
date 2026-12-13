@@ -48,3 +48,19 @@ Derive the Gate 3 status only after every finding ends. Only accepted
 `blocking` findings enter the fix batch. Accepted `non-blocking` findings
 become debt with a named owner per Gate 3. Rejected findings do not count
 toward the Gate 3 status. Report their count with the `# REVIEW` block.
+
+## Reporting
+
+In Claude Code, when `ReportFindings` is available, report each review with
+it once every finding ends. Send the accepted findings only, `blocking` first:
+
+- `file` and `line`: the path and line of the finding.
+- `summary`: the defect. `failure_scenario`: the evidence.
+- `severity`: `important` for `blocking`, `nit` for `non-blocking`.
+- `verdict`: `CONFIRMED`, because triage checked the finding against the code.
+
+After a fix cycle, report again with `outcome` on each finding: `fixed` for a
+closed finding, `skipped` for accepted debt. The tool replaces only the chat
+list of findings. `journal.md`, the rejected count, and the `# REVIEW` block
+stay as they are. On other hosts, or when the call fails, list the findings in
+chat. A failed call never changes a gate outcome.

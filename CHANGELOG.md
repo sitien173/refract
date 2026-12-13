@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The `brainstorming` skill now asks each question through the host's structured question tool, such as `AskUserQuestion` in Claude Code, with the recommended option first. It falls back to chat text with numbered options when the host has no such tool. It can batch up to four independent questions in one call.
+- Every Refract skill now asks each question through the host's structured question tool, such as `AskUserQuestion` in Claude Code, with the recommended option first. The rule lives in `using-refract`. It falls back to chat text with numbered options when the host has no such tool. It can batch up to four independent questions in one call.
+- In Claude Code, the Coordinator now reports accepted review findings through `ReportFindings` after triage, so the host UI shows them. Other hosts keep the chat list.
 
 ## 4.1.12 - 2026-12-12
 
