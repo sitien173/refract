@@ -399,7 +399,7 @@ it("opens Overview and replaces the URL for the removed Insights, Targets, and U
   }
 });
 
-it("shares one quota query across views with one poll per 120 s", async () => {
+it("shares one quota query across views with one poll per 300 s", async () => {
   mockMotion({ transitions: false });
   history.replaceState({}, "", "/dashboard/");
   renderApp();
@@ -413,7 +413,7 @@ it("shares one quota query across views with one poll per 120 s", async () => {
   expect(location.pathname).toBe("/dashboard/jobs");
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 
-  await settle(99_999);
+  await settle(279_999);
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 
   await settle(1);

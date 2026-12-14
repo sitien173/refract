@@ -27,7 +27,7 @@ from refract.runner.agy_catalog import run_agy_command
 log = get_logger("quotas")
 
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "antigravity")
-CACHE_TTL_S: float = 120.0
+CACHE_TTL_S: float = 300.0
 REFRESH_MIN_INTERVAL_S: float = 10.0
 REMOTE_TIMEOUT_S: float = 5.0
 AGY_USAGE_TIMEOUT_S: float = 20.0
@@ -601,7 +601,8 @@ class QuotaMonitor:
         refresh_min_interval_s: float = REFRESH_MIN_INTERVAL_S,
     ) -> None:
         self._clock = clock
-        self._ttl_s = ttl_s
+        # Public so a config reload can change it; the dashboard polls at this interval.
+        self.ttl_s = ttl_s
         self._refresh_min_interval_s = refresh_min_interval_s
         self._locks: dict[str, threading.Lock] = {
             provider: threading.Lock() for provider in PROVIDERS
@@ -625,7 +626,7 @@ class QuotaMonitor:
             slot = self._slots[provider]
             now = self._clock()
             cache_window = (
-                min(self._ttl_s, self._refresh_min_interval_s) if force else self._ttl_s
+                min(self.ttl_s, self._refresh_min_interval_s) if force else self.ttl_s
             )
             if slot.entry is not None and (now - slot.cached_at) < cache_window:
                 return slot.entry.to_dict()

@@ -366,6 +366,7 @@ export type ProviderQuota = z.infer<typeof ProviderQuotaSchema>;
 export const QuotasSchema = z.object({
   probing: z.boolean(),
   providers: z.array(ProviderQuotaSchema),
+  poll_interval_s: z.number().positive().optional(),
 });
 export type Quotas = z.infer<typeof QuotasSchema>;
 

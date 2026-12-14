@@ -27,6 +27,7 @@ from refract.logging_setup import is_log_file_disabled
 DEFAULT_PORT = 8765
 DEFAULT_ASK_TIMEOUT_S = 300
 DEFAULT_QUOTA_THRESHOLD_PERCENT = 95
+DEFAULT_QUOTA_POLL_INTERVAL_S = 300
 REFRACT_DIR = ".refract"
 CONFIG_FILE = "config.toml"
 SCHEMA_VERSION = 4
@@ -127,6 +128,7 @@ class DaemonConfig:
     ask_timeout_s: int = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
     quota_threshold_percent: int = DEFAULT_QUOTA_THRESHOLD_PERCENT
+    quota_poll_interval_s: int = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: str = DEFAULT_STRATEGY
 
     @property
@@ -343,6 +345,7 @@ class DaemonFile(_Model):
     ask_timeout_s: PositiveInt = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
     quota_threshold_percent: Annotated[int, Field(ge=1, le=100)] = DEFAULT_QUOTA_THRESHOLD_PERCENT
+    quota_poll_interval_s: PositiveInt = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: Strategy = DEFAULT_STRATEGY
 
     @field_validator("host", "default_profile")

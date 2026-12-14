@@ -343,6 +343,7 @@ async def _quotas(state: DashboardState, request: Request) -> Response:
     return api_json_response({
         "probing": probing,
         "providers": providers,
+        "poll_interval_s": monitor.ttl_s,
     })
 
 

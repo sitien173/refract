@@ -63,7 +63,7 @@ class Runtime:
         self._terminal_jobs: set[str] = set()
         self.notifier = notifier or _noop_notifier
         self.catalogs = Catalog(config, self._lock, self._refresh_executor)
-        self.quotas = QuotaMonitor()
+        self.quotas = QuotaMonitor(ttl_s=config.quota_poll_interval_s)
         self.target_executor = TargetExecutor(
             config, self.database, DriverRegistry(),
             ask_registry=self.ask_registry,
@@ -90,6 +90,7 @@ class Runtime:
 
     def _refresh_executor(self, catalog: DaemonConfig) -> None:
         """Apply a reloaded catalog on the loop that owns the executor, whichever thread reloaded it."""
+        self.quotas.ttl_s = catalog.quota_poll_interval_s
         try:
             running_loop = asyncio.get_running_loop()
         except RuntimeError:

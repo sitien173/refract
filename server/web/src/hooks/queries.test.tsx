@@ -161,7 +161,7 @@ describe("queries hook", () => {
     expect(onNotFound).toHaveBeenCalledTimes(1);
   });
 
-  it("fetches quotas under key ['quotas'] and refetches every 120 s without calling fetch", async () => {
+  it("fetches quotas under key ['quotas'] and refetches every 300 s by default without calling fetch", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const queryClient = createTestQueryClient();
     const load = vi.fn().mockResolvedValue(sampleQuotas);
@@ -181,7 +181,7 @@ describe("queries hook", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(119_999);
+      await vi.advanceTimersByTimeAsync(299_999);
     });
     expect(load).toHaveBeenCalledTimes(1);
 
@@ -191,10 +191,34 @@ describe("queries hook", () => {
     expect(load).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(120_000);
+      await vi.advanceTimersByTimeAsync(300_000);
     });
     expect(load).toHaveBeenCalledTimes(3);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("refetches quotas at the server's poll_interval_s", async () => {
+    const queryClient = createTestQueryClient();
+    const load = vi.fn().mockResolvedValue({ ...sampleQuotas, poll_interval_s: 60 });
+
+    renderHook(() => useQuotas({ load }), {
+      wrapper: createQueryWrapper(queryClient),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_999);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("cancels an in-flight ['quotas'] fetch so its older result cannot overwrite a forced refresh", async () => {

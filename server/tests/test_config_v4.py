@@ -262,9 +262,10 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert set(raw["daemon"]) == {
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
         "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
-        "quota_threshold_percent", "default_strategy",
+        "quota_threshold_percent", "quota_poll_interval_s", "default_strategy",
     }
     assert config.quota_threshold_percent == 95
+    assert config.quota_poll_interval_s == 300
     assert config.default_strategy == "quota-first"
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
@@ -961,6 +962,26 @@ def test_daemon_quota_threshold_percent_defaults_and_accepts_bounds(tmp_path) ->
         _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nquota_threshold_percent = 100'),
     )
     assert high.quota_threshold_percent == 100
+
+
+def test_daemon_quota_poll_interval_s_defaults_to_300_and_accepts_override(tmp_path) -> None:
+    assert _load_global(tmp_path, _global()).quota_poll_interval_s == 300
+    custom = _load_global(
+        tmp_path,
+        _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nquota_poll_interval_s = 60'),
+    )
+    assert custom.quota_poll_interval_s == 60
+
+
+@pytest.mark.parametrize("raw_value", ["0", "-1", '"300"'], ids=["zero", "negative", "string"])
+def test_daemon_quota_poll_interval_s_rejects_non_positive_and_non_int(tmp_path, raw_value: str) -> None:
+    text = _global().replace(
+        'default_profile = "balanced"',
+        f'default_profile = "balanced"\nquota_poll_interval_s = {raw_value}',
+    )
+    with pytest.raises(ValueError) as caught:
+        _load_global(tmp_path, text)
+    assert [loc for _, loc in _issues(caught)] == [("daemon", "quota_poll_interval_s")]
 
 
 @pytest.mark.parametrize(
