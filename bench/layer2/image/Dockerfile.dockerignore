@@ -1,0 +1,13 @@
+# Allowlist for BuildKit. The Dockerfile copies the same paths from the context.
+*
+!.claude-plugin
+!plugin
+!server
+!bench/layer2/image/arm-launch.sh
+!bench/layer2/config
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.complexipy_cache
