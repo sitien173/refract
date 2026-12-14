@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The provider quota cache and the dashboard quota poll now refresh every 5 minutes instead of every 2 minutes. Set `[daemon]` `quota_poll_interval_s` to change the interval. `GET /dashboard/api/quotas` returns the value as `poll_interval_s`.
+
 ## 4.1.13 - 2026-12-14
 
 - Every Refract skill now asks each question through the host's structured question tool, such as `AskUserQuestion` in Claude Code, with the recommended option first. The rule lives in `using-refract`. It falls back to chat text with numbered options when the host has no such tool. It can batch up to four independent questions in one call.

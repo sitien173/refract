@@ -1701,6 +1701,7 @@ class _FakeQuotaMonitor:
     ) -> None:
         self._probing = probing
         self._entries = entries or {}
+        self.ttl_s = 300.0
         self.read_calls: list[str] = []
         self.force_calls: list[tuple[str, bool]] = []
 
@@ -1753,7 +1754,8 @@ async def test_get_quotas_returns_providers_in_order_and_contract_shape() -> Non
     status, body, headers = await api_request(app, "/dashboard/api/quotas", method="GET")
     assert status == 200
     assert headers.get("cache-control") == "no-store"
-    assert set(body.keys()) == {"probing", "providers"}
+    assert set(body.keys()) == {"probing", "providers", "poll_interval_s"}
+    assert body["poll_interval_s"] == 300.0
     assert body["probing"] is True
     assert [entry["id"] for entry in body["providers"]] == ["claude", "codex", "antigravity"]
     assert body["providers"][0]["label"] == "Claude"
@@ -1862,6 +1864,8 @@ async def test_get_quotas_runs_provider_reads_in_parallel_without_blocking_event
     worker_threads: dict[str, int] = {}
 
     class BlockingQuotas:
+        ttl_s = 300.0
+
         def probing_enabled(self) -> bool:
             return True
 

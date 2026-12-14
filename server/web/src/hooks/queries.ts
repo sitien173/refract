@@ -22,7 +22,8 @@ import {
 export const FALLBACK_POLL_MS = 30_000;
 /** Targets poll interval; no SSE signal exists for target health or config reloads. */
 export const TARGETS_POLL_MS = 15_000;
-export const QUOTAS_POLL_MS = 120_000;
+/** Fallback quotas poll interval; the server sends `poll_interval_s` from `[daemon] quota_poll_interval_s`. */
+export const QUOTAS_POLL_MS = 300_000;
 export const UPDATE_POLL_MS = 300_000;
 const ERROR_POLL_MS = 5000;
 
@@ -67,7 +68,10 @@ export function useQuotas(options?: { load?: (signal?: AbortSignal) => Promise<Q
   return useQuery({
     queryKey: ["quotas"],
     queryFn: ({ signal }) => load(signal),
-    refetchInterval: QUOTAS_POLL_MS,
+    refetchInterval: (q) => {
+      const seconds = q.state.data?.poll_interval_s;
+      return seconds ? seconds * 1000 : QUOTAS_POLL_MS;
+    },
   });
 }
 

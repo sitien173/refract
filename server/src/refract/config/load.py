@@ -343,6 +343,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         ask_timeout_s=daemon.ask_timeout_s,
         mcp_auth=daemon.mcp_auth,
         quota_threshold_percent=daemon.quota_threshold_percent,
+        quota_poll_interval_s=daemon.quota_poll_interval_s,
         default_strategy=daemon.default_strategy,
     )
 
