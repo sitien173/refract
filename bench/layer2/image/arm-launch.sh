@@ -1,5 +1,6 @@
 #!/bin/sh
-# Layer 2 arm launcher. Usage: arm-launch.sh <arm-a-plain|arm-b-inline|arm-c-external>
+# Layer 2 arm launcher. Usage: arm-launch.sh <arm-a-plain|arm-b-inline|arm-c-external> [command...]
+# With a command, the script prepares the arm and runs the command instead of claude-agent-acp.
 # BenchFlow speaks ACP on stdout. This script prints nothing to stdout before the final exec.
 # Messages go to stderr. Tool output goes to a log file.
 set -eu
@@ -10,6 +11,7 @@ fail() {
 }
 
 arm="${1:-}"
+[ "$#" -gt 0 ] && shift
 repo="${REFRACT_BENCH_REPO:-/app}"
 claude_dir="$HOME/.claude"
 log="${TMPDIR:-/tmp}/arm-launch.log"
@@ -40,6 +42,7 @@ try:
 except FileNotFoundError:
     settings = {}
 settings.setdefault("enabledPlugins", {})["refract@refract"] = enabled
+settings["model"] = "sonnet"
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(settings, handle, indent=2)
 PY
@@ -66,4 +69,5 @@ if [ "$arm" = arm-c-external ]; then
 fi
 
 export CLAUDE_CODE_EXECUTABLE="${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}"
+[ "$#" -eq 0 ] || exec "$@"
 exec claude-agent-acp

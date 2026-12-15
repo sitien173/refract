@@ -157,15 +157,9 @@ def _usable(baseline: Mapping[str, object], current: Mapping[str, object]) -> bo
     return all(int(cell.get("infra") or 0) <= MAX_INFRA for cell in (baseline, current))
 
 
-def compare(summary: dict[str, object], baseline: dict[str, object]) -> list[Flag]:
-    """Return the units and arms whose scores fell past the drop limits."""
+def layer2_drops(summary: dict[str, object], baseline: dict[str, object]) -> list[Flag]:
+    """Return the Layer 2 cells whose mean fell by UNIT_DROP. They are rerun, not flagged."""
     flags: list[Flag] = []
-    base_l1: Mapping[str, Mapping[str, object]] = baseline.get("layer1") or {}  # type: ignore[assignment]
-    cur_l1: Mapping[str, Mapping[str, object]] = summary.get("layer1") or {}  # type: ignore[assignment]
-    for unit, base in base_l1.items():
-        cur = cur_l1.get(unit)
-        if cur and _usable(base, cur) and _dropped(base.get("with"), cur.get("with"), UNIT_DROP):
-            flags.append(Flag("layer1", unit, "with", base["with"], cur["with"]))  # type: ignore[arg-type]
     base_l2: Mapping[str, Mapping[str, Mapping[str, object]]] = baseline.get("layer2") or {}  # type: ignore[assignment]
     cur_l2: Mapping[str, Mapping[str, Mapping[str, object]]] = summary.get("layer2") or {}  # type: ignore[assignment]
     for task, arms in base_l2.items():
@@ -177,6 +171,21 @@ def compare(summary: dict[str, object], baseline: dict[str, object]) -> list[Fla
                 and _dropped(base.get("mean"), cur.get("mean"), UNIT_DROP)
             ):
                 flags.append(Flag("layer2", task, arm, base["mean"], cur["mean"]))  # type: ignore[arg-type]
+    return flags
+
+
+def compare(summary: dict[str, object], baseline: dict[str, object]) -> list[Flag]:
+    """Return the Layer 1 cases and the arm aggregates whose scores fell past the drop limits.
+
+    A Layer 2 cell alone is too noisy at 3 trials. Only an arm aggregate flags Layer 2.
+    """
+    flags: list[Flag] = []
+    base_l1: Mapping[str, Mapping[str, object]] = baseline.get("layer1") or {}  # type: ignore[assignment]
+    cur_l1: Mapping[str, Mapping[str, object]] = summary.get("layer1") or {}  # type: ignore[assignment]
+    for unit, base in base_l1.items():
+        cur = cur_l1.get(unit)
+        if cur and _usable(base, cur) and _dropped(base.get("with"), cur.get("with"), UNIT_DROP):
+            flags.append(Flag("layer1", unit, "with", base["with"], cur["with"]))  # type: ignore[arg-type]
     base_agg: Mapping[str, object] = baseline.get("aggregate") or {}  # type: ignore[assignment]
     cur_agg: Mapping[str, object] = summary.get("aggregate") or {}  # type: ignore[assignment]
     for arm in _GAIN_ARMS:
@@ -491,6 +500,12 @@ def _is_quota(result: Mapping[str, object]) -> bool:
     )
 
 
+def _timed_out(result: Mapping[str, object]) -> bool:
+    return (
+        result.get("agent_timeout_info") is not None or result.get("idle_timeout_info") is not None
+    )
+
+
 def _layer2_trial(task: str, arm: str, result: Mapping[str, object]) -> Trial:
     rewards = result.get("rewards")
     score = rewards.get("reward") if isinstance(rewards, dict) else None
@@ -498,7 +513,11 @@ def _layer2_trial(task: str, arm: str, result: Mapping[str, object]) -> Trial:
         float(score) if isinstance(score, int | float) and not isinstance(score, bool) else None
     )
     quota = _is_quota(result)
-    infra = reward is None or quota or bool(_error_text(result))
+    if _timed_out(result) and not quota:
+        # A timeout is the agent's result: the verifier reward, or 0 when the verifier did not run.
+        reward, infra = (0.0 if reward is None else reward), False
+    else:
+        infra = reward is None or quota or bool(_error_text(result))
     agent = result.get("agent_result")
     tokens = agent.get("total_tokens") if isinstance(agent, dict) else None
     timing = result.get("timing")
@@ -806,8 +825,8 @@ def _execute(
             versions["image"] = _build_or_stop(REPO, names, args.trials)
             layer2 = run_layer2(REPO, out_dir, args.trials, args.task, image=versions["image"])
             if baseline is not None:
-                flags = compare(summarize(trials + layer2, "", versions), baseline)
-                layer2 = rerun_flagged(REPO, out_dir, layer2, flags)
+                drops = layer2_drops(summarize(trials + layer2, "", versions), baseline)
+                layer2 = rerun_flagged(REPO, out_dir, layer2, drops)
         except RunStopped as exc:
             if trials or exc.trials:
                 _write_summary(out_dir, trials + exc.trials, versions)

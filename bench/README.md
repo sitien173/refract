@@ -235,11 +235,11 @@ BenchFlow writes `<jobs dir>/<job>/<trial>/result.json`. `run.py` reads each `re
 | `usage_limit_info` | Not `null` when a usage limit ended the trial. `run.py` counts it as a quota error. | real `result.json`, 0.10.5 |
 | `error`, `verifier_error` | `null`, or why the trial ended abnormally. | `[doc-results]` |
 
-A trial is an infra trial when `rewards.reward` is `null`, or `error` or `verifier_error` is not `null`. This covers rate limits, auth errors, timeouts, and a verifier that exits with a nonzero code. An image build error makes every planned trial an infra trial. An arm C daemon that does not start makes `arm-launch.sh` exit 70, which BenchFlow reports as an agent error. Infra trials stay out of the means.
+A trial is an infra trial when `rewards.reward` is `null`, or `error` or `verifier_error` is not `null`. This covers rate limits, auth errors, and a verifier that exits with a nonzero code. Exception: a trial with `agent_timeout_info` or `idle_timeout_info` and no quota stop is a scored trial. Its reward is the verifier reward, or 0 when there is none. A timeout is the result of the agent, and an infra trial would leave a slow arm out of the mean. An image build error makes every planned trial an infra trial. An arm C daemon that does not start makes `arm-launch.sh` exit 70, which BenchFlow reports as an agent error. Infra trials stay out of the means.
 
 ### Rerun rule and quota stop
 
-- After the first pass, `run.py` compares the summary with the baseline. For each flagged Layer 2 task and arm, it runs 3 more trials, summarizes all trials again, and reports only the flags that remain. It does not rerun a Layer 1 flag or an aggregate flag.
+- After the first pass, `run.py` compares the summary with the baseline. Each Layer 2 task and arm whose mean fell by `UNIT_DROP` gets 3 more trials. Then `run.py` summarizes all trials again. A Layer 2 cell alone never prints a flag, because one trial flip in 3 trials is close to `UNIT_DROP`. Layer 2 flags only an arm aggregate that fell by `AGGREGATE_DROP`. Layer 1 flags each case that fell by `UNIT_DROP`. Nothing reruns for a Layer 1 flag or an aggregate flag.
 - When a quota error (`rate limit`, `quota`, `usage limit`, or `429` in `error` or `verifier_error`) occurs in 2 trials in a row, `run.py` stops, writes the partial summary, and exits with 2.
 - `summary.json` records `versions` for `bench`, `codex`, and `image` (the image digest). `all` also records `claude`.
 - `codex` is a prerequisite only because the summary records its version. The BenchFlow documentation names `codex login` for Codex runs. `[doc-agents]` No arm runs Codex, so `run.py` checks no Codex login.
@@ -327,7 +327,36 @@ Open for the first maintainer run:
 
 ### Deferred tasks
 
-T1 and T5 are deferred, not dropped. They are not built, and `bench/layer2/tasks/` holds T2, T3, T4, and T6. Build them only after the probe reports `1/1 passed` under `arm-b-inline` in a maintainer run. If the trajectory shows that no question reached the simulated user, drop them as the probe paragraph says.
+T1 and T5 are deferred, not dropped. They are not built, and `bench/layer2/tasks/` holds T2, T3, T4, T6, and the uptake pilot task T7. Build them only after the probe reports `1/1 passed` under `arm-b-inline` in a maintainer run. If the trajectory shows that no question reached the simulated user, drop them as the probe paragraph says.
+
+### Uptake pilot
+
+Plan `layer2-hard-tasks` replaces T2 to T4 with hard tasks only if the agent uses Refract skills under BenchFlow. `t7-tags-feature` is the pilot task. It asks for tags in a notes tool with a stored search index. Its reward is the share of 4 hidden check groups that pass, so it can be 0.25, 0.5, or 0.75. A trial passes only at 1.0. The oracle scores 1.0 and `nop` scores 0.0. Its scripted user approves a request for approval with "Approved. Go ahead." Every arm runs Sonnet, because `arm-launch.sh` writes `"model": "sonnet"` into `settings.json`.
+
+A maintainer runs the pilot with `CLAUDE_CODE_OAUTH_TOKEN` from the benchmark account in the environment:
+
+```bash
+export BENCHFLOW_AGENTS_DIR="$PWD/bench/layer2/agents"
+uv run --project server python bench/run.py image
+# 1. Do the plugin's questions reach the simulated user? One trial in arm B.
+bench eval run --tasks-dir bench/layer2/probes/simulated-user --agent arm-b-inline --sandbox docker --jobs-dir bench/results/dev/pilot-probe-b --fresh --retry-attempts 0
+# 2. Plain pass signal and skill uptake under BenchFlow: 2 trials each in arms A and B.
+python3 bench/run.py layer2 --trials 2 --task 't7*' --out bench/results/dev/pilot-t7
+# 3. The same prompt through claude -p in the task image with the arm B setup, no ACP adapter.
+docker build -q -t refract-bench-t7 bench/layer2/tasks/t7-tags-feature/environment
+prompt="$(awk 'BEGIN{n=0} /^---$/{n++; next} n>=2' bench/layer2/tasks/t7-tags-feature/task.md)"
+docker run --rm -u node -e HOME=/tmp/home -e CLAUDE_CODE_OAUTH_TOKEN refract-bench-t7 sh -c 'mkdir -p "$HOME" && exec /opt/refract-bench/arm-launch.sh arm-b-inline claude -p "$1" --output-format stream-json --verbose --dangerously-skip-permissions' _ "$prompt" > bench/results/dev/pilot-t7-claude-p.jsonl
+```
+
+`-e CLAUDE_CODE_OAUTH_TOKEN` passes the variable from the environment, so its value is not on the command line. Step 2 also runs arm C, because `run.py` runs every arm. Step 3 has open egress, because it runs outside BenchFlow. A check with a stub model server showed that step 3 sends the `SessionStart` hook context, the `Skill` tool, and `claude-sonnet-5-5`.
+
+Verdict, from the traces:
+
+| Arm B in step 2 | Step 3 | Next |
+|---|---|---|
+| A `refract:` skill call in at least 1 trial | any | Build T8 to T10 and retire T2 to T4. |
+| No skill call | A skill call | The ACP adapter is the cause. Stop the task build. |
+| No skill call | No skill call | The model chooses no skill. Stop the task build. Layer 2 measures plugin cost only. |
 
 ## Calibration and first baseline
 
@@ -393,7 +422,7 @@ for key in sorted(first.keys() | second.keys()):
 PY
 ```
 
-The limits in `bench/run.py` are `UNIT_DROP` (0.33 for one unit or one task and arm), `AGGREGATE_DROP` (0.15 for an arm aggregate), and `MAX_INFRA` (1 infra trial in a cell). A limit must be larger than the spread between two runs at one SHA. If a unit spread reaches `UNIT_DROP`, or an aggregate spread reaches `AGGREGATE_DROP`, the limit flags noise. Then raise the limit in `bench/run.py` with a test change, or make the unit more stable. If a cell has more than `MAX_INFRA` infra trials, run it again before you trust the summary.
+The limits in `bench/run.py` are `UNIT_DROP` (0.33 for one Layer 1 case, and the rerun trigger for one Layer 2 task and arm), `AGGREGATE_DROP` (0.15 for an arm aggregate), and `MAX_INFRA` (1 infra trial in a cell). A limit must be larger than the spread between two runs at one SHA. If a unit spread reaches `UNIT_DROP`, or an aggregate spread reaches `AGGREGATE_DROP`, the limit flags noise. Then raise the limit in `bench/run.py` with a test change, or make the unit more stable. If a cell has more than `MAX_INFRA` infra trials, run it again before you trust the summary.
 
 Step 4. Copy the reviewed `summary.json` to the baseline file. The run already scanned `--out` and returns 3 on a match. The version is the number on line 1 of `README.md`:
 

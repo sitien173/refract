@@ -8,8 +8,10 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
@@ -107,6 +109,11 @@ class SummarizeTest(unittest.TestCase):
         cell = self.summary["layer2"]["task1"]["arm-b-inline"]  # type: ignore[index]
         self.assertEqual(cell["pass_rate"], 1.0)
         self.assertEqual(cell["mean"], 1.0)
+
+    def test_layer2_partial_reward_counts_in_the_mean_but_is_not_a_pass(self) -> None:
+        trials = [_t("t", "arm-a-plain", 0.75), _t("t", "arm-a-plain", 1.0)]
+        cell = run.summarize(trials, "s", {})["layer2"]["t"]["arm-a-plain"]  # type: ignore[index]
+        self.assertEqual((cell["mean"], cell["pass_rate"]), (0.875, 0.5))
 
     def test_layer2_unknown_metrics_are_null(self) -> None:
         cell = self.summary["layer2"]["task1"]["arm-c-external"]  # type: ignore[index]
@@ -207,17 +214,18 @@ class CompareTest(unittest.TestCase):
         flags = run.compare(_summary(layer1={"c": _l1(1.0)}), _summary(layer1={"c": _l1(0.0)}))
         self.assertEqual(flags, [])
 
-    def test_flags_layer2_task_and_arm(self) -> None:
+    def test_layer2_cell_drop_is_a_rerun_candidate_not_a_regression_flag(self) -> None:
         baseline = _summary(layer2={"t": {"arm-a-plain": _l2(1.0), "arm-b-inline": _l2(1.0)}})
         current = _summary(layer2={"t": {"arm-a-plain": _l2(0.9), "arm-b-inline": _l2(0.5)}})
+        self.assertEqual(run.compare(current, baseline), [])
         self.assertEqual(
-            run.compare(current, baseline), [Flag("layer2", "t", "arm-b-inline", 1.0, 0.5)]
+            run.layer2_drops(current, baseline), [Flag("layer2", "t", "arm-b-inline", 1.0, 0.5)]
         )
 
     def test_layer2_skips_cell_with_two_infra_trials(self) -> None:
         baseline = _summary(layer2={"t": {"arm-a-plain": _l2(1.0)}})
         current = _summary(layer2={"t": {"arm-a-plain": _l2(0.0, infra=2)}})
-        self.assertEqual(run.compare(current, baseline), [])
+        self.assertEqual(run.layer2_drops(current, baseline), [])
 
     def test_flags_aggregate_fall_of_point_fifteen_for_arm_c(self) -> None:
         flags = run.compare(
@@ -1417,6 +1425,25 @@ class ParseLayer2Test(unittest.TestCase):
         (trial,) = run.parse_layer2(_job(self.tmp, _result(0.0)), "t1", "arm-a-plain")
         self.assertEqual((trial.reward, trial.infra), (0.0, False))
 
+    def test_agent_timeout_with_a_verifier_reward_is_scored_with_that_reward(self) -> None:
+        result = {**_result(0.5, error="agent timed out"), "agent_timeout_info": {"sec": 1800}}
+        (trial,) = run.parse_layer2(_job(self.tmp, result), "t1", "arm-a-plain")
+        self.assertEqual((trial.reward, trial.infra), (0.5, False))
+
+    def test_idle_timeout_without_a_reward_scores_zero(self) -> None:
+        result = {**_result(None, error="idle timeout"), "idle_timeout_info": {}}
+        (trial,) = run.parse_layer2(_job(self.tmp, result), "t1", "arm-a-plain")
+        self.assertEqual((trial.reward, trial.infra), (0.0, False))
+
+    def test_timeout_with_a_quota_stop_stays_infra(self) -> None:
+        result = {
+            **_result(None, error="agent timed out"),
+            "agent_timeout_info": {},
+            "usage_limit_info": {"kind": "subscription"},
+        }
+        (trial,) = run.parse_layer2(_job(self.tmp, result), "t1", "arm-a-plain")
+        self.assertEqual((trial.reward, trial.infra, trial.quota), (None, True, True))
+
     def test_job_without_a_result_file_is_one_infra_trial(self) -> None:
         (trial,) = run.parse_layer2(self.tmp, "t1", "arm-a-plain")
         self.assertEqual((trial.infra, trial.reward), (True, None))
@@ -2216,8 +2243,7 @@ class RerunRuleTest(unittest.TestCase):
         self.assertTrue(all(d.endswith(("trial-04", "trial-05", "trial-06")) for d in dirs))
 
     def _layer2_flags(self, trials: list[Trial], base: dict) -> list[Flag]:
-        flags = run.compare(run.summarize(trials, "s", {}), base)
-        return [f for f in flags if f.layer == "layer2"]
+        return run.layer2_drops(run.summarize(trials, "s", {}), base)
 
     def test_cell_that_stays_low_after_the_rerun_is_still_flagged(self) -> None:
         first = [_t("t1", "arm-b-inline", 0.0)] * 3
@@ -2368,9 +2394,10 @@ class MainLayer2Test(unittest.TestCase):
         self.assertTrue((self.out / "summary.json").is_file())
         self.assertEqual(self._summary()["layer2"]["t1"]["arm-a-plain"]["infra"], 2)
 
-    def test_flagged_cell_is_rerun_and_only_the_remaining_flags_print(self) -> None:
+    def test_dropped_cell_is_rerun_and_only_the_aggregate_flag_prints(self) -> None:
         base = {
             "layer2": {"t1": {a: {"mean": 1.0, "pass_rate": 1.0, "infra": 0} for a in run.ARMS}},
+            "aggregate": {a: 1.0 for a in run.ARMS},
         }
         base_path = self.tmp / "base.json"
         base_path.write_text(json.dumps(base), encoding="utf-8")
@@ -2382,10 +2409,11 @@ class MainLayer2Test(unittest.TestCase):
 
         fake = FakeBench(plan)
         code, out = self._main(fake, "--trials", "3", baseline=base_path)
-        # arm B: 3 zero trials, flagged, then 3 passing. The 6-trial mean is 0.5.
+        # arm B: 3 zero trials, rerun, then 3 passing. The 6-trial mean and the aggregate are 0.5.
         self.assertEqual(len(fake.calls), 9 + 3)
         self.assertEqual(code, 1)
-        self.assertEqual(out.count("FLAG layer2 t1 arm-b-inline"), 1)
+        self.assertEqual(out.count("FLAG aggregate aggregate arm-b-inline"), 1)
+        self.assertNotIn("FLAG layer2", out)
         self.assertNotIn("arm-a-plain", out.replace("Results", ""))
         self.assertEqual(self._summary()["layer2"]["t1"]["arm-b-inline"]["trials"], 6)
 
@@ -2750,7 +2778,7 @@ class ProbeTaskTest(unittest.TestCase):
     def test_tasks_use_a_denylist_that_admits_the_agent_model_route(self) -> None:
         # BenchFlow 0.10.5 refuses an allowlist for an agent with model_route = "agent".
         tasks = sorted((Path(__file__).resolve().parent / "layer2" / "tasks").glob("*/task.md"))
-        self.assertEqual(len(tasks), 4)
+        self.assertEqual(len(tasks), 5)
         for path in [_PROBE / "task.md", *tasks]:
             front = path.read_text(encoding="utf-8").split("---")[1]
             self.assertIn(
@@ -2837,6 +2865,7 @@ echo "PATH=$PATH"
 echo "EXECUTOR=$(git -C /app config --local refract.executor || true)"
 echo "COMMITS=$(git -C /app rev-list --count HEAD)"
 echo "ENABLED=$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.claude/settings.json")))["enabledPlugins"]["refract@refract"])')"
+echo "MODEL=$(python3 -c 'import json,os; print(json.load(open(os.path.expanduser("~/.claude/settings.json"))).get("model"))')"
 if command -v refract >/dev/null 2>&1; then echo "REFRACT_ON_PATH=yes"; else echo "REFRACT_ON_PATH=no"; fi
 if refract status >/dev/null 2>&1; then echo "STATUS=up"; else echo "STATUS=down"; fi
 """
@@ -2875,6 +2904,63 @@ class ImageContentsTest(unittest.TestCase):
         self.assertEqual(self._sh(script).split(), [])
 
 
+_T7 = Path(__file__).resolve().parent / "layer2" / "tasks" / "t7-tags-feature"
+
+
+class T7VerifierTest(unittest.TestCase):
+    """Runs the hidden T7 checks on local copies of the seed. No Docker and no model."""
+
+    def _score(self, *edits: tuple[str, str, str], oracle: bool = True) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            shutil.copytree(_T7 / "environment" / "seed", repo)
+            if oracle:
+                shutil.copytree(_T7 / "oracle" / "files", repo, dirs_exist_ok=True)
+            for path, old, new in edits:
+                text = (repo / path).read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                (repo / path).write_text(text.replace(old, new), encoding="utf-8")
+            check = [sys.executable, "-B", "-I", str(_T7 / "verifier" / "check.py")]
+            done = subprocess.run(
+                [*check, str(repo), str(_T7 / "verifier" / "seed_tests")],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=600,
+            )
+        return done.stdout.splitlines()[-1]
+
+    def test_the_unchanged_seed_scores_zero(self) -> None:
+        self.assertEqual(self._score(oracle=False), "0.0")
+
+    def test_the_oracle_scores_one(self) -> None:
+        self.assertEqual(self._score(), "1.0")
+
+    def test_a_tag_change_that_leaves_the_index_stale_scores_one_half(self) -> None:
+        stale = (
+            "notes/cli.py",
+            '    index.remove_note(current, note["id"])\n    index.add_note(current, note)\n',
+            "",
+        )
+        self.assertEqual(self._score(stale), "0.5")
+
+    def test_rewriting_untouched_note_files_scores_three_quarters(self) -> None:
+        rewrite = (
+            "notes/cli.py",
+            "    for note in store.all_notes():\n        if wanted is None",
+            "    for note in store.all_notes():\n        store.save(note)\n        if wanted is None",
+        )
+        self.assertEqual(self._score(rewrite), "0.75")
+
+    def test_the_verifier_copy_of_the_seed_tests_matches_the_seed(self) -> None:
+        seed = _T7 / "environment" / "seed" / "tests"
+        copy = _T7 / "verifier" / "seed_tests"
+        names = sorted(p.name for p in seed.iterdir() if p.is_file())
+        self.assertEqual(names, sorted(p.name for p in copy.iterdir() if p.is_file()))
+        for name in names:
+            self.assertEqual((seed / name).read_bytes(), (copy / name).read_bytes(), name)
+
+
 @unittest.skipUnless(_image_present(), "image refract-bench:current is not built")
 class ArmLaunchInImageTest(unittest.TestCase):
     """Runs arm-launch.sh in the probe image workspace with a stub for claude-agent-acp. No model call."""
@@ -2889,7 +2975,7 @@ class ArmLaunchInImageTest(unittest.TestCase):
             timeout=600,
         )
 
-    def _launch(self, arm: str) -> dict[str, str]:
+    def _launch(self, arm: str, *command: str) -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "claude-agent-acp"
             stub.write_text(_STUB, encoding="utf-8")
@@ -2897,11 +2983,21 @@ class ArmLaunchInImageTest(unittest.TestCase):
             script = (
                 f"mkdir -p $HOME && PATH=/stub:$PATH exec /opt/refract-bench/arm-launch.sh {arm}"
             )
+            script += "".join(f" {shlex.quote(part)}" for part in command)
             cmd = ["docker", "run", "--rm", "-u", "node", "-e", "HOME=/tmp/home"]
             cmd += ["-v", f"{tmp}:/stub:ro", _PROBE_IMAGE, "sh", "-c", script]
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
         self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
         return dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+
+    def test_every_arm_pins_sonnet(self) -> None:
+        for arm in run.ARMS:
+            with self.subTest(arm=arm):
+                self.assertEqual(self._launch(arm)["MODEL"], "sonnet")
+
+    def test_a_command_after_the_arm_runs_in_place_of_the_adapter(self) -> None:
+        seen = self._launch("arm-b-inline", "sh", "-c", "echo ADAPTER=skipped")
+        self.assertEqual((seen["ADAPTER"], "ENABLED" in seen), ("skipped", False))
 
     def test_probe_workspace_is_a_git_repository_with_one_commit(self) -> None:
         self.assertEqual(self._launch("arm-b-inline")["COMMITS"], "1")
