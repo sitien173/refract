@@ -340,6 +340,11 @@ export const JobDismissResponseSchema = z.object({
 });
 export type JobDismissResponse = z.infer<typeof JobDismissResponseSchema>;
 
+export const ProgressCloseResponseSchema = z.object({
+  closed: z.boolean(),
+});
+export type ProgressCloseResponse = z.infer<typeof ProgressCloseResponseSchema>;
+
 export const QuotaWindowSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -531,6 +536,27 @@ export function dismissJob(
       method: "POST",
       headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
       body: JSON.stringify({ dismissed }),
+      signal,
+    },
+    fetcher,
+  );
+}
+
+/** Removes a Coordinator progress snapshot when the server still has the same `updated_at`. */
+export function closeProgress(
+  repoRoot: string,
+  updatedAt: string,
+  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
+  maybeSignal?: AbortSignal,
+): Promise<ProgressCloseResponse> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(
+    ProgressCloseResponseSchema,
+    `${base}/progress/close`,
+    {
+      method: "POST",
+      headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ repo_root: repoRoot, updated_at: updatedAt }),
       signal,
     },
     fetcher,

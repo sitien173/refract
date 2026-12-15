@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CoordinatorProgress } from "../api";
 import { CoordinatorProgressCard } from "./CoordinatorProgressCard";
 
@@ -224,5 +224,15 @@ describe("CoordinatorProgressCard", () => {
     fireEvent(details, new Event("toggle"));
     expect(details.open).toBe(true);
     expect(screen.getByText("Steps", { selector: "summary span" })).toBeInTheDocument();
+  });
+
+  it("shows a Close button only with onClose and calls onClose when clicked", () => {
+    const { rerender } = render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} />);
+    expect(screen.queryByRole("button", { name: "Close Implement Phase 4" })).toBeNull();
+
+    const onClose = vi.fn();
+    rerender(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Close Implement Phase 4" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

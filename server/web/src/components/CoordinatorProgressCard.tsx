@@ -1,5 +1,6 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
+import { Button } from "@/components/ui/button";
 import type { CoordinatorProgress, Step } from "../api";
 import { pathFolderName } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact } from "../lib/overview";
@@ -27,9 +28,11 @@ export type CoordinatorProgressCardProps = {
   offsetMs: number;
   /** Content shown under a step, such as the jobs that run it. */
   renderStepChildren?: (step: Step, index: number) => ReactNode;
+  /** Removes the card, for example when its Coordinator session stopped mid-run. */
+  onClose?: () => void;
 };
 
-export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepChildren }: CoordinatorProgressCardProps) {
+export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepChildren, onClose }: CoordinatorProgressCardProps) {
   const headingId = useId();
   const doneCount = snapshot.steps.filter((step) => step.status === "done").length;
   const current = currentStep(snapshot.steps);
@@ -46,9 +49,16 @@ export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepC
           <h3 id={headingId} className="min-w-0 truncate text-base font-semibold tracking-tight">
             {snapshot.title}
           </h3>
-          <span className="shrink-0 text-xs font-medium text-muted-foreground tabular-nums">
-            {doneCount}/{snapshot.steps.length}
-          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <span className="text-xs font-medium text-muted-foreground tabular-nums">
+              {doneCount}/{snapshot.steps.length}
+            </span>
+            {onClose && (
+              <Button variant="ghost" size="icon" className="-my-1 size-6 text-muted-foreground" aria-label={`Close ${snapshot.title}`} onClick={onClose}>
+                <X aria-hidden="true" className="size-3.5" />
+              </Button>
+            )}
+          </div>
         </div>
         {(snapshot.repo_root || snapshot.branch || elapsed !== null) && (
           <div className="flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">

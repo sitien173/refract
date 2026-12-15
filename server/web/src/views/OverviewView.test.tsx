@@ -1126,6 +1126,72 @@ describe("OverviewView", () => {
       expect(within(nowRunning()).queryByRole("table", { name: "Now running jobs" })).not.toBeInTheDocument();
     });
 
+    it("collapses the nested jobs table from its Jobs summary and keeps the state when the anchor step moves", () => {
+      const job = alphaJob({ id: "job-nested" });
+      const { rerender } = renderProgress([snapshot()], [job]);
+      const jobsDetails = () => screen.getByText("Jobs 1", { selector: "summary span" }).closest("details") as HTMLDetailsElement;
+      expect(jobsDetails().open).toBe(true);
+
+      act(() => {
+        jobsDetails().open = false;
+        fireEvent(jobsDetails(), new Event("toggle"));
+      });
+
+      const moved = snapshot({
+        steps: [
+          { title: "Prep", status: "done" },
+          { title: "Deploy", status: "done" },
+          { title: "Verify", status: "in_progress" },
+        ],
+      });
+      rerender(
+        <OverviewView
+          overview={makeOverview({ coordinator_progress: [moved], active: [job] })}
+          overviewFetchedAt={CLIENT_5M_AHEAD}
+          overviewLoading={false}
+          overviewError={null}
+          targets={makeTargetsResponse()}
+          targetsLoading={false}
+          targetsError={null}
+          stats={makeStats()}
+          statsLoading={false}
+          statsError={null}
+          days={7}
+          onDaysChange={vi.fn()}
+          onNavigate={vi.fn()}
+          nowMs={CLIENT_5M_AHEAD}
+        />,
+      );
+      expect(jobsDetails().open).toBe(false);
+      expect(within(jobsDetails()).getByRole("table", { name: "Verify jobs", hidden: true })).toBeInTheDocument();
+
+      act(() => {
+        jobsDetails().open = true;
+        fireEvent(jobsDetails(), new Event("toggle"));
+      });
+      expect(jobsDetails().open).toBe(true);
+    });
+
+    it("shows a Close button only with onCloseProgress, passes the snapshot, and reports a failed close", async () => {
+      const { unmount } = renderProgress([snapshot()], []);
+      expect(screen.queryByRole("button", { name: "Close Alpha rollout" })).toBeNull();
+      unmount();
+
+      const onCloseProgress = vi.fn().mockResolvedValueOnce({ closed: true }).mockRejectedValueOnce(new Error("Daemon unavailable"));
+      renderOverview({ overview: makeOverview({ coordinator_progress: [snapshot()], active: [] }), onCloseProgress });
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Close Alpha rollout" }));
+      });
+      expect(onCloseProgress).toHaveBeenCalledWith(snapshot());
+      expect(within(nowRunning()).queryByRole("alert")).toBeNull();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Close Alpha rollout" }));
+      });
+      expect(within(nowRunning()).getByRole("alert")).toHaveTextContent("Daemon unavailable");
+    });
+
     it("shows visible column headings in the nested job table", () => {
       renderProgress([snapshot()], [alphaJob({ id: "job-nested" })]);
       const nested = screen.getByRole("table", { name: "Deploy jobs" });

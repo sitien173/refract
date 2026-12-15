@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Each Coordinator progress card in the dashboard Now running panel now has a close button. It removes the card on the server for every viewer through the new `POST /dashboard/api/progress/close` route. The card comes back at the next progress update from its session.
+- The daemon now removes an unfinished Coordinator progress list 60 minutes after its last update, so a session that stopped mid-run no longer leaves its card on the dashboard until a restart. Finished lists still expire 10 minutes after completion.
+- The running jobs under a Coordinator step in the Now running panel now sit under a collapsible `Jobs <count>` summary. It starts expanded.
 - The provider quota cache and the dashboard quota poll now refresh every 5 minutes instead of every 2 minutes. Set `[daemon]` `quota_poll_interval_s` to change the interval. `GET /dashboard/api/quotas` returns the value as `poll_interval_s`.
 
 ## 4.1.13 - 2026-12-14

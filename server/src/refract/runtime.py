@@ -32,7 +32,6 @@ from refract.runner.notify import notify_job
 from refract.runner.projects import resolve_project
 from refract.runner.recovery import recover_interrupted
 from refract.runner.submission import Admission
-from refract.scheduling import progress as progress_board_mod
 from refract.scheduling import retention
 from refract.scheduling.asks import AskRegistry, answer_job
 from refract.scheduling.cancellation import Canceller, CancelStatus
@@ -183,11 +182,21 @@ class Runtime:
         *,
         now: float | None = None,
     ) -> None:
-        """Record the latest Coordinator progress snapshot for `root` and schedule completion expiry."""
+        """Record the latest Coordinator progress snapshot for `root` and schedule its expiry."""
         ts = time.time() if now is None else now
         self.progress_board.publish(root, title, steps, ts)
         self._schedule_progress_expiry(root, ts)
         self.hub.publish("", "progress")
+
+    def close_progress(self, root: str, updated_at: str) -> bool:
+        """Remove the snapshot for `root` when it still has `updated_at`, and signal the dashboard."""
+        if not self.progress_board.remove_if_matching(root, updated_at):
+            return False
+        timer = self._progress_timers.pop(repo_compare_key(root), None)
+        if timer is not None:
+            timer.cancel()
+        self.hub.publish("", "progress")
+        return True
 
     def _active_loop(self) -> asyncio.AbstractEventLoop | None:
         if self._loop is not None and not self._loop.is_closed():
@@ -219,8 +228,8 @@ class Runtime:
         target = self.progress_board.expiry_target(root)
         if target is None:
             return
-        version, finished_at = target
-        delay = max(0.0, (finished_at + progress_board_mod.EXPIRY_SECONDS) - now)
+        version, deadline = target
+        delay = max(0.0, deadline - now)
         self._progress_timers[key] = loop.call_later(
             delay, self._on_progress_expiry, root, key, version
         )
@@ -230,7 +239,8 @@ class Runtime:
         if self._closing:
             return
         expired, remaining = self.progress_board.expire_if_matching(root, expected_version)
-        if expired:
+        # A snapshot read can prune the entry before this timer fires, so signal in that case too.
+        if expired or remaining <= 0.0:
             self.hub.publish("", "progress")
             return
         if remaining > 0.0:
