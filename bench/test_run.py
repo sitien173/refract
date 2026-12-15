@@ -2778,7 +2778,7 @@ class ProbeTaskTest(unittest.TestCase):
     def test_tasks_use_a_denylist_that_admits_the_agent_model_route(self) -> None:
         # BenchFlow 0.10.5 refuses an allowlist for an agent with model_route = "agent".
         tasks = sorted((Path(__file__).resolve().parent / "layer2" / "tasks").glob("*/task.md"))
-        self.assertEqual(len(tasks), 5)
+        self.assertEqual(len(tasks), 3)
         for path in [_PROBE / "task.md", *tasks]:
             front = path.read_text(encoding="utf-8").split("---")[1]
             self.assertIn(
@@ -3118,6 +3118,16 @@ class ReadmeLayer2Test(unittest.TestCase):
             "whether the L1-08 fresh-run `input_match` sees `command` as the first Bash input key",
         ):
             self.assertIn(phrase, self.text)
+
+    def test_answer_turn_task_is_the_probe_with_layer2_metadata(self) -> None:
+        task = Path(__file__).resolve().parent / "layer2" / "tasks" / "t8-answer-turn"
+        for path in ("environment/Dockerfile", "verifier/test.sh", "oracle/solve.sh"):
+            self.assertEqual((task / path).read_bytes(), (_PROBE / path).read_bytes(), path)
+        persona = "prompts/user-persona.md"
+        self.assertEqual((task / persona).read_bytes(), (_PROBE / persona).read_bytes())
+        front, body = (task / "task.md").read_text(encoding="utf-8").split("---")[1:3]
+        self.assertIn("tags: [t8, harm-check, answer-turn]", front)
+        self.assertEqual(body, (_PROBE / "task.md").read_text(encoding="utf-8").split("---")[2])
 
     def test_readme_defers_t1_and_t5_and_the_task_directories_do_not_exist(self) -> None:
         self.assertIn("T1 and T5 are deferred, not dropped.", self.text)

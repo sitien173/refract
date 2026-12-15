@@ -327,7 +327,7 @@ Open for the first maintainer run:
 
 ### Deferred tasks
 
-T1 and T5 are deferred, not dropped. They are not built, and `bench/layer2/tasks/` holds T2, T3, T4, T6, and the uptake pilot task T7. Build them only after the probe reports `1/1 passed` under `arm-b-inline` in a maintainer run. If the trajectory shows that no question reached the simulated user, drop them as the probe paragraph says.
+T1 and T5 are deferred, not dropped. They are not built, and `bench/layer2/tasks/` holds T6, T7, and T8. Build them only after the probe reports `1/1 passed` under `arm-b-inline` in a maintainer run. If the trajectory shows that no question reached the simulated user, drop them as the probe paragraph says.
 
 ### Uptake pilot
 
@@ -355,6 +355,14 @@ Verdict, from the traces:
 | Arm B in step 2 | Step 3 | Next |
 |---|---|---|
 | A `refract:` skill call in at least 1 trial | any | Build T8 to T10 and retire T2 to T4. |
+
+Pilot result on 2026-12-15 at `cb5d6e90`, run by the maintainer with Sonnet in every arm:
+
+- T7 scored 1.0 in all 6 trials, about 20 s each. Arm A passed 2 of 2, so T7 is too easy for the 0.2 to 0.7 gate.
+- Arm B loaded `refract:using-refract` in 1 of 2 T7 trials, then did the work directly. No plan, review, or verify step ran. Arm C and the `claude -p` run called no skill.
+- The probe in arm B scored 0.0. The agent asked in plain text, and the simulated user answered "Additional user detail for word: heliotrope". On that answer turn, `using-refract` printed "Rigor: quick - there is no actionable task in the message" and wrote no file. So questions reach the simulated user, and the plugin made the agent lose the task.
+
+Decision of the maintainer: no hard tasks. Layer 2 measures plugin cost and harm. T2 to T4 are retired. T8 `t8-answer-turn` is the probe as a scored task, so a release that loses an answer turn lowers the arm aggregate.
 | No skill call | A skill call | The ACP adapter is the cause. Stop the task build. |
 | No skill call | No skill call | The model chooses no skill. Stop the task build. Layer 2 measures plugin cost only. |
 
