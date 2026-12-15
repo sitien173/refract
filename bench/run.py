@@ -314,7 +314,7 @@ def _checked_document(document: object, result_path: Path) -> dict[str, object]:
     return document
 
 
-def run_layer1(repo: Path, out_dir: Path, runs: int, case: str | None) -> list[Trial]:
+def run_layer1(repo: Path, out_dir: Path, runs: int | None, case: str | None) -> list[Trial]:
     """Run claude plugin eval on a staged copy of plugin/ and return the trials."""
     result_path = out_dir.resolve() / "layer1.json"
     if result_path.exists():
@@ -327,7 +327,9 @@ def run_layer1(repo: Path, out_dir: Path, runs: int, case: str | None) -> list[T
             staged = stage_plugin(repo, repo / "bench" / "layer1" / "cases", Path(tmp) / "stage")
             env = layer1_env(os.environ, Path(tmp) / "refract-home")
             cmd = [claude, "plugin", "eval", str(staged), "--trust-plugin", "--no-publish"]
-            cmd += ["--runs", str(runs), "--json", str(result_path)]
+            if runs is not None:
+                cmd += ["--runs", str(runs)]
+            cmd += ["--json", str(result_path)]
             if case:
                 cmd += ["--case", case]
             cmd += ["--scaffold", "--allow-tools", "Bash", "Write", "Edit"]
@@ -860,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "image":
             continue
         if name != "layer2":
-            cmd.add_argument("--runs", type=_positive_int, default=3)
+            cmd.add_argument("--runs", type=_positive_int)
             cmd.add_argument("--case", metavar="GLOB")
         if name != "layer1":
             cmd.add_argument("--trials", type=_positive_int, default=3)

@@ -122,10 +122,10 @@ Runs never ask for permission. `Bash`, `Write`, `Edit`, `WebFetch`, and `WebSear
 ### Command used by `run.py layer1`
 
 ```text
-claude plugin eval <staged copy> --trust-plugin --no-publish --runs <N> --json <out>/layer1.json [--case <GLOB>] --scaffold --allow-tools Bash Write Edit
+claude plugin eval <staged copy> --trust-plugin --no-publish [--runs <N>] --json <out>/layer1.json [--case <GLOB>] --scaffold --allow-tools Bash Write Edit
 ```
 
-`--trust-plugin` skips the trust prompt, which a non-terminal run cannot answer. `--no-publish` keeps the HTML report local. `[doc]` `[help]`
+`run.py` passes `--runs` only when you give it. Without it, each case uses its own `runs` key, 3 by default. `l1-01-rigor-line` sets `runs: 9`, because its score spread was 0.5556 between two calibration runs at `56c505b0`. `--trust-plugin` skips the trust prompt, which a non-terminal run cannot answer. `--no-publish` keeps the HTML report local. `[doc]` `[help]`
 
 ### JSON output that `parse_layer1` reads
 
@@ -252,6 +252,8 @@ It does not limit subscription use. The documentation says it is "A ceiling on t
 
 `bench/layer2/probes/simulated-user/` holds a task whose persona knows one word, `heliotrope`. The prompt tells the agent to ask the user for the word and write it to `/app/answer.txt`. The verifier gives 1.0 only when the file holds that word. The oracle writes the word. BenchFlow's scripted user reveals a private fact only after the agent's previous message asks for it. `[src]` (`benchflow/contracts/user.py`, `DocumentNudgeUser`). In a model run, a reward of 1 shows that the simulated user answered. A reward of 0 needs the Phase 6 trajectory to tell a lost question from a lost file write. T1 and T5 are dropped only when the trajectory shows that no question reached the simulated user. The oracle run does not test this. It only tests the task files.
 
+BenchFlow 0.10.5 starts a new agent session for each user round. `[src]` (`benchflow/rollout/_user_loop.py`, "Fresh ACP session each round"). On the answer turn, the agent sees the workspace files but not its own question. Calibration at `56c505b0` scored 0.0 in all 18 trials of the probe as a scored task, arm A included. A scored task can use a simulated user only when the agent can act on the answer alone.
+
 The probe image starts `FROM refract-bench:current`, so build that image first. It seeds `/app` as a Git repository with one commit, because arms B and C set `refract.executor` there.
 
 `uv run --project server python bench/run.py image` builds the image. It writes a tar of the working tree to Docker on stdin: the tracked files plus the untracked files that Git does not ignore, so a Git-ignored file such as `plugin/.claude/.credentials.json` never reaches the build. The tar holds the same set of files for every build of one checkout.
@@ -327,11 +329,11 @@ Open for the first maintainer run:
 
 ### Deferred tasks
 
-T1 and T5 are deferred, not dropped. They are not built, and `bench/layer2/tasks/` holds T6, T7, and T8. Build them only after the probe reports `1/1 passed` under `arm-b-inline` in a maintainer run. If the trajectory shows that no question reached the simulated user, drop them as the probe paragraph says.
+T1 and T5 are deferred, not dropped. They are not built, and `bench/layer2/tasks/` holds T6 and T7. Build them only after the probe reports `1/1 passed` under `arm-b-inline` in a maintainer run. If the trajectory shows that no question reached the simulated user, drop them as the probe paragraph says. A new session for each user round also blocks a pass, as the probe paragraph says.
 
 ### Uptake pilot
 
-Plan `layer2-hard-tasks` replaces T2 to T4 with hard tasks only if the agent uses Refract skills under BenchFlow. `t7-tags-feature` is the pilot task. It asks for tags in a notes tool with a stored search index. Its reward is the share of 4 hidden check groups that pass, so it can be 0.25, 0.5, or 0.75. A trial passes only at 1.0. The oracle scores 1.0 and `nop` scores 0.0. Its scripted user approves a request for approval with "Approved. Go ahead." Every arm runs Sonnet, because `arm-launch.sh` writes `"model": "sonnet"` into `settings.json`.
+Plan `layer2-hard-tasks` replaces T2 to T4 with hard tasks only if the agent uses Refract skills under BenchFlow. `t7-tags-feature` is the pilot task. It asks for tags in a notes tool with a stored search index. Its reward is the share of 4 hidden check groups that pass, so it can be 0.25, 0.5, or 0.75. A trial passes only at 1.0. The oracle scores 1.0 and `nop` scores 0.0. Its scripted user approves a request for approval with "Approved. Go ahead." That answer arrives in a new agent session, as the probe paragraph says. Every arm runs Sonnet, because `arm-launch.sh` writes `"model": "sonnet"` into `settings.json`.
 
 A maintainer runs the pilot with `CLAUDE_CODE_OAUTH_TOKEN` from the benchmark account in the environment:
 
@@ -355,16 +357,16 @@ Verdict, from the traces:
 | Arm B in step 2 | Step 3 | Next |
 |---|---|---|
 | A `refract:` skill call in at least 1 trial | any | Build T8 to T10 and retire T2 to T4. |
+| No skill call | A skill call | The ACP adapter is the cause. Stop the task build. |
+| No skill call | No skill call | The model chooses no skill. Stop the task build. Layer 2 measures plugin cost only. |
 
 Pilot result on 2026-12-15 at `cb5d6e90`, run by the maintainer with Sonnet in every arm:
 
 - T7 scored 1.0 in all 6 trials, about 20 s each. Arm A passed 2 of 2, so T7 is too easy for the 0.2 to 0.7 gate.
 - Arm B loaded `refract:using-refract` in 1 of 2 T7 trials, then did the work directly. No plan, review, or verify step ran. Arm C and the `claude -p` run called no skill.
-- The probe in arm B scored 0.0. The agent asked in plain text, and the simulated user answered "Additional user detail for word: heliotrope". On that answer turn, `using-refract` printed "Rigor: quick - there is no actionable task in the message" and wrote no file. So questions reach the simulated user, and the plugin made the agent lose the task.
+- The probe in arm B scored 0.0. The agent asked in plain text, and the simulated user answered "Additional user detail for word: heliotrope". On that answer turn, `using-refract` printed "Rigor: quick - there is no actionable task in the message" and wrote no file. So questions reach the simulated user. The answer turn ran in a new agent session, so the agent did not see its own question. Calibration at `56c505b0` gave the same 0.0 in arm A, which has no plugin. So the pilot did not show plugin harm.
 
-Decision of the maintainer: no hard tasks. Layer 2 measures plugin cost and harm. T2 to T4 are retired. T8 `t8-answer-turn` is the probe as a scored task, so a release that loses an answer turn lowers the arm aggregate.
-| No skill call | A skill call | The ACP adapter is the cause. Stop the task build. |
-| No skill call | No skill call | The model chooses no skill. Stop the task build. Layer 2 measures plugin cost only. |
+Decision of the maintainer: no hard tasks. Layer 2 measures plugin cost and harm. T2 to T4 are retired. `t8-answer-turn`, the probe as a scored task, was removed after calibration at `56c505b0`. It scored 0.0 in every arm, because each user round starts a new agent session.
 
 ## Calibration and first baseline
 
