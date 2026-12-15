@@ -5,7 +5,7 @@ import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ViewNav } from "./components/ViewNav";
-import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets, useUpdate } from "./hooks/queries";
+import { useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets, useUpdate } from "./hooks/queries";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
@@ -95,6 +95,7 @@ export function App() {
   const pendingHideCheckRef = useRef<{ jobId: string; prevJobs: JobSummary[] } | null>(null);
 
   const overviewQuery = useOverview({ enabled: isOverview });
+  const { mutateAsync: closeProgress } = useCloseProgress();
   const overviewError = overviewQuery.error ? (messageOf(overviewQuery.error) ?? "Unable to load overview.") : null;
 
   const targetsQuery = useTargets({ enabled: isOverview });
@@ -237,6 +238,7 @@ export function App() {
           quotasError={quotasError}
           quotasRefreshing={refreshQuotasMutation.isPending}
           onRefreshQuotas={refreshQuotas}
+          onCloseProgress={closeProgress}
           onNavigate={navigateView}
           anchor={anchor}
         />

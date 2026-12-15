@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -198,9 +199,113 @@ def test_progress_board_roots_does_not_prune_expired_entry() -> None:
     board.publish("/repo/a", "Run", _steps("done"), now=100.0)
     target = board.expiry_target("/repo/a")
     assert target is not None
-    version, finished_at = target
-    expired_at = finished_at + progress_mod.EXPIRY_SECONDS + 1.0
+    version, deadline = target
+    assert deadline == pytest.approx(100.0 + progress_mod.EXPIRY_SECONDS)
+    expired_at = deadline + 1.0
 
     assert board.roots() == ["/repo/a"]
     assert board.expire_if_matching("/repo/a", version, expired_at) == (True, 0.0)
     assert board.roots() == []
+
+
+def test_progress_board_drops_unfinished_snapshot_after_idle_period() -> None:
+    board = ProgressBoard()
+    board.publish("/repo/a", "Run", _steps("in_progress", "pending"), now=100.0)
+    idle = progress_mod.IDLE_EXPIRY_SECONDS
+
+    target = board.expiry_target("/repo/a")
+    assert target is not None
+    assert target[1] == pytest.approx(100.0 + idle)
+
+    # A new update moves the idle deadline.
+    board.publish("/repo/a", "Run", _steps("done", "in_progress"), now=200.0)
+    assert len(board.snapshots(now=100.0 + idle)) == 1
+    assert len(board.snapshots(now=200.0 + idle - 0.1)) == 1
+    assert board.snapshots(now=200.0 + idle) == []
+
+
+def test_progress_board_finished_snapshot_keeps_completion_deadline() -> None:
+    board = ProgressBoard()
+    board.publish("/repo/a", "Run", _steps("done"), now=100.0)
+    target = board.expiry_target("/repo/a")
+    assert target is not None
+    assert target[1] == pytest.approx(100.0 + progress_mod.EXPIRY_SECONDS)
+
+
+def test_progress_board_remove_if_matching_needs_same_updated_at() -> None:
+    board = ProgressBoard()
+    board.publish("C:\\Work\\Repo", "Run", _steps("in_progress"), now=100.0)
+    seen = board.snapshots(now=100.0)[0]["updated_at"]
+    board.publish("C:\\Work\\Repo", "Run", _steps("done", "in_progress"), now=110.0)
+
+    assert board.remove_if_matching("C:/Work/Repo", seen) is False
+    assert len(board.snapshots(now=110.0)) == 1
+
+    latest = board.snapshots(now=110.0)[0]["updated_at"]
+    assert board.remove_if_matching("C:/Work/Repo", latest) is True
+    assert board.snapshots(now=110.0) == []
+    assert board.remove_if_matching("C:/Work/Repo", latest) is False
+
+
+@pytest.mark.asyncio
+async def test_runtime_idle_expiry_and_close_send_progress_signal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from refract.runtime import Runtime
+
+    monkeypatch.setattr(progress_mod, "IDLE_EXPIRY_SECONDS", 0.05)
+    runtime = Runtime(make_config(tmp_path / "home"))
+    await runtime.start()
+    try:
+        with runtime.hub.subscribe() as sub:
+            runtime.publish_progress("/repo/idle", "Stopped run", _steps("in_progress"))
+            assert await sub.wait(1.0)
+            sub.drain()
+            sub.clear()
+
+            # The idle timer drops the unfinished snapshot and signals the dashboard.
+            assert await sub.wait(1.0)
+            assert ("", "progress") in sub.drain()
+            sub.clear()
+            assert runtime.progress_board.snapshots() == []
+
+            monkeypatch.setattr(progress_mod, "IDLE_EXPIRY_SECONDS", 3600.0)
+            runtime.publish_progress("/repo/open", "Open run", _steps("in_progress"))
+            assert await sub.wait(1.0)
+            sub.drain()
+            sub.clear()
+            updated_at = runtime.progress_board.snapshots()[0]["updated_at"]
+
+            assert runtime.close_progress("/repo/open", "2000-01-01T00:00:00+00:00") is False
+            assert sub.drain() == []
+            assert runtime.close_progress("/repo/open", updated_at) is True
+            assert await sub.wait(1.0)
+            assert ("", "progress") in sub.drain()
+            assert runtime.progress_board.snapshots() == []
+            assert runtime._progress_timers == {}
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_expiry_signals_when_a_read_pruned_the_entry_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from refract.runtime import Runtime
+
+    monkeypatch.setattr(progress_mod, "IDLE_EXPIRY_SECONDS", 0.05)
+    runtime = Runtime(make_config(tmp_path / "home"))
+    await runtime.start()
+    try:
+        with runtime.hub.subscribe() as sub:
+            runtime.publish_progress("/repo/pruned", "Stopped run", _steps("in_progress"))
+            assert await sub.wait(1.0)
+            sub.drain()
+            sub.clear()
+
+            # An overview read prunes the entry before its timer fires.
+            assert runtime.progress_board.snapshots(now=time.time() + 1.0) == []
+            assert await sub.wait(1.0)
+            assert ("", "progress") in sub.drain()
+    finally:
+        await runtime.close()

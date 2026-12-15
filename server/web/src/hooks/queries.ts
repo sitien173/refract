@@ -1,6 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
+  type CoordinatorProgress,
+  closeProgress,
   DashboardApiError,
   getJob,
   getOverview,
@@ -95,6 +97,17 @@ export function useRefreshQuotas(options?: { load?: (options: { refresh: true })
       await queryClient.cancelQueries({ queryKey: ["quotas"] });
       queryClient.setQueryData(["quotas"], data);
     },
+  });
+}
+
+export function useCloseProgress(options?: { close?: typeof closeProgress }) {
+  const close = options?.close ?? closeProgress;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (snapshot: Pick<CoordinatorProgress, "repo_root" | "updated_at">) => close(snapshot.repo_root, snapshot.updated_at),
+    retry: false,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["overview"] }),
   });
 }
 

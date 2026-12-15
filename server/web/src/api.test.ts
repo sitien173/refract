@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AttemptSchema,
   CoordinatorProgressSchema,
+  closeProgress,
   DashboardApiError,
   dismissJob,
   getJob,
@@ -1132,5 +1133,30 @@ describe("dismiss and visibility filters API", () => {
     await expect(dismissJob("a/b", false, fetcher as typeof fetch)).resolves.toEqual({ job_id: "a/b", dismissed: false });
     await expect(dismissJob("a/b", true, fetcher as typeof fetch)).rejects.toMatchObject({ status: 409, code: "invalid_state" });
     await expect(dismissJob("missing", true, fetcher as typeof fetch)).rejects.toMatchObject({ status: 404, code: "unknown_job" });
+  });
+
+  it("posts a progress close with repo_root, updated_at, CSRF headers, and AbortSignal", async () => {
+    const controller = new AbortController();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, { closed: true }))
+      .mockResolvedValueOnce(response(200, { closed: false }))
+      .mockResolvedValueOnce(response(400, { error: "repo_root must be a non-empty string", code: "invalid_request" }));
+
+    await expect(closeProgress("C:\\Work\\Repo", "2026-12-15T00:00:00+00:00", fetcher as typeof fetch, controller.signal)).resolves.toEqual({ closed: true });
+    expect(fetcher).toHaveBeenNthCalledWith(
+      1,
+      "/dashboard/api/progress/close",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ repo_root: "C:\\Work\\Repo", updated_at: "2026-12-15T00:00:00+00:00" }),
+        cache: "no-store",
+        signal: controller.signal,
+      }),
+    );
+
+    await expect(closeProgress("/work/a", "old", fetcher as typeof fetch)).resolves.toEqual({ closed: false });
+    await expect(closeProgress("", "x", fetcher as typeof fetch)).rejects.toMatchObject({ status: 400, code: "invalid_request" });
   });
 });

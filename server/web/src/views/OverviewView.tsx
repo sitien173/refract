@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { ChevronRight, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -38,6 +38,8 @@ export type OverviewViewProps = {
   quotasError?: string | null;
   quotasRefreshing?: boolean;
   onRefreshQuotas?: () => void;
+  /** Removes a Coordinator progress snapshot on the server. */
+  onCloseProgress?: (snapshot: CoordinatorProgress) => Promise<unknown>;
   onNavigate: (path: string) => void;
   anchor?: OverviewAnchor | null;
   nowMs?: number;
@@ -424,6 +426,7 @@ function NowRunningCard({
   nowMs,
   offsetMs,
   onNavigate,
+  onCloseProgress,
 }: {
   overview: Overview | null;
   loading: boolean;
@@ -431,11 +434,30 @@ function NowRunningCard({
   nowMs: number;
   offsetMs: number;
   onNavigate: (path: string) => void;
+  onCloseProgress?: (snapshot: CoordinatorProgress) => Promise<unknown>;
 }) {
   const hasData = overview !== null;
   const active = overview?.active ?? [];
   const snapshots = overview?.coordinator_progress ?? [];
   const { groups, unmatched } = groupActiveJobs(snapshots, active);
+  // Keyed by repository root so the state survives refreshes and anchor step changes.
+  const [closedJobTables, setClosedJobTables] = useState<ReadonlySet<string>>(() => new Set());
+  const [closeError, setCloseError] = useState<string | null>(null);
+
+  const setJobsOpen = (key: string, open: boolean) =>
+    setClosedJobTables((prev) => {
+      if (open !== prev.has(key)) return prev;
+      const next = new Set(prev);
+      if (open) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const closeCard = (snapshot: CoordinatorProgress) => {
+    if (!onCloseProgress) return;
+    setCloseError(null);
+    onCloseProgress(snapshot).catch((err: unknown) => setCloseError(err instanceof Error ? err.message : "Could not close the progress card."));
+  };
 
   return (
     <section aria-labelledby="now-running-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
@@ -452,6 +474,11 @@ function NowRunningCard({
         </a>
       </div>
       <CardError error={error} hasData={hasData} />
+      {closeError && (
+        <div className="callout callout-error" role="alert">
+          {closeError}
+        </div>
+      )}
       {loading && !hasData && (
         <p role="status" className="text-sm text-muted-foreground">
           Loading active jobs…
@@ -460,19 +487,29 @@ function NowRunningCard({
       {hasData && active.length === 0 && snapshots.length === 0 && <p className="text-sm text-muted-foreground">No jobs are running.</p>}
       {groups.length > 0 && (
         <div className="flex flex-col gap-3">
-          {groups.map(({ snapshot, anchorIndex, jobs }) => (
-            <CoordinatorProgressCard
-              key={snapshot.repo_root}
-              snapshot={snapshot}
-              nowMs={nowMs}
-              offsetMs={offsetMs}
-              renderStepChildren={(step, index) =>
-                index === anchorIndex && jobs.length > 0 ? (
-                  <ActiveJobsTable label={`${step.title} jobs`} jobs={jobs} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
-                ) : null
-              }
-            />
-          ))}
+          {groups.map(({ snapshot, anchorIndex, jobs }) => {
+            const jobsKey = normalizePathCompare(snapshot.repo_root);
+            return (
+              <CoordinatorProgressCard
+                key={snapshot.repo_root}
+                snapshot={snapshot}
+                nowMs={nowMs}
+                offsetMs={offsetMs}
+                onClose={onCloseProgress ? () => closeCard(snapshot) : undefined}
+                renderStepChildren={(step, index) =>
+                  index === anchorIndex && jobs.length > 0 ? (
+                    <details className="group/jobs" open={!closedJobTables.has(jobsKey)} onToggle={(e) => setJobsOpen(jobsKey, e.currentTarget.open)}>
+                      <summary className="flex cursor-pointer select-none items-center gap-1.5 list-none py-1.5 text-xs font-medium text-muted-foreground [&::-webkit-details-marker]:hidden">
+                        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/jobs:rotate-90" />
+                        <span>Jobs {jobs.length}</span>
+                      </summary>
+                      <ActiveJobsTable label={`${step.title} jobs`} jobs={jobs} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+                    </details>
+                  ) : null
+                }
+              />
+            );
+          })}
         </div>
       )}
       {unmatched.length > 0 && <ActiveJobsTable label="Now running jobs" jobs={unmatched} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />}
@@ -901,6 +938,7 @@ export function OverviewView({
   quotasError = null,
   quotasRefreshing = false,
   onRefreshQuotas,
+  onCloseProgress,
   onNavigate,
   anchor = null,
   nowMs: overrideNowMs,
@@ -941,7 +979,15 @@ export function OverviewView({
 
       <StatusRow tiles={tiles} stats={stats} panel={panel} onNavigate={onNavigate}>
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <NowRunningCard overview={overview} loading={overviewLoading} error={overviewError} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+          <NowRunningCard
+            overview={overview}
+            loading={overviewLoading}
+            error={overviewError}
+            nowMs={nowMs}
+            offsetMs={offsetMs}
+            onNavigate={onNavigate}
+            onCloseProgress={onCloseProgress}
+          />
           <NeedsAttentionCard
             overview={overview}
             loading={overviewLoading}

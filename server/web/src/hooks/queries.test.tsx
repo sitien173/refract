@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardApiError, type JobDetail, type Overview, type Quotas, type StatsDays, type StatsResponse, type TargetsResponse } from "../api";
 import { deferred } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./queries";
+import { useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -537,5 +537,21 @@ describe("queries hook", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
     expect(load).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("useCloseProgress", () => {
+  it("closes with repo_root and updated_at, then invalidates the overview query", async () => {
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const close = vi.fn().mockResolvedValue({ closed: true });
+    const { result } = renderHook(() => useCloseProgress({ close }), { wrapper: createQueryWrapper(queryClient) });
+
+    await act(async () => {
+      await result.current.mutateAsync({ repo_root: "/work/a", updated_at: "2026-12-15T00:00:00+00:00" });
+    });
+
+    expect(close).toHaveBeenCalledWith("/work/a", "2026-12-15T00:00:00+00:00");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["overview"] });
   });
 });

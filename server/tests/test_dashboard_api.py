@@ -3675,8 +3675,8 @@ async def test_overview_annotates_coordinator_progress_branch_and_signals_once_w
 
         # Detached HEAD + mapped root only -> branch is null for detached, no refresh signal.
         board_mapped = ProgressBoard()
-        board_mapped.publish("/repo/mapped", "Run A", [{"title": "Step 1", "status": "in_progress"}], now=100.0)
-        board_mapped.publish("/repo/detached", "Run B", [{"title": "Step 1", "status": "in_progress"}], now=200.0)
+        board_mapped.publish("/repo/mapped", "Run A", [{"title": "Step 1", "status": "in_progress"}], now=base_ts - 30.0)
+        board_mapped.publish("/repo/detached", "Run B", [{"title": "Step 1", "status": "in_progress"}], now=base_ts - 20.0)
         direct_calls = 0
 
         def on_unmapped() -> None:
@@ -3707,3 +3707,72 @@ async def test_overview_annotates_coordinator_progress_branch_and_signals_once_w
         assert direct_calls == 0
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_post_progress_close_validates_body_and_reports_outcome() -> None:
+    calls: list[tuple[str, str]] = []
+
+    def close_progress(root: str, updated_at: str) -> bool:
+        calls.append((root, updated_at))
+        return updated_at == "2026-12-15T00:00:00+00:00"
+
+    app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(close_progress=close_progress))))
+    path = "/dashboard/api/progress/close"
+
+    status, body, headers = await api_request(
+        app,
+        path,
+        headers=valid_headers(),
+        body=json.dumps({"repo_root": "/work/a", "updated_at": "2026-12-15T00:00:00+00:00"}).encode(),
+    )
+    assert status == 200
+    assert body == {"closed": True}
+    assert headers.get("cache-control") == "no-store"
+
+    status, body, _ = await api_request(
+        app,
+        path,
+        headers=valid_headers(),
+        body=json.dumps({"repo_root": "/work/a", "updated_at": "2026-12-14T00:00:00+00:00"}).encode(),
+    )
+    assert status == 200
+    assert body == {"closed": False}
+    assert calls == [
+        ("/work/a", "2026-12-15T00:00:00+00:00"),
+        ("/work/a", "2026-12-14T00:00:00+00:00"),
+    ]
+
+    for raw_body in (
+        b"{}",
+        b'{"repo_root": "/work/a"}',
+        b'{"updated_at": "x"}',
+        b'{"repo_root": " ", "updated_at": "x"}',
+        b'{"repo_root": "/work/a", "updated_at": ""}',
+        b'{"repo_root": 1, "updated_at": "x"}',
+        b'{"repo_root": "/work/a", "updated_at": "x", "extra": 1}',
+        b"[]",
+    ):
+        status, body, _ = await api_request(app, path, headers=valid_headers(), body=raw_body)
+        assert status == 400
+        assert body["code"] == "invalid_request"
+
+    status, body, _ = await api_request(
+        app,
+        path,
+        headers=((DASHBOARD_HEADER, DASHBOARD_HEADER_VALUE), ("Content-Type", "application/json")),
+        body=json.dumps({"repo_root": "/work/a", "updated_at": "x"}).encode(),
+    )
+    assert status == 403
+    assert body["code"] == "csrf_rejected"
+    assert len(calls) == 2
+
+    inactive = Starlette(routes=register_dashboard_routes(DashboardState(runtime=None)))
+    status, body, _ = await api_request(
+        inactive,
+        path,
+        headers=valid_headers(),
+        body=json.dumps({"repo_root": "/work/a", "updated_at": "x"}).encode(),
+    )
+    assert status == 503
+    assert body["code"] == "runtime_unavailable"

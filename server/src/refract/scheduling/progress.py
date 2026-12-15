@@ -11,6 +11,7 @@ from typing import Any
 from refract.api.http.repos import repo_compare_key
 
 EXPIRY_SECONDS = 600.0
+IDLE_EXPIRY_SECONDS = 3600.0
 _FINISHED_STATUSES = frozenset({"done", "skipped"})
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -34,8 +35,15 @@ class _ProgressEntry:
     version: int
 
 
+def _deadline(entry: _ProgressEntry) -> float:
+    """Return when `entry` expires: after completion, or after a long time with no update."""
+    if entry.finished_at is not None:
+        return entry.finished_at + EXPIRY_SECONDS
+    return entry.updated_at + IDLE_EXPIRY_SECONDS
+
+
 class ProgressBoard:
-    """In-memory latest Coordinator progress per repository with completion expiry."""
+    """In-memory latest Coordinator progress per repository with completion and idle expiry."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -43,11 +51,7 @@ class ProgressBoard:
         self._version = 0
 
     def _prune_locked(self, now: float) -> None:
-        expired = [
-            key
-            for key, entry in self._entries.items()
-            if entry.finished_at is not None and (now - entry.finished_at) >= EXPIRY_SECONDS
-        ]
+        expired = [key for key, entry in self._entries.items() if now >= _deadline(entry)]
         for key in expired:
             del self._entries[key]
 
@@ -124,13 +128,13 @@ class ProgressBoard:
             return [entry.repo_root for entry in self._entries.values()]
 
     def expiry_target(self, root: str) -> tuple[int, float] | None:
-        """Return `(version, finished_at)` when `root` has a finished snapshot, else None."""
+        """Return `(version, deadline)` when `root` has a snapshot, else None."""
         key = repo_compare_key(root)
         with self._lock:
             entry = self._entries.get(key)
-            if entry is None or entry.finished_at is None:
+            if entry is None:
                 return None
-            return entry.version, entry.finished_at
+            return entry.version, _deadline(entry)
 
     def expire_if_matching(
         self, root: str, expected_version: int, now: float | None = None
@@ -140,13 +144,23 @@ class ProgressBoard:
         key = repo_compare_key(root)
         with self._lock:
             entry = self._entries.get(key)
-            if entry is None or entry.version != expected_version or entry.finished_at is None:
+            if entry is None or entry.version != expected_version:
                 return False, 0.0
-            remaining = (entry.finished_at + EXPIRY_SECONDS) - ts
+            remaining = _deadline(entry) - ts
             if remaining > 0.001:
                 return False, remaining
             del self._entries[key]
             return True, 0.0
 
+    def remove_if_matching(self, root: str, updated_at: str) -> bool:
+        """Remove `root` only if its snapshot still has the `updated_at` that the caller saw."""
+        key = repo_compare_key(root)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None or _format_utc(entry.updated_at) != updated_at:
+                return False
+            del self._entries[key]
+            return True
 
-__all__ = ["EXPIRY_SECONDS", "ProgressBoard"]
+
+__all__ = ["EXPIRY_SECONDS", "IDLE_EXPIRY_SECONDS", "ProgressBoard"]

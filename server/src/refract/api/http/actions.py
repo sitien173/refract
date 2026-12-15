@@ -1,4 +1,4 @@
-"""State-changing dashboard routes: cancel, submit from a job, answer, and shutdown."""
+"""State-changing dashboard routes: cancel, submit from a job, answer, progress close, and shutdown."""
 
 from __future__ import annotations
 
@@ -104,6 +104,26 @@ async def _dismiss(state: DashboardState, request: Request) -> Response:
             code="invalid_state",
         )
     return api_json_response({"job_id": job_id, "dismissed": dismissed})
+
+
+async def _close_progress(state: DashboardState, request: Request) -> Response:
+    preamble = await _post_preamble(state, request)
+    if isinstance(preamble, Response):
+        return preamble
+    runtime, body = preamble
+
+    unknown = sorted(set(body) - {"repo_root", "updated_at"})
+    if unknown:
+        return api_error(
+            f"Unsupported field: {', '.join(unknown)}.", 400, code="invalid_request",
+        )
+    repo_root = body.get("repo_root")
+    updated_at = body.get("updated_at")
+    if not isinstance(repo_root, str) or not repo_root.strip():
+        return api_error("repo_root must be a non-empty string", 400, code="invalid_request")
+    if not isinstance(updated_at, str) or not updated_at.strip():
+        return api_error("updated_at must be a non-empty string", 400, code="invalid_request")
+    return api_json_response({"closed": runtime.close_progress(repo_root, updated_at)})
 
 
 async def _submit_from_job(state: DashboardState, request: Request) -> Response:
@@ -219,10 +239,14 @@ def action_routes(state: DashboardState) -> list[Route]:
     async def answer(request: Request) -> Response:
         return await _answer(state, request)
 
+    async def close_progress(request: Request) -> Response:
+        return await _close_progress(state, request)
+
     return [
         loopback_route("/dashboard/api/jobs/{job_id}/cancel", cancel, methods=["POST"]),
         loopback_route("/dashboard/api/jobs/{job_id}/dismiss", dismiss, methods=["POST"]),
         loopback_route("/dashboard/api/jobs", submit_from_job, methods=["POST"]),
         loopback_route("/dashboard/api/jobs/{job_id}/answer", answer, methods=["POST"]),
+        loopback_route("/dashboard/api/progress/close", close_progress, methods=["POST"]),
         loopback_route("/dashboard/api/shutdown", shutdown, methods=["POST"]),
     ]
