@@ -393,6 +393,7 @@ for phrase in 'sitien173/refract' 'refract.issues' 'REFRACT_JOB_ID' 'Redaction c
     grep -qF -- "$phrase" "$issues_skill"
 done
 grep -qF 'load `reporting-issues`' skills/using-refract/SKILL.md
+grep -qF 'It is not a new request.' skills/using-refract/SKILL.md
 grep -qF 'reporting-issues' commands/report-issue.md
 forms=../.github/ISSUE_TEMPLATE
 grep -qF 'labels: ["bug"]' "$forms/bug_report.yml"

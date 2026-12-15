@@ -78,7 +78,9 @@ tool is missing or fails. Write the context the user needs, such as
 trade-offs or a design section, before the call. Offer two to four one-line
 options, the recommended one first and labeled `(Recommended)`. For an open
 question, offer the likeliest answers. Batch up to four questions per call
-only when no answer changes another.
+only when no answer changes another. Read a user message that answers your
+last question as the reply to it, whatever its wording. It continues the task
+you asked about: keep that task's Rigor and finish it. It is not a new request.
 
 ## Refract Issues
 
