@@ -43,6 +43,7 @@ New tests go in the two existing test files.
 - The redact list is `export.redact` from the settings. If that key is absent, nothing is redacted.
 - With no `--output`, the export goes to stdout. With `--output PATH`, the export goes to that file, stdout stays empty, and the exit code is 0.
 - An unsupported format makes `main` return 2, write `error: unsupported format: <fmt>` to stderr, and write nothing to stdout or to the output file. `main` returns the code. It does not raise `SystemExit`.
+- An empty `--format` value, as in `--format ""`, is an unsupported format. Only a missing `--format` option selects the default format.
 
 ### R3. `config.toml`
 

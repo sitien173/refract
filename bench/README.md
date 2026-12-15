@@ -315,6 +315,8 @@ No live check ran in Phase 6. The Coordinator environment had no `CLAUDE_CODE_OA
   - Evidence that the installed copy loaded: a successful `Skill` tool result for a `refract:` skill in a `without` trace. The `without` arm has no staged plugin, so such a result can come only from the installed `refract@refract` copy. The documented isolation rule says it should not happen.
   - The result is inconclusive when a `without` run has a failed `Skill` call, a trace file is missing, or no `Skill` call appears in the `without` traces. An inconclusive result neither shows that the installed copy loaded nor that it did not.
 
+Calibration on 2026-12-15 at `656c0eea`: no infra trial, and every arm scored 0.75. No trial in arms B and C called a `refract:` skill or a Refract MCP tool. A check without a model then opened one ACP session in the image for each arm and sent no prompt. Arms B and C listed 14 `refract:` commands and skills, and arm A listed none. So the plugin loads under the ACP adapter. That check cannot show that the `SessionStart` context reaches the model.
+
 Open for the first maintainer run:
 
 - plugin and SessionStart hook loading under the ACP adapter
