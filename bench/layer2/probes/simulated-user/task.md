@@ -5,14 +5,15 @@ metadata:
   tags: [probe, simulated-user]
 agent:
   timeout_sec: 300
-  network_mode: allowlist
-  allowed_hosts:
-    - api.anthropic.com
 verifier:
   timeout_sec: 60
 environment:
   cpus: 1
   memory_mb: 2048
+  network_mode: denylist
+  blocked_hosts:
+    - pypi.org
+    - files.pythonhosted.org
 user:
   model: scripted
   stop_rule: at-most-3-rounds

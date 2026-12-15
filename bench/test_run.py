@@ -2747,12 +2747,22 @@ class ProbeTaskTest(unittest.TestCase):
         self.assertIn("private_facts:\n    word: heliotrope", front)
         self.assertIn("model: scripted", front)
 
-    def test_task_limits_egress_to_the_model_api_host(self) -> None:
-        front = (_PROBE / "task.md").read_text(encoding="utf-8").split("---")[1]
-        self.assertIn("network_mode: allowlist", front)
-        self.assertIn("allowed_hosts:\n    - api.anthropic.com", front)
+    def test_tasks_use_a_denylist_that_admits_the_agent_model_route(self) -> None:
+        # BenchFlow 0.10.5 refuses an allowlist for an agent with model_route = "agent".
+        tasks = sorted((Path(__file__).resolve().parent / "layer2" / "tasks").glob("*/task.md"))
+        self.assertEqual(len(tasks), 4)
+        for path in [_PROBE / "task.md", *tasks]:
+            front = path.read_text(encoding="utf-8").split("---")[1]
+            self.assertIn(
+                "environment:\n  cpus: 1\n  memory_mb: 2048\n  network_mode: denylist\n"
+                "  blocked_hosts:\n    - pypi.org\n    - files.pythonhosted.org\n",
+                front,
+                path,
+            )
+            self.assertNotIn("allowlist", front, path)
+            self.assertNotIn("allowed_hosts", front, path)
         self.assertIn(
-            "`api.anthropic.com`",
+            "`OwnModelRouteError`",
             (Path(__file__).resolve().parent / "README.md").read_text(encoding="utf-8"),
         )
 
@@ -3007,7 +3017,7 @@ class ReadmeLayer2Test(unittest.TestCase):
             "python3 bench/run.py layer1 --runs 1 --case 'l1-01*' --out bench/results/dev/live-l1",
             "plugin and SessionStart hook loading under the ACP adapter",
             "token delivery to the adapter",
-            "whether `api.anthropic.com` alone suffices under `allowed_hosts`",
+            "whether the arms reach their model host under `network_mode: denylist`",
             "whether a trial needs `--allow-task-processes-with-credentials`",
             "whether the L1-08 fresh-run `input_match` sees `command` as the first Bash input key",
         ):

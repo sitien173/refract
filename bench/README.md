@@ -258,9 +258,13 @@ The probe image starts `FROM refract-bench:current`, so build that image first. 
 
 The image copies only an allowlist: `.claude-plugin/`, `plugin/`, `server/`, `bench/layer2/image/arm-launch.sh`, and `bench/layer2/config/`. Probe and task oracles, verifiers, and personas stay out of it. `Dockerfile.dockerignore` holds the same allowlist for BuildKit. The legacy builder ignores that file, so the Dockerfile copies the paths one by one.
 
-### Egress allowlist
+### Egress denylist
 
-The probe sets `agent.network_mode: allowlist` and `agent.allowed_hosts: [api.anthropic.com]`. The only model API host is `api.anthropic.com`, the host that BenchFlow 0.10.5 uses for Anthropic calls (`benchflow/doctor.py`, `ANTHROPIC_API`). Task files accept `allowed_hosts` only with `network_mode: allowlist` (`benchflow/task/config.py`). `[src]` Later Layer 2 tasks use the same two lines. Unverified: that a subscription login needs no second host. The Phase 6 smoke run confirms it.
+The probe and every Layer 2 task set `environment.network_mode: denylist` with `blocked_hosts: [pypi.org, files.pythonhosted.org]`. The agent can reach every other host, including its model host. The blocked package index keeps the arms from installing packages, so all arms work with the same tools.
+
+The first plan used `agent.network_mode: allowlist` with `api.anthropic.com`. BenchFlow 0.10.5 refuses that for an agent with `model_route = "agent"`, before the sandbox starts, with `OwnModelRouteError` (`benchflow/task/plan_validation.py`, `own_model_route_refusal`). `[src]` `[dry]` The first calibration on 2026-12-15 lost all 72 Layer 2 trials to this error. A denylist is accepted only on `environment`, not on `agent`, and it needs at least one entry in `blocked_hosts` or `blocked_urls` (`benchflow/task/config.py`). `[src]`
+
+Risk: `CLAUDE_CODE_OAUTH_TOKEN` is in the agent environment, and the agent has open egress. Run only tasks from this repository with the benchmark account.
 
 Commands that need no model (run from the repository root, after the image build):
 
@@ -315,7 +319,7 @@ Open for the first maintainer run:
 
 - plugin and SessionStart hook loading under the ACP adapter
 - token delivery to the adapter
-- whether `api.anthropic.com` alone suffices under `allowed_hosts`
+- whether the arms reach their model host under `network_mode: denylist`
 - whether a trial needs `--allow-task-processes-with-credentials`
 - whether the L1-08 fresh-run `input_match` sees `command` as the first Bash input key
 
