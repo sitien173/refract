@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: l1-03-brainstorming-negative
+context:
+  scaffold_script: scaffold.sh

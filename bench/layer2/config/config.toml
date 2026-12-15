@@ -1,0 +1,39 @@
+# Arm C daemon config. Values are placeholders and hold no credential.
+# A Claude worker reads its login from the container environment, not from this file.
+schema_version = 4
+
+[daemon]
+host = "127.0.0.1"
+port = 8765
+default_profile = "bench"
+mcp_auth = false
+
+[logging]
+level = "INFO"
+
+[notifications]
+enabled = false
+
+[[targets]]
+id = "cc/claude-sonnet-medium"
+backend = "claude"
+model = "sonnet"
+reasoning = "medium"
+max_concurrency = 2
+env = { REFRACT_DISABLE = "1" }
+args = ["--safe-mode", "--strict-mcp-config"]
+
+[[targets]]
+id = "cc/claude-haiku-high"
+backend = "claude"
+model = "haiku"
+reasoning = "high"
+max_concurrency = 2
+env = { REFRACT_DISABLE = "1" }
+args = ["--safe-mode", "--strict-mcp-config"]
+
+[profiles."bench"]
+impl = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
+advise = ["cc/claude-sonnet-medium"]
+review = ["cc/claude-sonnet-medium"]
+general = ["cc/claude-haiku-high"]

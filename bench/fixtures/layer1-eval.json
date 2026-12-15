@@ -1,0 +1,408 @@
+{
+  "schemaVersion": 1,
+  "startedAt": "2026-12-01T10:00:00.000Z",
+  "suite": {
+    "name": "evals"
+  },
+  "claudeVersion": "2.1.340",
+  "costUsd": 1.2,
+  "durationSeconds": 300,
+  "partial": false,
+  "aggregates": {
+    "casesTotal": 2,
+    "casesPassed": 1,
+    "overallScore": 0.6666666666666666,
+    "overallPassRate": 0.5,
+    "meanDelta": 0.33333333333333337
+  },
+  "cases": [
+    {
+      "name": "l1-01-rigor-line",
+      "aggregates": {
+        "score": 1.0,
+        "passRate": 1.0,
+        "delta": 0.6666666666666667
+      },
+      "arms": {
+        "with": [
+          {
+            "score": 1.0,
+            "passed": true,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 1.0,
+            "passed": true,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 1.0,
+            "passed": true,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          }
+        ],
+        "without": [
+          {
+            "score": 1.0,
+            "passed": true,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 0.0,
+            "passed": false,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": false,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 0.0,
+            "passed": false,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": false,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "l1-02-brainstorming",
+      "aggregates": {
+        "score": 0.3333333333333333,
+        "passRate": 0.3333333333333333,
+        "delta": 0.0
+      },
+      "arms": {
+        "with": [
+          {
+            "score": 1.0,
+            "passed": true,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 0.0,
+            "passed": false,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": false,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 0.0,
+            "passed": false,
+            "turns": 10,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 300,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": "timed out after 300s",
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": false,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          }
+        ],
+        "without": [
+          {
+            "score": 0.0,
+            "passed": false,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": false,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 1.0,
+            "passed": true,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          },
+          {
+            "score": 0.0,
+            "passed": false,
+            "turns": 4,
+            "costUsd": 0.1,
+            "judgeCostUsd": 0.0005,
+            "durationSeconds": 20,
+            "startedAt": "2026-12-01T10:00:00.000Z",
+            "error": null,
+            "tracePath": "/tmp/fixture/trace.jsonl",
+            "skippedPaidGraders": false,
+            "graders": [
+              {
+                "name": "skill-fired",
+                "passed": true,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": true,
+                "scored": false
+              },
+              {
+                "name": "rigor-line",
+                "passed": false,
+                "weight": 1,
+                "explanation": "fixture",
+                "withOnly": false,
+                "scored": true
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
