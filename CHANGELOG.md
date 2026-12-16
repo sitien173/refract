@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.15 - 2026-12-16
+
 - `GET /dashboard/api/stats` now returns `new_sessions`, the count of attempts that started a new backend session, and each series bucket has `new_sessions_by_target` and `new_sessions_unknown`. `refract stats` prints `New worker sessions: <total>`. Attempts recorded before schema 7 count as unknown, not as zero.
 - The dashboard Overview now has a `Sessions` row after the Failover row. It shows the `New worker sessions` total, the new sessions by target as stacked bars, and tables of new sessions by agent and by project. It notes how many attempts are unknown.
 
