@@ -80,6 +80,16 @@ def counts_by_reason(conn: sqlite3.Connection, since: str) -> dict[str, int]:
     return {row[0]: row[1] for row in rows}
 
 
+def new_session_rows(conn: sqlite3.Connection, since: str, until: str) -> list[sqlite3.Row]:
+    """Attempts started in `[since, until)` whose `new_session` is 1 or NULL, with job agent and project root."""
+    return conn.execute(
+        "SELECT a.target, a.backend, a.new_session, j.agent, COALESCE(p.root, '') AS project_root"
+        " FROM attempts a LEFT JOIN jobs j ON j.id = a.job_id LEFT JOIN projects p ON p.id = j.project_id"
+        " WHERE a.started_at >= ? AND a.started_at < ? AND (a.new_session IS NULL OR a.new_session = 1)",
+        (since, until),
+    ).fetchall()
+
+
 @writes
 def begin(conn: sqlite3.Connection, job_id: str, target: str, reasoning: str = "") -> int:
     """Open an attempt on `target`; an open attempt on the same target is reused. Returns the attempt id."""
@@ -94,10 +104,13 @@ def begin(conn: sqlite3.Connection, job_id: str, target: str, reasoning: str = "
 
 
 @writes
-def begin_with_reason(conn: sqlite3.Connection, job_id: str, target: str, reason: str, reasoning: str = "") -> int:
+def begin_with_reason(
+    conn: sqlite3.Connection, job_id: str, target: str, reason: str, reasoning: str = "",
+    new_session: bool | None = None,
+) -> int:
     """Open a `running` attempt on `target` with the reason the runner chose. Returns the attempt id."""
     seq = conn.execute("SELECT COUNT(*) FROM attempts WHERE job_id=?", (job_id,)).fetchone()[0] + 1
-    return _insert(conn, job_id, seq, reason, target, "running", None, reasoning)
+    return _insert(conn, job_id, seq, reason, target, "running", None, reasoning, new_session)
 
 
 @writes
@@ -209,14 +222,15 @@ def _close(conn: sqlite3.Connection, attempt_id: int, state: str, failure_kind: 
 
 def _insert(
     conn: sqlite3.Connection, job_id: str, seq: int, reason: str, target: str, state: str,
-    model: str | None, reasoning: str = "",
+    model: str | None, reasoning: str = "", new_session: bool | None = None,
 ) -> int:
     plan = conn.execute("SELECT plan_json FROM jobs WHERE id=?", (job_id,)).fetchone()
     backend = backend_for_target(plan["plan_json"], target) if plan else ""
     rowid = conn.execute(
-        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, reasoning, state, started_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (job_id, seq, reason, target, backend, model, reasoning, state, utc_now()),
+        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, reasoning, state, started_at, new_session) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (job_id, seq, reason, target, backend, model, reasoning, state, utc_now(),
+         None if new_session is None else int(new_session)),
     ).lastrowid
     if rowid is None:
         raise RuntimeError("INSERT INTO attempts did not return a rowid")

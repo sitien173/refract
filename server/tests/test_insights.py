@@ -434,6 +434,8 @@ def test_stats_series_bucket_size_count_and_empty_shape(
                 "mean_attempt_duration_ms_by_project": {},
                 "tokens_by_model": {},
                 "attempts_by_reason": {},
+                "new_sessions_by_target": {},
+                "new_sessions_unknown": 0,
             }
 
         mid_now = datetime(2026, 1, 3, 0, 17, 42, tzinfo=UTC)
@@ -546,14 +548,15 @@ def _insert_attempt_row(
     tok_output: int | None = None,
     tok_cache_read: int | None = None,
     tok_cache_write: int | None = None,
+    new_session: int | None = None,
 ) -> None:
     connection.execute(
         "INSERT INTO attempts(job_id, seq, reason, target, backend, model, state,"
         " started_at, finished_at, duration_ms, tok_input, tok_output, tok_cache_read,"
-        " tok_cache_write) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " tok_cache_write, new_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             job_id, seq, reason, target, backend, model, state, started_at,
-            finished_at, duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write,
+            finished_at, duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write, new_session,
         ),
     )
 
@@ -875,5 +878,101 @@ def test_stats_series_mean_attempt_duration_by_project_merges_worktrees_removed_
             "/missing/orphan": 400.0,
             "/unmapped/repo": 0.0,
         }
+    finally:
+        db._connection.close()
+
+
+_NS_NOW = datetime(2026, 1, 3, 0, 0, 0, tzinfo=UTC)
+_NS_B10 = "2026-01-02T10:15:00+00:00"
+_NS_B11 = "2026-01-02T11:15:00+00:00"
+
+
+def _ns_job(connection: sqlite3.Connection, job_id: str, project_id: str, agent: str, state: str = "succeeded") -> None:
+    connection.execute(
+        "INSERT OR IGNORE INTO projects(id, root, created_at) VALUES (?, ?, 'now')", (project_id, f"/{project_id}"),
+    )
+    connection.execute(
+        "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json, created_at, finished_at, updated_at)"
+        " VALUES (?, ?, ?, 'base', 's', ?, '{}', ?, ?, ?)",
+        (job_id, project_id, agent, state, _NS_B10, None if state == "running" else _NS_B10, _NS_B10),
+    )
+
+
+def _ns_bucket(result: dict, hour: int) -> dict:
+    start_s = int(datetime(2026, 1, 2, hour, 0, 0, tzinfo=UTC).timestamp())
+    return next(entry for entry in result["series"] if entry["start_s"] == start_s)
+
+
+def test_stats_new_sessions_counts_v7_attempts_by_target_agent_project_and_bucket() -> None:
+    db = _empty_db()
+    try:
+        conn = db._connection
+        _ns_job(conn, "j1", "pa", "impl")
+        _ns_job(conn, "j2", "pb", "review")
+        _insert_attempt_row(conn, "j1", 1, target="t-b", backend="codex", started_at=_NS_B10, new_session=1)
+        _insert_attempt_row(conn, "j1", 2, target="t-b", backend="codex", started_at=_NS_B10, new_session=0)
+        _insert_attempt_row(conn, "j1", 3, target="t-a", backend="claude", started_at=_NS_B11, new_session=1)
+        _insert_attempt_row(conn, "j2", 1, target="t-a", backend="claude", started_at=_NS_B10, new_session=1)
+        _insert_attempt_row(conn, "j2", 2, target="t-b", backend="codex", started_at=_NS_B10, new_session=1)
+        result = get_stats(db, 1, 0, now=_NS_NOW)
+        assert result["new_sessions"] == {
+            "total": 4,
+            "unknown_attempts": 0,
+            "by_target": [
+                {"target": "t-a", "backend": "claude", "sessions": 2},
+                {"target": "t-b", "backend": "codex", "sessions": 2},
+            ],
+            "by_agent": {"impl": 2, "review": 2},
+            "by_project": {"/pa": 2, "/pb": 2},
+        }
+        assert _ns_bucket(result, 10)["new_sessions_by_target"] == {"t-b": 2, "t-a": 1}
+        assert _ns_bucket(result, 10)["new_sessions_unknown"] == 0
+        assert _ns_bucket(result, 11)["new_sessions_by_target"] == {"t-a": 1}
+        assert _ns_bucket(result, 9)["new_sessions_by_target"] == {}
+    finally:
+        db._connection.close()
+
+
+def test_stats_new_sessions_counts_pre_v7_attempts_as_unknown_not_zero() -> None:
+    db = _empty_db()
+    try:
+        conn = db._connection
+        _ns_job(conn, "j1", "pa", "impl")
+        _insert_attempt_row(conn, "j1", 1, started_at=_NS_B10)
+        _insert_attempt_row(conn, "j1", 2, started_at=_NS_B11)
+        result = get_stats(db, 1, 0, now=_NS_NOW)
+        assert result["new_sessions"] == {
+            "total": 0, "unknown_attempts": 2, "by_target": [], "by_agent": {}, "by_project": {},
+        }
+        assert _ns_bucket(result, 10)["new_sessions_unknown"] == 1
+        assert _ns_bucket(result, 11)["new_sessions_unknown"] == 1
+        assert _ns_bucket(result, 10)["new_sessions_by_target"] == {}
+    finally:
+        db._connection.close()
+
+
+def test_stats_new_sessions_mixed_window_and_running_attempt() -> None:
+    db = _empty_db()
+    try:
+        conn = db._connection
+        _ns_job(conn, "j1", "pa", "impl")
+        _ns_job(conn, "j2", "pa", "impl", state="running")
+        _insert_attempt_row(conn, "j1", 1, target="t-a", started_at=_NS_B10)
+        _insert_attempt_row(conn, "j1", 2, target="t-a", started_at=_NS_B10, new_session=0)
+        _insert_attempt_row(conn, "j1", 3, target="t-a", started_at=_NS_B10, new_session=1)
+        _insert_attempt_row(conn, "j2", 1, target="", backend="", state="running", started_at=_NS_B10, new_session=1)
+        result = get_stats(db, 1, 0, now=_NS_NOW)
+        sessions = result["new_sessions"]
+        assert sessions["total"] == 2
+        assert sessions["unknown_attempts"] == 1
+        assert sessions["by_target"] == [
+            {"target": "", "backend": "", "sessions": 1},
+            {"target": "t-a", "backend": "codex", "sessions": 1},
+        ]
+        assert sessions["by_agent"] == {"impl": 2}
+        assert sessions["by_project"] == {"/pa": 2}
+        bucket = _ns_bucket(result, 10)
+        assert bucket["new_sessions_by_target"] == {"t-a": 1, "": 1}
+        assert bucket["new_sessions_unknown"] == 1
     finally:
         db._connection.close()

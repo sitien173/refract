@@ -467,6 +467,7 @@ test("overview stats panels match /dashboard/api/stats, switch windows with URL 
     work_delegated: { worker_hours: number; success_rate: number };
     failover_saves: { skipped_targets: number; retries: number };
     tokens: { total: { cache_hit_ratio: number } };
+    new_sessions: { total: number };
   };
 
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
@@ -481,6 +482,9 @@ test("overview stats panels match /dashboard/api/stats, switch windows with URL 
   await expect(statValue("Worker hours")).toContainText(formatFixed(stats7.work_delegated.worker_hours, 2));
   await expect(statValue("Cache hit ratio")).toContainText(`${formatFixed(stats7.tokens.total.cache_hit_ratio * 100, 1)}%`);
   await expect(statValue("Failover saves")).toContainText((stats7.failover_saves.skipped_targets + stats7.failover_saves.retries).toLocaleString());
+  await expect(page.getByRole("region", { name: "Sessions", exact: true }).getByRole("region", { name: "New worker sessions", exact: true })).toContainText(
+    stats7.new_sessions.total.toLocaleString(),
+  );
 
   // Each window refetches stats, and the Jobs finished panel shows that window's total.
   for (const [label, days] of [

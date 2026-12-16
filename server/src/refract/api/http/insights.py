@@ -111,7 +111,7 @@ _ROWS = (
 _ATTEMPT_ROWS = (
     "SELECT a.reason, a.backend, a.model, a.started_at, a.finished_at, a.duration_ms,"
     " a.tok_input, a.tok_output, a.tok_cache_read, a.tok_cache_write,"
-    " COALESCE(p.root, '') AS project_root"
+    " COALESCE(p.root, '') AS project_root, COALESCE(a.target, '') AS target, a.new_session"
     " FROM attempts a"
     " LEFT JOIN jobs j ON j.id = a.job_id"
     " LEFT JOIN projects p ON p.id = j.project_id"
@@ -154,6 +154,8 @@ def _build_series(
     project_durations: list[dict[str, list[int]]] = [{} for _ in range(count)]
     model_tokens: list[dict[str, list[int]]] = [{} for _ in range(count)]
     reasons: list[dict[str, int]] = [{} for _ in range(count)]
+    new_by_target: list[dict[str, int]] = [{} for _ in range(count)]
+    new_unknown = [0] * count
 
     for row in records:
         index = _bucket_index(
@@ -175,7 +177,7 @@ def _build_series(
     sql_end = (end_utc + timedelta(days=2)).date().isoformat()
     for (
         reason, backend, model, started_at, finished_at, duration_ms,
-        tok_input, tok_output, tok_cache_read, tok_cache_write, project_root,
+        tok_input, tok_output, tok_cache_read, tok_cache_write, project_root, target, new_session,
     ) in connection.execute(_ATTEMPT_ROWS, (sql_start, sql_end, sql_start, sql_end)):
         start_idx = _bucket_index(
             _parse_utc(started_at), start_utc, end_utc, first_bucket_s, bucket_s, offset_s,
@@ -183,6 +185,10 @@ def _build_series(
         if start_idx is not None:
             reason_counts = reasons[start_idx]
             reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            if new_session is None:
+                new_unknown[start_idx] += 1
+            elif new_session == 1:
+                new_by_target[start_idx][target] = new_by_target[start_idx].get(target, 0) + 1
 
         finish_idx = _bucket_index(
             _parse_utc(finished_at), start_utc, end_utc, first_bucket_s, bucket_s, offset_s,
@@ -238,8 +244,38 @@ def _build_series(
             "mean_attempt_duration_ms_by_project": mean_duration,
             "tokens_by_model": tokens_map,
             "attempts_by_reason": reasons[idx],
+            "new_sessions_by_target": new_by_target[idx],
+            "new_sessions_unknown": new_unknown[idx],
         })
     return bucket_s, series
+
+
+def _new_sessions(connection: Any, start: datetime, end: datetime, repos: RepoMap | None) -> dict[str, Any]:
+    """Count attempts started in `[start, end)` that opened a new backend session; NULL rows are unknown."""
+    total = unknown = 0
+    by_target: dict[tuple[str, str], int] = {}
+    by_agent: dict[str, int] = {}
+    by_project: dict[str, int] = {}
+    for row in attempt_rows.new_session_rows(connection, start.isoformat(), end.isoformat()):
+        if row["new_session"] is None:
+            unknown += 1
+            continue
+        total += 1
+        key = (row["target"] or "", row["backend"] or "")
+        by_target[key] = by_target.get(key, 0) + 1
+        agent = row["agent"]
+        by_agent[agent] = by_agent.get(agent, 0) + 1
+        project = _project_duration_key(row["project_root"], repos)
+        by_project[project] = by_project.get(project, 0) + 1
+    ordered = sorted(by_target.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))
+    return {
+        "total": total,
+        "unknown_attempts": unknown,
+        "by_target": [{"target": target, "backend": backend, "sessions": sessions}
+                      for (target, backend), sessions in ordered],
+        "by_agent": by_agent,
+        "by_project": by_project,
+    }
 
 
 def get_stats(
@@ -335,6 +371,8 @@ def get_stats(
         connection, records, start, end, days, tz_offset_minutes, repos=repos,
     )
 
+    new_sessions = _new_sessions(connection, start, end, repos)
+
     return {
         "days": days,
         "bucket_s": bucket_s,
@@ -349,6 +387,7 @@ def get_stats(
                             "attempts_by_reason": by_reason,
                             "unknown_skipped_targets": unknown_skipped_targets,
                             "unknown_attempts": unknown_attempts},
+        "new_sessions": new_sessions,
         "tokens": {"total": with_cache_ratio(total_tokens),
                    "by_backend": add_cache_ratio(by_backend), "by_model": add_cache_ratio(by_model),
                    "by_target": add_cache_ratio(by_target)},

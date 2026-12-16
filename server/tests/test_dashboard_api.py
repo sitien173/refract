@@ -629,7 +629,12 @@ async def test_stats_api_returns_valid_body() -> None:
                 "mean_attempt_duration_ms_by_project": {},
                 "tokens_by_model": {},
                 "attempts_by_reason": {},
+                "new_sessions_by_target": {},
+                "new_sessions_unknown": 0,
             }
+        assert body["new_sessions"] == {
+            "total": 0, "unknown_attempts": 0, "by_target": [], "by_agent": {}, "by_project": {},
+        }
         assert body["tokens"]["total"] == {
             "input": 0,
             "uncached_input": 0,
