@@ -1137,3 +1137,111 @@ async def test_least_active_executor_routes_using_current_attempt_counts(tmp_pat
         assert [(row[0], row[1]) for row in rows] == [("initial", "b")]
     finally:
         await runtime.close()
+
+
+def _new_sessions(runtime, job) -> list[int | None]:
+    return [row[0] for row in runtime.database._connection.execute(
+        "SELECT new_session FROM attempts WHERE job_id=? ORDER BY seq", (job.id,))]
+
+
+def _store_session(session_id: str):
+    def prepare(runtime, project):
+        runtime.database.store_session(
+            project_id=project.id, session="s", agent="impl",
+            target_key=target_execution_key(runtime.config.targets[0]), backend_session_id=session_id,
+        )
+    return prepare
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_1_for_an_initial_attempt_with_no_stored_session(tmp_path) -> None:
+    runtime, job, _rows = await _run(tmp_path, ScriptedDrivers(OK), (target("a"),), session="s")
+    try:
+        assert _new_sessions(runtime, job) == [1]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_0_when_a_second_job_resumes_the_stored_session(tmp_path) -> None:
+    drivers = ScriptedDrivers(OK, OK)
+    runtime, first, _rows = await _run(tmp_path, drivers, (target("a"),), session="s")
+    try:
+        second = await runtime.wait((await runtime.submit(first.project_id, "impl", "again", session="s")).job_id, 10)
+        assert drivers.calls == [("a", ""), ("a", "sid")]
+        assert _new_sessions(runtime, first) == [1]
+        assert _new_sessions(runtime, second) == [0]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_1_for_a_fresh_job_even_with_a_stored_session(tmp_path) -> None:
+    drivers = ScriptedDrivers(OK)
+    runtime, job, _rows = await _run(
+        tmp_path, drivers, (target("a"),), prepare=_store_session("old"), session="s", fresh=True,
+    )
+    try:
+        assert drivers.calls == [("a", "")]
+        assert _new_sessions(runtime, job) == [1]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_0_then_1_when_a_fresh_session_retry_drops_the_stored_session(tmp_path) -> None:
+    drivers = ScriptedDrivers(OVERFLOW, OK)
+    runtime, job, rows = await _run(
+        tmp_path, drivers, (target("a"),), prepare=_store_session("old"), session="s",
+    )
+    try:
+        assert [r[0] for r in rows] == ["initial", "fresh_session"]
+        assert drivers.calls == [("a", "old"), ("a", "")]
+        assert _new_sessions(runtime, job) == [0, 1]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_0_for_a_resume_attempt_with_the_failed_session_id(tmp_path) -> None:
+    drivers = ScriptedDrivers(_TOOL_THEN_FAIL, OK)
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a"),))
+    try:
+        assert [r[0] for r in rows] == ["initial", "resume"]
+        assert drivers.calls == [("a", ""), ("a", "sid-1")]
+        assert _new_sessions(runtime, job) == [1, 0]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_1_for_a_retry_with_no_session_id(tmp_path) -> None:
+    drivers = ScriptedDrivers(TRANSIENT, OK)
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a", retry=RETRY),))
+    try:
+        assert [r[0] for r in rows] == ["initial", "retry"]
+        assert drivers.calls == [("a", ""), ("a", "")]
+        assert _new_sessions(runtime, job) == [1, 1]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_new_session_is_1_when_the_environment_revision_changes_and_0_when_it_stays(tmp_path) -> None:
+    revision = ["rev-1"]
+
+    def prepare(runtime, _project):
+        runtime.target_executor.environment_resolver = lambda _project, _target_id: ({"K": "v"}, revision[0])
+
+    drivers = ScriptedDrivers(OK, OK, OK)
+    tgt = replace(target("a"), env={"K": "v"})
+    runtime, first, _rows = await _run(tmp_path, drivers, (tgt,), prepare=prepare, session="s")
+    try:
+        project_id = first.project_id
+        same = await runtime.wait((await runtime.submit(project_id, "impl", "again", session="s")).job_id, 10)
+        revision[0] = "rev-2"
+        changed = await runtime.wait((await runtime.submit(project_id, "impl", "again", session="s")).job_id, 10)
+        assert drivers.calls == [("a", ""), ("a", "sid"), ("a", "")]
+        assert [_new_sessions(runtime, job) for job in (first, same, changed)] == [[1], [0], [1]]
+    finally:
+        await runtime.close()

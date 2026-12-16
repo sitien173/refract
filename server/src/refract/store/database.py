@@ -115,13 +115,15 @@ class Database:
             if row is not None and row["state"] == "running":
                 attempts.begin(conn, job_id, target)
 
-    def begin_attempt(self, job_id: str, target: str, reason: str, reasoning: str = "") -> int | None:
+    def begin_attempt(
+        self, job_id: str, target: str, reason: str, reasoning: str = "", new_session: bool | None = None,
+    ) -> int | None:
         """Open an attempt on `target` with the runner's reason; None when the job is no longer running."""
         with self._pool.transaction() as conn:
             row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None or row["state"] != "running":
                 return None
-            return attempts.begin_with_reason(conn, job_id, target, reason, reasoning)
+            return attempts.begin_with_reason(conn, job_id, target, reason, reasoning, new_session)
 
     def finish_attempt(
         self, attempt_id: int, state: str, *, failure_kind: str | None, replay_safe: bool, model: str = "",

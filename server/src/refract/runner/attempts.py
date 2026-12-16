@@ -333,7 +333,9 @@ class TargetExecutor(Invocation, TargetPool):
         self, job_id: str, target: TargetConfig, plan: ExecutionPlan, agent: str, session_id: str,
         attempt_number: int, cancel_event: CancelEvent, reason: str = "initial", reasoning: str = "",
     ) -> tuple[int | None, float, bool]:
-        attempt_id = await run_db(self.database.begin_attempt, job_id, target.id, reason, reasoning)
+        attempt_id = await run_db(
+            self.database.begin_attempt, job_id, target.id, reason, reasoning, new_session=not session_id,
+        )
         started_at = time.monotonic()
         log.info("Target attempt started", extra={"event": "target.attempt_started", "job_id": job_id, "target_id": target.id, "profile": plan.profile, "agent": agent, "attempt": attempt_number, "reason": reason, "timeout_s": plan.selection.timeout_s, "resumed_session": bool(session_id)})
         probed = await self.drivers.supports_structured_streaming(target, cancel_event)

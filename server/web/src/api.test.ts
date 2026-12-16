@@ -778,6 +778,39 @@ describe("stats API", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("parses new_sessions and the new session bucket keys, and still parses a response without them", () => {
+    const newSessions = {
+      total: 3,
+      unknown_attempts: 1,
+      by_target: [{ target: "codex-main", backend: "codex", sessions: 3 }],
+      by_agent: { "worker-implement": 3 },
+      by_project: { "/work/refract": 3 },
+    };
+    const bucket = {
+      start_s: 1767225600,
+      jobs_finished_by_state: {},
+      success_rate_by_target: {},
+      mean_attempt_duration_ms_by_project: {},
+      tokens_by_model: {},
+      attempts_by_reason: {},
+      new_sessions_by_target: { "codex-main": 3 },
+      new_sessions_unknown: 1,
+    };
+    const parsed = StatsResponseSchema.safeParse({ ...sampleStats, bucket_s: 3600, series: [bucket], new_sessions: newSessions });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.new_sessions).toEqual(newSessions);
+      expect(parsed.data.series?.[0]).toMatchObject({ new_sessions_by_target: { "codex-main": 3 }, new_sessions_unknown: 1 });
+    }
+
+    const { new_sessions_by_target: _t, new_sessions_unknown: _u, ...legacyBucket } = bucket;
+    const legacy = StatsResponseSchema.safeParse({ ...sampleStats, bucket_s: 3600, series: [legacyBucket] });
+    expect(legacy.success).toBe(true);
+    if (legacy.success) {
+      expect(legacy.data.new_sessions).toBeUndefined();
+    }
+  });
 });
 
 const sampleOverview = {

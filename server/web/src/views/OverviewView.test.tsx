@@ -191,7 +191,7 @@ describe("OverviewView", () => {
     expect(headings[0]).toHaveProperty("tagName", "H1");
     expect(headings[0]).toHaveTextContent("Overview");
     const h2Texts = headings.filter((h) => h.tagName === "H2").map((h) => h.textContent);
-    expect(h2Texts).toEqual(["Status", "Quotas", "Jobs", "Tokens", "Failover", "Targets"]);
+    expect(h2Texts).toEqual(["Status", "Quotas", "Jobs", "Tokens", "Failover", "Sessions", "Targets"]);
     const h3Texts = headings.filter((h) => h.tagName === "H3").map((h) => h.textContent);
     expect(h3Texts).toContain("Now running");
     expect(h3Texts).toContain("Needs attention");
@@ -702,10 +702,10 @@ describe("OverviewView", () => {
     expect(queuedState.previousElementSibling).toHaveAttribute("aria-hidden", "true");
   });
 
-  it("renders the 6 rows with a time range picker in the header", () => {
+  it("renders the 7 rows with a time range picker in the header", () => {
     const { onDaysChange } = renderOverview({ days: 30, stats: makeStats({ days: 30 }) });
 
-    for (const name of ["Status", "Jobs", "Tokens", "Failover", "Targets", "Quotas"]) {
+    for (const name of ["Status", "Jobs", "Tokens", "Failover", "Sessions", "Targets", "Quotas"]) {
       expect(screen.getByRole("region", { name })).toBeInTheDocument();
     }
     const picker = screen.getByRole("group", { name: "Time range" });
@@ -769,6 +769,68 @@ describe("OverviewView", () => {
     const kinds = within(failover).getByRole("region", { name: "Failover saves by kind" });
     expect(within(within(kinds).getByRole("region", { name: "Jobs saved by skipping a target" })).getByText("2")).toBeInTheDocument();
     expect(within(within(kinds).getByRole("region", { name: "Jobs saved by a same-target retry" })).getByText("1")).toBeInTheDocument();
+  });
+
+  describe("Sessions row", () => {
+    const NEW_SESSIONS = {
+      total: 7,
+      unknown_attempts: 0,
+      by_target: [{ target: "codex-main", backend: "codex", sessions: 7 }],
+      by_agent: { "worker-review": 2, "worker-implement": 5, "worker-audit": 2 },
+      by_project: { "/work/refract": 4, "/work/alpha": 3 },
+    };
+    const sessionsRow = () => screen.getByRole("region", { name: "Sessions" });
+    const bodyRows = (name: string) => within(within(sessionsRow()).getByRole("table", { name })).getAllByRole("row").slice(1);
+
+    it("shows the total, the by-target chart, and the agent and project tables sorted by count then key", () => {
+      const series = makeSeries().map((bucket) => ({ ...bucket, new_sessions_by_target: { "codex-main": 3 }, new_sessions_unknown: 0 }));
+      renderOverview({ stats: makeStats({ series, new_sessions: NEW_SESSIONS }) });
+
+      const row = sessionsRow();
+      expect(within(row).getByRole("region", { name: "New worker sessions" })).toHaveTextContent("7");
+      expect(within(row).queryByText(/Unknown for/)).not.toBeInTheDocument();
+      const chart = within(row).getByRole("region", { name: "New worker sessions by target" });
+      expect(within(chart).getByRole("table", { name: "New worker sessions by target legend" })).toHaveTextContent("codex-main");
+      expect(bodyRows("New worker sessions by agent").map((r) => r.textContent)).toEqual(["worker-implement5", "worker-audit2", "worker-review2"]);
+      expect(bodyRows("New worker sessions by project").map((r) => r.textContent)).toEqual(["/work/refract4", "/work/alpha3"]);
+    });
+
+    it("shows the unknown note and no zero-only claim when only unknown data exists", () => {
+      renderOverview({
+        stats: makeStats({
+          series: [],
+          new_sessions: { total: 0, unknown_attempts: 4, by_target: [], by_agent: {}, by_project: {} },
+        }),
+      });
+      const row = sessionsRow();
+      expect(within(row).getByText("Unknown for 4 attempts (recorded before schema 7).")).toBeInTheDocument();
+      expect(within(row).getByRole("region", { name: "New worker sessions" })).toHaveTextContent("0");
+      expect(within(row).getAllByText("No new worker sessions in this range.")).toHaveLength(2);
+    });
+
+    it("shows empty states for an empty window", () => {
+      renderOverview({ stats: makeStats({ series: [], new_sessions: { total: 0, unknown_attempts: 0, by_target: [], by_agent: {}, by_project: {} } }) });
+      const row = sessionsRow();
+      expect(within(row).getByRole("region", { name: "New worker sessions" })).toHaveTextContent("0");
+      expect(within(row).queryByText(/Unknown for/)).not.toBeInTheDocument();
+      expect(within(row).getAllByText("No new worker sessions in this range.")).toHaveLength(2);
+      expect(within(row).queryByRole("table", { name: "New worker sessions by agent" })).not.toBeInTheDocument();
+    });
+
+    it("shows empty states and does not crash when the response has no new_sessions", () => {
+      renderOverview({ stats: makeStats() });
+      const row = sessionsRow();
+      expect(within(row).getByRole("region", { name: "New worker sessions" })).toHaveTextContent("No session data");
+      expect(within(row).getAllByText("No new worker sessions in this range.")).toHaveLength(2);
+    });
+
+    it("places the Sessions row directly after the Failover row", () => {
+      renderOverview({ stats: makeStats({ new_sessions: NEW_SESSIONS }) });
+      const rows = within(screen.getByRole("main"))
+        .getAllByRole("heading", { level: 2 })
+        .map((h) => h.textContent);
+      expect(rows.indexOf("Sessions")).toBe(rows.indexOf("Failover") + 1);
+    });
   });
 
   it("says in both token chart descriptions that the charts count tokens per attempt", () => {

@@ -397,7 +397,7 @@ def test_stats_calls_api_and_prints_requested_output(monkeypatch, tmp_path, caps
     payload = {"days": 7, "work_delegated": {"by_state": {"succeeded": 1},
         "worker_hours": 1.0, "success_rate": 1.0}, "failover_saves": {"skipped_targets": 1, "retries": 0,
             "unknown_skipped_targets": 0, "unknown_attempts": 0},
-        "tokens": {"by_model": {"model": {}}}}
+        "tokens": {"by_model": {"model": {}}}, "new_sessions": {"total": 3}}
     raw_body = b'{ "days": 7 }\n'
     class Response:
         def __enter__(self): return self
@@ -423,6 +423,7 @@ def test_stats_calls_api_and_prints_requested_output(monkeypatch, tmp_path, caps
         assert captured.out.encode() == raw_body
     else:
         assert "Tokens by model: 1 models" in captured.out
+        assert captured.out.endswith("Tokens by model: 1 models\nNew worker sessions: 3\n")
         assert "Estimated cost" not in captured.out
 
 
@@ -490,8 +491,13 @@ def test_stats_malformed_response_exits_nonzero_without_traceback(monkeypatch, t
             b'{"work_delegated":{"by_state":{},"worker_hours":"x","success_rate":0},'
             b'"failover_saves":{},"tokens":{"by_model":{}}}'
         ),
+        (
+            b'{"work_delegated":{"by_state":{},"worker_hours":0,"success_rate":0},'
+            b'"failover_saves":{"skipped_targets":0,"retries":0},"tokens":{"by_model":{}}}'
+        ),
     ],
-    ids=["missing-keys", "list-payload", "null-payload", "wrong-field-type", "non-numeric-field"],
+    ids=["missing-keys", "list-payload", "null-payload", "wrong-field-type", "non-numeric-field",
+         "missing-new-sessions"],
 )
 def test_stats_unexpected_payload_shape_exits_nonzero_without_traceback(monkeypatch, tmp_path, capsys, body) -> None:
     from refract import cli

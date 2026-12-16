@@ -380,6 +380,7 @@ def _stats(args: argparse.Namespace) -> int:
             work = payload["work_delegated"]
             saves = payload["failover_saves"]
             tokens = payload["tokens"]["by_model"]
+            new_sessions = payload["new_sessions"]["total"]
             lines = (
                 (
                     f"Work delegated ({args.days} days): {sum(work['by_state'].values())} jobs; "
@@ -388,6 +389,7 @@ def _stats(args: argparse.Namespace) -> int:
                 ),
                 f"Failover saves: {sum(saves[key] for key in ('skipped_targets', 'retries'))}\n",
                 f"Tokens by model: {len(tokens)} models\n",
+                f"New worker sessions: {new_sessions}\n",
             )
         except (KeyError, TypeError, AttributeError, ValueError):
             sys.stderr.write("Refract stats response has an unexpected shape.\n")

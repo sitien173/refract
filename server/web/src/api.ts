@@ -188,6 +188,8 @@ export const StatsSeriesBucketSchema = z.object({
   mean_attempt_duration_ms_by_project: z.record(z.string(), z.number().nullable()),
   tokens_by_model: z.record(z.string(), StatsSeriesTokenEntrySchema),
   attempts_by_reason: z.record(z.string(), z.number()),
+  new_sessions_by_target: z.record(z.string(), z.number()).optional(),
+  new_sessions_unknown: z.number().optional(),
 });
 export type StatsSeriesBucket = z.infer<typeof StatsSeriesBucketSchema>;
 
@@ -224,6 +226,15 @@ export const StatsResponseSchema = z.object({
     by_model: z.record(z.string(), TokenTotalsSchema),
     by_target: z.record(z.string(), TokenTotalsSchema),
   }),
+  new_sessions: z
+    .object({
+      total: z.number(),
+      unknown_attempts: z.number(),
+      by_target: z.array(z.object({ target: z.string(), backend: z.string(), sessions: z.number() })),
+      by_agent: z.record(z.string(), z.number()),
+      by_project: z.record(z.string(), z.number()),
+    })
+    .optional(),
 });
 export const STATS_DAYS = [1, 7, 30, 365] as const;
 export type StatsDays = (typeof STATS_DAYS)[number];

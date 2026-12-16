@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `GET /dashboard/api/stats` now returns `new_sessions`, the count of attempts that started a new backend session, and each series bucket has `new_sessions_by_target` and `new_sessions_unknown`. `refract stats` prints `New worker sessions: <total>`. Attempts recorded before schema 7 count as unknown, not as zero.
+- The dashboard Overview now has a `Sessions` row after the Failover row. It shows the `New worker sessions` total, the new sessions by target as stacked bars, and tables of new sessions by agent and by project. It notes how many attempts are unknown.
+
 ## 4.1.14 - 2026-12-16
 
 - Each Coordinator progress card in the dashboard Now running panel now has a close button. It removes the card on the server for every viewer through the new `POST /dashboard/api/progress/close` route. The card comes back at the next progress update from its session.

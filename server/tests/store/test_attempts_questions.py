@@ -73,6 +73,42 @@ def test_attempt_backend_comes_from_the_job_plan(conn):
     assert [row["backend"] for row in attempts.for_job(conn, "j")] == ["codex", ""]
 
 
+@pytest.mark.parametrize(("new_session", "stored"), [(True, 1), (False, 0), (None, None)])
+def test_begin_with_reason_stores_the_new_session_flag(conn, new_session, stored):
+    attempts.begin_with_reason(conn, "j", "t1", "initial", new_session=new_session)
+    assert [row["new_session"] for row in attempts.for_job(conn, "j")] == [stored]
+
+
+def test_begin_with_reason_defaults_new_session_to_null(conn):
+    attempts.begin_with_reason(conn, "j", "t1", "initial")
+    assert attempts.for_job(conn, "j")[0]["new_session"] is None
+
+
+def test_padding_and_plain_begin_rows_keep_new_session_null(conn):
+    jobs.start(conn, "j")
+    attempts.begin(conn, "j", "t1")
+    jobs.finish(conn, "j", "succeeded", result="ok", target="t1", attempts=3, replay_safe=True)
+    assert [row["new_session"] for row in attempts.for_job(conn, "j")] == [None, None, None]
+
+
+def test_database_begin_attempt_stores_the_new_session_flag(tmp_path):
+    database = Database(tmp_path / "refract.db")
+    try:
+        database.upsert_project(project_id="p", root="/p")
+        database.create_job(job_id="a", project_id="p", agent="advise", profile="prof",
+                            prompt="hello", plan_json="{}", session="s")
+        database.start_job("a")
+        first = database.begin_attempt("a", "t1", "initial", new_session=True)
+        assert first is not None
+        database.finish_attempt(first, "failed", failure_kind="transient", replay_safe=True)
+        database.begin_attempt("a", "t1", "resume", new_session=False)
+        with database._pool.transaction() as c:
+            rows = attempts.for_job(c, "a")
+        assert [row["new_session"] for row in rows] == [1, 0]
+    finally:
+        database.close()
+
+
 def test_earlier_attempts_default_to_not_replay_safe_and_keep_recorded_evidence(conn):
     jobs.start(conn, "j")
     attempts.begin(conn, "j", "t1")

@@ -655,6 +655,7 @@ type StatsCharts = {
   tokens: ChartSeriesData;
   cacheRatio: ChartSeriesData;
   attempts: ChartSeriesData;
+  sessions: ChartSeriesData;
 };
 
 type StatsPanelState = {
@@ -690,6 +691,7 @@ function buildStatsCharts(stats: StatsResponse | null): StatsCharts | null {
       order: Object.keys(ATTEMPT_REASON_LABELS),
       labelMap: ATTEMPT_REASON_LABELS,
     }),
+    sessions: buildChartSeries({ buckets, bucketS, extract: (b) => b.new_sessions_by_target ?? {}, missing: "zero" }),
   };
 }
 
@@ -819,6 +821,61 @@ function FailoverRow({ stats, charts, panel }: { stats: StatsResponse | null; ch
           <StatPanel {...shared} title="Jobs saved by a same-target retry" value={count(saves?.retries ?? 0)} />
         </section>
         {unknown.length > 0 && <p className="text-xs text-muted-foreground">Unknown for {unknown.join(" and ")}.</p>}
+      </div>
+    </DashboardRow>
+  );
+}
+
+function SessionCountTable({ label, counts }: { label: string; counts: Readonly<Record<string, number>> }) {
+  const entries = Object.entries(counts).sort(([aKey, a], [bKey, b]) => b - a || aKey.localeCompare(bKey));
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium">{label}</h3>
+      {entries.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No new worker sessions in this range.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table aria-label={label} className="w-full text-left text-sm">
+            <thead className="text-muted-foreground">
+              <tr>
+                <th scope="col" className="py-2 pr-3 font-medium">
+                  Name
+                </th>
+                <th scope="col" className="py-2 text-right font-medium">
+                  Sessions
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map(([key, value]) => (
+                <tr key={key}>
+                  <td className="py-1 pr-3">{key}</td>
+                  <td className="py-1 text-right tabular-nums">{count(value)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SessionsRow({ stats, charts, panel }: { stats: StatsResponse | null; charts: StatsCharts | null; panel: StatsPanelState }) {
+  const shared = { ...panel, hasData: stats !== null };
+  const sessions = stats?.new_sessions;
+  return (
+    <DashboardRow id="sessions" title="Sessions">
+      <div className="flex flex-col gap-3">
+        <StatPanel {...shared} title="New worker sessions" value={sessions ? count(sessions.total) : "No session data"} muted={!sessions} />
+        {sessions && sessions.unknown_attempts > 0 && (
+          <p className="text-xs text-muted-foreground">Unknown for {plural(sessions.unknown_attempts, "attempt")} (recorded before schema 7).</p>
+        )}
+        <TimeSeriesPanel title="New worker sessions by target" variant="stacked-bar" data={charts?.sessions ?? null} {...panel} />
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <SessionCountTable label="New worker sessions by agent" counts={sessions?.by_agent ?? {}} />
+          <SessionCountTable label="New worker sessions by project" counts={sessions?.by_project ?? {}} />
+        </div>
       </div>
     </DashboardRow>
   );
@@ -1006,6 +1063,7 @@ export function OverviewView({
       <JobsRow charts={charts} panel={panel} />
       <TokensRow charts={charts} panel={panel} />
       <FailoverRow stats={stats} charts={charts} panel={panel} />
+      <SessionsRow stats={stats} charts={charts} panel={panel} />
 
       <TargetsRow targets={targets} loading={targetsLoading} error={targetsError} />
     </main>
