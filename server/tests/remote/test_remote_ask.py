@@ -39,6 +39,9 @@ from urllib.parse import urlsplit
 url = os.environ.get("REFRACT_ASK_URL", "")
 shim = shutil.which("refract")
 report = {"url": url, "token": "REFRACT_ASK_TOKEN" in os.environ, "shim": shim or ""}
+if shim:
+    with open(os.path.join(os.path.dirname(shim), "refract"), "rb") as launcher:
+        report["sh"] = launcher.read().decode()
 if url and shim:
     parts = urlsplit(url)
     body = json.dumps({"token": os.environ["REFRACT_ASK_TOKEN"], "steps": [{"title": "Raw", "status": "done"}]})
@@ -148,6 +151,9 @@ async def test_tunneled_shim_asks_and_reports_steps_and_a_foreign_host_is_refuse
     assert (url.hostname, url.path) == ("127.0.0.1", "/ask")
     assert url.port != port
     assert Path(report["shim"]).parent.name == "refract-bin"
+    # Git Bash runs the extensionless sh launcher, so it needs LF line ends and forward slashes on Windows too.
+    assert report["sh"].startswith("#!/bin/sh\nexec ")
+    assert "\r" not in report["sh"] and "\\" not in report["sh"]
     assert (report["own"], report["foreign"]) == (200, 403)
     assert report["steps"] == 0
     assert report["ask"][:2] == [0, "blue"]

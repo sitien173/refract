@@ -208,15 +208,19 @@ def _kill_tree(process, job):
 
 
 def install_shim(run_dir, name, env):
-    """Put a `refract` launcher for the ask shim in run_dir/name and that folder first on PATH."""
+    """Put `refract` launchers for the ask shim in run_dir/name and that folder first on PATH.
+
+    POSIX shells and Git Bash on Windows run the sh launcher. On Windows, cmd and PowerShell find refract.cmd
+    through PATHEXT and skip the file with no extension.
+    """
     folder = safe_child(run_dir, name)
     script = folder / "refract_shim.py"
+    launcher = folder / "refract"
+    python, shim = Path(sys.executable).as_posix(), script.as_posix()
+    launcher.write_bytes(f'#!/bin/sh\nexec {shlex.quote(python)} {shlex.quote(shim)} "$@"\n'.encode())
+    launcher.chmod(0o700)
     if os.name == "nt":
         (folder / "refract.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n')
-    else:
-        launcher = folder / "refract"
-        launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
-        launcher.chmod(0o700)
     env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
 
 
