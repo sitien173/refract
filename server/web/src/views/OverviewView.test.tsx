@@ -1354,6 +1354,76 @@ describe("OverviewView", () => {
       expect(within(screen.getByRole("region", { name: "Alpha rollout steps" })).queryByRole("table")).not.toBeInTheDocument();
     });
 
+    describe("wave placement", () => {
+      const wave = (overrides: Partial<CoordinatorProgress> = {}) =>
+        snapshot({
+          main_repo_root: "/work/alpha",
+          steps: [
+            { title: "Phase 3: Hook", status: "done" },
+            { title: "Phase 4: API", status: "in_progress" },
+            { title: "Phase 5: UI", status: "in_progress" },
+            { title: "Phase 6: Docs", status: "in_progress" },
+          ],
+          ...overrides,
+        });
+      const worktreeJob = (id: string, phase: string, overrides: Partial<OverviewActiveJob> = {}) =>
+        makeActiveJob({ id, project_root: `/work/alpha/.worktrees/${phase}`, repo_root: "/work/alpha", branch: `refract/plan/${phase}`, ...overrides });
+      const tableIds = (name: string) =>
+        within(within(nowRunning()).getByRole("table", { name }))
+          .getAllByRole("link")
+          .map((link) => link.textContent);
+
+      it("places each wave worktree job under the step of its phase in one card", () => {
+        renderProgress([wave()], [worktreeJob("job-p4", "phase-04"), worktreeJob("job-p5", "phase-05"), worktreeJob("job-p6", "phase-06")]);
+        expect(within(nowRunning()).getAllByRole("article")).toHaveLength(1);
+        expect(tableIds("Phase 4: API jobs")).toEqual(["job-p4"]);
+        expect(tableIds("Phase 5: UI jobs")).toEqual(["job-p5"]);
+        expect(tableIds("Phase 6: Docs jobs")).toEqual(["job-p6"]);
+        expect(within(nowRunning()).queryByRole("table", { name: "Now running jobs" })).not.toBeInTheDocument();
+        expect(within(nowRunning()).queryByRole("table", { name: "Alpha rollout jobs" })).not.toBeInTheDocument();
+      });
+
+      it("puts a job without a matching phase branch in the card-level table when several steps are in progress", () => {
+        renderProgress([wave()], [alphaJob({ id: "job-main", repo_root: "/work/alpha", branch: "feat/alpha" }), worktreeJob("job-p7", "phase-07")]);
+        const card = within(nowRunning()).getByRole("article");
+        expect(within(card).getByRole("table", { name: "Alpha rollout jobs" })).toBeInTheDocument();
+        expect(tableIds("Alpha rollout jobs")).toEqual(["job-main", "job-p7"]);
+        expect(within(within(card).getByRole("region", { name: "Alpha rollout steps" })).queryByRole("table")).not.toBeInTheDocument();
+        expect(within(nowRunning()).queryByRole("table", { name: "Now running jobs" })).not.toBeInTheDocument();
+      });
+
+      it("does not match Phase 1 to a Phase 10 step", () => {
+        renderProgress(
+          [
+            wave({
+              steps: [
+                { title: "Phase 10: Late", status: "in_progress" },
+                { title: "Phase 11: Later", status: "in_progress" },
+              ],
+            }),
+          ],
+          [worktreeJob("job-p1", "phase-01"), worktreeJob("job-p10", "phase-10")],
+        );
+        expect(tableIds("Phase 10: Late jobs")).toEqual(["job-p10"]);
+        expect(tableIds("Alpha rollout jobs")).toEqual(["job-p1"]);
+      });
+
+      it("prefers the card with the same project root over the repository fallback", () => {
+        renderProgress(
+          [wave(), wave({ repo_root: "/work/alpha/.worktrees/phase-05", title: "Worktree plan", steps: [{ title: "Build", status: "in_progress" }] })],
+          [worktreeJob("job-p5", "phase-05"), worktreeJob("job-p4", "phase-04")],
+        );
+        expect(tableIds("Build jobs")).toEqual(["job-p5"]);
+        expect(tableIds("Phase 4: API jobs")).toEqual(["job-p4"]);
+      });
+
+      it("never matches a null repository root to a null main repository root", () => {
+        renderProgress([wave({ main_repo_root: null })], [worktreeJob("job-null", "phase-04", { repo_root: null })]);
+        expect(tableIds("Now running jobs")).toEqual(["job-null"]);
+        expect(within(nowRunning()).queryByRole("table", { name: "Phase 4: API jobs" })).not.toBeInTheDocument();
+      });
+    });
+
     it("shows unmatched and null-root jobs in the flat table and hides it when every job is nested", () => {
       renderProgress(
         [snapshot()],

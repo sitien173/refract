@@ -959,6 +959,30 @@ describe("overview API", () => {
     expect(absent.data?.branch).toBeUndefined();
   });
 
+  it("parses repository fields on active jobs and main_repo_root on coordinator_progress", () => {
+    const job = sampleOverview.active[0];
+    expect(OverviewActiveJobSchema.parse({ ...job, repo_root: "/work/refract", branch: "refract/plan/phase-04" })).toMatchObject({
+      repo_root: "/work/refract",
+      branch: "refract/plan/phase-04",
+    });
+    expect(OverviewActiveJobSchema.parse({ ...job, repo_root: null, branch: null })).toMatchObject({ repo_root: null, branch: null });
+    const absentJob = OverviewActiveJobSchema.parse(job);
+    expect(absentJob.repo_root).toBeUndefined();
+    expect(absentJob.branch).toBeUndefined();
+
+    const progress = {
+      repo_root: "/work/refract/.worktrees/a",
+      title: "Phase 2",
+      steps: [{ title: "Card", status: "in_progress" }],
+      first_seen_at: "2026-12-10T09:00:00+00:00",
+      updated_at: "2026-12-10T09:05:00+00:00",
+      finished_at: null,
+    };
+    expect(CoordinatorProgressSchema.parse({ ...progress, main_repo_root: "/work/refract" }).main_repo_root).toBe("/work/refract");
+    expect(CoordinatorProgressSchema.parse({ ...progress, main_repo_root: null }).main_repo_root).toBeNull();
+    expect(CoordinatorProgressSchema.parse(progress).main_repo_root).toBeUndefined();
+  });
+
   it("parses effective_reasoning on job summary and detail, and reasoning on attempts", () => {
     expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: "medium" }).effective_reasoning).toBe("medium");
     expect(JobSummarySchema.parse({ ...sampleJobSummary, effective_reasoning: "" }).effective_reasoning).toBe("");

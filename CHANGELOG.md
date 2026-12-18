@@ -4,6 +4,9 @@
 
 - Claude Code session questions and turn-end replies now reach the dashboard and an optional Telegram bot. The first answer continues the session.
 - The `[telegram]` configuration section returns with `user_id` only. The `public_url`, `port`, and `host` keys still fail to load.
+- `GET /dashboard/api/overview` now returns `repo_root` and `branch` for each active job and `main_repo_root` for each Coordinator progress list. A job in a linked worktree reports the main repository root. Each value is `null` for an unmapped root.
+- The Claude Code progress hook now publishes Coordinator progress to the Git root of the session start directory. A Refract call in a linked worktree still moves worker polling there but no longer opens a second dashboard card for the same plan.
+- The dashboard Now running panel groups jobs from linked worktrees under the Coordinator card of their main repository. During a wave, each `phase-<NN>` worktree job appears under its `Phase <N>` step, and a job that fits no single step appears in a card-level table.
 
 ## 4.1.15 - 2026-12-16
 
