@@ -89,7 +89,7 @@ async def test_daemon_json_omits_mcp_token_and_creates_no_token_file_when_auth_o
     async with application.router.lifespan_context(application):
         assert not (home / "mcp_token").exists()
         data = json.loads((home / "daemon.json").read_text(encoding="utf-8"))
-        assert set(data) == {"token", "host", "port", "version", "pid"}
+        assert set(data) == {"token", "host", "port", "version", "pid", "ask_token"}
         assert "mcp_token" not in data
 
 
@@ -114,7 +114,7 @@ async def test_mcp_auth_creates_private_token_once_reuses_across_restarts_and_pu
         assert int(mcp_token, 16) >= 0
 
         data1 = json.loads(daemon_path.read_text(encoding="utf-8"))
-        assert set(data1) == {"token", "host", "port", "version", "pid", "mcp_token"}
+        assert set(data1) == {"token", "host", "port", "version", "pid", "ask_token", "mcp_token"}
         assert data1["mcp_token"] == mcp_token
         assert data1["token"] != mcp_token
         assert app1.state.refract_dashboard.shutdown_token == data1["token"]
@@ -126,7 +126,7 @@ async def test_mcp_auth_creates_private_token_once_reuses_across_restarts_and_pu
     app2 = server_app.create_application(cfg, host="127.0.0.1", port=9332)
     async with app2.router.lifespan_context(app2):
         data2 = json.loads(daemon_path.read_text(encoding="utf-8"))
-        assert set(data2) == {"token", "host", "port", "version", "pid", "mcp_token"}
+        assert set(data2) == {"token", "host", "port", "version", "pid", "ask_token", "mcp_token"}
         assert data2["mcp_token"] == mcp_token
         assert data2["token"] != first_shutdown_token
         assert data2["token"] != mcp_token

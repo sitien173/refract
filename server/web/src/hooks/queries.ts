@@ -1,12 +1,14 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
+  answerSessionAsk,
   type CoordinatorProgress,
   closeProgress,
   DashboardApiError,
   getJob,
   getOverview,
   getQuotas,
+  getSessionAsks,
   getStats,
   getTargets,
   getUpdate,
@@ -14,6 +16,8 @@ import {
   type JobDetail,
   type Overview,
   type Quotas,
+  type SessionAskAnswerBody,
+  type SessionAsks,
   type StatsDays,
   type StatsResponse,
   type TargetsResponse,
@@ -148,5 +152,29 @@ export function useStats(days: StatsDays, options?: { load?: (days: StatsDays, t
     queryFn: ({ signal }) => load(days, tzOffsetMinutes, signal),
     enabled,
     placeholderData: keepPreviousData,
+  });
+}
+
+export function useSessionAsks(options?: { load?: (signal?: AbortSignal) => Promise<SessionAsks>; enabled?: boolean }) {
+  const load = options?.load ?? getSessionAsks;
+  const enabled = options?.enabled ?? true;
+
+  return useQuery({
+    queryKey: ["session-asks"],
+    queryFn: ({ signal }) => load(signal),
+    enabled,
+    refetchInterval: enabled ? FALLBACK_POLL_MS : false,
+  });
+}
+
+/** A 409 means the other side answered first, so the list refreshes on success and on failure. */
+export function useAnswerSessionAsk(options?: { answer?: typeof answerSessionAsk }) {
+  const answer = options?.answer ?? answerSessionAsk;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (vars: { id: string; body: SessionAskAnswerBody }) => answer(vars.id, vars.body),
+    retry: false,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["session-asks"] }),
   });
 }

@@ -608,3 +608,55 @@ export function getUpdate(fetcherOrSignal?: typeof fetch | AbortSignal | { signa
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(UpdateStatusSchema, `${base}/update`, { signal }, fetcher);
 }
+
+export const SessionAskOptionSchema = z.object({
+  label: z.string(),
+  description: z.string().nullish(),
+});
+export type SessionAskOption = z.infer<typeof SessionAskOptionSchema>;
+
+export const SessionAskQuestionSchema = z.object({
+  question: z.string(),
+  header: z.string().nullish(),
+  options: z.array(SessionAskOptionSchema),
+  multiSelect: z.boolean().nullish(),
+});
+export type SessionAskQuestion = z.infer<typeof SessionAskQuestionSchema>;
+
+export const SessionAskSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["question", "reply"]),
+  session_id: z.string(),
+  cwd: z.string(),
+  questions: z.array(SessionAskQuestionSchema),
+  message: z.string(),
+  created_at: z.string(),
+  deadline_at: z.string(),
+});
+export type SessionAsk = z.infer<typeof SessionAskSchema>;
+
+export const SessionAsksSchema = z.object({ items: z.array(SessionAskSchema) });
+export type SessionAsks = z.infer<typeof SessionAsksSchema>;
+
+export const SessionAskAnswerResponseSchema = z.object({ state: z.string() });
+
+/** One answer: the chosen option labels and the free "Other" text. The server joins them with ", ". */
+export type SessionAskAnswer = { labels: string[]; other?: string };
+export type SessionAskAnswerBody = { answers: Record<string, SessionAskAnswer> } | { reply: string };
+
+export function getSessionAsks(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<SessionAsks> {
+  return request(SessionAsksSchema, `${base}/session-questions`, { signal }, fetcher);
+}
+
+export function answerSessionAsk(id: string, body: SessionAskAnswerBody, fetcher: typeof fetch = fetch): Promise<{ state: string }> {
+  return request(
+    SessionAskAnswerResponseSchema,
+    `${base}/session-questions/${encodeURIComponent(id)}/answer`,
+    {
+      method: "POST",
+      headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    fetcher,
+  );
+}

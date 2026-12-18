@@ -24,6 +24,7 @@ from refract.models import (
     SubmissionResult,
     TargetView,
 )
+from refract.notifications import send_session_ask_notification
 from refract.quotas import QuotaMonitor
 from refract.runner.attempts import TargetExecutor
 from refract.runner.drivers import DriverRegistry
@@ -38,23 +39,42 @@ from refract.scheduling.cancellation import Canceller, CancelStatus
 from refract.scheduling.hub import Hub
 from refract.scheduling.progress import ProgressBoard
 from refract.scheduling.scheduler import ProjectScheduler
+from refract.scheduling.session_asks import SessionAskRegistry
 from refract.scheduling.updates import UpdateNotifier
 from refract.scheduling.waiting import WaitResult, wait_jobs
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on, run_sync
+from refract.telegram.bot import TelegramBotClient
+from refract.telegram.relay import TelegramRelay
 
 log = get_logger("runtime")
+SESSION_ASK_SWEEP_INTERVAL_S = 1.0
+# `refract serve` hands the bot token over here after it removes it from `os.environ`.
+_telegram_token: str | None = None
+
+
+def provide_telegram_token(token: str | None) -> None:
+    """Keep the Telegram bot token in memory for the next `Runtime`."""
+    global _telegram_token
+    _telegram_token = token.strip() if token and token.strip() else None
 
 
 class Runtime:
-    def __init__(self, config: DaemonConfig, *, notifier: JobNotifier | None = None) -> None:
+    def __init__(
+        self, config: DaemonConfig, *, notifier: JobNotifier | None = None, telegram_token: str | None = None
+    ) -> None:
         self.config = config
+        self._telegram_token = telegram_token or _telegram_token
         self.config.home.mkdir(parents=True, exist_ok=True)
         self.database = Database(config.database_path)
         self.hub = Hub()
         self.progress_board = ProgressBoard()
         self._progress_timers: dict[str, asyncio.TimerHandle] = {}
         self.ask_registry = AskRegistry(self.database, self.hub)
+        self.session_asks = SessionAskRegistry(self.hub, timeout_s=config.session_ask_timeout_s)
+        self.session_asks_task: asyncio.Task[None] | None = None
+        self.telegram_relay: TelegramRelay | None = None
+        self._session_ask_notifications: set[asyncio.Task[None]] = set()
         self._closing = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.RLock()
@@ -135,6 +155,8 @@ class Runtime:
         await self.scheduler.start()
         self.retention.start()
         self.update_notifier.start()
+        await self._start_telegram_relay()
+        self.session_asks_task = asyncio.create_task(self._sweep_session_asks(), name="refract-session-ask-sweep")
         for job_id, _project_id in await run_db(self.database.queued_jobs):
             await self._enqueue_record(job_id)
         log.info("Scheduler started", extra={"event": "scheduler.started", "workers": self.scheduler.workers, "interrupted_jobs": interrupted, "queued_jobs": self.scheduler.queued_jobs})
@@ -147,10 +169,71 @@ class Runtime:
         self.hub.wake()
         await self.retention.stop()
         await self.update_notifier.stop()
+        sweep, self.session_asks_task = self.session_asks_task, None
+        if sweep is not None:
+            sweep.cancel()
+            await asyncio.gather(sweep, return_exceptions=True)
+        relay, self.telegram_relay = self.telegram_relay, None
+        if relay is not None:
+            await relay.stop()
+        pending = list(self._session_ask_notifications)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
         await self.scheduler.close()
         await self.canceller.drain()
         await run_sync(self.database.close)
         log.info("Scheduler stopped", extra={"event": "scheduler.stopped"})
+
+    async def _start_telegram_relay(self) -> None:
+        """Start the bot only when both the token and `[telegram]` exist. The client alone holds the token."""
+        token, self._telegram_token = self._telegram_token, None
+        user_id = self.config.telegram_user_id
+        if token and user_id is not None:
+            self.telegram_relay = TelegramRelay(self.session_asks, TelegramBotClient(token), user_id=user_id)
+            await self.telegram_relay.start()
+        elif token or user_id is not None:
+            missing = "[telegram] user_id" if token else "REFRACT_TELEGRAM_BOT_TOKEN"
+            log.warning(
+                "Telegram bot is off because %s is missing",
+                missing,
+                extra={"event": "telegram.relay.disabled"},
+            )
+
+    async def _sweep_session_asks(self) -> None:
+        """Expire lapsed session asks once a second and send the desktop notification of each due ask.
+
+        The registry publishes the hub signals. Each notification runs in its own task, so a slow
+        notification never delays the sweep.
+        """
+        while True:
+            await asyncio.sleep(SESSION_ASK_SWEEP_INTERVAL_S)
+            try:
+                _, due = self.session_asks.sweep()
+            except Exception:
+                log.warning("Session ask sweep failed", extra={"event": "session_ask.sweep_failed"}, exc_info=True)
+                continue
+            if self.telegram_relay is not None:
+                for ask in due:
+                    self.telegram_relay.on_due(ask)
+            if not due or not self.catalogs.current.notifications.enabled:
+                continue
+            for ask in due:
+                task = asyncio.create_task(self._notify_session_ask(ask.kind, Path(ask.cwd).name))
+                self._session_ask_notifications.add(task)
+                task.add_done_callback(self._session_ask_notifications.discard)
+
+    async def _notify_session_ask(self, kind: str, project_name: str) -> None:
+        """Send one desktop notification. A failure is logged without the ask text."""
+        try:
+            if not await run_sync(send_session_ask_notification, kind, project_name):
+                log.warning("Desktop notification failed", extra={"event": "session_ask.desktop_notification_failed"})
+        except Exception:
+            log.warning(
+                "Desktop notification failed",
+                extra={"event": "session_ask.desktop_notification_failed"},
+                exc_info=True,
+            )
 
     async def _enqueue_record(self, job_id: str) -> None:
         record = await run_db(self.database.job_record, job_id)

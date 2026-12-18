@@ -2,7 +2,20 @@ import { ChevronRight, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { CoordinatorProgress, Overview, OverviewActiveJob, Quotas, StatsDays, StatsResponse, Step, TargetsResponse } from "../api";
+import type {
+  answerSessionAsk as AnswerSessionAsk,
+  CoordinatorProgress,
+  Overview,
+  OverviewActiveJob,
+  Quotas,
+  SessionAsk,
+  SessionAsks,
+  StatsDays,
+  StatsResponse,
+  Step,
+  TargetsResponse,
+} from "../api";
+import { DashboardApiError } from "../api";
 import { CoordinatorProgressCard } from "../components/CoordinatorProgressCard";
 import { DashboardRow } from "../components/dashboard/DashboardRow";
 import { Panel } from "../components/dashboard/Panel";
@@ -10,7 +23,9 @@ import { StatPanel } from "../components/dashboard/StatPanel";
 import { formatDaysLabel, TimeRangePicker } from "../components/dashboard/TimeRangePicker";
 import { TimeSeriesPanel } from "../components/dashboard/TimeSeriesPanel";
 import { ProviderQuotaCard } from "../components/ProviderQuotaCard";
+import { SessionAskCard } from "../components/SessionAskCard";
 import { TargetsTable } from "../components/TargetsTable";
+import { useAnswerSessionAsk, useSessionAsks } from "../hooks/queries";
 import { fixed } from "../lib/format";
 import { formatReasoning, type JobStateTone, jobStateTone, normalizePathCompare } from "../lib/jobs";
 import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
@@ -43,6 +58,9 @@ export type OverviewViewProps = {
   onNavigate: (path: string) => void;
   anchor?: OverviewAnchor | null;
   nowMs?: number;
+  /** Replaces the session ask loader and the answer call, for tests. */
+  loadSessionAsks?: (signal?: AbortSignal) => Promise<SessionAsks>;
+  answerSessionAsk?: typeof AnswerSessionAsk;
 };
 
 type TileTone = "neutral" | "warning" | "error";
@@ -59,6 +77,7 @@ type TileSpec = {
 
 const TICK_MS = 1000;
 const TARGETS_ANCHOR = "#targets";
+const NEEDS_ATTENTION_ANCHOR = "#needs-attention-heading";
 const percent = (ratio: number) => `${fixed(ratio * 100, 1)}%`;
 const count = (value: number) => value.toLocaleString();
 
@@ -226,7 +245,13 @@ function buildHealthTile(overview: Overview | null, targets: TargetsResponse | n
   };
 }
 
-function buildNeedsYouTile(overview: Overview | null, questionJobs: OverviewActiveJob[], nearTimeoutJobs: OverviewActiveJob[], overviewError: string | null): TileSpec {
+function buildNeedsYouTile(
+  overview: Overview | null,
+  questionJobs: OverviewActiveJob[],
+  nearTimeoutJobs: OverviewActiveJob[],
+  sessionAskCount: number,
+  overviewError: string | null,
+): TileSpec {
   if (!overview) {
     return {
       title: "Needs you",
@@ -239,9 +264,10 @@ function buildNeedsYouTile(overview: Overview | null, questionJobs: OverviewActi
   }
 
   const uniqueJobIds = new Set([...questionJobs.map((j) => j.id), ...nearTimeoutJobs.map((j) => j.id)]);
-  const total = uniqueJobIds.size;
-  const questionLabel = questionJobs.length === 1 ? "question" : "questions";
-  const detail = `${questionJobs.length} ${questionLabel} · ${nearTimeoutJobs.length} near timeout`;
+  const total = uniqueJobIds.size + sessionAskCount;
+  const questionTotal = questionJobs.length + sessionAskCount;
+  const questionLabel = questionTotal === 1 ? "question" : "questions";
+  const detail = `${questionTotal} ${questionLabel} · ${nearTimeoutJobs.length} near timeout`;
 
   if (total > 0) {
     const firstJob = questionJobs[0] ?? nearTimeoutJobs[0];
@@ -250,7 +276,7 @@ function buildNeedsYouTile(overview: Overview | null, questionJobs: OverviewActi
       label: "Action needed",
       value: count(total),
       detail,
-      href: jobPath(firstJob.id),
+      href: firstJob ? jobPath(firstJob.id) : NEEDS_ATTENTION_ANCHOR,
       tone: "warning",
     };
   }
@@ -522,6 +548,8 @@ function NeedsAttentionCard({
   loading,
   error,
   questionJobs,
+  sessionAsks,
+  onAnswerSessionAsk,
   nearTimeoutJobs,
   nowMs,
   offsetMs,
@@ -531,15 +559,19 @@ function NeedsAttentionCard({
   loading: boolean;
   error: string | null;
   questionJobs: OverviewActiveJob[];
+  sessionAsks: SessionAsk[];
+  onAnswerSessionAsk: (id: string, body: Parameters<typeof AnswerSessionAsk>[1]) => Promise<unknown>;
   nearTimeoutJobs: OverviewActiveJob[];
   nowMs: number;
   offsetMs: number;
   onNavigate: (path: string) => void;
 }) {
+  const [answeredElsewhere, setAnsweredElsewhere] = useState<string[]>([]);
+  const missingAnsweredAsks = answeredElsewhere.filter((id) => !sessionAsks.some((ask) => ask.id === id));
   const hasData = overview !== null;
   const failuresCount = overview?.recent_failures.count ?? 0;
   const failureJobs = overview?.recent_failures.jobs ?? [];
-  const isEmpty = hasData && questionJobs.length === 0 && nearTimeoutJobs.length === 0 && failuresCount === 0;
+  const isEmpty = hasData && questionJobs.length === 0 && sessionAsks.length === 0 && missingAnsweredAsks.length === 0 && nearTimeoutJobs.length === 0 && failuresCount === 0;
 
   return (
     <section aria-labelledby="needs-attention-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
@@ -564,8 +596,28 @@ function NeedsAttentionCard({
         </p>
       )}
       {isEmpty && <p className="text-sm text-muted-foreground">Nothing needs you.</p>}
-      {hasData && !isEmpty && (
+      {((hasData && !isEmpty) || sessionAsks.length > 0 || missingAnsweredAsks.length > 0) && (
         <ul className="flex flex-col gap-2">
+          {missingAnsweredAsks.map((id) => (
+            <li key={`answered-session-ask-${id}`} role="status" className="rounded-md bg-warning-surface p-3 text-sm font-medium text-foreground ring-1 ring-warning/25">
+              Answered elsewhere
+            </li>
+          ))}
+          {sessionAsks.map((ask) => (
+            <li key={`session-ask-${ask.id}`}>
+              <SessionAskCard
+                ask={ask}
+                onSubmit={async (body) => {
+                  try {
+                    return await onAnswerSessionAsk(ask.id, body);
+                  } catch (error) {
+                    if (error instanceof DashboardApiError && error.status === 409) setAnsweredElsewhere((ids) => [...new Set([...ids, ask.id])]);
+                    throw error;
+                  }
+                }}
+              />
+            </li>
+          ))}
           {questionJobs.map((job) => {
             const href = jobPath(job.id);
             return (
@@ -999,7 +1051,11 @@ export function OverviewView({
   onNavigate,
   anchor = null,
   nowMs: overrideNowMs,
+  loadSessionAsks,
+  answerSessionAsk,
 }: OverviewViewProps) {
+  const sessionAsks = useSessionAsks({ load: loadSessionAsks }).data?.items ?? [];
+  const { mutateAsync: answerAsk } = useAnswerSessionAsk({ answer: answerSessionAsk });
   useScrollToAnchor(anchor, !overviewLoading && !statsLoading && !targetsLoading);
   const hasActive = (overview?.active.length ?? 0) > 0;
   const hasLiveRun = overview?.coordinator_progress?.some((snapshot) => snapshot.finished_at === null) ?? false;
@@ -1012,7 +1068,7 @@ export function OverviewView({
 
   const tiles: TileSpec[] = [
     buildHealthTile(overview, targets, overviewError, targetsError),
-    buildNeedsYouTile(overview, questionJobs, nearTimeoutJobs, overviewError),
+    buildNeedsYouTile(overview, questionJobs, nearTimeoutJobs, sessionAsks.length, overviewError),
     buildRunningTile(overview, overviewError),
   ];
 
@@ -1050,6 +1106,8 @@ export function OverviewView({
             loading={overviewLoading}
             error={overviewError}
             questionJobs={questionJobs}
+            sessionAsks={sessionAsks}
+            onAnswerSessionAsk={(id, body) => answerAsk({ id, body })}
             nearTimeoutJobs={nearTimeoutJobs}
             nowMs={nowMs}
             offsetMs={offsetMs}

@@ -468,6 +468,10 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     # Remove REFRACT_TOKEN once at daemon start so child worker processes do not inherit it.
     os.environ.pop("REFRACT_TOKEN", None)
+    # Read the Telegram bot token once and keep it in memory, so workers never inherit it.
+    from refract.runtime import provide_telegram_token
+
+    provide_telegram_token(os.environ.pop("REFRACT_TELEGRAM_BOT_TOKEN", None))
     logging_overrides = _logging_overrides(args)
     _refuse_non_loopback(getattr(args, "host", None))
     try:

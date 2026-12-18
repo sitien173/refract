@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   AttemptSchema,
+  answerSessionAsk,
   CoordinatorProgressSchema,
   closeProgress,
   DashboardApiError,
@@ -11,6 +12,7 @@ import {
   getLive,
   getOverview,
   getQuotas,
+  getSessionAsks,
   getStats,
   getTargets,
   getUpdate,
@@ -23,6 +25,7 @@ import {
   postJobAction,
   QuotasSchema,
   QuotaWindowSchema,
+  SessionAsksSchema,
   STATS_DAYS,
   StatsResponseSchema,
   submitFromJob,
@@ -1191,5 +1194,60 @@ describe("dismiss and visibility filters API", () => {
 
     await expect(closeProgress("/work/a", "old", fetcher as typeof fetch)).resolves.toEqual({ closed: false });
     await expect(closeProgress("", "x", fetcher as typeof fetch)).rejects.toMatchObject({ status: 400, code: "invalid_request" });
+  });
+});
+
+describe("session asks", () => {
+  const questionItem = {
+    id: "ask-1",
+    kind: "question",
+    session_id: "sess-1",
+    cwd: "/repo/app",
+    questions: [
+      {
+        question: "Which env?",
+        header: "Env",
+        options: [
+          { label: "staging", description: "Safe" },
+          { label: "prod", description: "" },
+        ],
+        multiSelect: false,
+      },
+    ],
+    message: "",
+    created_at: "2026-12-17T10:00:00Z",
+    deadline_at: "2026-12-17T10:10:00Z",
+  };
+  const replyItem = { ...questionItem, id: "ask-2", kind: "reply", questions: [], message: "Which file should I edit?" };
+
+  it("parses a list of question and reply asks", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { items: [questionItem, replyItem] }));
+    const controller = new AbortController();
+    const asks = await getSessionAsks(controller.signal, fetcher as typeof fetch);
+    expect(asks.items.map((item) => item.kind)).toEqual(["question", "reply"]);
+    expect(asks.items[0].questions[0].options[0]).toMatchObject({ label: "staging", description: "Safe" });
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/session-questions", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+  });
+
+  it("rejects a list whose item has an unknown kind", async () => {
+    expect(SessionAsksSchema.safeParse({ items: [{ ...questionItem, kind: "other" }] }).success).toBe(false);
+    const fetcher = vi.fn().mockResolvedValue(response(200, { items: [{ ...questionItem, kind: "other" }] }));
+    await expect(getSessionAsks(undefined, fetcher as typeof fetch)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("posts answers with the dashboard header and encodes the id", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { state: "answered" }));
+    const body = { answers: { "Which env?": { labels: ["staging"], other: "" } } };
+    await expect(answerSessionAsk("ask/1", body, fetcher as typeof fetch)).resolves.toEqual({ state: "answered" });
+    expect(fetcher).toHaveBeenCalledWith(
+      "/dashboard/api/session-questions/ask%2F1/answer",
+      expect.objectContaining({ method: "POST", headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    );
+  });
+
+  it("posts a reply and maps HTTP 409 to a DashboardApiError with status 409", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(409, { error: "Session ask is closed", code: "ask_closed" }));
+    await expect(answerSessionAsk("ask-2", { reply: "main.py" }, fetcher as typeof fetch)).rejects.toMatchObject({ status: 409, code: "ask_closed" });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ reply: "main.py" });
   });
 });

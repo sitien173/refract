@@ -29,6 +29,7 @@ NOTHING_MODIFIED = "Nothing was modified."
 class DashboardState:
     runtime: Any = None
     shutdown_token: str = ""
+    ask_token: str = ""
     request_exit: Callable[[], None] | None = None
     repos: RepoMap = field(default_factory=RepoMap)
     repo_refresher: RepoRefresher | None = None

@@ -13,6 +13,7 @@ mcp_auth = false
 quota_threshold_percent = 95
 quota_poll_interval_s = 300
 default_strategy = "quota-first"
+session_ask_timeout_s = 600
 
 [logging]
 level = "INFO"
@@ -22,6 +23,9 @@ backup_count = 5
 
 [notifications]
 enabled = true
+
+[telegram]
+user_id = 123456789
 
 # ------------------------------- Claude_Code ------------------------------------------
 

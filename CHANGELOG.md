@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Claude Code session questions and turn-end replies now reach the dashboard and an optional Telegram bot. The first answer continues the session.
+- The `[telegram]` configuration section returns with `user_id` only. The `public_url`, `port`, and `host` keys still fail to load.
+
 ## 4.1.15 - 2026-12-16
 
 - `GET /dashboard/api/stats` now returns `new_sessions`, the count of attempts that started a new backend session, and each series bucket has `new_sessions_by_target` and `new_sessions_unknown`. `refract stats` prints `New worker sessions: <total>`. Attempts recorded before schema 7 count as unknown, not as zero.

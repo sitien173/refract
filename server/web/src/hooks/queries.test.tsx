@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardApiError, type JobDetail, type Overview, type Quotas, type StatsDays, type StatsResponse, type TargetsResponse } from "../api";
 import { deferred } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets } from "./queries";
+import { FALLBACK_POLL_MS, useAnswerSessionAsk, useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useSessionAsks, useStats, useTargets } from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -553,5 +553,68 @@ describe("useCloseProgress", () => {
 
     expect(close).toHaveBeenCalledWith("/work/a", "2026-12-15T00:00:00+00:00");
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["overview"] });
+  });
+});
+
+describe("useSessionAsks", () => {
+  const sample = { items: [] };
+
+  it("loads session asks under the session-asks key and polls only while enabled", async () => {
+    vi.useFakeTimers();
+    try {
+      const queryClient = createTestQueryClient();
+      const load = vi.fn().mockResolvedValue(sample);
+      const hook = renderHook(({ enabled }: { enabled: boolean }) => useSessionAsks({ load, enabled }), {
+        initialProps: { enabled: false },
+        wrapper: createQueryWrapper(queryClient),
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(FALLBACK_POLL_MS * 2);
+      });
+      expect(load).not.toHaveBeenCalled();
+
+      hook.rerender({ enabled: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryData(["session-asks"])).toEqual(sample);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(FALLBACK_POLL_MS);
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("useAnswerSessionAsk", () => {
+  it("posts the answer and then invalidates the session-asks query", async () => {
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const answer = vi.fn().mockResolvedValue({ state: "answered" });
+    const { result } = renderHook(() => useAnswerSessionAsk({ answer }), { wrapper: createQueryWrapper(queryClient) });
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: "ask-1", body: { reply: "yes" } });
+    });
+
+    expect(answer).toHaveBeenCalledWith("ask-1", { reply: "yes" });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session-asks"] });
+  });
+
+  it("invalidates the session-asks query when the server answers 409, so the closed card disappears", async () => {
+    const queryClient = createTestQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const answer = vi.fn().mockRejectedValue(new DashboardApiError("Session ask is closed", 409, "ask_closed"));
+    const { result } = renderHook(() => useAnswerSessionAsk({ answer }), { wrapper: createQueryWrapper(queryClient) });
+
+    await act(async () => {
+      await expect(result.current.mutateAsync({ id: "ask-1", body: { reply: "yes" } })).rejects.toMatchObject({ status: 409 });
+    });
+
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session-asks"] });
   });
 });

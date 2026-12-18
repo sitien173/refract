@@ -1,7 +1,18 @@
-import { act, createEvent, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CoordinatorProgress, Overview, OverviewActiveJob, StatsResponse, StatsSeriesBucket, TargetsResponse, TargetView } from "../api";
+import {
+  type CoordinatorProgress,
+  DashboardApiError,
+  type Overview,
+  type OverviewActiveJob,
+  type SessionAsk,
+  type StatsResponse,
+  type StatsSeriesBucket,
+  type TargetsResponse,
+  type TargetView,
+} from "../api";
 import { dashboardRowStorageKey } from "../components/dashboard/DashboardRow";
+import { createQueryWrapper, createTestQueryClient } from "../test/query";
 import { OverviewView, type OverviewViewProps } from "./OverviewView";
 
 const SERVER_NOW = "2026-12-08T10:00:00Z";
@@ -159,7 +170,33 @@ function makeOverview(overrides: Partial<Overview> = {}): Overview {
   };
 }
 
-function renderOverview(overrides: Partial<OverviewViewProps> = {}) {
+const NO_SESSION_ASKS = () => Promise.resolve({ items: [] });
+
+function makeSessionAsk(overrides: Partial<SessionAsk> = {}): SessionAsk {
+  return {
+    id: "ask-1",
+    kind: "question",
+    session_id: "sess-1",
+    cwd: "/repo/app",
+    questions: [
+      {
+        question: "Which environment?",
+        header: "Env",
+        options: [
+          { label: "staging", description: "Safe" },
+          { label: "prod", description: "Live" },
+        ],
+        multiSelect: false,
+      },
+    ],
+    message: "",
+    created_at: "2026-12-08T09:59:00Z",
+    deadline_at: "2026-12-08T10:09:00Z",
+    ...overrides,
+  };
+}
+
+function renderOverview(overrides: Partial<OverviewViewProps> = {}, queryClient = createTestQueryClient()) {
   const onNavigate = vi.fn();
   const onDaysChange = vi.fn();
   const props: OverviewViewProps = {
@@ -177,9 +214,10 @@ function renderOverview(overrides: Partial<OverviewViewProps> = {}) {
     onDaysChange,
     onNavigate,
     nowMs: CLIENT_5M_AHEAD,
+    loadSessionAsks: NO_SESSION_ASKS,
     ...overrides,
   };
-  return { onNavigate, onDaysChange, ...render(<OverviewView {...props} />) };
+  return { onNavigate, onDaysChange, queryClient, ...render(<OverviewView {...props} />, { wrapper: createQueryWrapper(queryClient) }) };
 }
 
 describe("OverviewView", () => {
@@ -1162,9 +1200,16 @@ describe("OverviewView", () => {
       });
 
       it("keeps a finished run fixed at finished_at minus first_seen_at and starts no clock", () => {
-        renderLive([snapshot({ first_seen_at: "2026-12-08T09:59:40Z", finished_at: "2026-12-08T10:00:00Z" })]);
+        // The 30 s session asks refetch interval is a timer too, so look only for the 1 s clock interval.
+        vi.useFakeTimers({ now: Date.parse(SERVER_NOW), toFake: ["setInterval", "clearInterval", "Date"] });
+        const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+        renderOverview({
+          overview: makeOverview({ coordinator_progress: [snapshot({ first_seen_at: "2026-12-08T09:59:40Z", finished_at: "2026-12-08T10:00:00Z" })], active: [] }),
+          overviewFetchedAt: Date.parse(SERVER_NOW),
+          nowMs: undefined,
+        });
         expect(elapsed()).toHaveTextContent("20s");
-        expect(vi.getTimerCount()).toBe(0);
+        expect(setIntervalSpy.mock.calls.filter((call) => call[1] === 1000)).toHaveLength(0);
         act(() => {
           vi.advanceTimersByTime(5000);
         });
@@ -1380,6 +1425,125 @@ describe("OverviewView", () => {
       expect(within(rows[1]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("high");
       expect(within(rows[2]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
       expect(within(rows[3]).getAllByRole("cell")[reasoningIndex]).toHaveTextContent("default");
+    });
+  });
+
+  describe("session asks", { timeout: 20_000 }, () => {
+    it("shows a session question card in Needs attention, counts it in the Needs you tile, and keeps the job question", async () => {
+      renderOverview({
+        loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }),
+        overview: makeOverview({
+          active: [makeActiveJob({ id: "job-ask", pending_question: { question_id: "q-1", text: "Deploy?" }, deadline_at: "2026-12-08T10:30:00Z", timeout_s: 3600 })],
+        }),
+      });
+
+      const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+      expect(await within(needsAttention).findByRole("group", { name: /Which environment\?/ })).toBeInTheDocument();
+      expect(within(needsAttention).getByRole("link", { name: /Deploy\?/ })).toBeInTheDocument();
+      expect(within(needsAttention).queryByText("Nothing needs you.")).toBeNull();
+
+      const tile = within(screen.getByRole("region", { name: "Status summary" })).getAllByRole("link")[1];
+      expect(tile).toHaveAccessibleName(/Needs you.*Action needed.*2/i);
+      expect(tile).toHaveTextContent("2 questions · 0 near timeout");
+    });
+
+    it("turns the Needs you tile amber for a session ask alone and links it to the Needs attention card", async () => {
+      renderOverview({ loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }) });
+
+      await screen.findByRole("group", { name: /Which environment\?/ });
+      const tile = within(screen.getByRole("region", { name: "Status summary" })).getAllByRole("link")[1];
+      expect(tile).toHaveAttribute("data-tone", "warning");
+      expect(tile).toHaveAccessibleName(/Needs you.*Action needed.*1/i);
+      expect(tile).toHaveAttribute("href", "#needs-attention-heading");
+    });
+
+    it("shows and answers a session ask when the overview failed to load", async () => {
+      const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
+      renderOverview({ overview: null, overviewError: "Overview failed", loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }), answerSessionAsk });
+
+      const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+      fireEvent.click(await within(needsAttention).findByRole("radio", { name: /prod/ }));
+      fireEvent.click(within(needsAttention).getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-1", { answers: { "Which environment?": { labels: ["prod"], other: "" } } }));
+      expect(within(needsAttention).queryByText("Nothing needs you.")).toBeNull();
+    });
+
+    it("answers a single-choice question and sends the label", async () => {
+      const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
+      renderOverview({ loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }), answerSessionAsk });
+
+      fireEvent.click(await screen.findByRole("radio", { name: /prod/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-1", { answers: { "Which environment?": { labels: ["prod"], other: "" } } }));
+    });
+
+    it("answers a multi-choice question and sends every checked label", async () => {
+      const ask = makeSessionAsk({ questions: [{ question: "Which checks?", options: [{ label: "lint" }, { label: "unit" }, { label: "e2e" }], multiSelect: true }] });
+      const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
+      renderOverview({ loadSessionAsks: () => Promise.resolve({ items: [ask] }), answerSessionAsk });
+
+      fireEvent.click(await screen.findByRole("checkbox", { name: "lint" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "unit" }));
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-1", { answers: { "Which checks?": { labels: ["lint", "unit"], other: "" } } }));
+    });
+
+    it("answers with Other text", async () => {
+      const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
+      renderOverview({ loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }), answerSessionAsk });
+
+      fireEvent.change(await screen.findByRole("textbox", { name: /Other answer for Which environment\?/ }), { target: { value: "canary" } });
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-1", { answers: { "Which environment?": { labels: [], other: "canary" } } }));
+    });
+
+    it("shows a reply request with a text area and sends the reply", async () => {
+      const ask = makeSessionAsk({ id: "ask-2", kind: "reply", questions: [], message: "Which file should I edit?" });
+      const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
+      renderOverview({ loadSessionAsks: () => Promise.resolve({ items: [ask] }), answerSessionAsk });
+
+      expect(await screen.findByText("Which file should I edit?")).toBeInTheDocument();
+      fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), { target: { value: "main.py" } });
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-2", { reply: "main.py" }));
+    });
+
+    it("shows Answered elsewhere when the server answers 409", async () => {
+      let items = [makeSessionAsk()];
+      const loadSessionAsks = vi.fn(() => Promise.resolve({ items }));
+      const answerSessionAsk = vi.fn(() => {
+        items = [];
+        return Promise.reject(new DashboardApiError("Session ask is closed", 409, "ask_closed"));
+      });
+      renderOverview({ loadSessionAsks, answerSessionAsk });
+
+      fireEvent.click(await screen.findByRole("radio", { name: /staging/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Submit" }));
+
+      expect(await screen.findByText("Answered elsewhere")).toBeInTheDocument();
+      await waitFor(() => expect(loadSessionAsks).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("group", { name: /Which environment\?/ })).toBeNull();
+    });
+
+    it("refreshes the cards when the session-asks query is invalidated, as the session_question event does", async () => {
+      let items: SessionAsk[] = [];
+      const loadSessionAsks = vi.fn(() => Promise.resolve({ items }));
+      const { queryClient } = renderOverview({ loadSessionAsks });
+      await waitFor(() => expect(loadSessionAsks).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("group", { name: /Which environment\?/ })).toBeNull();
+
+      items = [makeSessionAsk()];
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["session-asks"] });
+      });
+
+      expect(await screen.findByRole("group", { name: /Which environment\?/ })).toBeInTheDocument();
+      expect(loadSessionAsks).toHaveBeenCalledTimes(2);
     });
   });
 });
