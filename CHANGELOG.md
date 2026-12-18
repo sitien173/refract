@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.16 - 2026-12-18
+
 - Claude Code session questions and turn-end replies now reach the dashboard and an optional Telegram bot. The first answer continues the session.
 - The `[telegram]` configuration section returns with `user_id` only. The `public_url`, `port`, and `host` keys still fail to load.
 - `GET /dashboard/api/overview` now returns `repo_root` and `branch` for each active job and `main_repo_root` for each Coordinator progress list. A job in a linked worktree reports the main repository root. Each value is `null` for an unmapped root.
