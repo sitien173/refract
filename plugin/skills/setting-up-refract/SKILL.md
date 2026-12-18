@@ -63,8 +63,9 @@ Each step ends on its stated completion criterion.
    home writable and every target executable resolved. On failure, fix the
    named target or path and rerun.
 9. **Serve.** Ask before starting `uv run refract serve` as a background
-   process. For a non-default host or port, the user exports `REFRACT_URL`
-   before restarting the client. Done when `list(path)` on the current Git
+   process. For a non-default host or port, the user sets `refract_url` in
+   `/plugin configure refract@refract` and restarts the client. Done when
+   `list(path)` on the current Git
    root succeeds and lists the configured profiles.
 
 ## Edge Cases

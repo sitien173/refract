@@ -1,4 +1,4 @@
-# Refract 4.1.16
+# Refract 5.0.0
 
 [![tests](https://github.com/sitien173/refract/actions/workflows/server.yml/badge.svg)](https://github.com/sitien173/refract/actions/workflows/server.yml)
 
@@ -14,7 +14,7 @@ Refract runs coding work through three gates: **Plan, Execute, Review**. Your in
 
 Refract has two parts:
 
-- **Plugin** in [`plugin/`](plugin): skills, slash commands, and a SessionStart hook for Claude Code, Antigravity, Codex, and Pi.
+- **Plugin** in [`plugin/`](plugin): skills, slash commands, and a SessionStart hook for Claude Code.
 - **Server** in [`server/`](server): a local daemon that queues jobs, routes them to worker CLIs, and exposes them over MCP and a web dashboard.
 
 ### Architecture
@@ -49,7 +49,7 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 - [uv](https://docs.astral.sh/uv/)
 - Git
 - At least one worker CLI on `PATH`: `codex`, `claude`, `pi`, or `agy`
-- A host agent for the plugin: Claude Code, Antigravity, Codex, or Pi
+- Claude Code as the plugin host
 
 ## Quick start
 
@@ -100,44 +100,19 @@ refract serve
 
 ### 4. Install the plugin
 
-Run `refract install` with the host you use:
+Install the Claude Code plugin:
 
 ```bash
 refract install -p claude
-refract install -p claude,codex,pi
-refract install -p all
 ```
 
-`-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`. Pass a comma list or repeat the flag. `all` means every host CLI found on PATH, plus `agy-ide` when the Antigravity IDE is present. Add `--dry-run` to print the planned commands without running them. Use `refract uninstall -p <host>` to remove the plugin. See the Installing section of [`plugin/README.md`](plugin/README.md) for scopes and sources.
+`-p` accepts `claude` or `all`. Add `--dry-run` to print the planned commands. Use `refract uninstall -p claude` to remove the plugin.
 
-For the standalone Antigravity IDE, which has no plugin CLI, `refract install -p agy-ide` copies the plugin (cloned from GitHub, or from a local clone passed with `--source /path/to/refract`) into `~/.gemini/config/plugins/refract/`. This is the one host where Refract writes files into your home directory itself. It marks what it copies and refuses to delete a directory it did not install. Antigravity does not load plugin slash commands, so invoke the skill names instead. See the Antigravity IDE section of [`plugin/README.md`](plugin/README.md).
-
-To install by hand, use the host's own commands.
-
-Claude Code:
+To install by hand:
 
 ```bash
 claude plugin marketplace add sitien173/refract
 claude plugin install refract@refract
-```
-
-Codex:
-
-```bash
-codex plugin marketplace add sitien173/refract
-codex plugin add refract@refract
-```
-
-Antigravity:
-
-```bash
-agy plugin install https://github.com/sitien173/refract
-```
-
-Pi:
-
-```bash
-pi install https://github.com/sitien173/refract
 ```
 
 When the daemon is not running, the plugin's SessionStart hook starts `refract serve` in the background.
@@ -150,8 +125,6 @@ When the daemon is not running, the plugin's SessionStart hook starts `refract s
 | `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
 | `/refract:execute-plan [target]` | Run one wave of phases through all three gates. |
 | `/refract:execute-plan-all [target]` | Run every wave through final audit without pausing. |
-
-In Pi, drop the `refract:` prefix, for example `/brainstorm`.
 
 ## Progress in Claude Code
 
@@ -183,14 +156,11 @@ REFRACT_DISABLE=1 claude -p "Summarize this repository"
 MCP bearer authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` under `[daemon]` in `~/.refract/config.toml` and restart the daemon to require `Authorization: Bearer <token>` on `/mcp`. The daemon creates `~/.refract/mcp_token` once (`0600` on POSIX; folder ACL on Windows), reuses it across restarts, and publishes `mcp_token` in `~/.refract/daemon.json` while keeping `/ask` and `/dashboard` unaffected.
 
 - **Claude Code:** export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code (`plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`).
-- **Pi:** the Pi extension reads `~/.refract/mcp_token` (or `REFRACT_TOKEN` if set) automatically.
-- **Codex:** keep `mcp_auth = false` with the plugin `.mcp.json`, or configure a manual `[mcp_servers.refract]` entry with `bearer_token_env_var = "REFRACT_TOKEN"` in `~/.codex/config.toml` and export `REFRACT_TOKEN`.
-- **Antigravity:** `plugin/mcp_config.json` does not send auth headers; keep `mcp_auth = false`.
 
 ## Repository layout
 
 ```text
-plugin/     host plugin: skills, commands, hooks, Pi extension, contract tests
+plugin/     host plugin: skills, hooks, contract tests
 server/     daemon, CLI, MCP tools, and dashboard
 server/web/ dashboard source; builds into server/src/refract/dashboard_static/app
 scripts/    release tooling

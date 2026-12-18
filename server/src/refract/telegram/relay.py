@@ -204,6 +204,16 @@ class TelegramRelay:
             self._send(sent, 0, _format(parts), None)
             self._send(sent, 1000, "Reply to this message to answer.", {"force_reply": True})
             return
+        if ask.kind == "permission":
+            parts = prefix + [(" requests permission\n\n<b>Tool:</b> ", False),
+                              (ask.tool_name, True), ("\n", False), (ask.description, True),
+                              ("\n\n<pre>", False), (ask.input_preview, True), ("</pre>", False)]
+            markup = {"inline_keyboard": [[
+                {"text": "Allow", "callback_data": f"p:{sent.short_id}:allow:0"},
+                {"text": "Deny", "callback_data": f"p:{sent.short_id}:deny:0"},
+            ]]}
+            self._send(sent, 0, _format(parts), markup)
+            return
         total = len(ask.questions)
         for index, question in enumerate(ask.questions):
             parts = list(prefix)
@@ -263,6 +273,10 @@ class TelegramRelay:
         self._client.edit_message_text(self._user_id, message_id, self._closed_text(ask, index), parse_mode="HTML")
 
     def _closed_text(self, ask: SessionAsk, index: int) -> str:
+        if ask.kind == "permission":
+            if ask.state == "answered":
+                return f"✅ Permission {ask.verdict} in {'dashboard' if ask.source == 'dashboard' else 'Telegram'}"
+            return "⏰ Expired" if ask.state == "expired" else "🚫 Closed"
         if ask.kind == "question":
             answer = ask.answers.get(str(ask.questions[index]["question"]), "")
             if ask.state == "answered":
@@ -307,9 +321,27 @@ class TelegramRelay:
         parts = str(callback.get("data", "")).split(":")
         sent = self._by_short.get(parts[1]) if len(parts) == 4 else None
         ask = self._registry.get(sent.ask_id) if sent is not None else None
-        if sent is None or ask is None or ask.state != "open" or ask.kind != "question":
+        if sent is None or ask is None or ask.state != "open":
             self._client.answer_callback_query(query_id, "Closed")
             self._client.edit_message_reply_markup(self._user_id, message_id)
+            return
+        if ask.kind == "permission":
+            if parts[0] != "p" or parts[2] not in {"allow", "deny"} or parts[3] != "0" or sent.message_ids.get(0) != message_id:
+                self._client.answer_callback_query(query_id, "Invalid")
+                return
+            try:
+                self._registry.resolve_permission(ask.id, parts[2], "telegram")
+            except (SessionAskClosed, KeyError):
+                self._client.answer_callback_query(query_id, "Closed")
+                self._client.edit_message_reply_markup(self._user_id, message_id)
+            except SessionAskInvalid:
+                self._client.answer_callback_query(query_id, "Invalid")
+            else:
+                self._client.answer_callback_query(query_id, "Saved")
+                self._client.edit_message_reply_markup(self._user_id, message_id)
+            return
+        if ask.kind != "question":
+            self._client.answer_callback_query(query_id, "Invalid")
             return
         try:
             action, question_index, option_index = parts[0], int(parts[2]), int(parts[3])

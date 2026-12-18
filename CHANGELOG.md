@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 5.0.0 - 2026-12-18
+
+- Relay channel permission requests to the dashboard and Telegram for Allow or Deny decisions.
+- Add an opt-in Claude Code channel for dashboard and Telegram replies in the channels research preview.
+- Notify interactive Claude Code sessions of current-project job endings and worker questions through the `refract watch` monitor.
+- Return an MCP task for supported Claude Code `wait` calls while jobs are running.
+- Add structured output for MCP list and wait calls and extend the Claude Code MCP server timeout.
+- Add plugin implementer and read-only reviewer agents for subagent execution.
+- Keep the existing slash commands as user-invocable skills.
+- Breaking: the Claude Code plugin MCP URL and sensitive token now come from the plugin options `refract_url` and `refract_token`. `REFRACT_URL` and `REFRACT_TOKEN` no longer configure the Claude Code plugin MCP entry.
+- Require Claude Code 2.1.323 or newer and validate the plugin strictly in CI.
+- Breaking: the plugin ships only Claude Code packaging. The Codex, Pi, and Antigravity host manifests, the Pi extension, and the root package.json files are removed.
+- Breaking: `refract install` and `refract uninstall` support only the `claude` host. `-p all` selects Claude Code.
+- Breaking: the plugin supports only Claude Code. Remove old host installs with `codex plugin remove refract@refract`, `agy plugin uninstall refract`, or `pi remove https://github.com/sitien173/refract`. For the Antigravity IDE user install, delete `~/.gemini/config/plugins/refract/`.
+
 ## 4.1.16 - 2026-12-18
 
 - Claude Code session questions and turn-end replies now reach the dashboard and an optional Telegram bot. The first answer continues the session.

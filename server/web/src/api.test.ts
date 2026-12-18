@@ -1253,6 +1253,14 @@ describe("session asks", () => {
     expect(fetcher).toHaveBeenCalledWith("/dashboard/api/session-questions", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
   });
 
+  it("parses permission asks without dropping their fields", () => {
+    const permission = { ...replyItem, kind: "permission", request_id: "req-1", tool_name: "Bash", description: "Run command", input_preview: "<script>" };
+    const result = SessionAsksSchema.parse({ items: [permission] });
+    expect(result.items[0]).toMatchObject(permission);
+    const { tool_name: _toolName, ...missingTool } = permission;
+    expect(SessionAsksSchema.safeParse({ items: [missingTool] }).success).toBe(false);
+  });
+
   it("rejects a list whose item has an unknown kind", async () => {
     expect(SessionAsksSchema.safeParse({ items: [{ ...questionItem, kind: "other" }] }).success).toBe(false);
     const fetcher = vi.fn().mockResolvedValue(response(200, { items: [{ ...questionItem, kind: "other" }] }));

@@ -62,5 +62,5 @@ it once every finding ends. Send the accepted findings only, `blocking` first:
 After a fix cycle, report again with `outcome` on each finding: `fixed` for a
 closed finding, `skipped` for accepted debt. The tool replaces only the chat
 list of findings. `journal.md`, the rejected count, and the `# REVIEW` block
-stay as they are. On other hosts, or when the call fails, list the findings in
+stay as they are. When the call fails, list the findings in
 chat. A failed call never changes a gate outcome.

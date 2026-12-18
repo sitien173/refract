@@ -107,7 +107,7 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
         assert tool.description
         assert len(tool.description) <= 2048
         assert "refract://" not in tool.description
-        assert tool.output_schema is None
+        assert (tool.output_schema is not None) == (tool.name in {"list", "wait"})
 
 
 def test_targets_unavailable_error_schema_carries_retry_delay_only_for_that_code() -> None:
@@ -505,8 +505,9 @@ async def test_all_tool_success_payloads_are_private_and_single_text_content(tmp
             assert len(response.content) == 1
             assert response.content[0].type == "text"
             wire = response.model_dump(by_alias=True, mode="json", exclude_none=True)
-            assert "structuredContent" not in wire
             payload = json.loads(response.content[0].text)
+            if "structuredContent" in wire:
+                assert wire["structuredContent"] == payload
             for attempt in payload.get("attempts", []):
                 attempt.pop("backend")  # wait attempts name the backend by design
             visit(payload)

@@ -167,12 +167,6 @@ Colocate unit tests: `Foo.test.tsx` beside `Foo.tsx`.
 
 Follow section 2. Guard entry points with `if __name__ == "__main__":`.
 
-### Pi extension
-
-`plugin/pi/extensions/refract.ts` follows the dashboard formatting: 2 spaces,
-double quotes, semicolons, `node:` import specifiers. Run processes with
-`execFileSync` and an argv array.
-
 ## 5. Markdown and skills
 
 - Use `-` bullets and one H1 per file. Give every code fence a language;
@@ -188,8 +182,7 @@ double quotes, semicolons, `node:` import specifiers. Run processes with
 - Link files with relative paths.
 - Skill files have line caps checked by `plugin/tests/test-contracts.sh`.
   Read its assertions before editing a pinned file.
-- Command files in `plugin/commands/` hold frontmatter and a single
-  "Invoke `<skill>`" line.
+- User-invocable slash commands are skills with `disable-model-invocation: true`.
 
 ## 6. Commits and changelog
 

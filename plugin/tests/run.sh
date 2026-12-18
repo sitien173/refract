@@ -9,10 +9,9 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 node --test "${repo_root}/tests/progress-rows.test.mjs"
 
 if command -v claude >/dev/null 2>&1; then
-    claude plugin validate "$repo_root"
+    claude plugin validate --strict "$repo_root"
     claude plugin test "$repo_root"
-fi
-
-if command -v agy >/dev/null 2>&1; then
-    agy plugin validate "$repo_root"
+elif [[ -n "${CI:-}" ]]; then
+    printf 'claude is required in CI\n' >&2
+    exit 1
 fi

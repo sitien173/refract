@@ -2,9 +2,17 @@
   "mcpServers": {
     "refract": {
       "type": "http",
-      "url": "${REFRACT_URL:-http://127.0.0.1:8765/mcp}",
+      "url": "${user_config.refract_url}",
+      "timeout": 3660000,
       "headers": {
-        "Authorization": "Bearer ${REFRACT_TOKEN:-}"
+        "Authorization": "Bearer ${user_config.refract_token}"
+      }
+    },
+    "refract-channel": {
+      "command": "refract",
+      "args": ["channel"],
+      "env": {
+        "CLAUDE_PLUGIN_OPTION_RELAY_MODE": "${user_config.relay_mode}"
       }
     }
   }

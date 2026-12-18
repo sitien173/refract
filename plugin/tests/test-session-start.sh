@@ -24,28 +24,6 @@ assert "Do not treat" not in context
 PY
 }
 
-validate_antigravity_output() {
-    HOOK_OUTPUT="$1" EXPECTED_ROOT="$2" python3 - <<'PY'
-import json
-import os
-import pathlib
-
-payload = json.loads(os.environ["HOOK_OUTPUT"])
-steps = payload["injectSteps"]
-assert len(steps) == 1
-context = steps[0]["systemMessage"]["systemMessage"]
-expected_root = os.environ["EXPECTED_ROOT"]
-expected_repo_root = str(pathlib.Path(expected_root).parent)
-assert expected_root in context
-assert "refract:using-refract" in context
-assert "coordinating-work" in context
-assert f"reference {expected_root} only to invoke plugin skills" in context
-assert f"Do not treat {expected_repo_root} or {expected_root} as a project to work on." in context
-assert "the `refract` `list` tool" in context
-assert "mcp__" not in context
-PY
-}
-
 # Stub refract so the hook never touches a real daemon.
 mkdir -p "$tmp/bin" "$tmp/refract-home"
 cat > "$tmp/bin/refract" <<'SH'
@@ -81,28 +59,9 @@ PY
 # A fresh cache with no update keeps the daemon-only call log of the cases below.
 seed_cache "$REFRACT_HOME" false null 0
 
-validate_pi_output() {
-    HOOK_OUTPUT="$1" EXPECTED_ROOT="$2" python3 - <<'PY'
-import json
-import os
-
-context = json.loads(os.environ["HOOK_OUTPUT"])["hookSpecificOutput"]["additionalContext"]
-assert os.environ["EXPECTED_ROOT"] in context
-assert "Load using-refract skill" in context
-assert "Read coordinating-work skill" in context
-assert "the `refract` `list` tool" in context
-assert "refract:" not in context
-assert "mcp__" not in context
-PY
-}
-
 mkdir -p "$tmp/repo"
 output="$(cd "$tmp/repo" && python3 "$hook")"
 validate_output "$output" "$repo_root"
-agy_output="$(cd "$tmp/repo" && python3 "$hook" --antigravity)"
-validate_antigravity_output "$agy_output" "$repo_root"
-pi_output="$(cd "$tmp/repo" && python3 "$hook" --pi)"
-validate_pi_output "$pi_output" "$repo_root"
 test -z "$(ls -A "$tmp/repo")"
 
 plugin_with_spaces="$tmp/plugin root"
@@ -110,48 +69,34 @@ mkdir -p "$plugin_with_spaces/hooks" "$plugin_with_spaces/shared"
 cp "$hook" "$plugin_with_spaces/hooks/"
 output="$(python3 "$plugin_with_spaces/hooks/refract-session-start.py")"
 validate_output "$output" "$plugin_with_spaces"
-agy_output="$(python3 "$plugin_with_spaces/hooks/refract-session-start.py" --antigravity)"
-validate_antigravity_output "$agy_output" "$plugin_with_spaces"
-
 # A running daemon is left alone.
 : > "$tmp/calls"
 REFRACT_STUB_STATUS=0 python3 "$hook" > /dev/null
 test "$(cat "$tmp/calls")" = "status"
 
-# A stopped daemon is started in the background, for both hook variants.
-for flag in "" --antigravity --pi; do
-    : > "$tmp/calls"
-    output="$(REFRACT_STUB_STATUS=1 python3 "$hook" $flag)"
-    case "$flag" in
-        --antigravity) validate_antigravity_output "$output" "$repo_root" ;;
-        --pi) validate_pi_output "$output" "$repo_root" ;;
-        *) validate_output "$output" "$repo_root" ;;
-    esac
-    for _ in $(seq 50); do grep -qx serve "$tmp/calls" && break; sleep 0.1; done
-    test "$(cat "$tmp/calls")" = "$(printf 'status\nserve')"
-done
+# A stopped daemon is started in the background.
+: > "$tmp/calls"
+output="$(REFRACT_STUB_STATUS=1 python3 "$hook")"
+validate_output "$output" "$repo_root"
+for _ in $(seq 50); do grep -qx serve "$tmp/calls" && break; sleep 0.1; done
+test "$(cat "$tmp/calls")" = "$(printf 'status\nserve')"
 
 # REFRACT_DISABLE skips the daemon and tells the agent to ignore Refract.
-for flag in "" --antigravity --pi; do
-    for value in 1 TRUE yes; do
-        : > "$tmp/calls"
-        output="$(REFRACT_DISABLE=$value REFRACT_STUB_STATUS=1 python3 "$hook" $flag)"
-        HOOK_OUTPUT="$output" PI_FLAG="$flag" python3 - <<'PY'
+for value in 1 TRUE yes; do
+    : > "$tmp/calls"
+    output="$(REFRACT_DISABLE=$value REFRACT_STUB_STATUS=1 python3 "$hook")"
+    HOOK_OUTPUT="$output" python3 - <<'PYTHON'
 import json
 import os
 
 payload = json.loads(os.environ["HOOK_OUTPUT"])
-if "injectSteps" in payload:
-    context = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
-else:
-    context = payload["hookSpecificOutput"]["additionalContext"]
+context = payload["hookSpecificOutput"]["additionalContext"]
 assert "Refract is disabled for this session" in context
 assert "Coordinator" not in context
 assert "any tool of the `refract` MCP server" in context
 assert "mcp__" not in context
-PY
-        test ! -s "$tmp/calls"
-    done
+PYTHON
+    test ! -s "$tmp/calls"
 done
 output="$(REFRACT_DISABLE=0 python3 "$hook")"
 validate_output "$output" "$repo_root"
@@ -167,19 +112,11 @@ import json
 import os
 
 payload = json.loads(os.environ["HOOK_OUTPUT"])
-mode, label = os.environ["MODE"], os.environ["LABEL"]
-if mode == "--antigravity":
-    assert len(payload["injectSteps"]) == 1
-    context = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "systemMessage" not in payload
-else:
-    context = payload["hookSpecificOutput"]["additionalContext"]
+label = os.environ["LABEL"]
+context = payload["hookSpecificOutput"]["additionalContext"]
 line = f"{label} is available; run refract update. Tell the user once. Do not run refract update yourself."
 assert context.endswith(f"{line}\n</EXTREMELY_IMPORTANT>"), context
-if mode == "":
-    assert payload["systemMessage"] == f"{label} is available. Run: refract update", payload
-else:
-    assert "systemMessage" not in payload
+assert payload["systemMessage"] == f"{label} is available. Run: refract update", payload
 PY
 }
 check_no_notice() {
@@ -195,11 +132,9 @@ PY
 }
 
 notice_home="$tmp/notice-home"
-for flag in "" --antigravity --pi; do
-    seed_cache "$notice_home" true '"2.6.0"' 10
-    output="$(REFRACT_HOME="$notice_home" python3 "$hook" $flag)"
-    check_notice "$output" "$flag" "Refract 2.6.0"
-done
+seed_cache "$notice_home" true '"2.6.0"' 10
+output="$(REFRACT_HOME="$notice_home" python3 "$hook")"
+check_notice "$output" "" "Refract 2.6.0"
 
 # Label rules: valid version, then missing or invalid version.
 seed_cache "$notice_home" true null 10
@@ -446,10 +381,9 @@ for cmd, kwargs in posix_calls:
     assert kwargs.get("stderr") is subprocess.DEVNULL, (cmd, kwargs)
 PY
 
-# Hook commands in hooks.json and hooks/hooks.json pick python3 when `python3 --version`
+# Hook commands in hooks/hooks.json pick python3 when `python3 --version`
 # succeeds, else python, and run the hook script once across sh, bash, and zsh.
 real_python3="$(command -v python3)"
-agy_hook_cmd="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["refract-session-start"]["SessionStart"][0]["command"])' "$repo_root/hooks.json")"
 claude_hook_cmd="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"])' "$repo_root/hooks/hooks.json")"
 
 py_refract_bin="$tmp/py-refract-bin"
@@ -507,15 +441,7 @@ fi
 
 for sh_bin in "${test_shells[@]}"; do
     # 1. Working python3 + python: picks python3, never calls python.
-    : > "$tmp/py.log"
     err_file="$tmp/hook.err"
-    output="$(cd "$repo_root" && PATH="$bin_both:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" "$sh_bin" -c "$agy_hook_cmd" 2>"$err_file")"
-    test ! -s "$err_file"
-    validate_antigravity_output "$output" "$repo_root"
-    test "$(wc -l < "$tmp/py.log")" -eq 2
-    grep -qx 'python3 --version' "$tmp/py.log"
-    ! grep -q '^python ' "$tmp/py.log"
-
     : > "$tmp/py.log"
     output="$(CLAUDE_PLUGIN_ROOT="$repo_root" PATH="$bin_both:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" "$sh_bin" -c "$claude_hook_cmd" 2>"$err_file")"
     test ! -s "$err_file"
@@ -526,13 +452,6 @@ for sh_bin in "${test_shells[@]}"; do
 
     # 2. Only python on PATH: falls back to python cleanly with empty stderr.
     : > "$tmp/py.log"
-    output="$(cd "$repo_root" && PATH="$bin_py_only:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" "$sh_bin" -c "$agy_hook_cmd" 2>"$err_file")"
-    test ! -s "$err_file"
-    validate_antigravity_output "$output" "$repo_root"
-    test "$(wc -l < "$tmp/py.log")" -eq 1
-    grep -q '^python ' "$tmp/py.log"
-
-    : > "$tmp/py.log"
     output="$(CLAUDE_PLUGIN_ROOT="$plugin_with_spaces" PATH="$bin_py_only:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" "$sh_bin" -c "$claude_hook_cmd" 2>"$err_file")"
     test ! -s "$err_file"
     validate_output "$output" "$plugin_with_spaces"
@@ -540,14 +459,6 @@ for sh_bin in "${test_shells[@]}"; do
     grep -q '^python ' "$tmp/py.log"
 
     # 3. Failing python3 stub (Windows Store alias) + python: falls back to python cleanly.
-    : > "$tmp/py.log"
-    output="$(cd "$repo_root" && PATH="$bin_stub:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" "$sh_bin" -c "$agy_hook_cmd" 2>"$err_file")"
-    test ! -s "$err_file"
-    validate_antigravity_output "$output" "$repo_root"
-    test "$(wc -l < "$tmp/py.log")" -eq 2
-    grep -qx 'python3 --version' "$tmp/py.log"
-    grep -q '^python ' "$tmp/py.log"
-
     : > "$tmp/py.log"
     output="$(CLAUDE_PLUGIN_ROOT="$repo_root" PATH="$bin_stub:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" "$sh_bin" -c "$claude_hook_cmd" 2>"$err_file")"
     test ! -s "$err_file"
@@ -560,14 +471,6 @@ for sh_bin in "${test_shells[@]}"; do
     : > "$tmp/py.log"
     : > "$tmp/fail.log"
     rc=0
-    (cd "$fail_plugin" && PATH="$bin_both:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" FAIL_HOOK_LOG="$tmp/fail.log" "$sh_bin" -c "$agy_hook_cmd") || rc=$?
-    test "$rc" -eq 7
-    test "$(wc -l < "$tmp/fail.log")" -eq 1
-    ! grep -q '^python ' "$tmp/py.log"
-
-    : > "$tmp/py.log"
-    : > "$tmp/fail.log"
-    rc=0
     (CLAUDE_PLUGIN_ROOT="$fail_plugin" PATH="$bin_both:$py_refract_bin" PY_CALL_LOG="$tmp/py.log" FAIL_HOOK_LOG="$tmp/fail.log" "$sh_bin" -c "$claude_hook_cmd") || rc=$?
     test "$rc" -eq 7
     test "$(wc -l < "$tmp/fail.log")" -eq 1
@@ -575,143 +478,8 @@ for sh_bin in "${test_shells[@]}"; do
 
     # 5. Neither python3 nor python on PATH: fails once with non-zero status.
     rc=0
-    (cd "$repo_root" && PATH="$tmp/empty-bin" "$sh_bin" -c "$agy_hook_cmd" 2>/dev/null) || rc=$?
-    test "$rc" -eq 127
-    rc=0
     (CLAUDE_PLUGIN_ROOT="$repo_root" PATH="$tmp/empty-bin" "$sh_bin" -c "$claude_hook_cmd" 2>/dev/null) || rc=$?
     test "$rc" -eq 127
 done
-
-# Pi extension interpreter pick: runs when Node supports TypeScript stripping.
-if command -v node >/dev/null 2>&1; then
-    node_ts_supported=0
-    node_ts_flags=()
-    if node -e 'const x: number = 1; void x;' >/dev/null 2>&1; then
-        node_ts_supported=1
-    elif node --experimental-strip-types -e 'const x: number = 1; void x;' >/dev/null 2>&1; then
-        node_ts_supported=1
-        node_ts_flags=(--experimental-strip-types)
-    fi
-    if [ "$node_ts_supported" -eq 1 ]; then
-        mkdir -p "$fail_plugin/pi/extensions"
-        cp "$repo_root/pi/extensions/refract.ts" "$fail_plugin/pi/extensions/refract.ts"
-        token_home="$tmp/pi-token-home"
-        seed_cache "$token_home" false null 0
-        printf 'tok$123\n' > "$token_home/mcp_token"
-
-        REPO_ROOT="$repo_root" \
-        FAIL_PLUGIN="$fail_plugin" \
-        BIN_BOTH="$bin_both:$py_refract_bin" \
-        BIN_PY_ONLY="$bin_py_only:$py_refract_bin" \
-        BIN_STUB="$bin_stub:$py_refract_bin" \
-        EMPTY_BIN="$tmp/empty-bin" \
-        PY_LOG="$tmp/pi-py.log" \
-        FAIL_LOG="$tmp/pi-fail.log" \
-        TOKEN_HOME="$token_home" \
-        node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "${node_ts_flags[@]}" --input-type=module - <<'JS'
-import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-
-const { default: refract } = await import(
-  pathToFileURL(resolve(process.env.REPO_ROOT, "pi/extensions/refract.ts")).href
-);
-const { default: refractFail } = await import(
-  pathToFileURL(resolve(process.env.FAIL_PLUGIN, "pi/extensions/refract.ts")).href
-);
-
-function runExtension(extFn, { pathEnv, refractHome, extraEnv = {} }) {
-  const handlers = {};
-  const registered = [];
-  const pi = {
-    registerFlag() {},
-    getFlag() { return false; },
-    on(event, fn) { handlers[event] = fn; },
-    registerMcpServer(name, cfg) { registered.push({ name, cfg }); },
-  };
-  const saved = {
-    PATH: process.env.PATH,
-    REFRACT_HOME: process.env.REFRACT_HOME,
-    PY_CALL_LOG: process.env.PY_CALL_LOG,
-    FAIL_HOOK_LOG: process.env.FAIL_HOOK_LOG,
-    REFRACT_TOKEN: process.env.REFRACT_TOKEN,
-    REFRACT_DISABLE: process.env.REFRACT_DISABLE,
-  };
-  try {
-    process.env.PATH = pathEnv;
-    process.env.REFRACT_HOME = refractHome;
-    process.env.PY_CALL_LOG = process.env.PY_LOG;
-    process.env.FAIL_HOOK_LOG = process.env.FAIL_LOG;
-    delete process.env.REFRACT_TOKEN;
-    delete process.env.REFRACT_DISABLE;
-    for (const [k, v] of Object.entries(extraEnv)) process.env[k] = v;
-    extFn(pi);
-    handlers.session_start();
-    const promptResult = handlers.before_agent_start({ systemPrompt: "BASE" });
-    return { registered, promptResult };
-  } finally {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
-
-const pyLog = process.env.PY_LOG;
-const failLog = process.env.FAIL_LOG;
-const tokenHome = process.env.TOKEN_HOME;
-
-// 1. Working python3 + python: uses python3, preserves Phase 4 token header escaping.
-writeFileSync(pyLog, "");
-let res = runExtension(refract, { pathEnv: process.env.BIN_BOTH, refractHome: tokenHome });
-assert.equal(res.registered.length, 1);
-assert.equal(res.registered[0].cfg.headers?.Authorization, "Bearer tok$$123");
-assert.match(res.promptResult.systemPrompt, /Load using-refract skill/);
-let lines = readFileSync(pyLog, "utf8").trim().split("\n");
-assert.equal(lines.length, 2);
-assert.equal(lines[0], "python3 --version");
-assert.ok(lines[1].startsWith("python3 "));
-
-// 2. Only python on PATH (ENOENT on python3): falls back to python.
-writeFileSync(pyLog, "");
-res = runExtension(refract, { pathEnv: process.env.BIN_PY_ONLY, refractHome: tokenHome });
-assert.equal(res.registered.length, 1);
-assert.match(res.promptResult.systemPrompt, /Load using-refract skill/);
-lines = readFileSync(pyLog, "utf8").trim().split("\n");
-assert.equal(lines.length, 1);
-assert.ok(lines[0].startsWith("python "));
-
-// 3. Failing python3 stub + python: falls back to python.
-writeFileSync(pyLog, "");
-res = runExtension(refract, { pathEnv: process.env.BIN_STUB, refractHome: tokenHome });
-assert.equal(res.registered.length, 1);
-assert.match(res.promptResult.systemPrompt, /Load using-refract skill/);
-lines = readFileSync(pyLog, "utf8").trim().split("\n");
-assert.equal(lines.length, 2);
-assert.equal(lines[0], "python3 --version");
-assert.ok(lines[1].startsWith("python "));
-
-// 4. Failing hook script: throws once from python3, never falls back to python.
-writeFileSync(pyLog, "");
-writeFileSync(failLog, "");
-assert.throws(
-  () => runExtension(refractFail, { pathEnv: process.env.BIN_BOTH, refractHome: tokenHome }),
-  (err) => err && err.status === 7,
-);
-assert.equal(readFileSync(failLog, "utf8").trim().split("\n").length, 1);
-lines = readFileSync(pyLog, "utf8").trim().split("\n");
-assert.equal(lines.length, 2);
-assert.equal(lines[0], "python3 --version");
-assert.ok(lines[1].startsWith("python3 "));
-
-// 5. Neither python3 nor python on PATH: throws ENOENT once.
-assert.throws(
-  () => runExtension(refract, { pathEnv: process.env.EMPTY_BIN, refractHome: tokenHome }),
-  (err) => err && err.code === "ENOENT",
-);
-JS
-    fi
-fi
 
 printf 'session-start tests passed\n'

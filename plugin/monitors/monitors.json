@@ -1,0 +1,7 @@
+[
+  {
+    "name": "refract-jobs",
+    "description": "Refract job ends and worker questions for this project",
+    "command": "if command -v refract >/dev/null 2>&1; then exec refract watch; fi"
+  }
+]
