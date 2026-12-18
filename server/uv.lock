@@ -742,7 +742,7 @@ wheels = [
 
 [[package]]
 name = "refract"
-version = "4.1.16"
+version = "5.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "coding-agent-cli" },

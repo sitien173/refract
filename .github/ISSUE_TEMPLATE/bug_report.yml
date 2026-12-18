@@ -18,7 +18,7 @@ body:
     id: host
     attributes:
       label: Host
-      description: Claude Code, Codex, Antigravity, Pi, or another host.
+      description: Claude Code version.
     validations:
       required: true
   - type: input

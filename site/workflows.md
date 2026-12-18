@@ -15,8 +15,6 @@ nav_order: 3
 | `/refract:execute-plan [target]` | Run or resume one wave of phases through all three gates. |
 | `/refract:execute-plan-all [target]` | Autonomously execute all waves through final audit and consolidation. |
 
-In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`, `/execute-plan`, `/execute-plan-all`.
-
 ## Agents
 
 Each job runs one agent. An agent is a name that a profile maps to targets. The Refract plugin uses these agents:
@@ -32,7 +30,7 @@ The Coordinator sends all worker instructions in the prompt. To add an agent, ma
 
 ## Run without Refract
 
-Set `REFRACT_DISABLE=1` to skip the daemon check and tell the host agent to ignore Refract for that session:
+Set `REFRACT_DISABLE=1` to skip the daemon check and tell Claude Code to ignore Refract for that session:
 
 ```bash
 REFRACT_DISABLE=1 claude -p "Summarize this repository"

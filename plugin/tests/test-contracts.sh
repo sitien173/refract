@@ -5,15 +5,112 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+path = Path("monitors/monitors.json")
+assert path.is_file(), "job monitor missing"
+monitors = json.loads(path.read_text())
+assert len(monitors) == 1
+monitor = monitors[0]
+assert set(monitor) == {"name", "description", "command"}
+assert monitor["name"] == "refract-jobs"
+assert monitor["description"] == "Refract job ends and worker questions for this project"
+assert "${user_config." not in monitor["command"]
+with tempfile.TemporaryDirectory() as directory:
+    env = {**os.environ, "PATH": directory}
+    missing = subprocess.run(["/bin/sh", "-c", monitor["command"]], env=env, capture_output=True)
+    assert missing.returncode == 0 and not missing.stdout and not missing.stderr
+    executable = Path(directory) / "refract"
+    executable.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    executable.chmod(0o755)
+    present = subprocess.run(["/bin/sh", "-c", monitor["command"]], env=env, capture_output=True, text=True)
+    assert present.returncode == 0 and present.stdout == "watch\n" and not present.stderr
+PY
+
+python3 - <<'PY'
+import io
+import json
+import os
+import runpy
+import sys
+
+hook = runpy.run_path('hooks/refract-session-reply.py')
+main = hook['main']
+state = main.__globals__
+state['load_daemon'] = lambda: ('http://localhost', 'token')
+event = {'session_id': 'session-a', 'last_assistant_message': 'hello', 'prompt_id': 'turn-a'}
+os.environ.pop('REFRACT_JOB_ID', None)
+os.environ.pop('REFRACT_DISABLE', None)
+for mode in ('channel', 'hooks', ''):
+    calls = []
+    def post(base, token, path, body, timeout):
+        calls.append((path, body))
+        if path == '/session-ask':
+            return {'id': 'ask-a', 'deadline_s': 60}
+        return {'state': 'answered', 'reply': 'answer', 'source': 'telegram'}
+    state['post'] = post
+    os.environ['CLAUDE_PLUGIN_OPTION_RELAY_MODE'] = mode
+    sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps(event).encode()))
+    result = main()
+    expected = {'kind': 'reply', 'session_id': 'session-a', 'cwd': '', 'message': 'hello', 'prompt_id': 'turn-a'}
+    if mode == 'channel':
+        expected['channel'] = True
+    assert calls[0] == ('/session-ask', expected)
+    if mode == 'channel':
+        assert len(calls) == 1 and result is None, (calls, result)
+    else:
+        assert len(calls) == 2 and result == 'The user replied from Telegram: answer'
+PY
+
+python3 - <<'PY'
+from pathlib import Path
+
+implementer = Path("agents/implementer.md")
+assert implementer.is_file(), "implementer agent missing"
+assert "${CLAUDE_PLUGIN_ROOT}/shared/worker-contract.md" in implementer.read_text()
+assert "${CLAUDE_PLUGIN_ROOT}/shared/erp.md" in implementer.read_text()
+reviewer = Path("agents/reviewer.md")
+assert reviewer.is_file(), "reviewer agent missing"
+reviewer_text = reviewer.read_text()
+frontmatter = reviewer_text.split("---", 2)[1]
+assert "tools: Read, Grep, Glob, Bash" in frontmatter.splitlines(), "reviewer cannot run git or targeted tests"
+assert "disallowedTools: Edit, Write, NotebookEdit" in frontmatter, "reviewer edit tools not disallowed"
+assert "${CLAUDE_PLUGIN_ROOT}/skills/coordinating-work/references/review.md" in reviewer_text
+
+commands = {
+    "brainstorm": ("Clarify intent and trade-offs, confirm a design, and write the design document.", "[idea or feature to explore]", "Invoke `brainstorming`.\n\nIdea: $ARGUMENTS\n"),
+    "write-plan": ("Turn a confirmed design into a resumable phase-based implementation plan.", "[design document path or topic]", "Invoke `writing-plans`.\n\nDesign or topic: $ARGUMENTS\n"),
+    "execute-plan": ("Run one wave of an active or named plan through Plan → Execute → Review.", "[plan directory, slug, or phase number; optional] [--executor external|subagent|inline|hybrid]", "Invoke `executing-plans` to run one wave.\n\nTarget: $ARGUMENTS\n"),
+    "execute-plan-all": ("Autonomously execute all waves of a plan through final audit and consolidation without pausing.", "[plan directory or slug; optional] [--executor external|subagent|inline|hybrid]", "Invoke `executing-plans-autonomously` to run all remaining waves through final\naudit and consolidation.\n\nTarget: $ARGUMENTS\n"),
+    "report-issue": ("Draft a Refract bug report or enhancement issue and post it after your approval.", "[problem or idea; optional]", "Invoke `reporting-issues` to draft an issue for the Refract repository.\n\nRequest: $ARGUMENTS\n"),
+}
+for name, (description, hint, body) in commands.items():
+    path = Path("skills") / name / "SKILL.md"
+    assert path.is_file(), f"{path} missing"
+    text = path.read_text()
+    frontmatter, actual_body = text.removeprefix("---\n").split("\n---\n\n", 1)
+    assert f"name: {name}" in frontmatter.splitlines()
+    assert f"description: {description}" in frontmatter.splitlines()
+    assert f"argument-hint: {hint}" in frontmatter.splitlines()
+    assert "disable-model-invocation: true" in frontmatter.splitlines()
+    assert actual_body == body, name
+assert not Path("commands").exists(), "legacy commands directory still exists"
+assert "commands/   slash commands" not in Path("README.md").read_text(), "plugin layout still lists commands directory"
+assert "Command files in `plugin/commands/`" not in Path("../CONTRIBUTING.md").read_text(), "contributor guide still lists command files"
+assert "host plugin: skills, commands, hooks" not in Path("../README.md").read_text(), "repository layout still lists command files"
+assert "slash commands as user-invocable skills" in Path("../CHANGELOG.md").read_text(), "changelog entry missing"
+PY
+
 if grep -R -n -i -E 'openmcp|superpowers|ccg' \
-    commands hooks shared skills .antigravity-plugin plugin.json .claude-plugin .codex-plugin .mcp.json mcp_config.json hooks.json \
-    ../.claude-plugin/marketplace.json ../.agents/plugins/marketplace.json; then
+    hooks shared skills .claude-plugin .mcp.json ../.claude-plugin/marketplace.json; then
     printf 'legacy product name found in plugin surfaces\n' >&2
     exit 1
 fi
-
-rc=0; git -c core.excludesFile=/dev/null check-ignore -q --no-index ../.agents/plugins/marketplace.json || rc=$?
-[[ "$rc" -eq 1 ]] || { printf 'codex marketplace manifest is git-ignored or not in a git tree\n' >&2; exit 1; }
 
 # Nested `.agents` directories stay ignored.
 rc=0; git -c core.excludesFile=/dev/null check-ignore -q ../server/.agents/x || rc=$?
@@ -28,50 +125,15 @@ import re
 
 root = pathlib.Path.cwd()
 paths = [
-    root / ".agents/plugins.json",
-    root / ".antigravity-plugin/plugin.json",
-    root / "plugin.json",
     root / ".claude-plugin/plugin.json",
     root.parent / ".claude-plugin/marketplace.json",
-    root / ".codex-plugin/plugin.json",
-    root / "package.json",
-    root.parent / "package.json",
     root / ".mcp.json",
-    root / "mcp_config.json",
     root / "hooks/hooks.json",
-    root / "hooks.json",
 ]
 documents = {path: json.loads(path.read_text()) for path in paths}
-assert documents[root / ".agents/plugins.json"] == {
-    "entries": [{"path": "..", "include_only": ["plugin"]}]
-}
-
-agy_version = documents[root / ".antigravity-plugin/plugin.json"]["version"]
 plugin_version = documents[root / ".claude-plugin/plugin.json"]["version"]
 market_version = documents[root.parent / ".claude-plugin/marketplace.json"]["plugins"][0]["version"]
-codex_version = documents[root / ".codex-plugin/plugin.json"]["version"]
-pi_version = documents[root / "package.json"]["version"]
-pi_root_version = documents[root.parent / "package.json"]["version"]
-codex_market_path = root.parent / ".agents/plugins/marketplace.json"
-assert codex_market_path.is_file(), codex_market_path
-codex_market = json.loads(codex_market_path.read_text())
-assert codex_market["name"] == "refract"
-assert codex_market["plugins"][0]["name"] == "refract"
-codex_source = codex_market["plugins"][0]["source"]
-assert isinstance(codex_source, dict) and codex_source["path"] == "./plugin"
-assert (root.parent / codex_source["path"] / ".codex-plugin/plugin.json").is_file()
-
-assert agy_version == plugin_version == market_version == codex_version == pi_version == pi_root_version
-
-# The repository-root manifest lets `pi install` load the plugin from a git clone.
-pi_manifest = documents[root / "package.json"]
-pi_root_manifest = documents[root.parent / "package.json"]
-assert pi_root_manifest["private"] is True
-assert pi_root_manifest["peerDependencies"] == pi_manifest["peerDependencies"]
-for kind, paths in pi_manifest["pi"].items():
-    assert pi_root_manifest["pi"][kind] == [f"./plugin/{path.removeprefix('./')}" for path in paths], kind
-    for path in pi_root_manifest["pi"][kind]:
-        assert (root.parent / path).is_dir(), path
+assert plugin_version == market_version
 
 contract = (root / "skills/coordinating-work/references/tool-contract.md").read_text()
 contract_flat = " ".join(contract.split())
@@ -148,6 +210,9 @@ assert "planning continues" in setup and "Execute and Review use the [Executor f
 assert "Execute and Review stop" not in setup
 flat = lambda path: " ".join((root / path).read_text().split())
 executors = flat("skills/coordinating-work/references/executors.md")
+assert "`refract:implementer`" in executors, "implementer agent not routed"
+assert "`refract:reviewer`" in executors, "reviewer agent not routed"
+assert "general sub-agent" in executors, "general sub-agent fallback missing"
 assert "`external` -> `subagent` -> `inline`" in executors
 assert "1. An override in the request" in executors and "3. `git config --local refract.executor`." in executors and "4. `external`." in executors
 assert 'debt "Quality self-reviewed"' in executors
@@ -166,28 +231,28 @@ assert "`submit` with `from_job` takes only `path`, `target`, `fresh`, and `reas
 assert "`reason` is `initial`, `retry`, `fresh_session`, `fallback`, or `resume`" in contract
 assert "| `invalid_request` | Match the schema; pick a listed target or supported reasoning level. |" in contract
 
-agy_description = documents[root / ".antigravity-plugin/plugin.json"]["description"]
 plugin_description = documents[root / ".claude-plugin/plugin.json"]["description"]
-codex_description = documents[root / ".codex-plugin/plugin.json"]["description"]
-pi_description = documents[root / "package.json"]["description"]
-pi_root_description = documents[root.parent / "package.json"]["description"]
-assert agy_description == plugin_description == codex_description == pi_description == pi_root_description
+market_description = documents[root.parent / ".claude-plugin/marketplace.json"]["plugins"][0]["description"]
+assert plugin_description == market_description
 
-agy_manifest = documents[root / ".antigravity-plugin/plugin.json"]
-# The standalone Antigravity IDE reads only the root plugin.json.
-assert documents[root / "plugin.json"] == agy_manifest, "plugin.json must match .antigravity-plugin/plugin.json"
-assert agy_manifest.get("displayName"), "antigravity manifest needs a non-empty displayName"
-assert (root / agy_manifest.get("logo", "missing-logo")).is_file(), "antigravity manifest logo must name an existing file"
-logo = agy_manifest["logo"]
-assert not pathlib.Path(logo).is_absolute(), "antigravity manifest logo must be a relative path"
-assert (root / logo).resolve().is_relative_to(root.resolve()), "antigravity manifest logo must stay inside the plugin root"
-
+manifest = documents[root / ".claude-plugin/plugin.json"]
+assert manifest.get("engines", {}).get("claude-code") == ">=2.1.323", "minimum Claude Code version is missing"
+assert "userConfig" in manifest, "plugin configuration options are missing"
+assert manifest["userConfig"]["refract_url"]["default"] == "http://127.0.0.1:8765/mcp"
+assert manifest["userConfig"]["refract_token"]["sensitive"] is True
+assert manifest["userConfig"]["relay_mode"]["default"] == "hooks"
+assert manifest["channels"] == [{"server": "refract-channel", "displayName": "Refract"}]
+assert documents[root / ".mcp.json"]["mcpServers"]["refract-channel"] == {
+    "command": "refract", "args": ["channel"],
+    "env": {"CLAUDE_PLUGIN_OPTION_RELAY_MODE": "${user_config.relay_mode}"},
+}
 mcp = documents[root / ".mcp.json"]["mcpServers"]["refract"]
 assert mcp == {
     "type": "http",
-    "url": "${REFRACT_URL:-http://127.0.0.1:8765/mcp}",
+    "url": "${user_config.refract_url}",
+    "timeout": 3660000,
     "headers": {
-        "Authorization": "Bearer ${REFRACT_TOKEN:-}",
+        "Authorization": "Bearer ${user_config.refract_token}",
     },
 }
 assert "/home/" not in json.dumps(mcp)
@@ -197,31 +262,13 @@ default_port = int(re.search(
     re.M,
 ).group(1))
 default_endpoint = f"http://127.0.0.1:{default_port}/mcp"
-assert default_endpoint in mcp["url"]
-assert documents[root / "mcp_config.json"]["mcpServers"]["refract"] == {
-    "url": default_endpoint,
-}
-expected_agy_hook_cmd = (
-    'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
-    '"$py" ./hooks/refract-session-start.py --antigravity'
-)
+assert default_endpoint == manifest["userConfig"]["refract_url"]["default"]
 def expected_claude_hook_cmd_for(script):
     return (
         'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
         f'"$py" "${{CLAUDE_PLUGIN_ROOT}}/hooks/{script}"'
     )
 expected_claude_hook_cmd = expected_claude_hook_cmd_for("refract-session-start.py")
-assert documents[root / "hooks.json"] == {
-    "refract-session-start": {
-        "SessionStart": [
-            {
-                "type": "command",
-                "command": expected_agy_hook_cmd,
-                "timeout": 10,
-            }
-        ]
-    }
-}
 assert documents[root / "hooks/hooks.json"] == {
     "hooks": {
         "SessionStart": [
@@ -292,13 +339,6 @@ for mjs_path in mjs_files:
     ):
         assert forbidden not in mjs_text, f"{forbidden} found in {mjs_path.name}"
 assert default_endpoint in contract
-pi_extension = (root / "pi/extensions/refract.ts").read_text()
-assert f'"{default_endpoint}"' in pi_extension
-assert '"mcp_token"' in pi_extension
-assert "Authorization" in pi_extension
-assert '"--version"' in pi_extension
-assert '"python3"' in pi_extension and '"python"' in pi_extension
-assert 'execFileSync("python3", [resolve(' not in pi_extension
 assert "dependent jobs" not in coordinator
 assert "consolidation procedure" in (root / "skills/executing-plans/SKILL.md").read_text()
 assert "consolidation procedure" in (root / "skills/coordinating-work/references/review.md").read_text()
@@ -325,8 +365,8 @@ for path in (root / "shared").glob("*.md"):
     assert match and match.group(1) == plugin_version, path
 PY
 
-workflow_files=(commands hooks shared skills)
-public_workflow_files=(commands hooks shared skills)
+workflow_files=(hooks shared skills)
+public_workflow_files=(hooks shared skills)
 
 if grep -R -E 'git reset --soft|isolated worktree|execution worktree|job_integrate|parent_job_id|include_stage_outputs|from_stage|integration_base|integration_conflict|\.openmcp\.local\.toml|profile="code-review"|\.agents/shared|SESSION_ID|mcp__plugin_superpowers-ccg_openmcp__run|\bConductor\b|\bconductor\b' "${workflow_files[@]}"; then
     printf 'forbidden workflow pattern found\n' >&2
@@ -401,7 +441,7 @@ grep -q '^## Review Result$' shared/journal-template.md
 grep -q '^## Final Checkpoint$' shared/journal-template.md
 
 for skill in skills/*/SKILL.md; do
-    if [[ "$skill" != "skills/using-refract/SKILL.md" ]]; then
+    if [[ "$skill" != "skills/using-refract/SKILL.md" && ! "$skill" =~ ^skills/(brainstorm|write-plan|execute-plan|execute-plan-all|report-issue)/SKILL\.md$ ]]; then
         grep -qi 'owns' "$skill"
     fi
     if [[ "$skill" != "skills/coordinating-work/SKILL.md" ]]; then
@@ -430,7 +470,7 @@ for phrase in 'sitien173/refract' 'refract.issues' 'REFRACT_JOB_ID' 'Redaction c
     grep -qF -- "$phrase" "$issues_skill"
 done
 grep -qF 'load `reporting-issues`' skills/using-refract/SKILL.md
-grep -qF 'reporting-issues' commands/report-issue.md
+grep -qF 'reporting-issues' skills/report-issue/SKILL.md
 forms=../.github/ISSUE_TEMPLATE
 grep -qF 'labels: ["bug"]' "$forms/bug_report.yml"
 grep -qF 'labels: ["enhancement"]' "$forms/enhancement.yml"
@@ -554,8 +594,8 @@ grep -qF 'repository-relative paths from both `<code-root>` and `<records-root>`
 grep -qF 'refract/<slug>/phase-<NN>' "$waves"
 grep -qF 'git check-ignore -q "$LOCATION"' "$waves"
 grep -qF 'Never fall back to the current directory for a wave phase.' "$waves"
-grep -qF 'one wave' commands/execute-plan.md
-grep -qF 'all waves' commands/execute-plan-all.md
+grep -qF 'one wave' skills/execute-plan/SKILL.md
+grep -qF 'all waves' skills/execute-plan-all/SKILL.md
 
 grep -q 'owns routing, admission' skills/coordinating-work/SKILL.md
 grep -q 'Canonical gates use' skills/coordinating-work/SKILL.md
@@ -563,7 +603,7 @@ grep -q 'sequential jobs one at a time' skills/coordinating-work/SKILL.md
 grep -q 'A profile must map the agent' skills/coordinating-work/references/tool-contract.md
 grep -q '`list` takes no phase argument' skills/coordinating-work/references/tool-contract.md
 if grep -R -E '^[[:space:]]*capabilities[[:space:]]*=' \
-    commands hooks shared skills; then
+    hooks shared skills; then
     printf 'Removed Refract target capabilities remain documented\n' >&2
     exit 1
 fi
@@ -635,8 +675,8 @@ progress_raw = progress_path.read_text()
 progress = " ".join(progress_raw.split())
 for rule in (
     "This file is the only owner of Coordinator progress rules. The three coordinator skills link here.",
-    "Use the native task tool of the host, such as the Claude Code task tools.",
-    "When the host has no native task tool, skip the list.",
+    "Use the Claude Code task tools when available.",
+    "When they are unavailable, skip the list.",
     "`executing-plans`: make one task for each phase of the current wave.",
     "`executing-plans-autonomously`: make one task for each remaining phase, then `Final audit` and `Consolidate`.",
     "Mark the phase task `in_progress`.",
@@ -655,7 +695,6 @@ for rule in (
     "Send the full list on every call",
     "{title, steps: [{title, status}]}",
     "map `completed` to `done`",
-    "This tool exists only in Claude Code.",
 ):
     assert rule in host_tool, f"progress.md Host Tool missing: {rule}"
 
@@ -724,7 +763,7 @@ test "$(wc -l < "$plan_checks")" -le 90
 grep -qF -- '- Interfaces:' skills/executing-plans/implementer-prompt.md
 grep -qF 'name its root cause with evidence' skills/using-refract/SKILL.md
 for skill in skills/*/SKILL.md; do
-    if ! grep -qE '^description: "Use .*"$' "$skill"; then
+    if [[ ! "$skill" =~ ^skills/(brainstorm|write-plan|execute-plan|execute-plan-all|report-issue)/SKILL\.md$ ]] && ! grep -qE '^description: "Use .*"$' "$skill"; then
         printf '%s description is not a double-quoted Use sentence\n' "$skill" >&2
         exit 1
     fi

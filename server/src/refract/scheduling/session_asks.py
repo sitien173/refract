@@ -16,7 +16,7 @@ from refract.scheduling.hub import Hub, call_soon_safely
 
 log = get_logger("session_asks")
 
-SessionAskKind = Literal["question", "reply"]
+SessionAskKind = Literal["question", "reply", "permission"]
 SessionAskState = Literal["open", "answered", "closed", "expired"]
 AnswerSource = Literal["dashboard", "telegram"]
 
@@ -46,6 +46,11 @@ class SessionAsk:
     reply: str = ""
     source: AnswerSource | None = None
     notified: bool = False
+    request_id: str = ""
+    tool_name: str = ""
+    description: str = ""
+    input_preview: str = ""
+    verdict: str | None = None
 
 
 class SessionAskClosed(Exception):
@@ -78,6 +83,19 @@ class SessionAskRegistry:
     def create_question(self, *, session_id: str, cwd: str, questions: list[dict[str, Any]]) -> SessionAsk:
         with self._lock:
             ask = self._add("question", session_id, cwd, questions, "", float(self._timeout_s))
+        self._emit(ask)
+        return ask
+
+    def create_permission(
+        self, *, session_id: str, cwd: str, request_id: str, tool_name: str,
+        description: str, input_preview: str,
+    ) -> SessionAsk:
+        with self._lock:
+            ask = self._add("permission", session_id, cwd, [], "", float(self._timeout_s))
+            ask.request_id = request_id
+            ask.tool_name = tool_name
+            ask.description = description
+            ask.input_preview = input_preview
         self._emit(ask)
         return ask
 
@@ -195,6 +213,17 @@ class SessionAskRegistry:
         self._emit(ask)
         return ask
 
+    def resolve_permission(self, ask_id: str, verdict: str, source: AnswerSource) -> SessionAsk:
+        with self._lock:
+            ask = self._require_open(ask_id)
+            if ask.kind != "permission" or verdict not in {"allow", "deny"}:
+                raise SessionAskInvalid("Invalid permission verdict.")
+            ask.verdict = verdict
+            ask.source = source
+            self._finish(ask, "answered")
+        self._emit(ask)
+        return ask
+
     def close_session(self, session_id: str, prompt_id: str | None = None) -> list[SessionAsk]:
         """Close the open asks of a session. A `prompt_id` is recorded as its latest input prompt_id."""
         with self._lock:
@@ -239,7 +268,7 @@ class SessionAskRegistry:
                 elif now >= ask.lease_until and not self._waiters.get(ask.id):
                     self._finish(ask, "closed")
                     ended.append(ask)
-                elif not ask.notified and (ask.kind == "question" or now - ask.created_at >= REPLY_NOTIFY_DELAY_S):
+                elif not ask.notified and (ask.kind != "reply" or now - ask.created_at >= REPLY_NOTIFY_DELAY_S):
                     ask.notified = True
                     due.append(ask)
             live = {ask.session_id for ask in self._asks.values()}

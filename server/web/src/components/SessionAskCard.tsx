@@ -24,31 +24,37 @@ export function SessionAskCard({ ask, onSubmit }: SessionAskCardProps) {
   const [error, setError] = useState<string | null>(null);
 
   const isReply = ask.kind === "reply";
+  const isPermission = ask.kind === "permission";
   const ready = isReply ? reply.trim() !== "" : ask.questions.every((q) => isAnswered(answers.get(q.question)));
 
   const update = (question: string, next: SessionAskAnswer) => setAnswers((prev) => new Map(prev).set(question, next));
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!ready || submitting || closed) return;
+  const send = async (body: SessionAskAnswerBody) => {
+    if (submitting || closed) return;
     setSubmitting(true);
     setError(null);
     try {
-      await onSubmit(
-        isReply
-          ? { reply }
-          : {
-              answers: Object.fromEntries(
-                ask.questions.map((q) => [q.question, { labels: answers.get(q.question)?.labels ?? [], other: (answers.get(q.question)?.other ?? "").trim() }]),
-              ),
-            },
-      );
+      await onSubmit(body);
     } catch (err) {
       if (err instanceof DashboardApiError && err.status === 409) setClosed(true);
       else setError(err instanceof Error ? err.message : "The answer was not sent");
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!ready || isPermission) return;
+    void send(
+      isReply
+        ? { reply }
+        : {
+            answers: Object.fromEntries(
+              ask.questions.map((q) => [q.question, { labels: answers.get(q.question)?.labels ?? [], other: (answers.get(q.question)?.other ?? "").trim() }]),
+            ),
+          },
+    );
   };
 
   const folder = ask.cwd ? pathFolderName(ask.cwd) : "";
@@ -58,7 +64,7 @@ export function SessionAskCard({ ask, onSubmit }: SessionAskCardProps) {
       <form onSubmit={submit} className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
           <h4 id={headingId} className="text-xs font-semibold uppercase tracking-wide">
-            {isReply ? "Session waiting" : "Session question"}
+            {isPermission ? "Permission request" : isReply ? "Session waiting" : "Session question"}
           </h4>
           {folder && (
             <span title={ask.cwd} className="truncate font-mono text-xs opacity-85">
@@ -67,7 +73,13 @@ export function SessionAskCard({ ask, onSubmit }: SessionAskCardProps) {
           )}
         </div>
 
-        {isReply ? (
+        {isPermission ? (
+          <>
+            <p className="break-words font-medium text-foreground">{ask.tool_name}</p>
+            <p className="whitespace-pre-wrap break-words text-foreground">{ask.description}</p>
+            <pre className="whitespace-pre-wrap break-words text-foreground">{ask.input_preview}</pre>
+          </>
+        ) : isReply ? (
           <>
             <p className="whitespace-pre-wrap break-words font-medium text-foreground">{ask.message}</p>
             <label className="flex flex-col gap-1 text-xs font-medium text-foreground">
@@ -131,10 +143,21 @@ export function SessionAskCard({ ask, onSubmit }: SessionAskCardProps) {
             {error}
           </p>
         )}
-        <div>
-          <Button type="submit" size="sm" disabled={!ready || submitting || closed}>
-            Submit
-          </Button>
+        <div className="flex gap-2">
+          {isPermission ? (
+            <>
+              <Button type="button" size="sm" disabled={submitting || closed} onClick={() => void send({ verdict: "allow" })}>
+                Allow
+              </Button>
+              <Button type="button" size="sm" disabled={submitting || closed} onClick={() => void send({ verdict: "deny" })}>
+                Deny
+              </Button>
+            </>
+          ) : (
+            <Button type="submit" size="sm" disabled={!ready || submitting || closed}>
+              Submit
+            </Button>
+          )}
         </div>
       </form>
     </article>

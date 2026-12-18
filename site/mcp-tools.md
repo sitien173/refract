@@ -6,6 +6,8 @@ nav_order: 5
 
 # MCP tools
 
+Claude Code moves an MCP call in the main conversation that runs past 2 minutes to a background task. The Refract MCP server timeout is 3660 seconds.
+
 The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Five self-describing MCP tools cover the job lifecycle:
 
 | Tool | Purpose |
@@ -15,6 +17,8 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Five self-describing MCP t
 | `cancel` | Stop a queued or running job; returns `cancel_status` |
 | `answer` | Reply to a worker's pending question |
 | `list` | Active and recent jobs, agents, and profiles for a project |
+
+In Claude Code, `wait` can return an MCP task. Claude Code delivers the result when a job finishes or asks a question. Clients without the tasks extension keep the blocking behavior.
 
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
@@ -34,9 +38,6 @@ Host support when `mcp_auth = true`:
 | Host | Behavior |
 | --- | --- |
 | Claude Code | `plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`. Export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code. |
-| Pi | `plugin/pi/extensions/refract.ts` reads `~/.refract/mcp_token` (or `REFRACT_TOKEN` if set) and passes the `Authorization` header to `registerMcpServer`. |
-| Codex | `plugin/.codex-plugin/plugin.json` shares `plugin/.mcp.json`, and Codex does not expand `${REFRACT_TOKEN:-}`. Keep `mcp_auth = false` with the plugin `.mcp.json`, or configure a manual `[mcp_servers.refract]` entry with `bearer_token_env_var = "REFRACT_TOKEN"` in `~/.codex/config.toml` and export `REFRACT_TOKEN`. |
-| Antigravity | `plugin/mcp_config.json` does not send auth headers. Keep `mcp_auth = false`. |
 
 ## Recovery and Routing
 

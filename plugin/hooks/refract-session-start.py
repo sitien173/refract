@@ -12,9 +12,7 @@ import sys
 import time
 
 plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Pi names skills without the Claude plugin namespace.
-pi = sys.argv[1:2] == ["--pi"]
-skill_prefix = "" if pi else "refract:"
+skill_prefix = "refract:"
 disabled = os.environ.get("REFRACT_DISABLE", "").lower() in ("1", "true", "yes")
 
 DISABLED_CONTEXT = f"""
@@ -158,10 +156,7 @@ def wrap(context):
 
 if disabled:
     context = wrap(DISABLED_CONTEXT)
-    if sys.argv[1:2] == ["--antigravity"]:
-        payload = {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
-    else:
-        payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
+    payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
     print(json.dumps(payload, indent=2))
     sys.exit()
 
@@ -169,25 +164,13 @@ ensure_daemon()
 label = update_notice()
 notice = f"{label} is available; run refract update. Tell the user once. Do not run refract update yourself."
 
-if sys.argv[1:2] == ["--antigravity"]:
-    plugin_repo_root = os.path.dirname(plugin_root)
-    antigravity_context = (
-        f"{COMPACT_CONTEXT}\n\n"
-        f"When {plugin_root} is available in your workspace context, treat it as your own plugin directory "
-        f"and reference {plugin_root} only to invoke plugin skills and read bundled contracts. "
-        f"Do not treat {plugin_repo_root} or {plugin_root} as a project to work on."
-    )
-    if label:
-        antigravity_context += f"\n\n{notice}"
-    payload = {"injectSteps": [{"systemMessage": {"systemMessage": wrap(antigravity_context)}}]}
-else:
-    payload = {
-        "hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": wrap(COMPACT_CONTEXT + (f"\n\n{notice}" if label else "")),
-        }
+payload = {
+    "hookSpecificOutput": {
+        "hookEventName": "SessionStart",
+        "additionalContext": wrap(COMPACT_CONTEXT + (f"\n\n{notice}" if label else "")),
     }
-    if label and not pi:
-        payload["systemMessage"] = f"{label} is available. Run: refract update"
+}
+if label:
+    payload["systemMessage"] = f"{label} is available. Run: refract update"
 
 print(json.dumps(payload, indent=2))

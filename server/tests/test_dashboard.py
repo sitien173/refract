@@ -208,6 +208,7 @@ def test_routes_are_dashboard_routes_ask_and_actions():
         "/dashboard/api/jobs/{job_id}/dismiss",
         "/dashboard/api/events",
         "/session-ask",
+        "/session-ask/channel",
         "/session-ask/close",
         "/session-ask/{ask_id}/wait",
         "/dashboard/api/session-questions",

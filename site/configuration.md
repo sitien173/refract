@@ -154,7 +154,7 @@ On the first start, the daemon migrates `refract.db` from schema 1 to schema 2 i
 | --- | --- |
 | `REFRACT_HOME` | State directory; default `~/.refract` |
 | `REFRACT_URL` | MCP endpoint the plugin connects to |
-| `REFRACT_TOKEN` | Bearer token sent by Claude Code (and optionally Pi) when `[daemon] mcp_auth = true`; removed from `refract serve` at startup |
+| `REFRACT_TOKEN` | Bearer token sent by Claude Code when `[daemon] mcp_auth = true`; removed from `refract serve` at startup |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
 | `REFRACT_DISABLE` | Plugin ignores Refract for the session |

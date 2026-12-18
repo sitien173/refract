@@ -12,7 +12,7 @@ single source of truth for Rigor selection.
 
 ## Precedence
 
-1. User instructions: direct requests, CLAUDE.md, AGENTS.md, GEMINI.md.
+1. User instructions: direct requests, CLAUDE.md, AGENTS.md.
 2. Skills.
 3. Default behavior.
 
@@ -72,8 +72,7 @@ runs them.
 
 ## Questions
 
-Ask each question to the user through the host's question tool, such as
-`AskUserQuestion` in Claude Code, or in chat with numbered options when the
+Ask each question to the user through `AskUserQuestion` or in chat with numbered options when the
 tool is missing or fails. Write the context the user needs, such as
 trade-offs or a design section, before the call. Offer two to four one-line
 options, the recommended one first and labeled `(Recommended)`. For an open

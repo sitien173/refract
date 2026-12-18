@@ -1,13 +1,39 @@
 {
   "name": "refract",
   "description": "Refract: 3-gate (Plan → Execute → Review) workflow.",
-  "version": "4.1.16",
+  "version": "5.0.0",
   "author": {
     "name": "sitien173"
   },
   "homepage": "https://github.com/sitien173/refract",
   "repository": "https://github.com/sitien173/refract",
   "license": "MIT",
+  "engines": { "claude-code": ">=2.1.323" },
+  "userConfig": {
+    "refract_url": {
+      "type": "string",
+      "title": "Refract MCP URL",
+      "description": "Refract server MCP endpoint",
+      "default": "http://127.0.0.1:8765/mcp"
+    },
+    "refract_token": {
+      "type": "string",
+      "title": "Refract MCP token",
+      "description": "Bearer token for the Refract MCP endpoint",
+      "sensitive": true,
+      "default": ""
+    },
+    "relay_mode": {
+      "type": "string",
+      "title": "Relay mode",
+      "description": "Use hooks or channel for session replies",
+      "options": ["hooks", "channel"],
+      "default": "hooks"
+    }
+  },
+  "channels": [
+    { "server": "refract-channel", "displayName": "Refract" }
+  ],
   "keywords": [
     "skills",
     "tdd",

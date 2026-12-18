@@ -626,16 +626,22 @@ export const SessionAskQuestionSchema = z.object({
 });
 export type SessionAskQuestion = z.infer<typeof SessionAskQuestionSchema>;
 
-export const SessionAskSchema = z.object({
-  id: z.string(),
-  kind: z.enum(["question", "reply"]),
-  session_id: z.string(),
-  cwd: z.string(),
-  questions: z.array(SessionAskQuestionSchema),
-  message: z.string(),
-  created_at: z.string(),
-  deadline_at: z.string(),
-});
+export const SessionAskSchema = z
+  .object({
+    id: z.string(),
+    kind: z.enum(["question", "reply", "permission"]),
+    request_id: z.string().optional(),
+    tool_name: z.string().optional(),
+    description: z.string().optional(),
+    input_preview: z.string().optional(),
+    session_id: z.string(),
+    cwd: z.string(),
+    questions: z.array(SessionAskQuestionSchema),
+    message: z.string(),
+    created_at: z.string(),
+    deadline_at: z.string(),
+  })
+  .refine((ask) => ask.kind !== "permission" || [ask.request_id, ask.tool_name, ask.description, ask.input_preview].every((field) => field !== undefined));
 export type SessionAsk = z.infer<typeof SessionAskSchema>;
 
 export const SessionAsksSchema = z.object({ items: z.array(SessionAskSchema) });
@@ -645,7 +651,7 @@ export const SessionAskAnswerResponseSchema = z.object({ state: z.string() });
 
 /** One answer: the chosen option labels and the free "Other" text. The server joins them with ", ". */
 export type SessionAskAnswer = { labels: string[]; other?: string };
-export type SessionAskAnswerBody = { answers: Record<string, SessionAskAnswer> } | { reply: string };
+export type SessionAskAnswerBody = { answers: Record<string, SessionAskAnswer> } | { reply: string } | { verdict: "allow" | "deny" };
 
 export function getSessionAsks(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<SessionAsks> {
   return request(SessionAsksSchema, `${base}/session-questions`, { signal }, fetcher);

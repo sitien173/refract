@@ -2,6 +2,8 @@
 
 Follow these rules for every Refract MCP call. Default endpoint is `http://127.0.0.1:8765/mcp`.
 
+Claude Code moves an MCP call in the main conversation that runs past 2 minutes to a background task. The Refract MCP server timeout is 3660 seconds.
+
 ## Five job tools
 
 | Tool | Parameters | Returns |
@@ -63,7 +65,7 @@ Jobs are admitted FIFO up to the global `max_jobs` capacity, and jobs in the sam
 
 ## Waiting and results
 
-- Call `wait` with its 3600-second default. `timeout_s` accepts 0..3600. `timeout_s=0` reads a job and its attempts at once.
+- Call `wait` with its 3600-second default. `timeout_s` accepts 0..3600. `timeout_s=0` reads a job and its attempts at once. In Claude Code, `wait` can return an MCP task. Claude Code delivers the result when a job finishes or asks a question. In interactive sessions, the Refract monitor also notifies Claude of current-project job ends and questions; call `wait(job_ids=[id], timeout_s=0)` to read the details. Plugin monitors do not run with `-p`.
 - `wait(job_ids)` takes 1 to 16 distinct IDs and returns the first ready job. Treat timeouts as normal; repeat only while nonterminal. Wait sequentially, one call per job, without polling or overlapping calls. Re-wait on the same job ID after dropped connections.
 - Exception: while more than one wave job is active, wait round-robin with `timeout_s=60` per [waves.md](waves.md#waiting).
 - When `wait` returns early with `pending_question` (`{question_id, text}`), call `answer(job_id, answer)` (max 8192 characters). For large context, write it to a file and tell the worker to read the path. `answer` without a pending question, after the question expired, or on a terminal job returns `invalid_state`.

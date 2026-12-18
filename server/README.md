@@ -1,8 +1,10 @@
 # Refract server
 
-Version 4.1.16 · [Repository](https://github.com/sitien173/refract)
+Version 5.0.0 · [Repository](https://github.com/sitien173/refract)
 
 A local daemon that runs coding-agent CLIs as durable jobs. A Coordinator agent submits jobs over MCP. The daemon picks a target from a profile, runs the worker CLI in the project's Git checkout, and stores the session and result.
+
+Claude Code moves an MCP call in the main conversation that runs past 2 minutes to a background task. The Refract MCP server timeout is 3660 seconds.
 
 ## Install
 
@@ -28,11 +30,16 @@ uv run refract --help
 | `refract stop [--force]` | Stop the daemon when idle. `--force` interrupts running jobs and keeps queued jobs for the next start. |
 | `refract restart [--force]` | Stop and start the daemon. `--force` interrupts running jobs; queued jobs remain queued for the restarted daemon. |
 | `refract ask "<question>"` | Ask the Coordinator a question from inside a worker job. |
+| `refract watch [--path DIR]` | Print current-project job endings and pending questions for the Claude Code monitor. Defaults to the current directory. |
 | `refract update-steps` | Read `{"steps":[{"title":str,"status":str}]}` as UTF-8 JSON from standard input and post the worker job's live checklist to `/steps` using `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. Prints nothing and exits 0 on success; writes the error to standard error and exits 1 on failure. |
 | `refract update [--check]` | Check for the latest Refract release and print the server and per-host update commands (`--check` updates the 24-hour cache quietly). |
-| `refract install -p <host> [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through each host's own CLI, except `agy-ide`, which Refract installs by copying files itself. `-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`, as a comma list or repeated. `--scope` is `user`, `project`, or `local`: `claude` accepts all three, `pi` and `agy-ide` accept `user` and `project`, `codex` and `agy` accept `user` only. `agy-ide` copies to `~/.gemini/config/plugins/refract/` for `user` and to `<cwd>/.agents/plugins/refract/` for `project`, and, for a remote `--source` or none, it shallow-clones the repository to a temporary directory, which needs `git` on PATH. `--dry-run` prints the host commands, or for `agy-ide` the file operations, without running them. `--source` is a plugin path or URL; the default is the GitHub repository. Exits 0 when every host succeeded or was already installed, 1 when a host failed, a named host is not on PATH or, for `agy-ide`, not found, `-p all` found no host, another install holds the lock, or the lock file cannot be opened, and 2 for a usage error or unsupported scope. |
-| `refract uninstall -p <host> [--scope S] [--dry-run]` | Remove the plugin through each host's own CLI. For `agy-ide`, it deletes the copied directory only when Refract's ownership marker in it names that same path, and refuses an unmarked directory or a link. Takes the same `-p`, `--scope`, and `--dry-run` options and returns the same exit codes. |
+| `refract install -p claude [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through Claude Code. `-p` accepts `claude` or `all`. Scope is `user`, `project`, or `local`. `--dry-run` prints planned commands. `--source` selects a plugin path or URL. |
+| `refract uninstall -p claude [--scope S] [--dry-run]` | Remove the Claude Code plugin with the same host, scope, and dry-run options. |
 | `refract stats [--days N] [--json]` | Show local usage stats. `--days` is `1`, `7`, `30`, or `365`; the default is `7`. `--json` prints the API response unchanged. Needs a running daemon. |
+
+In interactive Claude Code sessions, the plugin monitor runs `refract watch`.
+It reports job endings and pending questions for the current Git project. Plugin
+monitors do not run with `-p`; use `wait` to read job details in either mode.
 
 > [!WARNING]
 > MCP authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` to require a bearer token on `/mcp`. `refract serve` refuses a non-loopback host and has no override flag. `/mcp` rejects a request with a non-loopback Host or Origin.
@@ -235,6 +242,8 @@ Separate from the five job tools (`submit`, `wait`, `cancel`, `answer`, `list`),
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
+In Claude Code, `wait` can return an MCP task. Claude Code delivers the result when a job finishes or asks a question. Clients without the tasks extension keep the blocking behavior.
+
 Jobs are admitted first in, first out, up to `max_jobs` across all projects. Several jobs in one project can run at once and edit the same checkout. Jobs that share a project, session, and agent run one at a time.
 
 `wait` returns `{job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}`; `steps` is the latest attempt's step list or null, `error` is the worker or server error text of a failed, cancelled, or interrupted job (redacted and cut to at most 2000 characters, and a cut error ends in `... [error text cut]`) and null otherwise, `job.reasoning` is the requested override, and each `attempts` entry carries `reasoning` (the effective level of that attempt). `list` returns `{active, recent, agents, profiles}`; each active row includes `steps` (`{done, total, current}` or null), terminal rows omit `steps`, and `agents` lists each agent name that a profile maps. A response stays below 9,000 UTF-8 bytes. A longer result is truncated and carries `truncated: true` and `result_path`; read the full text from that file. `cancel` returns `{job, cancel_status}`, where `cancel_status` is `terminated` for a queued job, `requested` for a running job, and `already_terminal` for a finished job, which is never changed.
@@ -252,10 +261,7 @@ Host support when `mcp_auth = true`:
 
 | Host | Behavior |
 | --- | --- |
-| Claude Code | `plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`. Export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code. |
-| Pi | `plugin/pi/extensions/refract.ts` reads `~/.refract/mcp_token` (or `REFRACT_TOKEN` if set) and passes the `Authorization` header to `registerMcpServer`. |
-| Codex | `plugin/.codex-plugin/plugin.json` shares `plugin/.mcp.json`, and Codex does not expand `${REFRACT_TOKEN:-}`. Keep `mcp_auth = false` with the plugin `.mcp.json`, or configure a manual `[mcp_servers.refract]` entry with `bearer_token_env_var = "REFRACT_TOKEN"` in `~/.codex/config.toml` and export `REFRACT_TOKEN`. |
-| Antigravity | `plugin/mcp_config.json` does not send auth headers. Keep `mcp_auth = false`. |
+| Claude Code | Set `refract_token` in `/plugin configure refract@refract`, then restart Claude Code. Claude Code stores the token in its credential store. |
 
 ### Recovery and Routing
 
@@ -332,7 +338,19 @@ Claude Code sessions can send questions to the dashboard and, when configured, T
 - The `Stop` hook uses `asyncRewake` to send the last assistant message as a reply request. A dashboard or Telegram reply wakes the session. It waits up to 3540 seconds in the background. The dashboard shows it immediately; Telegram notification is delayed 120 seconds.
 - The `UserPromptSubmit` hook closes open requests when the user types in the terminal.
 
-Open requests use a 60-second lease, renewed by the waiting hook. Tool questions are eligible for Telegram notification immediately. Set `[telegram] user_id` and `REFRACT_TELEGRAM_BOT_TOKEN` to enable the bot. `refract serve` reads the token once at startup and removes it from its environment before workers start.
+With the default `relay_mode` of `hooks`, open requests use a 60-second lease, renewed by the waiting hook. Tool questions are eligible for Telegram notification immediately. Set `[telegram] user_id` and `REFRACT_TELEGRAM_BOT_TOKEN` to enable the bot. `refract serve` reads the token once at startup and removes it from its environment before workers start.
+
+### Channel research preview
+
+Set `relay_mode` to `channel` in `/plugin configure refract@refract`, then restart Claude Code with:
+
+```bash
+claude --dangerously-load-development-channels plugin:refract@refract
+```
+
+The Stop hook posts the reply request without waiting. Dashboard replies and replies from the configured Telegram user arrive as channel events. Claude can send a message with the channel `reply` tool. The channel reads `CLAUDE_CODE_SESSION_ID` and has no session ID fallback. A missing or empty ID leaves it idle. If `/clear` changes the session ID, restart Claude Code with the same command to bind the channel to the new session. Events are not delivered when the channel is not loaded.
+
+In channel mode, tool permission requests appear on the dashboard and in Telegram. Choose Allow or Deny. The local terminal prompt remains available. Permission previews can contain commands, paths, file contents, or secrets.
 
 The hooks use `ask_token` in `daemon.json` for `POST /session-ask`, `POST /session-ask/{ask_id}/wait`, and `POST /session-ask/close`. The dashboard uses `GET /dashboard/api/session-questions` and `POST /dashboard/api/session-questions/{ask_id}/answer`.
 
@@ -424,8 +442,8 @@ The database uses `PRAGMA user_version=7`. Schema 7 adds the column `attempts.ne
 | Variable | Effect |
 | --- | --- |
 | `REFRACT_HOME` | State directory; default `~/.refract` |
-| `REFRACT_URL` | MCP endpoint the plugin connects to |
-| `REFRACT_TOKEN` | Bearer token sent by Claude Code (and optionally Pi) when `[daemon] mcp_auth = true`; removed from `refract serve` at startup |
+| `REFRACT_URL` | Not used by the Claude Code plugin. Set the `refract_url` plugin option instead. |
+| `REFRACT_TOKEN` | Removed from `refract serve` at startup. Set the `refract_token` plugin option for Claude Code instead. |
 | `REFRACT_TELEGRAM_BOT_TOKEN` | Telegram bot token; read once and removed from the environment by `refract serve` at startup |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |

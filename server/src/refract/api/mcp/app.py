@@ -23,6 +23,7 @@ from refract.api.http.common import DashboardState
 from refract.api.http.repos import RepoRefresher
 from refract.api.http.routes import register_dashboard_routes
 from refract.api.mcp.responses import _error_boundary
+from refract.api.mcp.tasks import WaitTasks
 from refract.api.mcp.tools import tool_definitions
 from refract.config import DaemonConfig, load_config, refract_home
 from refract.logging_setup import configure as configure_logging
@@ -89,6 +90,7 @@ def create_mcp(
         version=package_version("refract"),
         lifespan=lifespan,
         middleware=[error_boundary],
+        extensions=[WaitTasks()],
         subscriptions=False,
         cache_hints={"tools/list": CacheHint(ttl_ms=300_000)},
     )
