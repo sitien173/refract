@@ -1457,6 +1457,18 @@ describe("OverviewView", () => {
       expect(tile).toHaveAttribute("href", "#needs-attention-heading");
     });
 
+    it("shows and answers a session ask when the overview failed to load", async () => {
+      const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
+      renderOverview({ overview: null, overviewError: "Overview failed", loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }), answerSessionAsk });
+
+      const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+      fireEvent.click(await within(needsAttention).findByRole("radio", { name: /prod/ }));
+      fireEvent.click(within(needsAttention).getByRole("button", { name: "Submit" }));
+
+      await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-1", { answers: { "Which environment?": { labels: ["prod"], other: "" } } }));
+      expect(within(needsAttention).queryByText("Nothing needs you.")).toBeNull();
+    });
+
     it("answers a single-choice question and sends the label", async () => {
       const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
       renderOverview({ loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }), answerSessionAsk });

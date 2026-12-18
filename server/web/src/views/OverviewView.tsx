@@ -596,7 +596,7 @@ function NeedsAttentionCard({
         </p>
       )}
       {isEmpty && <p className="text-sm text-muted-foreground">Nothing needs you.</p>}
-      {hasData && !isEmpty && (
+      {((hasData && !isEmpty) || sessionAsks.length > 0 || missingAnsweredAsks.length > 0) && (
         <ul className="flex flex-col gap-2">
           {missingAnsweredAsks.map((id) => (
             <li key={`answered-session-ask-${id}`} role="status" className="rounded-md bg-warning-surface p-3 text-sm font-medium text-foreground ring-1 ring-warning/25">
