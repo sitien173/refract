@@ -6,6 +6,7 @@ blocks and the relay state needs no lock. The registry listener and `on_due` onl
 
 from __future__ import annotations
 
+import html
 import queue
 import threading
 from dataclasses import dataclass, field
@@ -40,11 +41,32 @@ CUT_NOTE = "\n\n[Text cut. The full text is in the dashboard.]"
 _FATAL = (TelegramUnauthorizedError, TelegramForbiddenError, TelegramConflictError)
 
 
-def _fit(text: str) -> str:
-    """Cut text to the Telegram limit and point to the dashboard."""
-    if len(text) <= MAX_MESSAGE_CHARS:
-        return text
-    return text[: MAX_MESSAGE_CHARS - len(CUT_NOTE)] + CUT_NOTE
+def _format(parts: list[tuple[str, bool]]) -> str:
+    """Fit dynamic text before escaping, preserving all static tags."""
+    def render(limit: int) -> str:
+        result = []
+        remaining = limit
+        for text, dynamic in parts:
+            if dynamic:
+                chunk = text[:remaining]
+                remaining -= len(chunk)
+                result.append(html.escape(chunk, quote=False))
+            else:
+                result.append(text)
+        return "".join(result)
+
+    size = sum(len(text) for text, dynamic in parts if dynamic)
+    full = render(size)
+    if len(full) <= MAX_MESSAGE_CHARS:
+        return full
+    low, high = 0, size
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(render(mid)) + len(CUT_NOTE) <= MAX_MESSAGE_CHARS:
+            low = mid
+        else:
+            high = mid - 1
+    return render(low) + CUT_NOTE
 
 
 @dataclass(slots=True)
@@ -174,24 +196,36 @@ class TelegramRelay:
         self._sent[ask.id] = sent
         self._by_short[sent.short_id] = sent
         project = Path(ask.cwd).name or "session"
+        prefix = [("💬 <b>Claude Code</b> in <code>" if ask.kind == "reply" else
+                   "❓ <b>Claude Code</b> in <code>", False), (project, True), ("</code>", False)]
         if ask.kind == "reply":
-            text = f"Claude Code in {project} waits for a reply:\n\n{ask.message}"
-            self._send(sent, 0, text, None)
+            parts = prefix + [(" is waiting for your reply\n\n<blockquote expandable>", False),
+                              (ask.message, True), ("</blockquote>", False)]
+            self._send(sent, 0, _format(parts), None)
             self._send(sent, 1000, "Reply to this message to answer.", {"force_reply": True})
             return
         total = len(ask.questions)
         for index, question in enumerate(ask.questions):
-            where = f"Claude Code in {project}" + (f", question {index + 1} of {total}" if total > 1 else "")
-            lines = [where, "", *([str(question["header"])] if question.get("header") else []), str(question["question"]), ""]
-            for option in question["options"]:
-                description = option.get("description")
-                lines.append(f"- {option['label']}" + (f": {description}" if description else ""))
+            parts = list(prefix)
+            if total > 1:
+                parts.append((f"\n<i>Question {index + 1} of {total}</i>", False))
+            parts.append(("\n\n", False))
+            if question.get("header"):
+                parts.extend([("<b>", False), (str(question["header"]), True), ("</b>\n", False)])
+            parts.extend([(str(question["question"]), True), ("\n", False)])
+            for option_index, option in enumerate(question["options"]):
+                if option_index == 150:
+                    parts.append((CUT_NOTE, False))
+                    break
+                parts.extend([("\n• <b>", False), (str(option["label"]), True), ("</b>", False)])
+                if option.get("description"):
+                    parts.extend([ (": ", False), (str(option["description"]), True)])
             if question.get("multiSelect"):
-                lines.append("\nSelect all that apply, then tap Done.")
-            self._send(sent, index, "\n".join(lines), self._keyboard(sent, ask, index))
+                parts.append(("\n\n<i>Select all that apply, then tap Done.</i>", False))
+            self._send(sent, index, _format(parts), self._keyboard(sent, ask, index))
 
     def _send(self, sent: _Sent, index: int, text: str, markup: dict[str, Any] | None) -> None:
-        result = self._client.send_message(self._user_id, _fit(text), markup).get("result")
+        result = self._client.send_message(self._user_id, text, markup, parse_mode="HTML").get("result")
         message_id = result.get("message_id") if isinstance(result, dict) else None
         if isinstance(message_id, int):
             sent.message_ids[index] = message_id
@@ -226,22 +260,22 @@ class TelegramRelay:
             self._guard(self._edit_closed, ask, message_id, index)
 
     def _edit_closed(self, ask: SessionAsk, message_id: int, index: int) -> None:
-        self._client.edit_message_text(self._user_id, message_id, _fit(self._closed_text(ask, index)))
+        self._client.edit_message_text(self._user_id, message_id, self._closed_text(ask, index), parse_mode="HTML")
 
     def _closed_text(self, ask: SessionAsk, index: int) -> str:
         if ask.kind == "question":
             answer = ask.answers.get(str(ask.questions[index]["question"]), "")
             if ask.state == "answered":
-                return f"Answered in {'dashboard' if ask.source == 'dashboard' else 'Telegram'}: {answer}"
-            return "Expired, answer in terminal" if ask.state == "expired" else "Closed"
+                return _format([(f"✅ Answered in {'dashboard' if ask.source == 'dashboard' else 'Telegram'}: <b>", False), (answer, True), ("</b>", False)])
+            return "⏰ Expired, answer in terminal" if ask.state == "expired" else "🚫 Closed"
         if ask.state == "answered":
-            return "Replied in dashboard" if ask.source == "dashboard" else "Replied"
+            return "✅ Replied in dashboard" if ask.source == "dashboard" else "✅ Replied"
         if ask.state == "expired":
-            return "Expired"
+            return "⏰ Expired"
         replaced = any(
             other.kind == "reply" and other.session_id == ask.session_id for other in self._registry.open_asks()
         )
-        return "Closed" if replaced else "Answered in terminal"
+        return "🚫 Closed" if replaced else "⌨️ Answered in terminal"
 
     # Inbound
 
@@ -291,7 +325,7 @@ class TelegramRelay:
             return
         if action == "o":
             self._client.answer_callback_query(query_id)
-            prompt = f"Reply to this message with your answer to: {str(question['question'])[:200]}"
+            prompt = "Reply to this message to answer."
             self._send(sent, 1000 + question_index, prompt, {"force_reply": True})
             sent.prompts[sent.message_ids[1000 + question_index]] = question_index
         elif action == "t":
@@ -324,19 +358,19 @@ class TelegramRelay:
             return
         ask = self._registry.get(sent.ask_id)
         if ask is None or ask.state != "open":
-            self._client.send_message(self._user_id, "Closed")
+            self._client.send_message(self._user_id, "🚫 Closed", parse_mode="HTML")
             return
         index = sent.prompts[target_id]
         if ask.kind == "reply":
             try:
                 self._registry.send_reply(ask.id, text, "telegram")
             except SessionAskClosed:
-                self._client.send_message(self._user_id, "Closed")
+                self._client.send_message(self._user_id, "🚫 Closed", parse_mode="HTML")
             except SessionAskInvalid as exc:
-                self._client.send_message(self._user_id, str(exc))
+                self._client.send_message(self._user_id, _format([(str(exc), True)]), parse_mode="HTML")
             return
         if not text.strip() or len(text) > MAX_ANSWER_LENGTH:
-            self._client.send_message(self._user_id, f"Send 1 to {MAX_ANSWER_LENGTH} characters.")
+            self._client.send_message(self._user_id, f"Send 1 to {MAX_ANSWER_LENGTH} characters.", parse_mode="HTML")
             return
         question = ask.questions[index]
         sent.draft[index] = ", ".join([*self._picked_labels(sent, question, index), text])
@@ -353,7 +387,7 @@ class TelegramRelay:
         try:
             self._registry.answer(ask.id, answers, "telegram")
         except SessionAskClosed:
-            self._client.send_message(self._user_id, "Closed")
+            self._client.send_message(self._user_id, "🚫 Closed", parse_mode="HTML")
         except SessionAskInvalid as exc:
             log.warning("Telegram answer rejected", extra={"event": "telegram.relay.answer_rejected"})
-            self._client.send_message(self._user_id, str(exc))
+            self._client.send_message(self._user_id, _format([(str(exc), True)]), parse_mode="HTML")

@@ -211,8 +211,8 @@ async def test_single_choice_tap_answers_the_ask_and_every_callback_data_fits(ha
     await eventually(lambda: len(_sent_messages(harness.api)) == 1)
     sent = _sent_messages(harness.api)[0]
     assert "Which database?" in sent["text"]
-    assert "Postgres: Relational" in sent["text"]
-    assert "parse_mode" not in sent
+    assert "• <b>Postgres</b>: Relational" in sent["text"]
+    assert sent["parse_mode"] == "HTML"
     buttons = _buttons(sent["reply_markup"])
     assert [b["text"] for b in buttons] == ["Postgres", "SQLite", "Other"]
     sid = ask.id[:8]
@@ -227,7 +227,8 @@ async def test_single_choice_tap_answers_the_ask_and_every_callback_data_fits(ha
     assert answered.source == "telegram"
     await eventually(lambda: bool(harness.api.of("editMessageText")))
     edit = harness.api.of("editMessageText")[0]
-    assert edit["text"] == "Answered in Telegram: SQLite"
+    assert edit["text"] == "✅ Answered in Telegram: <b>SQLite</b>"
+    assert edit["parse_mode"] == "HTML"
     assert edit["reply_markup"] == {"inline_keyboard": []}
     assert harness.api.of("answerCallbackQuery")
 
@@ -341,7 +342,7 @@ async def test_reply_request_goes_to_telegram_only_after_120_seconds(harness: Ha
     assert answered is not None
     assert (answered.reply, answered.source) == ("Yes, go on", "telegram")
     await eventually(lambda: bool(harness.api.of("editMessageText")))
-    assert harness.api.of("editMessageText")[0]["text"] == "Replied"
+    assert harness.api.of("editMessageText")[0]["text"] == "✅ Replied"
     assert [edit["message_id"] for edit in harness.api.of("editMessageText")] == [text_id]
 
 
@@ -352,7 +353,8 @@ async def test_dashboard_answer_edits_the_message_and_removes_buttons(harness: H
     harness.registry.answer(ask.id, {QUESTION: "Postgres"}, "dashboard")
     await eventually(lambda: bool(harness.api.of("editMessageText")))
     edit = harness.api.of("editMessageText")[0]
-    assert edit["text"] == "Answered in dashboard: Postgres"
+    assert edit["text"] == "✅ Answered in dashboard: <b>Postgres</b>"
+    assert edit["parse_mode"] == "HTML"
     assert edit["reply_markup"] == {"inline_keyboard": []}
     assert edit["message_id"] == _first_message_id(harness.api)
 
@@ -364,7 +366,7 @@ async def test_deadline_edits_to_expired(harness: Harness) -> None:
     harness.now[0] += 601
     harness.registry.sweep()
     await eventually(lambda: bool(harness.api.of("editMessageText")))
-    assert harness.api.of("editMessageText")[0]["text"] == "Expired, answer in terminal"
+    assert harness.api.of("editMessageText")[0]["text"] == "⏰ Expired, answer in terminal"
 
 
 @pytest.mark.asyncio
@@ -374,7 +376,7 @@ async def test_lapsed_lease_edits_to_closed(harness: Harness) -> None:
     harness.now[0] += 61
     harness.registry.sweep()
     await eventually(lambda: bool(harness.api.of("editMessageText")))
-    assert harness.api.of("editMessageText")[0]["text"] == "Closed"
+    assert harness.api.of("editMessageText")[0]["text"] == "🚫 Closed"
 
 
 @pytest.mark.asyncio
@@ -391,9 +393,9 @@ async def test_reply_edits_for_dashboard_terminal_and_replacement(harness: Harne
     replacement = harness.reply("c")
     await eventually(lambda: len(harness.api.of("editMessageText")) == 3)
     texts = {edit["message_id"]: edit["text"] for edit in harness.api.of("editMessageText")}
-    assert texts[mids[first.id]] == "Replied in dashboard"
-    assert texts[mids[second.id]] == "Answered in terminal"
-    assert texts[mids[third.id]] == "Closed"
+    assert texts[mids[first.id]] == "✅ Replied in dashboard"
+    assert texts[mids[second.id]] == "⌨️ Answered in terminal"
+    assert texts[mids[third.id]] == "🚫 Closed"
     assert replacement.state == "open"
 
 
@@ -669,3 +671,44 @@ async def test_runtime_runs_the_relay_only_with_token_and_user_and_stops_it(
     dump = caplog.text + " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     assert TOKEN not in dump
     assert "api.telegram.org/bot" not in dump
+
+
+@pytest.mark.asyncio
+async def test_html_escapes_dynamic_question_and_reply(harness: Harness) -> None:
+    value = '<b><script>&"'
+    harness.question({**SINGLE, "header": value, "question": value,
+                      "options": [{"label": value, "description": value}]})
+    await eventually(lambda: len(_sent_messages(harness.api)) == 1)
+    text = _sent_messages(harness.api)[0]["text"]
+    assert text.count('&lt;b&gt;&lt;script&gt;&amp;"') == 4
+    ask = harness.registry.create_reply(session_id="other", cwd="/work/proj", message=value)
+    await harness.advance(REPLY_NOTIFY_DELAY_S)
+    await eventually(lambda: len(_sent_messages(harness.api)) == 3)
+    assert '&lt;b&gt;&lt;script&gt;&amp;"' in _sent_messages(harness.api)[1]["text"]
+    assert ask.state == "open"
+
+
+@pytest.mark.asyncio
+async def test_long_reply_html_is_balanced(harness: Harness) -> None:
+    from html.parser import HTMLParser
+
+    class Tags(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: Any) -> None:
+            self.stack.append(tag)
+
+        def handle_endtag(self, tag: str) -> None:
+            assert self.stack.pop() == tag
+
+    harness.registry.create_reply(session_id="long", cwd="/work/proj", message="<&" * 5000)
+    await harness.advance(REPLY_NOTIFY_DELAY_S)
+    await eventually(lambda: len(_sent_messages(harness.api)) == 2)
+    text = _sent_messages(harness.api)[0]["text"]
+    parser = Tags()
+    parser.feed(text)
+    assert not parser.stack
+    assert len(text) <= 4096
+    assert text.endswith(relay_module.CUT_NOTE)

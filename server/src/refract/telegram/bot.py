@@ -174,19 +174,24 @@ class TelegramBotClient:
         """Wake rate-limit waits when `stop` is set."""
         self._stop = stop
 
-    def send_message(self, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Send plain text. No `parse_mode` is set, so the text is never parsed as markup."""
+    def send_message(self, chat_id: int, text: str, reply_markup: dict[str, Any] | None = None, parse_mode: str | None = None) -> dict[str, Any]:
+        """Send text with optional formatting."""
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         return self._post("sendMessage", payload)
 
     def edit_message_text(
-        self, chat_id: int, message_id: int, text: str, reply_markup: dict[str, Any] | None = None
+        self, chat_id: int, message_id: int, text: str, reply_markup: dict[str, Any] | None = None,
+        parse_mode: str | None = None,
     ) -> dict[str, Any]:
         """Replace the text. Without `reply_markup`, the inline keyboard is removed."""
         markup = reply_markup if reply_markup is not None else {"inline_keyboard": []}
         payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "reply_markup": markup}
+        if parse_mode is not None:
+            payload["parse_mode"] = parse_mode
         return self._post("editMessageText", payload)
 
     def edit_message_reply_markup(
