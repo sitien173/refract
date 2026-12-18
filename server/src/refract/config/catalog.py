@@ -136,16 +136,7 @@ class Catalog:
             after = file_identity(config_path)
             if before != after or before_digest != file_digest(config_path):
                 continue
-            # Bind sessions to environment configuration, not unrelated target
-            # capacity. Environment values stay inside this keyed opaque digest.
-            environment_config = {
-                "targets": [
-                    {"id": target.id, "env": target.env}
-                    for target in sorted(catalog.targets, key=lambda item: item.id)
-                ],
-            }
-            payload = json.dumps([environment_config, after], sort_keys=True, separators=(",", ":")).encode("utf-8")
-            revision = hmac.new(self._revision_secret, payload, "sha256").hexdigest()
+            revision = self._revision(catalog, after)
             self.project_cache[root] = (after, base, catalog, revision, before_digest)
             return catalog, revision
         raise ValueError("Project configuration changed during loading")
@@ -157,8 +148,19 @@ class Catalog:
 
     def _remote_snapshot(self, data: bytes | None, base: DaemonConfig) -> tuple[DaemonConfig, str]:
         catalog = load_project_config(Path("."), base, data) if data is not None else base
-        revision = hmac.new(self._revision_secret, data or b"", "sha256").hexdigest()
-        return catalog, revision
+        return catalog, self._revision(catalog, hashlib.sha256(data or b"").hexdigest())
+
+    def _revision(self, catalog: DaemonConfig, source: object) -> str:
+        # Bind sessions to environment configuration, not unrelated target
+        # capacity. Environment values stay inside this keyed opaque digest.
+        environment_config = {
+            "targets": [
+                {"id": target.id, "env": target.env}
+                for target in sorted(catalog.targets, key=lambda item: item.id)
+            ],
+        }
+        payload = json.dumps([environment_config, source], sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hmac.new(self._revision_secret, payload, "sha256").hexdigest()
 
     def project_catalog(self, root: Path | str, base: DaemonConfig) -> DaemonConfig:
         return self.project_snapshot(root, base)[0]

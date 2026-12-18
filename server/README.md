@@ -316,8 +316,8 @@ If the SSH server refuses the forward, for example with `AllowTcpForwarding no`,
 
 ### Remote failures and limits
 
-- An ssh failure before the CLI starts is `transient` with error code `remote_unreachable`, and the attempt is replay safe.
-- A dropped connection after the CLI starts kills the remote process tree and fails the attempt with `remote_connection_lost`, which is not replay safe. Refract then reaps the attempt on the host.
+- The supervisor starts the CLI only after Refract answers its `ready` frame. An ssh failure before that answer is `transient` with error code `remote_unreachable`, and the attempt is replay safe.
+- A dropped connection after that answer fails the attempt with `remote_connection_lost`, which is not replay safe, also when the CLI start was not yet confirmed. The supervisor kills the remote process tree, and Refract then reaps the attempt on the host.
 - Cancel and timeout close the channel, and the supervisor kills the whole process tree.
 - On start, the daemon reaps the last attempt of each interrupted remote job. It waits up to 60 seconds for each unreachable host.
 - Files are not copied or synced between hosts.

@@ -103,6 +103,8 @@ RUN_DIR_TOKEN = "@@REFRACT_RUN_DIR@@"
 _MAX_RUN_FRAME = 32 * 1024 * 1024
 # After cancel closes the channel, the supervisor gets this long to kill the tree and report.
 _CANCEL_GRACE_S = 15.0
+# Past the deadline and the cancel grace, the supervisor gets this long to send its final report.
+_REPORT_SLACK_S = 30.0
 # ssh reports the remote port it allocated for -R 0, or the server's refusal, within this time.
 _TUNNEL_WAIT_S = 15.0
 _ALLOCATED = re.compile(rb"Allocated port (\d+) for remote forward")
@@ -157,8 +159,12 @@ async def run(
     on_spawn: Callable[[int], Awaitable[None] | None] | None = None,
     reverse_port: int | None = None,
     read_back: tuple[str, ...] = (),
+    on_launch: Callable[[], None] | None = None,
 ) -> RunOutcome:
     """Run argv on the remote host and stream its lines. Closing the channel kills the remote tree.
+
+    The supervisor starts the CLI only after this side answers its `ready` frame. `on_launch` runs just before that
+    answer: from then on, a lost connection may leave a CLI that ran.
 
     With `reverse_port`, ssh forwards a remote loopback port to that local port, and the worker gets the ask
     env for the remote port and the `refract` shim. When the server refuses the tunnel, the worker runs without
@@ -187,6 +193,11 @@ async def run(
             return
         await cancel.wait()
         cancelled = True
+        if channel.transport.get_write_buffer_size():
+            # A stalled upload never flushes, so close() would wait on it: drop the data and end ssh.
+            channel.transport.abort()
+            if process.returncode is None:
+                process.kill()
         await close_channel()
 
     watcher = asyncio.create_task(watch_cancel())
@@ -208,10 +219,9 @@ async def run(
             "files": {name: base64.b64encode(data).decode("ascii") for name, data in {**control.files, **extra}.items()},
             "read_back": list(read_back), "shim": SHIM_DIR if extra else None,
         }
-        channel.write(encode_frame(source) + encode_frame(json.dumps(message).encode()) + encode_frame(stdin or b""))
-        await channel.drain()
-        limit = None if control.deadline_s is None else control.deadline_s + _CANCEL_GRACE_S + 30
-        final = await asyncio.wait_for(_consume(process.stdout, on_line, on_spawn), limit)
+        request = encode_frame(source) + encode_frame(json.dumps(message).encode()) + encode_frame(stdin or b"")
+        limit = None if control.deadline_s is None else control.deadline_s + _CANCEL_GRACE_S + _REPORT_SLACK_S
+        final = await asyncio.wait_for(_exchange(channel, process.stdout, request, on_line, on_spawn, on_launch), limit)
     except (BrokenPipeError, ConnectionResetError) as exc:
         final = None
         if not cancelled:
@@ -233,6 +243,9 @@ async def run(
         process.kill()
         await process.wait()
     await asyncio.gather(stderr_drain, return_exceptions=True)
+    if final is None and cancelled:
+        return RunOutcome(returncode=None, stop_cause="cancelled", stderr_tail="", run_dir="",
+                          tunnel_refused=tunnel_refused)
     if final is None:
         raise RemoteError("connection_lost", "Remote connection was lost")
     if not final.get("ok"):
@@ -275,6 +288,27 @@ async def _watch_stderr(stderr: asyncio.StreamReader, allocated: asyncio.Future[
             allocated.set_result(None)
     if not allocated.done():
         allocated.set_result(None)
+
+
+async def _exchange(
+    channel: asyncio.StreamWriter,
+    stdout: asyncio.StreamReader,
+    request: bytes,
+    on_line: Callable[[str, str], Awaitable[None]],
+    on_spawn: Callable[[int], Awaitable[None] | None] | None,
+    on_launch: Callable[[], None] | None,
+) -> dict[str, object] | None:
+    """Upload the request, answer the supervisor's `ready` with an empty `go` frame, and stream to the end."""
+    channel.write(request)
+    await channel.drain()
+    frame = await _read_frame(stdout)
+    if frame is None or frame.get("t") != "ready":
+        return frame
+    if on_launch is not None:
+        on_launch()
+    channel.write(encode_frame(b""))
+    await channel.drain()
+    return await _consume(stdout, on_line, on_spawn)
 
 
 async def _consume(

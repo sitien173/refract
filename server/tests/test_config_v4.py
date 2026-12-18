@@ -1193,3 +1193,26 @@ def test_runtime_project_paths_and_probe_use_reloaded_config(tmp_path, monkeypat
     monkeypatch.setattr(runtime.database, "project", lambda project_id: project)
     assert runtime._project_catalog("p", lambda root: root) == project.root
     runtime.database.close()
+
+
+def test_remote_revision_follows_the_global_target_environment(tmp_path, monkeypatch) -> None:
+    import base64
+    import threading
+
+    from refract.config.catalog import Catalog
+    from refract.models import ProjectView
+
+    initial = _load_global(tmp_path, _global(target_extra='env = { GLOBAL = "old" }'))
+    catalogs = Catalog(initial, threading.RLock(), lambda config: None)
+    data = b'[[targets]]\nid = "primary"\nenv = { LOCAL = "overlay" }\n'
+
+    async def read(host, operation, payload, *, timeout_s):
+        return {"files": {".refract/config.toml": base64.b64encode(data).decode()}}
+
+    monkeypatch.setattr("refract.config.catalog.call", read)
+    project = ProjectView(id="p", root="ssh://example/project", created_at="")
+    _, before = catalogs.resolve_target_environment(project, "primary")
+    initial.config_path.write_text(_global(target_extra='env = { GLOBAL = "rotated" }'), encoding="utf-8")
+    env, after = catalogs.resolve_target_environment(project, "primary")
+    assert env == {"GLOBAL": "rotated", "LOCAL": "overlay"}
+    assert before != after

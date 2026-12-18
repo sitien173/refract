@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import sys
 from pathlib import Path
@@ -188,7 +189,10 @@ async def test_target_is_unavailable_when_the_host_lacks_its_backend(tmp_path, m
     runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
     project = await remote_project(runtime, root)
     system = [os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")] if os.name == "nt" else []
-    monkeypatch.setenv("PATH", os.pathsep.join([str(ssh_bin), *system]))
+    git = shutil.which("git")
+    assert git is not None
+    # The host keeps git, which admission needs to read the project overlay, and lacks claude.
+    monkeypatch.setenv("PATH", os.pathsep.join([str(ssh_bin), os.path.dirname(git), *system]))
     await runtime.start()
     try:
         submitted = await runtime.submit(project.id, "impl", "task")
@@ -229,3 +233,78 @@ async def test_restart_reaps_remote_attempts_left_running(tmp_path, monkeypatch,
     assert await recover_interrupted(runtime.database, runtime.hub, notify, runtime.config.remote_host) == 1
     assert await wait_for(lambda: not alive(child) and not alive(grandchild))
     runtime.database.close()
+
+
+@pytest.mark.asyncio
+async def test_submission_uses_the_remote_project_config(tmp_path, monkeypatch, ssh_bin):
+    root = repository(tmp_path)
+    (root / ".refract").mkdir()
+    (root / ".refract" / "config.toml").write_text(
+        '[profiles.fast]\nextends = "balanced"\n\n[[targets]]\nid = "primary"\nenv = { REMOTE_ONLY = "yes" }\n',
+        encoding="utf-8",
+    )
+    host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    project = await remote_project(runtime, root)
+    await runtime.start()
+    launches = no_local_launch(monkeypatch)
+    try:
+        submitted = await runtime.submit(project.id, "impl", "task", profile="fast")
+        job = await runtime.wait(submitted.job_id, 30)
+        assert job.state == "succeeded", job
+        assert launches[0].env["REMOTE_ONLY"] == "yes"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_open_local_circuit_does_not_block_the_remote_host(tmp_path, monkeypatch, ssh_bin):
+    root = repository(tmp_path)
+    host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    project = await remote_project(runtime, root)
+    runtime.database._connection.execute(
+        "INSERT OR REPLACE INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, "
+        "probe_job_id) VALUES (?, 1, '2999-01-01T00:00:00+00:00', 60, '')",
+        (target_execution_key(CLAUDE),),
+    )
+    runtime.database._connection.commit()
+    await runtime.start()
+    no_local_launch(monkeypatch)
+    try:
+        submitted = await runtime.submit(project.id, "impl", "task")
+        assert (await runtime.wait(submitted.job_id, 30)).state == "succeeded"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_lost_launch_acknowledgement_is_reaped_and_not_replay_safe(tmp_path, monkeypatch, ssh_bin):
+    root = repository(tmp_path)
+    host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
+    reaped: list[str] = []
+
+    async def lost(remote, control, *args, on_launch=None, **kwargs):
+        assert on_launch is not None
+        on_launch()
+        raise RemoteError("connection_lost", "Remote connection was lost")
+
+    async def reap(remote, attempt_id):
+        reaped.append(attempt_id)
+        return True
+
+    monkeypatch.setattr(remote_executor, "run", lost)
+    monkeypatch.setattr(remote_executor, "reap", reap)
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    project = await remote_project(runtime, root)
+    await runtime.start()
+    no_local_launch(monkeypatch)
+    try:
+        submitted = await runtime.submit(project.id, "impl", "task")
+        job = await runtime.wait(submitted.job_id, 30)
+        assert job.state == "failed"
+        attempt = runtime.database.job_attempts(submitted.job_id)[0]
+        assert attempt["replay_safe"] == 0
+        assert reaped[0] == f"{submitted.job_id}-1"
+    finally:
+        await runtime.close()

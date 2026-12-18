@@ -249,6 +249,11 @@ def run(control):
         if control.get("shim"):
             install_shim(run_dir, control["shim"], env)
         stdin_data = frame_read()
+        # The daemon counts the attempt as started before it sends the empty go frame, so no go means no run.
+        emit({"t": "ready"})
+        if sys.stdin.buffer.read(8) != b"00000000":
+            return {"t": "exit", "returncode": None, "stop_cause": "channel_closed", "stderr_tail": "",
+                    "run_dir": str(run_dir), "read_back": {}}
         process, job = _start(argv, control["cwd"], env)
         try:
             return _supervise(process, job, control, run_dir, marker, stdin_data)

@@ -8,12 +8,11 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from refract.config import inspection
 from refract.config.catalog import Catalog
-from refract.config.models import NAME_PATTERN
+from refract.config.models import NAME_PATTERN, DaemonConfig
 from refract.config.reasoning import BACKEND_REASONING_VALUES
 from refract.models import (
     LIST_JOB_ID_ACTION,
@@ -22,6 +21,8 @@ from refract.models import (
     OrchestrationError,
     ProjectView,
 )
+from refract.remote.paths import parse_remote_path
+from refract.remote.transport import RemoteError
 from refract.runner.agy_catalog import (
     AgyCatalog,
     drop_missing_targets,
@@ -38,6 +39,7 @@ from refract.runner.planning import (
     resolve_execution_plan,
     target_execution_key,
 )
+from refract.runner.projects import remote_path_error
 from refract.scheduling.waiting import MAX_WAIT_JOBS
 from refract.store.database import Database
 
@@ -228,8 +230,12 @@ class Admission:
         # One critical section from the closing check to the job row, so that
         # shutdown_if_idle can never latch between admission and create_job.
         def run(agy_catalog: AgyCatalog | None) -> tuple[ProjectView, str, str]:
+            remote_catalog = self._remote_catalog(project_id)
             with self.lock:
-                return self._admit(job_id, project_id, agent_name, prompt, agy_catalog=agy_catalog, **options)
+                return self._admit(
+                    job_id, project_id, agent_name, prompt, agy_catalog=agy_catalog, remote_catalog=remote_catalog,
+                    **options,
+                )
 
         return run_with_catalog(run)
 
@@ -243,14 +249,27 @@ class Admission:
                 job_id, project_id, agent_name, prompt, session=session, profile=profile,
                 fresh=fresh, from_job=from_job, target=target, after=after,
                 review_of=review_of, reasoning=reasoning, agy_catalog=agy_catalog,
+                remote_catalog=self._remote_catalog(project_id),
             )
         )
+
+    def _remote_catalog(self, project_id: str) -> DaemonConfig | None:
+        """Read an ssh:// project's overlay before admission takes the lock, so ssh never holds it."""
+        project = self.database.project(project_id)
+        if project is None or parse_remote_path(project.root) is None:
+            return None
+        try:
+            return self.catalogs.for_root(project.root)
+        except RemoteError as exc:
+            raise remote_path_error(exc) from exc
+        except ValueError as exc:
+            raise plan_error(exc) from exc
 
     def _admit(
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
         review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "",
-        agy_catalog: AgyCatalog | None = None,
+        agy_catalog: AgyCatalog | None = None, remote_catalog: DaemonConfig | None = None,
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
             raise OrchestrationError(
@@ -267,15 +286,16 @@ class Admission:
             )
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
+        host = remote.host if (remote := parse_remote_path(project.root)) else ""
         try:
             with self.lock:
-                catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
+                catalog = remote_catalog or self.catalogs.project_catalog(project.root, self.catalogs.reload_locked())
                 selected_profile = profile.strip() or catalog.default_profile
                 plan = resolve_execution_plan(agent, catalog, selected_profile)
                 if review_ids:
                     plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:
-                    plan = self._pin_target(plan, selected_profile, target, after, next_target)
+                    plan = self._pin_target(plan, selected_profile, target, after, next_target, host)
                 override = reasoning if from_job else (reasoning or plan.selection.reasoning)
                 model_overrides, missing = _validate_reasoning(plan, override, agy_catalog)
                 if missing:
@@ -286,7 +306,7 @@ class Admission:
                         selection=replace(plan.selection, reasoning=override),
                         model_overrides=model_overrides,
                     )
-                self.ensure_candidates_available(plan)
+                self.ensure_candidates_available(plan, host)
         except OrchestrationError:
             raise
         except ValueError as exc:
@@ -398,6 +418,7 @@ class Admission:
 
     def _pin_target(
         self, plan: ExecutionPlan, selected_profile: str, target: str, after: str, next_target: str = "",
+        host: str = "",
     ) -> ExecutionPlan:
         names = ", ".join(candidate.id for candidate in plan.targets)
         ids = [candidate.id for candidate in plan.targets]
@@ -410,8 +431,8 @@ class Admission:
                     code="targets_unavailable",
                     next_action=f"Call submit with from_job and target set to one of: {names}.",
                 )
-            self.ensure_candidates_available(replace(plan, targets=following))
-            target_id = self.following_target(plan, after) or ""
+            self.ensure_candidates_available(replace(plan, targets=following), host)
+            target_id = self.following_target(plan, after, host) or ""
         pinned = next((candidate for candidate in plan.targets if candidate.id == target_id), None)
         if pinned is None:
             raise OrchestrationError(
@@ -426,22 +447,22 @@ class Admission:
             environment_targets=tuple(value for value in plan.environment_targets if value == pinned.id),
         )
 
-    def following_target(self, plan: ExecutionPlan, after: str) -> str | None:
-        """Return the next target after ``after`` in profile order whose circuit is closed."""
+    def following_target(self, plan: ExecutionPlan, after: str, host: str = "") -> str | None:
+        """Return the next target after ``after`` in profile order whose circuit is closed on ``host``."""
         ids = [target.id for target in plan.targets]
         start = ids.index(after) + 1 if after in ids else 0
         now = datetime.now(UTC)
         for target in plan.targets[start:]:
-            health = self.database.target_health(target_execution_key(target))
+            health = self.database.target_health(target_execution_key(target, host))
             if not self.executor.is_circuit_open(health.get("circuit_open_until", ""), now, health.get("probe_job_id", "")):
                 return target.id
         return None
 
-    def ensure_candidates_available(self, plan: ExecutionPlan) -> None:
+    def ensure_candidates_available(self, plan: ExecutionPlan, host: str = "") -> None:
         now = datetime.now(UTC)
         opened = []
         for target in plan.targets:
-            health = self.database.target_health(target_execution_key(target))
+            health = self.database.target_health(target_execution_key(target, host))
             if self.executor.is_circuit_open(health.get("circuit_open_until", ""), now, health.get("probe_job_id", "")):
                 opened.append(health)
         if len(opened) != len(plan.targets):

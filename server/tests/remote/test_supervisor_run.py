@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from refract.config.models import RemoteHostConfig
+from refract.remote import transport
 from refract.remote.transport import (
     LOADER,
     RUN_DIR_TOKEN,
@@ -198,12 +199,71 @@ def test_supervisor_failure_after_spawn_kills_the_tree(tmp_path):
                "cwd": str(tmp_path), "base_dir": str(tmp_path / "remote-base")}
     source = files("refract.remote").joinpath("supervisor.py").read_bytes()
     frames = encode_frame(source) + encode_frame(json.dumps(control).encode()) + encode_frame(b"")
-    read_end, write_end = os.pipe()
-    os.close(read_end)  # the spawn report fails, as when ssh dies right after launch
-    try:
-        subprocess.run([sys.executable, "-c", LOADER], input=frames, stdout=write_end, stderr=subprocess.DEVNULL,
-                       timeout=30, check=False)
-    finally:
-        os.close(write_end)
+    process = subprocess.Popen([sys.executable, "-c", LOADER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+    assert process.stdin and process.stdout
+    process.stdin.write(frames)
+    process.stdin.flush()
+    process.stdout.read(int(process.stdout.read(8)))  # the ready frame
+    process.stdout.close()  # the spawn report fails, as when ssh dies right after launch
+    process.stdin.write(encode_frame(b""))
+    process.stdin.close()
+    process.wait(30)
     listing = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, check=True).stdout
     assert token not in listing
+
+
+def test_supervisor_does_not_start_the_cli_without_go(tmp_path):
+    ran = tmp_path / "ran"
+    control = {"op": "run", "attempt_id": "a7", "argv": [sys.executable, "-c", f"open({str(ran)!r}, 'w').close()"],
+               "cwd": str(tmp_path), "base_dir": str(tmp_path / "remote-base")}
+    source = files("refract.remote").joinpath("supervisor.py").read_bytes()
+    frames = encode_frame(source) + encode_frame(json.dumps(control).encode()) + encode_frame(b"")
+    result = subprocess.run([sys.executable, "-c", LOADER], input=frames, capture_output=True, timeout=30, check=False)
+    assert b'"t": "ready"' in result.stdout
+    assert b'"stop_cause": "channel_closed"' in result.stdout
+    assert not ran.exists()
+
+
+def stalled_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RemoteHostConfig:
+    """An ssh that never reads its stdin, so a large request upload cannot flush."""
+    bin_dir = tmp_path / "stall-bin"
+    bin_dir.mkdir()
+    script = tmp_path / "stall_ssh.py"
+    script.write_text("import time\ntime.sleep(8)\n", encoding="utf-8")
+    install_launcher(bin_dir, "ssh", script)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    return RemoteHostConfig("example", base_dir=str(tmp_path / "remote-base"))
+
+
+async def ignore_line(stream: str, text: str) -> None:
+    return None
+
+
+@pytest.mark.asyncio
+async def test_stalled_upload_ends_at_the_attempt_deadline(tmp_path, monkeypatch):
+    remote = stalled_ssh(tmp_path, monkeypatch)
+    monkeypatch.setattr(transport, "_CANCEL_GRACE_S", 0.0)
+    monkeypatch.setattr(transport, "_REPORT_SLACK_S", 0.0)
+    control = RunControl("a8", (sys.executable, "-c", "pass"), str(tmp_path), files={"big": b"x" * (8 << 20)},
+                         deadline_s=0.5)
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(run(remote, control, None, ignore_line, cancel=None), 30)
+    if os.name != "nt":
+        assert time.monotonic() - started < 6
+
+
+@pytest.mark.asyncio
+async def test_cancel_ends_a_stalled_upload(tmp_path, monkeypatch):
+    remote = stalled_ssh(tmp_path, monkeypatch)
+    cancel = asyncio.Event()
+    control = RunControl("a9", (sys.executable, "-c", "pass"), str(tmp_path), files={"big": b"x" * (8 << 20)})
+    task = asyncio.create_task(run(remote, control, None, ignore_line, cancel=cancel))
+    await asyncio.sleep(0.5)
+    started = time.monotonic()
+    cancel.set()
+    outcome = await asyncio.wait_for(task, 30)
+    assert outcome.stop_cause == "cancelled"
+    if os.name != "nt":
+        assert time.monotonic() - started < 6

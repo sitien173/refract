@@ -18,7 +18,7 @@ log = get_logger("remote")
 
 
 class SshExecutor:
-    """One attempt on one host. `started` turns True once the remote CLI runs; `failure` holds a transport error.
+    """One attempt on one host. `started` turns True once the remote CLI may run; `failure` holds a transport error.
 
     Files under the library temp folder and under Refract's `run_dir` go to the remote run folder, the latter in
     `refract/`. `tunnel_refused` turns True when the server refused the reverse tunnel for `reverse_port`.
@@ -57,8 +57,9 @@ class SshExecutor:
         names = {path: _remote_name(spec.tmp, path) for path in spec.read_back}
         argv = tuple(_rewrite(arg, roots) for arg in spec.argv)
 
-        async def spawned(pid: int) -> None:
-            # A remote PID means nothing to the local process table, so on_spawn never sees it.
+        def launched() -> None:
+            # From here a lost connection may leave a CLI that ran. A remote PID means nothing to the local
+            # process table, so on_spawn never sees it.
             self.started = True
 
         async def forward(stream: str, text: str) -> None:
@@ -67,7 +68,7 @@ class SshExecutor:
         control = RunControl(self.attempt_id, argv, self.cwd, spec.env, files, spec.timeout_s)
         try:
             outcome = await run(
-                self.remote, control, spec.stdin, forward, cancel=cancel, on_spawn=spawned,
+                self.remote, control, spec.stdin, forward, cancel=cancel, on_launch=launched,
                 reverse_port=self._reverse_port, read_back=tuple(name for name in names.values() if name),
             )
         except RemoteError as exc:
