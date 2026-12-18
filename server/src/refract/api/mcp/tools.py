@@ -15,7 +15,7 @@ from typing import Annotated, Any, cast
 from mcp.server.mcpserver import Context
 from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from refract.api.http.steps import MAX_STEP_TITLE_LENGTH, MAX_STEPS, STEP_STATUSES
 from refract.api.mcp.listing import agent_names, profiles_payload, steps_summary
@@ -27,6 +27,7 @@ from refract.api.mcp.responses import (
     cap_error_text,
     render_result,
 )
+from refract.api.mcp.structured import ListOutput, WaitOutput, structured_result
 from refract.logging_setup import get_logger, log_context
 from refract.models import (
     TERMINAL_STATES,
@@ -79,9 +80,10 @@ _PUBLISH_PROGRESS_DESCRIPTION = (
 _FORBIDDEN_TITLE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
-def _tool(**options: Any):
+def _tool(*, output_model: type[BaseModel] | None = None, **options: Any):
     def register(function):
-        _TOOL_DEFINITIONS.append((function, options))
+        registered = structured_result(function, output_model) if output_model is not None else function
+        _TOOL_DEFINITIONS.append((registered, options))
         return function
     return register
 
@@ -178,7 +180,7 @@ async def _job_payload(runtime: Runtime, job: JobView) -> dict[str, Any]:
     return _summary(job, project.root if project is not None else "")
 
 
-async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = False) -> str:
+async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = False, structured: bool = False) -> str:
     """The flat `wait` payload, truncated to the byte limit with the full text in `result_path`."""
     full = job.result.text if job.state in TERMINAL_STATES else ""
     failed = job.state in TERMINAL_STATES and job.state != "succeeded" and bool(job.result.error)
@@ -202,7 +204,7 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
     }
     if attempts:
         payload["attempts"] = [serialize_attempt(row) for row in attempt_rows]
-    return render_result(payload, full, runtime.database.results_dir, job.id)
+    return render_result(payload, full, runtime.database.results_dir, job.id, structured=structured)
 
 
 @_tool(
@@ -266,6 +268,10 @@ async def submit(
     )
 
 
+def _ready_wait_job(snapshot: list[tuple[JobView | None, bool]]) -> JobView | None:
+    return next((job for job, question in snapshot if job is not None and (job.state in TERMINAL_STATES or question)), None)
+
+
 async def _report_progress(ctx: Context, job: JobView, progress: float) -> None:
     await ctx.report_progress(
         progress=progress, total=None, message=json.dumps({"state": job.state}, separators=(",", ":")),
@@ -306,7 +312,8 @@ async def _wait_with_progress(runtime: Runtime, ctx: Context, job_ids: list[str]
     title="Wait for Job",
     description=_WAIT_DESCRIPTION,
     annotations=_annotations("Wait for Job", read_only=True, destructive=False, idempotent=True, open_world=False),
-    structured_output=False,
+    structured_output=True,
+    output_model=WaitOutput,
 )
 @_logged_request("wait")
 async def wait(
@@ -320,14 +327,14 @@ async def wait(
     if any(candidate is None for candidate in fetched):
         raise _unknown_job()
     jobs = [candidate for candidate in fetched if candidate is not None]
-    job = next((candidate for candidate in jobs if candidate.state in TERMINAL_STATES), jobs[0])
+    job = _ready_wait_job([(candidate, False) for candidate in jobs]) or jobs[0]
     await _report_progress(ctx, jobs[0], 0.0)
     if job.state not in TERMINAL_STATES and timeout_s > 0:
         job = await _wait_with_progress(runtime, ctx, ids, timeout_s)
     current = await run_db(runtime.database.job, job.id)
     if current is None:
         raise _unknown_job()
-    return await _job_response(runtime, current, attempts=True)
+    return await _job_response(runtime, current, attempts=True, structured=True)
 
 
 @_tool(
@@ -379,7 +386,8 @@ async def answer(
     title="List Jobs",
     description=_LIST_DESCRIPTION,
     annotations=_annotations("List Jobs", read_only=True, destructive=False, idempotent=True, open_world=False),
-    structured_output=False,
+    structured_output=True,
+    output_model=ListOutput,
     name="list",
 )
 @_logged_request("list")
@@ -401,7 +409,7 @@ async def list_jobs(
         ],
         "recent": [_summary(runtime.database.job_view(record), project.root) for record in recent],
         "agents": agent_names(catalog),
-    }, catalog))
+    }, catalog), structured=True)
 
 
 def _validate_progress_title(value: Any, label: str) -> str:

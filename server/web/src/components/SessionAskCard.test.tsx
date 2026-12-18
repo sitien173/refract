@@ -133,6 +133,20 @@ describe("SessionAskCard", () => {
     expect(onSubmit).toHaveBeenCalledWith({ reply: "main.py" });
   });
 
+  it.each(["allow", "deny"] as const)("renders permission details as text and sends %s", async (verdict) => {
+    const onSubmit = vi.fn().mockResolvedValue({ state: "answered" });
+    const preview = '<img src=x onerror="alert(1)">';
+    const ask = { ...makeAsk(), kind: "permission" as const, request_id: "req-1", tool_name: "Bash", description: "Run command", input_preview: preview };
+    const { container } = render(<SessionAskCard ask={ask} onSubmit={onSubmit} />);
+
+    expect(screen.getByText("Bash")).toBeInTheDocument();
+    expect(screen.getByText("Run command")).toBeInTheDocument();
+    expect(screen.getByText(preview)).toBeInTheDocument();
+    expect(container.querySelector("img")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: verdict === "allow" ? "Allow" : "Deny" }));
+    expect(onSubmit).toHaveBeenCalledWith({ verdict });
+  });
+
   it("shows Answered elsewhere and disables the form when the server answers 409", async () => {
     const onSubmit = vi.fn().mockRejectedValue(new DashboardApiError("Session ask is closed", 409, "ask_closed"));
     render(<SessionAskCard ask={makeAsk()} onSubmit={onSubmit} />);

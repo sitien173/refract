@@ -54,7 +54,12 @@ def main():
     body = {"kind": "reply", "session_id": event["session_id"], "cwd": event.get("cwd", ""), "message": message}
     if event.get("prompt_id"):
         body["prompt_id"] = event["prompt_id"]
+    channel = os.environ.get("CLAUDE_PLUGIN_OPTION_RELAY_MODE") == "channel"
+    if channel:
+        body["channel"] = True
     created = post(base, token, "/session-ask", body, HTTP_TIMEOUT)
+    if channel:
+        return None
     ask_id, deadline = created["id"], started + float(created["deadline_s"])
     while time.monotonic() < deadline:
         result = post(base, token, f"/session-ask/{ask_id}/wait", {}, HTTP_TIMEOUT)

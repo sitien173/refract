@@ -7,8 +7,8 @@
   "plugins": [
     {
       "name": "refract",
-      "description": "Refract 3-gate (Plan → Execute → Review) workflow.",
-      "version": "4.1.16",
+      "description": "Refract: 3-gate (Plan → Execute → Review) workflow.",
+      "version": "5.0.0",
       "source": "./plugin",
       "author": {
         "name": "sitien173"

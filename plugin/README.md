@@ -11,17 +11,43 @@ Execute and Review under the `external` and `hybrid` Executors require a
 running Refract server. The `.mcp.json` entry
 uses the default endpoint documented in the
 [tool contract](skills/coordinating-work/references/tool-contract.md).
-For another host or port, export `REFRACT_URL` before starting Claude Code:
-
-```bash
-export REFRACT_URL=http://127.0.0.1:9000/mcp
-```
+For another host or port, set `refract_url` in `/plugin configure refract@refract`.
+For MCP authentication, set `refract_token` in the same dialog. Restart Claude Code
+to apply changes. Claude Code stores sensitive options in its credential store.
 
 At session start the plugin runs `refract status` and starts a detached
 `refract serve` when the daemon is not running and `refract` is on PATH.
 
 Without Refract, brainstorming and plan authoring still work; consultation is
 skipped and recorded, and execution offers the next Executor.
+
+In interactive Claude Code sessions, the `refract-jobs` monitor runs
+`refract watch` and notifies Claude when a current-project job ends or asks a
+question. Claude can call `wait` to read the details. The monitor exits quietly
+if `refract` is missing. Plugin monitors do not run with `-p`. The monitor uses
+the daemon information in `REFRACT_HOME`, not the plugin MCP configuration.
+
+## Session replies through a channel
+
+The default `relay_mode` is `hooks`. To use the research preview channel, set
+`relay_mode` to `channel` in `/plugin configure refract@refract`, then restart
+Claude Code with:
+
+```bash
+claude --dangerously-load-development-channels plugin:refract@refract
+```
+
+The Stop hook posts the assistant message without waiting. Dashboard replies and
+replies from the configured Telegram user arrive as channel events. Claude can
+send a message through the channel `reply` tool. The channel uses
+`CLAUDE_CODE_SESSION_ID` and has no session ID fallback. If it is missing or
+empty, the channel stays idle. If `/clear` changes the session ID, restart Claude
+Code with the same command to bind the channel to the new session. Events are
+not delivered when the channel is not loaded.
+
+In channel mode, tool permission requests also appear on the dashboard and in
+Telegram. Choose Allow or Deny. The local terminal prompt remains available.
+Permission previews can contain commands, paths, file contents, or secrets.
 
 ## Install
 
@@ -32,29 +58,9 @@ claude plugin marketplace add sitien173/refract
 claude plugin install refract@refract
 ```
 
-For Antigravity CLI (`agy`):
-
-```bash
-agy plugin install https://github.com/sitien173/refract
-```
-
-For the Pi coding agent (`pi`), install from GitHub or from a local clone:
-
-```bash
-pi install https://github.com/sitien173/refract
-pi install /path/to/refract/plugin
-```
-
-Pi reads the `pi` manifest in `package.json`: the repository-root manifest
-for a GitHub install, `plugin/package.json` for a local `plugin/` path. The
-`pi/extensions/refract.ts` extension registers the Refract MCP server at
-`REFRACT_URL` and adds the coordinator context. Pi names skills and tools
-without the Claude plugin namespace: `/skill:using-refract`. The skills and
-hook name MCP tools by the `refract` server, not by a host-specific prefix.
-
 ### Run without Refract
 
-Set `REFRACT_DISABLE=1` for any host; `true` and `yes` also work. The
+Set `REFRACT_DISABLE=1` for Claude Code; `true` and `yes` also work. The
 SessionStart hook then skips the daemon check and replaces the coordinator
 context with a notice to ignore Refract skills, commands, and MCP tools unless
 the user asks for them. The skills and MCP server stay installed, so this
@@ -62,8 +68,6 @@ relies on the agent following the notice:
 
 ```bash
 REFRACT_DISABLE=1 claude -p "Summarize this repository"
-REFRACT_DISABLE=1 codex exec "Summarize this repository"
-REFRACT_DISABLE=1 agy -p "Summarize this repository"
 ```
 
 To unload the plugin itself for one Claude Code run, override
@@ -73,142 +77,43 @@ To unload the plugin itself for one Claude Code run, override
 claude -p --settings '{"enabledPlugins":{"refract@refract":false}}' "Summarize this repository"
 ```
 
-Codex reads `plugins."<plugin>@<marketplace>".enabled` from `config.toml`, and
-`-c` overrides it for one run. Take the ID from `codex plugin list`:
-
-```bash
-codex exec -c 'plugins."refract@<marketplace>".enabled=false' "Summarize this repository"
-```
-
-Antigravity disables plugins only persistently, with `agy plugin disable refract`.
-
-### Run Pi without Refract
-
-The extension adds a `--no-refract` flag. It skips the daemon check and the
-MCP server for one run and injects the same ignore notice. The Refract skills
-and commands still load:
-
-```bash
-pi -p --no-refract "Summarize this repository"
-```
-
-`REFRACT_DISABLE=1` does the same; it also accepts `true` and `yes`:
-
-```bash
-REFRACT_DISABLE=1 pi -p "Summarize this repository"
-```
-
-Pi has no flag that disables one package. To disable every extension, skill,
-and prompt template for one non-interactive run:
-
-```bash
-pi -p --no-extensions --no-skills --no-prompt-templates "Summarize this repository"
-```
-
-`--no-extensions` also disables built-in MCP support; add `-e builtin:mcp` to
-keep it. `--no-extensions` alone stops the coordinator context and the daemon
-check but keeps the Refract skills and commands, without the ignore notice.
-
-To disable only Refract, replace its entry in `packages` in
-`~/.pi/agent/settings.json` with an empty filter. Use the `source` string Pi
-recorded at install. This applies to every Pi session, interactive included:
-
-```json
-{
-  "source": "../../projects/refract/plugin",
-  "extensions": [],
-  "skills": [],
-  "prompts": []
-}
-```
-
-For one run only, point `PI_CODING_AGENT_DIR` at a copy of `~/.pi/agent` with
-this filter. The copy needs `auth.json` for provider credentials.
-
-Refract Pi targets whose `args` include
-`--no-extensions --no-skills --no-prompt-templates` do not load installed
-packages. Other Pi targets load installed packages, so their workers receive
-the coordinator context.
-
 ## Installing
 
-`refract install -p <host>` installs the plugin by running each host's own CLI. `refract uninstall -p <host>` removes it. `-p` takes `claude`, `codex`, `agy`, `agy-ide`, `pi`, or `all`. Pass a comma list or repeat the flag. `all` means every host CLI found on PATH, plus `agy-ide` when the Antigravity IDE is present (see Antigravity IDE below). The resolved host list always prints first as `hosts: ...`.
+`refract install -p claude` installs the plugin through the Claude Code CLI. `refract uninstall -p claude` removes it. `-p` accepts `claude` or `all`.
 
 ```bash
 refract install -p claude
-refract install -p claude,codex -p pi
 refract install -p all --dry-run
-refract uninstall -p codex
+refract uninstall -p claude
 ```
 
-Claude and Codex add the `refract` marketplace, then install `refract@refract`. Antigravity runs `agy plugin install <source>`. Pi runs `pi install <source>`. The Antigravity IDE (`agy-ide`) is the one exception: Refract copies files itself.
-
-Each host prints one result line: `installed`, `already installed`, `removed`, `not installed`, `skipped (dry run)`, or `failed: <reason>`. A failure on one host does not stop the others. A failed step prints the commands already applied and an undo command where one exists. Nothing is rolled back automatically.
-
-### Scopes
-
-| Host | `--scope` values |
-| --- | --- |
-| `claude` | `user`, `project`, `local` |
-| `pi` | `user`, `project`; `project` runs `pi install -l` |
-| `codex` | `user` |
-| `agy` | `user` |
-| `agy-ide` | `user`, `project`; `local` exits 2 |
-
-The default is `user`. An unsupported scope exits 2 before any host command runs. A scope other than `user` acts on the current directory, which the command prints.
-
-### Dry run
-
-`--dry-run` prints each planned host command as `<host>: would run: <command>`. It runs no command that changes state. For `agy-ide` it prints each planned file operation instead, as `agy-ide: would copy <src> -> <dst>`, `agy-ide: would clone <url> and copy its plugin -> <dst>`, or `agy-ide: would remove <dst>`, then `agy-ide: skipped (dry run)`, and writes nothing. It still runs the read-only checks: `plugin list --json` and `plugin marketplace list --json` for Claude and Codex, `plugin list --json` for Antigravity, and a read of Pi's `settings.json`.
-
-### Antigravity IDE
-
-The standalone Antigravity IDE has no plugin CLI. For `agy-ide` alone, Refract writes into your home directory (or the current directory for `project`) by copying the plugin tree itself, instead of running a host CLI.
-
-```bash
-refract install -p agy-ide
-refract install -p agy-ide --source /path/to/refract
-refract install -p agy-ide --scope project --source /path/to/refract/plugin
-refract uninstall -p agy-ide
-```
-
-- `user` scope copies to `~/.gemini/config/plugins/refract/`. `project` scope copies to `<cwd>/.agents/plugins/refract/`. `--scope local` exits 2.
-- `--source` is optional. A local path must point to the repository root or to `plugin/`. Without `--source`, or with a URL, Refract runs `git clone --depth 1` into a temporary directory, copies the plugin from it, and deletes the clone. This needs `git` on PATH and network access. When the plugin is already installed, Refract does not clone.
-- Refract detects the IDE by a filesystem check for `~/.gemini/antigravity-ide` or `~/.gemini/config`, not by PATH. A named `agy-ide` without either prints `agy-ide: failed: Antigravity IDE not found`.
-- `-p all` includes `agy-ide` only when that check passes.
-- Install writes an ownership marker, `.refract-agy-ide-install.json`, into the copied directory. Uninstall removes the directory only when that marker is present and names the same path. Refract refuses to delete a directory that is not a Refract plugin, an unmarked directory, a marker for another path, or a link, and it prints the reason.
-- The `agy` CLI stages its own installs at the same `user` path. Refract does not delete that directory.
-- Installing over an existing Refract install prints `already installed`. Replacing is not supported; uninstall first.
-
-If you have the `agy` CLI, `agy plugin install https://github.com/sitien173/refract` is an alternative that installs through that CLI instead of Refract.
-
-Antigravity does not load plugin slash commands, so the four commands are unavailable here. See Commands below for the skill names to invoke instead.
+Claude Code supports `--scope user`, `project`, and `local`. The default is `user`. `--dry-run` prints the planned commands without changing state. It still runs read-only plugin and marketplace checks. Each command reports its result. A failed step prints applied commands and an undo command where available. Refract does not roll back automatically.
 
 ### Marketplace removal
 
 `refract install` skips the marketplace step when a `refract` marketplace already points at the same source. A `refract` marketplace with a different source is a failure, and Refract does not overwrite it.
 
-`refract uninstall` removes the plugin first. It removes the `refract` marketplace only when its source is Refract and no other plugin from that marketplace is still installed. When it keeps an existing `refract` marketplace, it prints `<host>: note: marketplace refract kept: <reason>`. When the plugin is not installed, uninstall leaves the marketplace alone. Pi removal uses the source string Pi stored at install time.
+`refract uninstall` removes the plugin first. It removes the `refract` marketplace only when its source is Refract and no other plugin from that marketplace is still installed. When it keeps an existing `refract` marketplace, it prints `<host>: note: marketplace refract kept: <reason>`. When the plugin is not installed, uninstall leaves the marketplace alone.
 
 ### Source
 
-`--source` defaults to `https://github.com/sitien173/refract`. Claude and Codex receive it as `sitien173/refract`. A value that contains `://` or starts with `git@` is used as given. Any other value is a local path, expanded and made absolute.
+`--source` defaults to `https://github.com/sitien173/refract`. Claude Code receives it as `sitien173/refract`. A value that contains `://` or starts with `git@` is used as given. Any other value is a local path, expanded and made absolute.
 
 `--source owner/repo` is therefore a local path, not a GitHub repository. To install a fork, pass the full URL.
 
-A fork URL installs through `refract install --source <url>`. Update forks manually with your host CLI.
+A fork URL installs through `refract install --source <url>`. Update forks manually with the Claude Code CLI.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Every host succeeded or was already in the requested state. |
-| `1` | A host failed, a named host is not on PATH or, for `agy-ide`, not found, `-p all` found no host, another install holds the lock, or the lock file cannot be opened. |
+| `0` | Claude Code succeeded or was already in the requested state. |
+| `1` | Claude Code failed or was not found, another install holds the lock, or the lock file cannot be opened. |
 | `2` | Usage error or unsupported scope. |
 
 ## Updating
 
-`refract update` checks GitHub for the latest release, writes `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints the status line plus the upgrade commands for the server and each host (`claude`, `codex`, `agy`, `agy-ide`, `pi`). It does not apply updates, stop the daemon, or modify host plugin state.
+`refract update` checks GitHub for the latest release, writes `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints the status line plus the upgrade commands for the server and Claude Code. It does not apply updates, stop the daemon, or modify host plugin state.
 
 `refract update --check` runs at most once per 24 hours, skips if another check holds the lock, writes the result to `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints nothing.
 
@@ -228,9 +133,9 @@ repository default with `git config --local refract.executor <value>`, or pass
 | Executor | Implement | Review |
 | --- | --- | --- |
 | `external` | Refract external agent | Refract external agent |
-| `subagent` | Host sub-agent | New read-only host sub-agent |
+| `subagent` | `refract:implementer` | Read-only `refract:reviewer` |
 | `inline` | Coordinator session | Coordinator session, recorded as debt |
-| `hybrid` | Host sub-agent, or the Coordinator | Refract external agent |
+| `hybrid` | `refract:implementer`, or the Coordinator | Refract external agent |
 
 When the Executor is unavailable, the Coordinator proposes the next one in the
 order `external`, `subagent`, `inline`.
@@ -250,6 +155,8 @@ The rules live in `skills/coordinating-work/references/executors.md` and
 
 ## Commands
 
+These slash commands are user-invocable skills. Claude does not invoke them automatically.
+
 | Command | Purpose |
 | --- | --- |
 | `/refract:brainstorm <idea>` | Clarify intent and trade-offs; write `DESIGN.md`. |
@@ -257,21 +164,6 @@ The rules live in `skills/coordinating-work/references/executors.md` and
 | `/refract:execute-plan [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
 | `/refract:execute-plan-all [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
 | `/refract:report-issue [problem or idea]` | Draft a Refract issue and post it after your approval. |
-
-Antigravity (`agy` and `agy-ide`) does not load plugin slash commands, so
-`/refract:brainstorm` and the other commands are unavailable. Invoke the skill by
-name instead:
-
-| Command | Skill to invoke in Antigravity |
-| --- | --- |
-| `/refract:brainstorm` | `refract:brainstorming` |
-| `/refract:write-plan` | `refract:writing-plans` |
-| `/refract:execute-plan` | `refract:executing-plans` |
-| `/refract:execute-plan-all` | `refract:executing-plans-autonomously` |
-| `/refract:report-issue` | `refract:reporting-issues` |
-
-In Pi, drop the `refract:` prefix: `/brainstorm`, `/write-plan`,
-`/execute-plan`, `/execute-plan-all`, `/report-issue`.
 
 ## Reporting issues
 
@@ -301,11 +193,10 @@ prefilled link that you submit. Turn proposals off with
 ## Layout
 
 ```text
-commands/   slash commands
-skills/     SKILL.md files and references
+agents/     implementer and read-only reviewer sub-agents
+skills/     user-invocable commands, SKILL.md files, and references
 shared/     worker contract, response protocol, phase templates
 hooks/      SessionStart hook that loads the coordinator context
-pi/         Pi extension: MCP registration and coordinator context
 tests/      contract tests (`tests/run.sh`)
 ```
 
@@ -315,8 +206,7 @@ tests/      contract tests (`tests/run.sh`)
 tests/run.sh
 ```
 
-Runs the hook and contract tests, then `claude plugin validate` and
-`agy plugin validate` when the CLIs are available. Versions are bumped by
+Runs the hook and contract tests, then `claude plugin validate --strict` when the CLI is available. CI requires the CLI. Versions are bumped by
 `scripts/bump_version.py`, which updates every file that holds one; the tests
 assert they match.
 

@@ -103,6 +103,8 @@ async def _call(client, name: str, arguments: dict) -> dict:
         assert set(payload) <= ERROR_KEYS
         assert {"code", "message", "next_action"} <= set(payload)
         return {"error": payload}
+    if name in {"list", "wait"}:
+        assert response.structured_content == payload
     return payload
 
 
@@ -211,7 +213,10 @@ async def test_long_result_is_truncated_with_full_text_at_result_path(tmp_path, 
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
         runtime.drivers = TextDrivers(full)
         job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "long"}))["job"]
-        waited = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
+        response = await client.call_tool("wait", {"job_ids": [job["id"]], "timeout_s": 10})
+        waited = json.loads(response.content[0].text)
+        assert response.structured_content == waited
+        assert len(json.dumps(response.model_dump(by_alias=True, mode="json", exclude_none=True), ensure_ascii=False, separators=(",", ":")).encode("utf-8")) < MAX_RESPONSE_BYTES
         assert waited["truncated"] is True
         assert 0 < len(waited["result"]) < len(full)
         assert full.startswith(waited["result"])
@@ -257,6 +262,15 @@ async def test_cancel_and_answer_return_job_or_compact_error(tmp_path, monkeypat
         assert answered["error"]["code"] == "invalid_state"
         missing = await _call(client, "wait", {"job_ids": ["missing"], "timeout_s": 0})
         assert missing["error"]["code"] == "unknown_job"
+
+
+@pytest.mark.asyncio
+async def test_wait_error_keeps_error_envelope(tmp_path, monkeypatch):
+    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+        response = await client.call_tool("wait", {"job_ids": ["missing"], "timeout_s": 0})
+        assert response.is_error is True
+        assert {"code", "message", "next_action"} <= set(json.loads(response.content[0].text))
+        assert response.structured_content is None
 
 
 MODEL_REJECTED = "The 'gpt-x' model is not supported when using Codex with a ChatGPT account."

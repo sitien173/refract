@@ -9,9 +9,9 @@ work. [rigor.md](rigor.md) owns which gates run. The Refract job rules in
 | Executor | Implement | Review | Adviser |
 |---|---|---|---|
 | `external` | `impl` job through Refract | `review` job through Refract | `advise` job through Refract |
-| `subagent` | A host sub-agent | A new read-only host sub-agent | A new read-only host sub-agent |
+| `subagent` | `refract:implementer` | New read-only `refract:reviewer` | New read-only `refract:reviewer` |
 | `inline` | The Coordinator | The Coordinator | The Coordinator |
-| `hybrid` | A host sub-agent, or the Coordinator when the host has none | `review` job through Refract | `advise` job through Refract |
+| `hybrid` | `refract:implementer`, or the Coordinator when the host has none | `review` job through Refract | `advise` job through Refract |
 
 `external` is the default and keeps the behavior from before Executors existed.
 
@@ -52,8 +52,11 @@ gates unchanged.
 
 **`subagent`.**
 
-- Launch the host's sub-agent tool with the self-contained prompt that a
-  Refract job would get: `implementer-prompt.md` and the bundled worker
+- Launch `refract:implementer` for implement work and `refract:reviewer` for
+  review or advise work. When the plugin agent is unavailable, launch a general
+  sub-agent with the same prompt and tell review or advise sub-agents to work
+  read-only.
+- Give the agent the self-contained prompt that a Refract job would get: `implementer-prompt.md` and the bundled worker
   contract for implement, the reviewer contract in [review.md](review.md) for
   review.
 - Tell a review or advise sub-agent that it is read-only. Give a review

@@ -27,17 +27,13 @@ def _parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="Run the local MCP daemon")
     serve.add_argument("--host", default=None)
     serve.add_argument("--port", type=int, default=None)
-    serve.add_argument(
-        "--log-level",
-        choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
-        default=None,
-        help="Override the configured application log level",
-    )
-    serve.add_argument(
-        "--log-file",
-        default=None,
-        help="Override the log path; use '-' to disable file logging",
-    )
+    serve.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
+                       default=None, help="Override the configured application log level")
+    serve.add_argument("--log-file", default=None,
+                       help="Override the log path; use '-' to disable file logging")
+    commands.add_parser("channel", help="Run the session channel")
+    watch = commands.add_parser("watch", help="Monitor job events for the current project")
+    watch.add_argument("--path", default=None, help="Path inside the project")
     commands.add_parser("doctor", help="Inspect daemon prerequisites")
     commands.add_parser("status", help="Report whether the daemon is running")
     for name in ("stop", "restart"):
@@ -50,23 +46,14 @@ def _parser() -> argparse.ArgumentParser:
     update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
     for name, verb in (("install", "Install"), ("uninstall", "Remove")):
         sub = commands.add_parser(name, help=f"{verb} the Refract plugin for coding-agent hosts")
-        sub.add_argument(
-            "-p",
-            "--host",
-            dest="hosts",
-            action="append",
-            required=True,
-            metavar="HOST",
-            help="claude, codex, agy, agy-ide, pi, or all; comma-separated or repeated",
-        )
+        sub.add_argument("-p", "--host", dest="hosts", action="append", required=True,
+                         metavar="HOST", help="claude or all; comma-separated or repeated")
         sub.add_argument("--scope", choices=("user", "project", "local"), default="user")
-        sub.add_argument(
-            "--dry-run", action="store_true", help="Print the host commands without running them"
-        )
+        sub.add_argument("--dry-run", action="store_true",
+                         help="Print the host commands without running them")
         if name == "install":
-            sub.add_argument(
-                "--source", default=None, help="Plugin path or URL; default is the GitHub repository"
-            )
+            sub.add_argument("--source", default=None,
+                             help="Plugin path or URL; default is the GitHub repository")
     stats = commands.add_parser("stats", help="Show local usage analytics")
     stats.add_argument("--days", type=int, choices=(1, 7, 30, 365), default=7)
     stats.add_argument("--json", action="store_true", help="Print the API response as JSON")
@@ -181,13 +168,8 @@ def _doctor(config: DaemonConfig | None = None) -> int:
     configure_logging(config.logging)
     payload, code = doctor_report(config)
     sys.stdout.write(json.dumps(payload, indent=2) + "\n")
-    log.info(
-        "Prerequisite check completed",
-        extra={
-            "event": "doctor.completed",
-            "target_count": len(config.targets),
-        },
-    )
+    log.info("Prerequisite check completed",
+             extra={"event": "doctor.completed", "target_count": len(config.targets)})
     return code
 
 
@@ -445,6 +427,13 @@ def _is_loopback_bind(host: str) -> bool:
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the daemon or inspect local prerequisites."""
     args = _parser().parse_args(argv)
+    if args.command == "channel":
+        from refract.channel import channel
+        raise SystemExit(channel())
+    if args.command == "watch":
+        from refract.watch import watch
+
+        raise SystemExit(watch(args.path))
     if args.command == "ask":
         raise SystemExit(_ask(args.question))
     if args.command == "update-steps":
@@ -465,7 +454,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_stats(args))
     if args.command not in {None, "serve"}:
         raise SystemExit(2)
-
     # Remove REFRACT_TOKEN once at daemon start so child worker processes do not inherit it.
     os.environ.pop("REFRACT_TOKEN", None)
     # Read the Telegram bot token once and keep it in memory, so workers never inherit it.
@@ -508,7 +496,4 @@ def main(argv: Sequence[str] | None = None) -> None:
         log.exception("Daemon terminated unexpectedly", extra={"event": "cli.failed"})
         raise
 
-
-__all__ = [
-    "doctor_report", "main", "restart_daemon", "start_daemon", "status_report",
-]
+__all__ = ["doctor_report", "main", "restart_daemon", "start_daemon", "status_report"]

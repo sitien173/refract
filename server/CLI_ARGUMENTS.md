@@ -1,6 +1,6 @@
 # Non-interactive backend CLI arguments
 
-Refract 4.1.16 · [Repository](https://github.com/sitien173/refract)
+Refract 5.0.0 · [Repository](https://github.com/sitien173/refract)
 
 Flags were last checked on 2026-10-26 against the versions below. The `agy`
 flags were checked again against 1.5.26 on 2026-12-08:
@@ -46,6 +46,26 @@ impl = "codex-audit"
 extends = "base"
 advise = "pi-offline"
 ```
+
+## Job event monitor
+
+`refract watch [--path DIR]` watches the Git project containing `DIR`, or the
+current directory when `--path` is omitted. It prints a line for each new job
+terminal state or pending question, with the job ID, agent, state, and a
+`wait(job_ids=[...], timeout_s=0)` instruction. It does not print the prompt,
+result, or token. It reads daemon connection information from `daemon.json` in
+`REFRACT_HOME` and reconnects after a daemon restart. It exits silently with
+status 0 when `REFRACT_DISABLE` or `REFRACT_JOB_ID` is set, or outside Git.
+
+The Claude Code plugin starts this monitor in interactive sessions when
+`refract` is on PATH. Plugin monitors do not run with `-p`.
+
+## Session reply channel
+
+`refract channel` runs the plugin's stdio MCP channel server. It uses
+`CLAUDE_PLUGIN_OPTION_RELAY_MODE` and `CLAUDE_CODE_SESSION_ID`. It stays idle
+unless the mode is `channel` and the session ID is present. See the
+[session channel setup](README.md#channel-research-preview).
 
 ## Worker coordinator questions
 

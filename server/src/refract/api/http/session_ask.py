@@ -5,8 +5,10 @@ No route logs question text, message text, answers, or a token.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
+import time
 from typing import Any
 
 from starlette.requests import Request
@@ -127,6 +129,8 @@ def _item(registry: SessionAskRegistry, ask: SessionAsk) -> dict[str, Any]:
         "cwd": ask.cwd,
         "questions": ask.questions,
         "message": ask.message,
+        **({"request_id": ask.request_id, "tool_name": ask.tool_name, "description": ask.description,
+            "input_preview": ask.input_preview} if ask.kind == "permission" else {}),
         "created_at": registry.utc_iso(ask.created_at),
         "deadline_at": registry.utc_iso(ask.deadline),
     }
@@ -152,6 +156,14 @@ def _answer_value(question: dict[str, Any], entry: Any) -> str | Response:
 
 
 def session_ask_routes(state: DashboardState) -> list[Route]:
+    channel_asks: dict[str, float] = {}
+
+    def prune_channel_asks(registry: SessionAskRegistry) -> None:
+        now = time.monotonic()
+        for ask_id, created in list(channel_asks.items()):
+            if now - created > 3600 or registry.get(ask_id) is None:
+                channel_asks.pop(ask_id, None)
+
     async def create(request: Request) -> Response:
         if not _authorized(state, request):
             return _unauthorized()
@@ -177,9 +189,64 @@ def session_ask_routes(state: DashboardState) -> list[Route]:
             if isinstance(prompt_id, Response):
                 return prompt_id
             ask = registry.create_reply(session_id=session_id, cwd=cwd, message=message, prompt_id=prompt_id)
+            if body.get("channel") is True:
+                prune_channel_asks(registry)
+                if len(channel_asks) >= 4096:
+                    channel_asks.pop(next(iter(channel_asks)))
+                channel_asks[ask.id] = time.monotonic()
+        elif kind == "permission":
+            request_id, tool_name = _text(body, "request_id"), _text(body, "tool_name")
+            description, input_preview = body.get("description"), body.get("input_preview")
+            if request_id is None or tool_name is None or not isinstance(description, str) or not isinstance(input_preview, str):
+                return _invalid("Invalid permission request")
+            ask = registry.create_permission(
+                session_id=session_id, cwd=cwd, request_id=request_id, tool_name=tool_name,
+                description=description, input_preview=input_preview,
+            )
+            if body.get("channel") is True:
+                prune_channel_asks(registry)
+                if len(channel_asks) >= 4096:
+                    channel_asks.pop(next(iter(channel_asks)))
+                channel_asks[ask.id] = time.monotonic()
         else:
-            return _invalid("kind must be question or reply")
+            return _invalid("kind must be question, reply or permission")
         return api_json_response({"id": ask.id, "deadline_s": int(ask.deadline - ask.created_at)})
+
+    async def channel(request: Request) -> Response:
+        if not _authorized(state, request):
+            return _unauthorized()
+        registry = _registry(state)
+        if isinstance(registry, Response):
+            return registry
+        body = await _read_object(request)
+        if isinstance(body, Response):
+            return body
+        session_id = _text(body, "session_id")
+        if session_id is None:
+            return _invalid("session_id must be a non-empty string")
+        deadline = time.monotonic() + WAIT_S
+        while True:
+            prune_channel_asks(registry)
+            items = []
+            for ask_id in list(channel_asks):
+                ask = registry.get(ask_id)
+                if ask is None or ask.session_id != session_id:
+                    continue
+                if ask.state == "open":
+                    try:
+                        ask = await registry.wait(ask_id, 0)
+                    except KeyError:
+                        continue
+                if ask.state == "answered" and ask.source in {"dashboard", "telegram"}:
+                    if ask.kind == "permission":
+                        items.append({"ask_id": ask.id, "request_id": ask.request_id, "behavior": ask.verdict})
+                    else:
+                        items.append({"ask_id": ask.id, "reply": ask.reply, "source": ask.source})
+                if ask.state != "open":
+                    channel_asks.pop(ask_id, None)
+            if items or time.monotonic() >= deadline:
+                return api_json_response({"items": items})
+            await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
     async def wait(request: Request) -> Response:
         if not _authorized(state, request):
@@ -241,6 +308,11 @@ def session_ask_routes(state: DashboardState) -> list[Route]:
                 if not isinstance(reply, str) or not reply.strip():
                     return _invalid("reply must be a non-empty string")
                 done = registry.send_reply(ask.id, reply, "dashboard")
+            elif ask.kind == "permission":
+                verdict = body.get("verdict")
+                if not isinstance(verdict, str):
+                    return _invalid("verdict must be allow or deny")
+                done = registry.resolve_permission(ask.id, verdict, "dashboard")
             else:
                 given = body.get("answers")
                 if not isinstance(given, dict):
@@ -266,6 +338,7 @@ def session_ask_routes(state: DashboardState) -> list[Route]:
     return [
         loopback_route("/session-ask", create, methods=["POST"]),
         loopback_route("/session-ask/close", close, methods=["POST"]),
+        loopback_route("/session-ask/channel", channel, methods=["POST"]),
         loopback_route("/session-ask/{ask_id}/wait", wait, methods=["POST"]),
         loopback_route("/dashboard/api/session-questions", listing, methods=["GET"]),
         loopback_route("/dashboard/api/session-questions/{ask_id}/answer", answer, methods=["POST"]),

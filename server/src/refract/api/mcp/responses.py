@@ -85,10 +85,11 @@ def cap_error_text(text: str) -> str:
     return redacted[:low] + ERROR_CUT_MARKER
 
 
-def _result_envelope_json(text: str, *, is_error: bool = False) -> str:
+def _result_envelope_json(text: str, *, is_error: bool = False, structured: bool = False) -> str:
     result = CallToolResult(
         content=[TextContent(type="text", text=text)],
         is_error=is_error,
+        structured_content=json.loads(text) if structured else None,
     )
     return json.dumps(
         result.model_dump(by_alias=True, mode="json", exclude_none=True),
@@ -97,13 +98,13 @@ def _result_envelope_json(text: str, *, is_error: bool = False) -> str:
     )
 
 
-def envelope_bytes(text: str, *, is_error: bool = False) -> int:
+def envelope_bytes(text: str, *, is_error: bool = False, structured: bool = False) -> int:
     """Size of the wire envelope of one text result; the byte limit applies to this size."""
-    return len(_result_envelope_json(text, is_error=is_error).encode("utf-8"))
+    return len(_result_envelope_json(text, is_error=is_error, structured=structured).encode("utf-8"))
 
 
-def _fits_response(text: str, *, is_error: bool = False, margin: int = 0) -> bool:
-    return envelope_bytes(text, is_error=is_error) < MAX_RESPONSE_BYTES - margin
+def _fits_response(text: str, *, is_error: bool = False, margin: int = 0, structured: bool = False) -> bool:
+    return envelope_bytes(text, is_error=is_error, structured=structured) < MAX_RESPONSE_BYTES - margin
 
 
 def _refract_error_result(error: RefractError) -> CallToolResult:
@@ -121,9 +122,10 @@ def _render_payload(
     payload: Any,
     *,
     applied: tuple[str, str, str] | None = None,
+    structured: bool = False,
 ) -> str:
     text = _json(payload)
-    if _fits_response(text):
+    if _fits_response(text, structured=structured):
         return text
     if applied is None:
         raise RefractError(
@@ -377,7 +379,7 @@ def _prefix(data: bytes, size: int) -> str:
     return data[:size].decode("utf-8", errors="ignore")
 
 
-def _fit_error(payload: dict[str, Any]) -> dict[str, Any] | None:
+def _fit_error(payload: dict[str, Any], *, structured: bool = False) -> dict[str, Any] | None:
     """`payload` with `error` cut, ending in the marker, until the payload fits; None when it cannot fit."""
     error = payload.get("error")
     if not isinstance(error, str):
@@ -388,7 +390,7 @@ def _fit_error(payload: dict[str, Any]) -> dict[str, Any] | None:
         return {**payload, "error": base[:size] + ERROR_CUT_MARKER}
 
     def fits(size: int) -> bool:
-        return _fits_response(_json(fitted(size)), margin=ENVELOPE_MARGIN_BYTES)
+        return _fits_response(_json(fitted(size)), margin=ENVELOPE_MARGIN_BYTES, structured=structured)
 
     if not fits(0):
         return None
@@ -402,19 +404,19 @@ def _fit_error(payload: dict[str, Any]) -> dict[str, Any] | None:
     return fitted(low)
 
 
-def render_result(payload: dict[str, Any], full: str, results_dir: Path, job_id: str) -> str:
+def render_result(payload: dict[str, Any], full: str, results_dir: Path, job_id: str, *, structured: bool = False) -> str:
     """Render `payload` whose `result` is `full`; truncate to fit and add `result_path` when it does not.
 
     A payload `error` is cut before `response_too_large` is raised, so the error never causes that code. It is
     raised only when the metadata alone, with an empty result and the marker as `error`, exceeds the byte limit.
     """
     text = _json(payload)
-    if _fits_response(text, margin=ENVELOPE_MARGIN_BYTES):
+    if _fits_response(text, margin=ENVELOPE_MARGIN_BYTES, structured=structured):
         return text
     payload = {**payload, "result": "", "truncated": True, "result_path": str(results_dir / f"{job_id}.md")}
-    if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
-        payload = _fit_error(payload) or payload
-    if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
+    if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES, structured=structured):
+        payload = _fit_error(payload, structured=structured) or payload
+    if not _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES, structured=structured):
         raise RefractError(
             "response_too_large",
             "The response metadata exceeds the supported size limit.",
@@ -426,7 +428,7 @@ def render_result(payload: dict[str, Any], full: str, results_dir: Path, job_id:
     while low < high:
         middle = (low + high + 1) // 2
         payload["result"] = _prefix(data, middle)
-        if _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES):
+        if _fits_response(_json(payload), margin=ENVELOPE_MARGIN_BYTES, structured=structured):
             low = middle
         else:
             high = middle - 1

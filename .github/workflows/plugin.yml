@@ -16,5 +16,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+      - name: Install Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Run contract tests
         run: plugin/tests/run.sh
