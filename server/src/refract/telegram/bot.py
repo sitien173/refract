@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import http.client
 import json
+import ssl
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from refract.logging_setup import get_logger
@@ -16,6 +18,7 @@ log = get_logger("telegram.bot")
 
 DEFAULT_API_BASE_URL = "https://api.telegram.org"
 DEFAULT_TIMEOUT_S = 10.0
+_CONNECT_TIMEOUT_S = 3.0
 MAX_ATTEMPTS = 3
 ALLOWED_UPDATES = ["message", "callback_query"]
 _DEFAULT_RETRY_AFTER_S = 1.0
@@ -64,8 +67,49 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise _RedirectRefusedError(code)
 
 
+class _ConnectError(OSError):
+    """A connection failed before the Bot API request was sent."""
+
+
+def _connect(connection: http.client.HTTPConnection, connect: Callable[[], None]) -> None:
+    read_timeout = connection.timeout
+    connection.timeout = _CONNECT_TIMEOUT_S
+    try:
+        connect()
+    except OSError:
+        raise _ConnectError() from None
+    finally:
+        connection.timeout = read_timeout
+    if connection.sock is not None:
+        connection.sock.settimeout(read_timeout)
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        _connect(self, super().connect)
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        _connect(self, super().connect)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self) -> None:
+        super().__init__()
+        self._ssl_context = ssl.create_default_context()
+
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(_HTTPSConnection, req, context=self._ssl_context)
+
+
 def _open(request: urllib.request.Request, timeout: float) -> Any:
-    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+    return urllib.request.build_opener(_NoRedirect(), _HTTPHandler(), _HTTPSHandler()).open(request, timeout=timeout)
 
 
 def _decode_json_object(raw: bytes) -> dict[str, Any] | None:
@@ -113,10 +157,7 @@ def _retry_after(payload: dict[str, Any] | None) -> float:
 
 
 class TelegramBotClient:
-    """Telegram Bot API client. It never retries after a network error.
-
-    Only HTTP 429 is retried, after the `retry_after` wait, because Telegram did not process the call.
-    """
+    """Retry HTTP 429 and, except for sendMessage, one connection failure before sending."""
 
     def __init__(self, token: str, *, base_url: str = DEFAULT_API_BASE_URL) -> None:
         cleaned = token.strip() if isinstance(token, str) else ""
@@ -210,7 +251,9 @@ class TelegramBotClient:
         url = f"{self._base_url}/bot{self._token}/{method}"
         body = json.dumps(payload).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        connect_retried = False
+        rate_limit_attempts = 0
+        for _ in range(MAX_ATTEMPTS + 1):
             raw: bytes | None = None
             try:
                 request = urllib.request.Request(url, data=body, method="POST", headers=headers)
@@ -234,7 +277,8 @@ class TelegramBotClient:
                 error_payload = _read_error_payload(exc)
                 if exc.code != 429:
                     raise self._error(method, exc.code, error_payload) from None
-                if attempt >= MAX_ATTEMPTS:
+                rate_limit_attempts += 1
+                if rate_limit_attempts >= MAX_ATTEMPTS:
                     log.error(
                         "Telegram Bot API %s rate limited after %d attempts",
                         method,
@@ -260,6 +304,14 @@ class TelegramBotClient:
                     kind,
                     extra={"event": "telegram.bot.network_failed", "method": method, "error_kind": kind},
                 )
+                if (
+                    method != "sendMessage"
+                    and not connect_retried
+                    and isinstance(exc, urllib.error.URLError)
+                    and isinstance(exc.reason, _ConnectError)
+                ):
+                    connect_retried = True
+                    continue
                 raise TelegramBotError(f"Telegram Bot API {method} network error ({kind})", method=method) from None
             parsed = _decode_json_object(raw or b"")
             if parsed is None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -235,6 +236,69 @@ def test_network_error_is_not_retried(monkeypatch: pytest.MonkeyPatch, caplog: p
             client.send_message(1, "x")
 
     assert caught.value.status_code is None
+    assert server.attempts == 1
+    _assert_no_secret(caplog, caught.value, server.base_url)
+
+
+@pytest.mark.parametrize("method", ["edit", "answer"])
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionRefusedError, socket.gaierror])
+def test_connect_failure_retries_once(
+    method: str, failure: type[OSError], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    connect = socket.create_connection
+    timeouts: list[float] = []
+
+    def flaky_connect(address: Any, timeout: float = socket._GLOBAL_DEFAULT_TIMEOUT, *args: Any, **kwargs: Any) -> socket.socket:
+        timeouts.append(timeout)
+        if len(timeouts) == 1:
+            raise failure(f"{TEST_TOKEN} api.telegram.org/bot")
+        return connect(address, timeout, *args, **kwargs)
+
+    with _fake_telegram_server(lambda _a, _r: _OK, monkeypatch) as server:
+        monkeypatch.setattr(socket, "create_connection", flaky_connect)
+        client = TelegramBotClient(TEST_TOKEN, base_url=server.base_url)
+        with caplog.at_level(logging.DEBUG, logger="refract"):
+            result = client.edit_message_text(1, 2, "x") if method == "edit" else client.answer_callback_query("cb")
+
+    assert result["ok"] is True
+    assert timeouts == [3.0, 3.0]
+    assert server.attempts == 1
+    assert len(caplog.records) == 1
+    _assert_no_secret(caplog, None, server.base_url)
+
+
+@pytest.mark.parametrize("method, expected_attempts", [("edit", 2), ("send", 1)])
+def test_connect_failure_exhaustion(
+    method: str, expected_attempts: int, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    attempts = 0
+
+    def fail_connect(*args: Any, **kwargs: Any) -> socket.socket:
+        nonlocal attempts
+        attempts += 1
+        raise OSError(f"{TEST_TOKEN} api.telegram.org/bot")
+
+    with _fake_telegram_server(lambda _a, _r: _OK, monkeypatch) as server:
+        monkeypatch.setattr(socket, "create_connection", fail_connect)
+        client = TelegramBotClient(TEST_TOKEN, base_url=server.base_url)
+        with caplog.at_level(logging.DEBUG, logger="refract"), pytest.raises(TelegramBotError) as caught:
+            if method == "edit":
+                client.edit_message_text(1, 2, "x")
+            else:
+                client.send_message(1, "x")
+
+    assert attempts == expected_attempts
+    assert server.attempts == 0
+    assert len(caplog.records) == expected_attempts
+    _assert_no_secret(caplog, caught.value, server.base_url)
+
+
+def test_broken_response_is_not_retried(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    with _fake_telegram_server(lambda _a, _r: "drop", monkeypatch) as server:
+        client = TelegramBotClient(TEST_TOKEN, base_url=server.base_url)
+        with caplog.at_level(logging.DEBUG, logger="refract"), pytest.raises(TelegramBotError) as caught:
+            client.edit_message_text(1, 2, "x")
+
     assert server.attempts == 1
     _assert_no_secret(caplog, caught.value, server.base_url)
 
