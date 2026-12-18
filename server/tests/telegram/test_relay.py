@@ -328,18 +328,21 @@ async def test_reply_request_goes_to_telegram_only_after_120_seconds(harness: Ha
     assert _sent_messages(harness.api) == []
 
     await harness.advance(1)
-    await eventually(lambda: len(_sent_messages(harness.api)) == 1)
-    sent = _sent_messages(harness.api)[0]
+    await eventually(lambda: len(_sent_messages(harness.api)) == 2)
+    sent, prompt = _sent_messages(harness.api)
     assert "Should I continue?" in sent["text"]
-    assert sent["reply_markup"]["force_reply"] is True
+    assert "reply_markup" not in sent
+    assert prompt["reply_markup"]["force_reply"] is True
+    text_id = _first_message_id(harness.api)
 
-    harness.api.message("Yes, go on", reply_to=_first_message_id(harness.api))
+    harness.api.message("Yes, go on", reply_to=text_id + 1)
     await eventually(lambda: harness.registry.get(ask.id).state == "answered")  # type: ignore[union-attr]
     answered = harness.registry.get(ask.id)
     assert answered is not None
     assert (answered.reply, answered.source) == ("Yes, go on", "telegram")
     await eventually(lambda: bool(harness.api.of("editMessageText")))
     assert harness.api.of("editMessageText")[0]["text"] == "Replied"
+    assert [edit["message_id"] for edit in harness.api.of("editMessageText")] == [text_id]
 
 
 @pytest.mark.asyncio
@@ -380,8 +383,8 @@ async def test_reply_edits_for_dashboard_terminal_and_replacement(harness: Harne
     second = harness.reply("b")
     third = harness.reply("c")
     await harness.advance(REPLY_NOTIFY_DELAY_S)
-    await eventually(lambda: len(_sent_messages(harness.api)) == 3)
-    mids = {ask.id: 101 + index for index, ask in enumerate([first, second, third])}
+    await eventually(lambda: len(_sent_messages(harness.api)) == 6)
+    mids = {ask.id: 101 + 2 * index for index, ask in enumerate([first, second, third])}
 
     harness.registry.send_reply(first.id, "ok", "dashboard")
     harness.registry.close_session("b")

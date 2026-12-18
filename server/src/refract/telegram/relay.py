@@ -176,7 +176,8 @@ class TelegramRelay:
         project = Path(ask.cwd).name or "session"
         if ask.kind == "reply":
             text = f"Claude Code in {project} waits for a reply:\n\n{ask.message}"
-            self._send(sent, 0, text, {"force_reply": True})
+            self._send(sent, 0, text, None)
+            self._send(sent, 1000, "Reply to this message to answer.", {"force_reply": True})
             return
         total = len(ask.questions)
         for index, question in enumerate(ask.questions):
@@ -189,12 +190,12 @@ class TelegramRelay:
                 lines.append("\nSelect all that apply, then tap Done.")
             self._send(sent, index, "\n".join(lines), self._keyboard(sent, ask, index))
 
-    def _send(self, sent: _Sent, index: int, text: str, markup: dict[str, Any]) -> None:
+    def _send(self, sent: _Sent, index: int, text: str, markup: dict[str, Any] | None) -> None:
         result = self._client.send_message(self._user_id, _fit(text), markup).get("result")
         message_id = result.get("message_id") if isinstance(result, dict) else None
         if isinstance(message_id, int):
             sent.message_ids[index] = message_id
-            if "force_reply" in markup:
+            if markup is not None and "force_reply" in markup:
                 sent.prompts[message_id] = index
 
     def _keyboard(self, sent: _Sent, ask: SessionAsk, index: int) -> dict[str, Any]:
@@ -220,7 +221,7 @@ class TelegramRelay:
             return
         self._by_short.pop(sent.short_id, None)
         for index, message_id in sent.message_ids.items():
-            if message_id in sent.prompts and ask.kind == "question":
+            if message_id in sent.prompts:
                 continue
             self._guard(self._edit_closed, ask, message_id, index)
 
