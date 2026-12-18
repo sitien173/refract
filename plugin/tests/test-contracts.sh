@@ -205,10 +205,12 @@ expected_agy_hook_cmd = (
     'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
     '"$py" ./hooks/refract-session-start.py --antigravity'
 )
-expected_claude_hook_cmd = (
-    'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
-    '"$py" "${CLAUDE_PLUGIN_ROOT}/hooks/refract-session-start.py"'
-)
+def expected_claude_hook_cmd_for(script):
+    return (
+        'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
+        f'"$py" "${{CLAUDE_PLUGIN_ROOT}}/hooks/{script}"'
+    )
+expected_claude_hook_cmd = expected_claude_hook_cmd_for("refract-session-start.py")
 assert documents[root / "hooks.json"] == {
     "refract-session-start": {
         "SessionStart": [
@@ -233,7 +235,42 @@ assert documents[root / "hooks/hooks.json"] == {
                     }
                 ],
             }
-        ]
+        ],
+        "PreToolUse": [
+            {
+                "matcher": "AskUserQuestion",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": expected_claude_hook_cmd_for("refract-ask-question.py"),
+                        "timeout": 3600,
+                    }
+                ],
+            }
+        ],
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": expected_claude_hook_cmd_for("refract-session-reply.py"),
+                        "asyncRewake": True,
+                        "timeout": 3600,
+                    }
+                ],
+            }
+        ],
+        "UserPromptSubmit": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": expected_claude_hook_cmd_for("refract-session-input.py"),
+                        "timeout": 10,
+                    }
+                ],
+            }
+        ],
     },
     "modules": ["./refract-progress.mjs"],
 }

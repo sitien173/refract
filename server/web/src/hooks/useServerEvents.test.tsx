@@ -58,6 +58,18 @@ describe("useServerEvents", () => {
     expect(keys(invalidate)).not.toContainEqual(["job", "job-2"]);
   });
 
+  it("refreshes only the session-asks query for a session_question event", () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "", kind: "session_question" }));
+    expect(keys(invalidate)).toEqual([["session-asks"]]);
+  });
+
+  it("refreshes the session-asks query on a resync frame", () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "", kind: "resync" }));
+    expect(keys(invalidate)).toContainEqual(["session-asks"]);
+  });
+
   it("debounces stats invalidation for 10 s after a burst of terminal frames without invalidating removed card or targets queries", async () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "job-1", kind: "terminal" }));
@@ -89,7 +101,7 @@ describe("useServerEvents", () => {
   it("invalidates job, job list, and overview queries immediately on resync and debounces stats invalidation by 10 s", async () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "resync" }));
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(9_999);
@@ -99,7 +111,7 @@ describe("useServerEvents", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
     });
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["stats"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["stats"]]);
   });
 
   it("invalidates only overview on progress events without invalidating job, jobs, or stats", async () => {
@@ -241,7 +253,7 @@ describe("useServerEvents", () => {
 
     invalidate.mockClear();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
   });
 
   it("leaves a connecting stream to the browser's own reconnect", async () => {
@@ -261,7 +273,7 @@ describe("useServerEvents", () => {
   it("refetches job and overview queries on the first open, since queries may have read before the stream opened", () => {
     const { invalidate, source } = setup();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
   });
 
   it("closes the stream and cancels a pending reconnect on unmount", async () => {

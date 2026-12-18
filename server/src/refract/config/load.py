@@ -345,6 +345,8 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         quota_threshold_percent=daemon.quota_threshold_percent,
         quota_poll_interval_s=daemon.quota_poll_interval_s,
         default_strategy=daemon.default_strategy,
+        session_ask_timeout_s=daemon.session_ask_timeout_s,
+        telegram_user_id=parsed.telegram.user_id if parsed.telegram else None,
     )
 
 

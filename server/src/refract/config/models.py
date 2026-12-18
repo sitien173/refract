@@ -26,6 +26,7 @@ from refract.logging_setup import is_log_file_disabled
 
 DEFAULT_PORT = 8765
 DEFAULT_ASK_TIMEOUT_S = 300
+DEFAULT_SESSION_ASK_TIMEOUT_S = 600
 DEFAULT_QUOTA_THRESHOLD_PERCENT = 95
 DEFAULT_QUOTA_POLL_INTERVAL_S = 300
 REFRACT_DIR = ".refract"
@@ -130,6 +131,8 @@ class DaemonConfig:
     quota_threshold_percent: int = DEFAULT_QUOTA_THRESHOLD_PERCENT
     quota_poll_interval_s: int = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: str = DEFAULT_STRATEGY
+    session_ask_timeout_s: int = DEFAULT_SESSION_ASK_TIMEOUT_S
+    telegram_user_id: int | None = None
 
     @property
     def database_path(self) -> Path:
@@ -347,6 +350,7 @@ class DaemonFile(_Model):
     quota_threshold_percent: Annotated[int, Field(ge=1, le=100)] = DEFAULT_QUOTA_THRESHOLD_PERCENT
     quota_poll_interval_s: PositiveInt = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: Strategy = DEFAULT_STRATEGY
+    session_ask_timeout_s: Annotated[int, Field(ge=30, le=3540)] = DEFAULT_SESSION_ASK_TIMEOUT_S
 
     @field_validator("host", "default_profile")
     @classmethod
@@ -390,6 +394,10 @@ class NotificationsFile(_Model):
     enabled: bool = False
 
 
+class TelegramFile(_Model):
+    user_id: PositiveInt
+
+
 def _check_schema_version(value: Any) -> Any:
     """Reject booleans and floats, which ``Literal[4]`` would accept as ``4``."""
     if isinstance(value, bool) or not isinstance(value, int):
@@ -402,6 +410,7 @@ class ConfigFile(_Model):
     daemon: DaemonFile
     logging: LoggingFile = LoggingFile()
     notifications: NotificationsFile = NotificationsFile()
+    telegram: TelegramFile | None = None
     targets: Annotated[list[TargetFile], Field(min_length=1)]
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)]
 

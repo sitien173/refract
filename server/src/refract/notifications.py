@@ -1,4 +1,4 @@
-"""Desktop notification delivery for terminal jobs and available updates."""
+"""Desktop notification delivery for terminal jobs, session asks, and available updates."""
 
 from __future__ import annotations
 
@@ -26,4 +26,13 @@ def send_update_notification(version: str) -> bool:
     return bool(notification.send(block=True))
 
 
-__all__ = ["send_job_notification", "send_update_notification"]
+def send_session_ask_notification(kind: str, project_name: str) -> bool:
+    """Send a desktop notification for a session ask. The message holds the project folder, never the text."""
+    notification = Notify()
+    notification.application_name = "Refract"
+    notification.title = "Refract question" if kind == "question" else "Refract session waiting"
+    notification.message = project_name
+    return bool(notification.send(block=True))
+
+
+__all__ = ["send_job_notification", "send_session_ask_notification", "send_update_notification"]

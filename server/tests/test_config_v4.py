@@ -263,7 +263,11 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
         "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
         "quota_threshold_percent", "quota_poll_interval_s", "default_strategy",
+        "session_ask_timeout_s",
     }
+    assert config.session_ask_timeout_s == 600
+    assert raw["telegram"] == {"user_id": 123456789}
+    assert config.telegram_user_id == 123456789
     assert config.quota_threshold_percent == 95
     assert config.quota_poll_interval_s == 300
     assert config.default_strategy == "quota-first"
@@ -301,6 +305,38 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     env_values = [value for target in config.targets for key, value in target.env.items() if key != "REFRACT_DISABLE"]
     assert env_values
     assert all("example" in value or "replace-me" in value for value in env_values)
+
+
+def test_session_ask_timeout_defaults_to_600_and_telegram_is_off(tmp_path) -> None:
+    config = _load_global(tmp_path, _global())
+    assert config.session_ask_timeout_s == 600
+    assert config.telegram_user_id is None
+
+
+def test_telegram_user_id_loads(tmp_path) -> None:
+    config = _load_global(tmp_path, _global(sections="[telegram]\nuser_id = 42\n"))
+    assert config.telegram_user_id == 42
+
+
+@pytest.mark.parametrize("key", ["public_url", "port", "host"])
+def test_telegram_rejects_keys_other_than_user_id(tmp_path, key) -> None:
+    value = '"https://example.test"' if key != "port" else "8080"
+    text = _global(sections=f"[telegram]\nuser_id = 42\n{key} = {value}\n")
+    with pytest.raises(ConfigurationLoadError):
+        _load_global(tmp_path, text)
+
+
+@pytest.mark.parametrize("value", [30, 600, 3540])
+def test_session_ask_timeout_accepts_the_range(tmp_path, value) -> None:
+    text = _global().replace('default_profile = "balanced"', f'default_profile = "balanced"\nsession_ask_timeout_s = {value}')
+    assert _load_global(tmp_path, text).session_ask_timeout_s == value
+
+
+@pytest.mark.parametrize("value", [29, 3541])
+def test_session_ask_timeout_rejects_values_outside_the_range(tmp_path, value) -> None:
+    text = _global().replace('default_profile = "balanced"', f'default_profile = "balanced"\nsession_ask_timeout_s = {value}')
+    with pytest.raises(ConfigurationLoadError):
+        _load_global(tmp_path, text)
 
 
 def test_load_project_config_without_file_returns_base(tmp_path) -> None:

@@ -28,6 +28,7 @@ from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
 from refract.api.http.overview import get_overview
 from refract.api.http.repos import REMOVED_WORKTREES_GROUP, repo_compare_key
+from refract.api.http.session_ask import session_ask_routes
 from refract.api.http.steps import steps_routes
 from refract.models import TERMINAL_STATES
 from refract.quotas import PROVIDERS
@@ -441,6 +442,7 @@ def register_dashboard_routes(state: DashboardState) -> list[Route]:
     return [
         *action_routes(state),
         *event_routes(state),
+        *session_ask_routes(state),
         *_api_routes(state),
         *_app_routes(),
         *ask_routes(state),

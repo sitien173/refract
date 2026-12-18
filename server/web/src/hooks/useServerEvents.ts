@@ -43,7 +43,7 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     setConnectionState("reconnecting");
 
     const invalidateAll = () => {
-      for (const queryKey of [["job"], ["jobs"], ["overview"]]) {
+      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"]]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     };
@@ -72,6 +72,10 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
       if (kind === "resync") {
         invalidateAll();
         scheduleStatsInvalidation();
+        return;
+      }
+      if (kind === "session_question") {
+        void queryClient.invalidateQueries({ queryKey: ["session-asks"] });
         return;
       }
       if (kind === "progress") {

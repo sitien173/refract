@@ -207,7 +207,7 @@ async def test_daemon_json_is_private_complete_and_removed_on_exit(tmp_path, mon
     async with application.router.lifespan_context(application):
         assert os.name == "nt" or stat.S_IMODE(path.stat().st_mode) == 0o600  # file modes are POSIX-only
         data = json.loads(path.read_text(encoding="utf-8"))
-        assert set(data) == {"token", "host", "port", "version", "pid"}
+        assert set(data) == {"token", "host", "port", "version", "pid", "ask_token"}
         assert data["pid"] == os.getpid()
         assert len(data["token"]) == 64
         assert int(data["token"], 16) >= 0
@@ -230,7 +230,7 @@ async def test_daemon_json_includes_mcp_token_when_mcp_auth_enabled(tmp_path, ca
     token_path = home / "mcp_token"
     async with application.router.lifespan_context(application):
         data = json.loads(path.read_text(encoding="utf-8"))
-        assert set(data) == {"token", "host", "port", "version", "pid", "mcp_token"}
+        assert set(data) == {"token", "host", "port", "version", "pid", "ask_token", "mcp_token"}
         assert data["mcp_token"] == token_path.read_text(encoding="utf-8").strip()
         assert data["token"] != data["mcp_token"]
         assert application.state.refract_dashboard.shutdown_token == data["token"]

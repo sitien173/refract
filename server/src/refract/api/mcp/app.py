@@ -144,7 +144,7 @@ def _load_or_create_mcp_token(path: Path) -> str:
 
 
 def _write_daemon_file(
-    path: Path, host: str, port: int, *, mcp_token: str | None = None,
+    path: Path, host: str, port: int, *, mcp_token: str | None = None, ask_token: str | None = None,
 ) -> str:
     """Atomically publish a fresh private runtime token; return it, or "" when the file cannot be written."""
     token = secrets.token_hex(32)
@@ -157,6 +157,8 @@ def _write_daemon_file(
     }
     if mcp_token is not None:
         payload["mcp_token"] = mcp_token
+    if ask_token is not None:
+        payload["ask_token"] = ask_token
     content = json.dumps(payload)
     temp = ""
     try:
@@ -265,14 +267,17 @@ def create_application(
                 if mcp_auth_enabled:
                     mcp_token = await run_sync(_load_or_create_mcp_token, active_home / MCP_TOKEN_FILE)
                 mcp_auth_guard.configure(enabled=mcp_auth_enabled, token=mcp_token or "")
+                ask_token = secrets.token_hex(32)
                 token = await run_sync(
                     _write_daemon_file,
                     daemon_file,
                     host or getattr(resolved, "host", config_host),
                     port if port is not None else getattr(resolved, "port", 8765),
                     mcp_token=mcp_token,
+                    ask_token=ask_token,
                 )
                 state.shutdown_token = token
+                state.ask_token = ask_token if token else ""
                 refresher: RepoRefresher | None = None
                 runtime = state.runtime
                 if runtime is not None:
@@ -291,6 +296,7 @@ def create_application(
         finally:
             app.state.runtime = None
             state.shutdown_token = ""
+            state.ask_token = ""
             mcp_auth_guard.configure(enabled=False, token="")
             if token:
                 await run_sync(_remove_daemon_file, daemon_file, token)

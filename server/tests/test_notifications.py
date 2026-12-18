@@ -169,3 +169,127 @@ def test_conftest_isolates_updater_notifications_and_opt_out_env() -> None:
     assert updater._open_release.__module__ != "refract.updater"
     with pytest.raises(AssertionError):
         updater._open_release(Request(updater.RELEASE_URL), 1.0)
+
+
+@pytest.mark.parametrize(
+    ("kind", "title"),
+    [("question", "Refract question"), ("reply", "Refract session waiting")],
+)
+def test_send_session_ask_notification_sets_title_and_project_only(
+    monkeypatch: pytest.MonkeyPatch, kind: str, title: str
+) -> None:
+    instance = MagicMock()
+    instance.send.return_value = True
+    cls = MagicMock(return_value=instance)
+    monkeypatch.setattr("refract.notifications.Notify", cls)
+
+    assert notifications.send_session_ask_notification(kind, "web-app") is True
+
+    cls.assert_called_once_with()
+    assert instance.application_name == "Refract"
+    assert instance.title == title
+    assert instance.message == "web-app"
+    instance.send.assert_called_once_with(block=True)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(True, True), (False, False), (None, False)])
+def test_send_session_ask_notification_converts_result_to_bool(
+    monkeypatch: pytest.MonkeyPatch, raw: object, expected: bool
+) -> None:
+    instance = MagicMock()
+    instance.send.return_value = raw
+    monkeypatch.setattr("refract.notifications.Notify", MagicMock(return_value=instance))
+    assert notifications.send_session_ask_notification("question", "p") is expected
+
+
+async def _sweep_runtime(tmp_path, monkeypatch, *, enabled: bool):
+    from refract.config import DaemonConfig
+    from refract.config.models import NotificationsConfig
+    from refract.runtime import Runtime
+
+    monkeypatch.setattr("refract.runtime.SESSION_ASK_SWEEP_INTERVAL_S", 0.02)
+    config = DaemonConfig(home=tmp_path, session_ask_timeout_s=600, notifications=NotificationsConfig(enabled=enabled))
+    runtime = Runtime(config)
+    await runtime.start()
+    return runtime
+
+
+_QUESTIONS = [{"question": "Secret question text?", "options": [{"label": "A"}], "multiSelect": False}]
+
+
+@pytest.mark.asyncio
+async def test_runtime_sends_one_notification_for_each_due_ask(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr("refract.runtime.send_session_ask_notification", lambda kind, name: sent.append((kind, name)) or True)
+    runtime = await _sweep_runtime(tmp_path, monkeypatch, enabled=True)
+    try:
+        runtime.session_asks.create_question(session_id="s1", cwd="/work/alpha", questions=_QUESTIONS)
+        runtime.session_asks.create_question(session_id="s2", cwd="/work/beta", questions=_QUESTIONS)
+        await asyncio.sleep(0.3)
+    finally:
+        await runtime.close()
+
+    assert sorted(sent) == [("question", "alpha"), ("question", "beta")]
+    assert all("Secret" not in text for pair in sent for text in pair)
+
+
+@pytest.mark.asyncio
+async def test_runtime_sends_no_notification_when_notifications_are_disabled(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr("refract.runtime.send_session_ask_notification", lambda kind, name: sent.append((kind, name)) or True)
+    runtime = await _sweep_runtime(tmp_path, monkeypatch, enabled=False)
+    try:
+        ask = runtime.session_asks.create_question(session_id="s1", cwd="/work/alpha", questions=_QUESTIONS)
+        await asyncio.sleep(0.3)
+        assert ask.notified is True
+    finally:
+        await runtime.close()
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_notification_is_logged_and_the_sweep_continues(tmp_path, monkeypatch, caplog) -> None:
+    import asyncio
+
+    calls: list[str] = []
+
+    def failing(kind: str, name: str) -> bool:
+        calls.append(name)
+        raise RuntimeError("no notification daemon")
+
+    monkeypatch.setattr("refract.runtime.send_session_ask_notification", failing)
+    runtime = await _sweep_runtime(tmp_path, monkeypatch, enabled=True)
+    try:
+        runtime.session_asks.create_question(session_id="s1", cwd="/work/alpha", questions=_QUESTIONS)
+        await asyncio.sleep(0.2)
+        runtime.session_asks.create_question(session_id="s2", cwd="/work/beta", questions=_QUESTIONS)
+        await asyncio.sleep(0.2)
+    finally:
+        await runtime.close()
+    assert calls == ["alpha", "beta"]
+    assert "Desktop notification failed" in caplog.text
+    assert "Secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_notification_does_not_stall_the_sweep(tmp_path, monkeypatch) -> None:
+    import asyncio
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr("refract.runtime.send_session_ask_notification", lambda kind, name: release.wait(5) or True)
+    runtime = await _sweep_runtime(tmp_path, monkeypatch, enabled=True)
+    try:
+        runtime.session_asks.create_question(session_id="s1", cwd="/work/alpha", questions=_QUESTIONS)
+        await asyncio.sleep(0.1)
+        other = runtime.session_asks.create_question(session_id="s2", cwd="/work/beta", questions=_QUESTIONS)
+        other.deadline = runtime.session_asks._clock() - 1
+        await asyncio.sleep(0.2)
+        assert other.state == "expired"
+    finally:
+        release.set()
+        await runtime.close()
