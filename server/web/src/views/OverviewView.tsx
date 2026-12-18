@@ -433,6 +433,12 @@ function branchPhase(branch: string | null | undefined): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** The phase number of a step titled `Phase <N>`, else null. */
+function stepPhase(title: string): number | null {
+  const match = title.match(/^Phase (\d+)\b/);
+  return match ? Number(match[1]) : null;
+}
+
 /**
  * The step that owns a job, or -1 for the card-level table. First match wins: the step titled `Phase <N>`
  * for a `phase-<NN>` branch, the only `in_progress` step, the first `pending` step when none is in progress.
@@ -440,7 +446,7 @@ function branchPhase(branch: string | null | undefined): number | null {
 function placeJob(steps: readonly Step[], job: OverviewActiveJob): number {
   const phase = branchPhase(job.branch);
   if (phase !== null) {
-    const index = steps.findIndex((step) => Number(step.title.match(/^Phase (\d+)\b/)?.[1]) === phase);
+    const index = steps.findIndex((step) => stepPhase(step.title) === phase);
     if (index >= 0) return index;
   }
   const inProgress = steps.filter((step) => step.status === "in_progress");
@@ -548,8 +554,13 @@ function NowRunningCard({
       {groups.length > 0 && (
         <div className="flex flex-col gap-3">
           {groups.map(({ snapshot, stepJobs, cardJobs }) => {
-            const jobsKey = normalizePathCompare(snapshot.repo_root);
-            const jobsTable = (label: string, jobs: readonly OverviewActiveJob[]) =>
+            const repoKey = normalizePathCompare(snapshot.repo_root);
+            // A wave phase table and the card-level table keep their own state; the table that follows the active step keeps the repository's.
+            const stepKey = (step: Step, jobs: readonly OverviewActiveJob[]) => {
+              const phase = stepPhase(step.title);
+              return phase !== null && jobs.some((job) => branchPhase(job.branch) === phase) ? `${repoKey}\nphase-${phase}` : repoKey;
+            };
+            const jobsTable = (label: string, jobs: readonly OverviewActiveJob[], jobsKey: string) =>
               jobs.length > 0 ? (
                 <details className="group/jobs" open={!closedJobTables.has(jobsKey)} onToggle={(e) => setJobsOpen(jobsKey, e.currentTarget.open)}>
                   <summary className="flex cursor-pointer select-none items-center gap-1.5 list-none py-1.5 text-xs font-medium text-muted-foreground [&::-webkit-details-marker]:hidden">
@@ -566,8 +577,11 @@ function NowRunningCard({
                 nowMs={nowMs}
                 offsetMs={offsetMs}
                 onClose={onCloseProgress ? () => closeCard(snapshot) : undefined}
-                renderStepChildren={(step, index) => jobsTable(`${step.title} jobs`, stepJobs.get(index) ?? [])}
-                footer={jobsTable(`${snapshot.title} jobs`, cardJobs)}
+                renderStepChildren={(step, index) => {
+                  const jobs = stepJobs.get(index) ?? [];
+                  return jobsTable(`${step.title} jobs`, jobs, stepKey(step, jobs));
+                }}
+                footer={jobsTable(`${snapshot.title} jobs`, cardJobs, `${repoKey}\ncard`)}
               />
             );
           })}

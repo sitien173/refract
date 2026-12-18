@@ -1417,6 +1417,19 @@ describe("OverviewView", () => {
         expect(tableIds("Phase 4: API jobs")).toEqual(["job-p4"]);
       });
 
+      it("collapses one wave jobs table without collapsing the other tables of the card", () => {
+        renderProgress([wave()], [worktreeJob("job-p4", "phase-04"), worktreeJob("job-p5", "phase-05"), alphaJob({ id: "job-main", repo_root: "/work/alpha" })]);
+        const details = (name: string) => within(nowRunning()).getByRole("table", { name, hidden: true }).closest("details") as HTMLDetailsElement;
+        const p4 = details("Phase 4: API jobs");
+        act(() => {
+          p4.open = false;
+          fireEvent(p4, new Event("toggle"));
+        });
+        expect(details("Phase 4: API jobs").open).toBe(false);
+        expect(details("Phase 5: UI jobs").open).toBe(true);
+        expect(details("Alpha rollout jobs").open).toBe(true);
+      });
+
       it("never matches a null repository root to a null main repository root", () => {
         renderProgress([wave({ main_repo_root: null })], [worktreeJob("job-null", "phase-04", { repo_root: null })]);
         expect(tableIds("Now running jobs")).toEqual(["job-null"]);
