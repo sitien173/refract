@@ -154,13 +154,16 @@ class Router:
 
     async def route(
         self, job_id: str, plan: ExecutionPlan, agent: str, sticky: str, fresh: bool, threshold: int,
-        cancel_event: CancelEvent,
+        cancel_event: CancelEvent, *, quotas: bool = True,
     ) -> tuple[str, ...] | None:
-        """Return the order the job tries its targets in, or None when the job is cancelled before or during the reads."""
+        """Return the order the job tries its targets in, or None when the job is cancelled before or during the reads.
+
+        Without `quotas`, as for a remote project whose CLI logins are unknown here, no quota gate applies.
+        """
         if cancel_event.is_set():
             return None
         targets = plan.selection.targets
-        reader = self._reader
+        reader = self._reader if quotas else None
         providers = gateable_targets(plan) if len(targets) > 1 and reader is not None else {}
         if len(providers) == len(targets) and len(set(providers.values())) == 1:
             # One provider for every target: a gate would move the whole list and keep its order, so skip the probe.
@@ -208,10 +211,11 @@ class Router:
 
     async def resume_gated(
         self, job_id: str, plan: ExecutionPlan, target_id: str, threshold: int, cancel_event: CancelEvent,
+        *, quotas: bool = True,
     ) -> bool | None:
         """Whether the quota gate blocks a resume on `target_id`; None when the job is cancelled during the read."""
         provider = gateable_targets(plan).get(target_id)
-        if self._reader is None or provider is None:
+        if self._reader is None or provider is None or not quotas:
             return False
         readings = await self._read_all(self._reader, {provider}, cancel_event)
         if readings is None:

@@ -6,6 +6,8 @@ reloads shares one lock with the runtime, so admission and a reload never interl
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -13,11 +15,14 @@ import secrets
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 from refract.config.inspection import bound_error, sanitize_config_error, utc_now
 from refract.config.load import load_config, load_project_config, resolve_target_environment
 from refract.config.models import DaemonConfig
 from refract.models import ConfigHealth, ProjectView
+from refract.remote.paths import parse_remote_path
+from refract.remote.transport import call
 
 _FileIdentity = tuple[int, int, int]
 _ProjectEntry = tuple[_FileIdentity | None, DaemonConfig, DaemonConfig, str, str | None]
@@ -114,7 +119,12 @@ class Catalog:
             self._stat = None
             self.reload_locked()
 
-    def project_snapshot(self, root: Path, base: DaemonConfig) -> tuple[DaemonConfig, str]:
+    def project_snapshot(self, root: Path | str, base: DaemonConfig) -> tuple[DaemonConfig, str]:
+        remote = parse_remote_path(str(root))
+        if remote is not None:
+            data = self._read_remote_overlay(remote.host, remote.path, base)
+            return self._remote_snapshot(data, base)
+        root = Path(root)
         config_path = root / ".refract" / "config.toml"
         for _ in range(3):
             before = file_identity(config_path)
@@ -140,19 +150,41 @@ class Catalog:
             return catalog, revision
         raise ValueError("Project configuration changed during loading")
 
-    def project_catalog(self, root: Path, base: DaemonConfig) -> DaemonConfig:
+    def _read_remote_overlay(self, host: str, path: str, base: DaemonConfig) -> bytes | None:
+        result = asyncio.run(call(base.remote_host(host), "read", {"root": path, "names": [".refract/config.toml"]}, timeout_s=10))
+        encoded = cast(dict[str, str | None], result["files"])[".refract/config.toml"]
+        return base64.b64decode(encoded) if encoded is not None else None
+
+    def _remote_snapshot(self, data: bytes | None, base: DaemonConfig) -> tuple[DaemonConfig, str]:
+        catalog = load_project_config(Path("."), base, data) if data is not None else base
+        revision = hmac.new(self._revision_secret, data or b"", "sha256").hexdigest()
+        return catalog, revision
+
+    def project_catalog(self, root: Path | str, base: DaemonConfig) -> DaemonConfig:
         return self.project_snapshot(root, base)[0]
 
-    def for_root(self, root: Path) -> DaemonConfig:
+    def for_root(self, root: Path | str) -> DaemonConfig:
         """The project's catalog on top of a freshly reloaded global one."""
-        with self.lock:
-            return self.project_catalog(root, self.reload_locked())
+        return self._current_project_snapshot(root)[0]
+
+    def _current_project_snapshot(self, root: Path | str) -> tuple[DaemonConfig, str]:
+        remote = parse_remote_path(str(root))
+        if remote is None:
+            with self.lock:
+                return self.project_snapshot(root, self.reload_locked())
+        for _ in range(3):
+            with self.lock:
+                base = self.reload_locked()
+            data = self._read_remote_overlay(remote.host, remote.path, base)
+            with self.lock:
+                if self.reload_locked() is base:
+                    return self._remote_snapshot(data, base)
+        raise ValueError("Global configuration changed during project loading")
 
     def resolve_target_environment(self, project: ProjectView, target_id: str) -> tuple[dict[str, str], str]:
         """Resolve a marked target against the current project catalog off-loop."""
-        with self.lock:
-            catalog, revision = self.project_snapshot(Path(project.root), self.reload_locked())
-            target = next((item for item in catalog.targets if item.id == target_id), None)
-            if target is None:
-                raise ValueError("Unknown target")
-            return resolve_target_environment(catalog, target), revision
+        catalog, revision = self._current_project_snapshot(project.root)
+        target = next((item for item in catalog.targets if item.id == target_id), None)
+        if target is None:
+            raise ValueError("Unknown target")
+        return resolve_target_environment(catalog, target), revision

@@ -1,0 +1,371 @@
+"""Transient supervisor, executed on the remote host using Python 3.10+."""
+
+import base64
+import json
+import os
+import platform
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+
+def frame_read():
+    size = int(sys.stdin.buffer.read(8))
+    return sys.stdin.buffer.read(size)
+
+
+def version(argv):
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
+        return result.stdout.removesuffix("\n") if result.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def probe(control):
+    root = None
+    if control.get("path"):
+        root = version(["git", "-C", control["path"], "rev-parse", "--show-toplevel"])
+        if not root:
+            raise ValueError("Project is not a Git repository")
+    backends = {}
+    for name in control.get("backends", []):
+        cli = shutil.which(name)
+        backends[name] = {"present": cli is not None, "path": cli or "", "version": version([cli, "--version"]) if cli else ""}
+    return {"os": os.name, "platform": platform.platform(), "python": platform.python_version(),
+            "git": version(["git", "--version"]), "git_root": root, "backends": backends}
+
+
+def read(control):
+    root = Path(control["root"]).resolve()
+    git_root = version(["git", "-C", str(root), "rev-parse", "--show-toplevel"])
+    if not git_root or Path(git_root).resolve() != root:
+        raise ValueError("Project is not a Git root")
+    files = {}
+    for name in control["names"]:
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("Invalid file name")
+        path = (root / relative).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError("Invalid file name")
+        try:
+            with path.open("rb") as file:
+                data = file.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                raise FileTooLarge("File exceeds 1 MiB")
+            files[name] = base64.b64encode(data).decode("ascii")
+        except FileNotFoundError:
+            files[name] = None
+    return {"files": files}
+
+
+class FileTooLarge(Exception):
+    pass
+
+
+RUN_DIR_TOKEN = "@@REFRACT_RUN_DIR@@"
+_write_lock = threading.Lock()
+
+
+def emit(message):
+    payload = json.dumps(message).encode("utf-8")
+    with _write_lock:
+        sys.stdout.buffer.write(f"{len(payload):08d}".encode("ascii") + payload)
+        sys.stdout.buffer.flush()
+
+
+def safe_child(base, name):
+    relative = Path(name)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise ValueError("Invalid file name")
+    return base / relative
+
+
+def proc_start(pid):
+    """A start-time signature that changes when a PID is reused, or None when the process is gone."""
+    if os.name == "nt":
+        return _win_start(pid)
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        pass
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() or None
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue] - Windows only
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    return ctypes, wintypes, kernel32
+
+
+def _win_start(pid):
+    ctypes, wintypes, kernel32 = _kernel32()
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return None
+        return f"{times[0].dwHighDateTime}:{times[0].dwLowDateTime}"
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+class _WinJob:
+    """A kill-on-close Job Object; the child is assigned while suspended, before it runs."""
+
+    def __init__(self):
+        ctypes, wintypes, kernel32 = _kernel32()
+
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [  # noqa: RUF012 - ctypes reads _fields_ from the class
+                ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class IoCounters(ctypes.Structure):
+            _fields_ = [  # noqa: RUF012 - ctypes reads _fields_ from the class
+                (name, ctypes.c_uint64) for name in ("a", "b", "c", "d", "e", "f")]
+
+        class ExtendedLimits(ctypes.Structure):
+            _fields_ = [  # noqa: RUF012 - ctypes reads _fields_ from the class
+                ("BasicLimitInformation", BasicLimits), ("IoInfo", IoCounters),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        self._ctypes, self._kernel32 = ctypes, kernel32
+        self.handle = kernel32.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise OSError("CreateJobObject failed")
+        limits = ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise OSError("SetInformationJobObject failed")
+
+    def assign_and_resume(self, process):
+        handle = int(process._handle)
+        if not self._kernel32.AssignProcessToJobObject(self.handle, handle):
+            raise OSError("AssignProcessToJobObject failed")
+        ntdll = self._ctypes.WinDLL("ntdll")  # pyright: ignore[reportAttributeAccessIssue] - Windows only
+        if ntdll.NtResumeProcess(handle) != 0:
+            raise OSError("NtResumeProcess failed")
+
+    def kill(self):
+        self._kernel32.TerminateJobObject(self.handle, 1)
+
+
+def _start(argv, cwd, env):
+    kwargs = {"cwd": cwd, "env": env, "stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if os.name != "nt":
+        return subprocess.Popen(argv, start_new_session=True, **kwargs), None
+    job = _WinJob()
+    process = subprocess.Popen(argv, creationflags=0x4 | 0x200, **kwargs)  # CREATE_SUSPENDED | NEW_PROCESS_GROUP
+    try:
+        job.assign_and_resume(process)
+    except OSError:
+        process.kill()
+        process.wait()
+        raise
+    return process, job
+
+
+def _kill_tree(process, job):
+    if job is not None:
+        job.kill()
+        return
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except OSError:
+        return
+    try:
+        process.wait(3)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def install_shim(run_dir, name, env):
+    """Put a `refract` launcher for the ask shim in run_dir/name and that folder first on PATH."""
+    folder = safe_child(run_dir, name)
+    script = folder / "refract_shim.py"
+    if os.name == "nt":
+        (folder / "refract.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+    else:
+        launcher = folder / "refract"
+        launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
+        launcher.chmod(0o700)
+    env["PATH"] = str(folder) + os.pathsep + env.get("PATH", "")
+
+
+def _pump(stream, name, tail):
+    for raw in iter(stream.readline, b""):
+        text = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if name == "stderr":
+            tail.append(text)
+            del tail[:-20]
+        emit({"t": "line", "s": name, "d": text})
+    stream.close()
+
+
+def run(control):
+    base = Path(os.path.expanduser(control["base_dir"]))
+    attempt = control["attempt_id"]
+    if not attempt.replace("-", "").isalnum():
+        raise ValueError("Invalid attempt id")
+    run_dir = base / "runs" / attempt
+    run_dir.mkdir(parents=True, exist_ok=True)
+    marker = base / "attempts" / f"{attempt}.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        for name, encoded in control.get("files", {}).items():
+            path = safe_child(run_dir, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(base64.b64decode(encoded))
+        argv = [arg.replace(RUN_DIR_TOKEN, str(run_dir)) for arg in control["argv"]]
+        env = {**os.environ, **control.get("env", {}), "REFRACT_ATTEMPT_ID": attempt}
+        if control.get("shim"):
+            install_shim(run_dir, control["shim"], env)
+        stdin_data = frame_read()
+        process, job = _start(argv, control["cwd"], env)
+        try:
+            return _supervise(process, job, control, run_dir, marker, stdin_data)
+        except BaseException:
+            _kill_tree(process, job)
+            raise
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+
+
+def _supervise(process, job, control, run_dir, marker, stdin_data):
+    marker.write_text(json.dumps({"pid": process.pid, "start": proc_start(process.pid)}))
+    emit({"t": "spawn", "pid": process.pid, "supervisor_pid": os.getpid()})
+    closed = threading.Event()
+
+    def watch_channel():
+        while sys.stdin.buffer.read(65536):
+            pass
+        closed.set()
+
+    tail = []
+    threading.Thread(target=watch_channel, daemon=True).start()
+    pumps = [threading.Thread(target=_pump, args=(process.stdout, "stdout", tail)),
+             threading.Thread(target=_pump, args=(process.stderr, "stderr", tail))]
+    for pump in pumps:
+        pump.start()
+
+    def feed():
+        assert process.stdin is not None
+        try:
+            if stdin_data:
+                process.stdin.write(stdin_data)
+            process.stdin.close()
+        except OSError:
+            pass
+
+    threading.Thread(target=feed, daemon=True).start()
+    deadline = control.get("deadline_s")
+    limit = time.monotonic() + deadline if deadline else None
+    stop_cause = "exited"
+    while process.poll() is None:
+        if closed.is_set():
+            stop_cause = "channel_closed"
+        elif limit is not None and time.monotonic() >= limit:
+            stop_cause = "timeout"
+        if stop_cause != "exited":
+            _kill_tree(process, job)
+            break
+        time.sleep(0.05)
+    if stop_cause == "exited" and job is None:
+        # The CLI exited; its descendants in the group must not outlive the attempt.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    elif stop_cause == "exited" and job is not None:
+        job.kill()
+    returncode = process.wait()
+    for pump in pumps:
+        pump.join(10)
+    read_back = {}
+    for name in control.get("read_back", []):
+        try:
+            read_back[name] = base64.b64encode(safe_child(run_dir, name).read_bytes()).decode("ascii")
+        except OSError:
+            continue
+    return {"t": "exit", "returncode": returncode, "stop_cause": stop_cause, "stderr_tail": "\n".join(tail),
+            "run_dir": str(run_dir), "read_back": read_back}
+
+
+def reap(control):
+    base = Path(os.path.expanduser(control["base_dir"]))
+    attempt = control["attempt_id"]
+    if not attempt.replace("-", "").isalnum():
+        raise ValueError("Invalid attempt id")
+    marker = base / "attempts" / f"{attempt}.json"
+    try:
+        record = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        return {"stopped": True}
+    pid = int(record["pid"])
+    if record.get("start") is not None and proc_start(pid) == record["start"]:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30, check=False)
+        else:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        for _ in range(100):
+            if proc_start(pid) != record["start"]:
+                break
+            time.sleep(0.1)
+        else:
+            return {"stopped": False}
+    shutil.rmtree(base / "runs" / attempt, ignore_errors=True)
+    marker.unlink(missing_ok=True)
+    return {"stopped": True}
+
+
+def main():
+    try:
+        control = json.loads(frame_read())
+        operation = control.pop("op")
+        if operation == "run":
+            emit({"ok": True, **run(control)})
+            return
+        result = {"ok": True, **{"probe": probe, "read": read, "reap": reap}[operation](control)}
+    except FileTooLarge as exc:
+        result = {"ok": False, "code": "file_too_large", "message": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - convert operation failures into a JSON error frame
+        result = {"ok": False, "code": "remote_error", "message": str(exc)}
+    emit(result)
+
+
+main()

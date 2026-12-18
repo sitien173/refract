@@ -24,6 +24,10 @@ backup_count = 5
 [notifications]
 enabled = true
 
+[remotes."example-host"]
+python = "python3"
+base_dir = "~/.refract/remote"
+
 [telegram]
 user_id = 123456789
 

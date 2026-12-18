@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import os
 import re
 import tomllib
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
@@ -30,6 +32,7 @@ from refract.config.models import (
     ProfileDeclaration,
     ProfileFile,
     ProjectConfigFile,
+    RemoteHostConfig,
     RetryPolicy,
     TargetConfig,
     TargetFile,
@@ -45,6 +48,8 @@ from refract.config.profile_issues import (
 from refract.config.profile_issues import (
     declarations as valid_declarations,
 )
+from refract.remote.paths import parse_remote_path
+from refract.remote.transport import call
 
 _ARGS_MESSAGES = {
     "args_nul": "args cannot contain NUL bytes",
@@ -346,6 +351,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         quota_poll_interval_s=daemon.quota_poll_interval_s,
         default_strategy=daemon.default_strategy,
         session_ask_timeout_s=daemon.session_ask_timeout_s,
+        remotes={name: RemoteHostConfig(name, item.python, item.base_dir) for name, item in parsed.remotes.items()},
         telegram_user_id=parsed.telegram.user_id if parsed.telegram else None,
     )
 
@@ -354,10 +360,19 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
 
 
 def load_project_config(
-    project_root: Path, base: DaemonConfig, data: bytes | None = None
+    project_root: Path | str, base: DaemonConfig, data: bytes | None = None
 ) -> DaemonConfig:
     """Load a project overlay from disk, or from candidate bytes when given."""
-    return _load_project_config_values(project_root, base, data)
+    remote = parse_remote_path(str(project_root))
+    if remote is not None:
+        if data is None:
+            result = asyncio.run(call(base.remote_host(remote.host), "read", {"root": remote.path, "names": [".refract/config.toml"]}, timeout_s=10))
+            encoded = cast(dict[str, str | None], result["files"])[".refract/config.toml"]
+            if encoded is None:
+                return base
+            data = base64.b64decode(encoded)
+        return _load_project_config_values(Path("."), base, data)
+    return _load_project_config_values(Path(project_root), base, data)
 
 
 def _project_targets(

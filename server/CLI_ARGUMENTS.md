@@ -88,6 +88,24 @@ environment, connection failure, or HTTP rejection (400 `invalid_request` or
 prints the error message to standard error and exits 1. Unchanged step lists
 skip the database write and publish no hub event.
 
+## Remote projects
+
+For a project path `ssh://<host>/<absolute path>`, Refract launches the local
+OpenSSH client as an argv list:
+
+```text
+ssh -o BatchMode=yes [-o LogLevel=INFO -o ExitOnForwardFailure=no -R 0:127.0.0.1:<daemon port>] <host> -- <python> -c "<fixed loader>"
+```
+
+The remote shell sees only the fixed loader string. The `-R` part appears only
+for an attempt with an ask token. The supervisor on the host starts the backend
+CLI as an argv list without a shell, in the project directory. The library
+builds the same backend argv as for a local project. An argv path under the
+library temporary folder or the Refract run folder points to
+`<base_dir>/runs/<attempt>` on the host. Target `env` and the ask token travel
+in a stdin frame, never in argv. The supervisor puts a stdlib `refract` shim
+first on the worker `PATH` for `refract ask` and `refract update-steps`.
+
 ## Target configuration
 
 Every target accepts an `args` array for backend-specific options that do not

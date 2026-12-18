@@ -21,10 +21,13 @@ from pathlib import Path
 from typing import Any
 
 from refract.config import DaemonConfig, TargetConfig
+from refract.config.models import RemoteHostConfig
 from refract.logging_setup import get_logger
 from refract.models import ProjectView
+from refract.remote.executor import SshExecutor
+from refract.remote.paths import parse_remote_path
 from refract.runner.agy_catalog import clear_cache_on_error
-from refract.runner.drivers import DriverRegistry, DriverResult
+from refract.runner.drivers import REMOTE_CONNECTION_LOST, DriverRegistry, DriverResult
 from refract.runner.instructions import STEPS_INSTRUCTION, agy_session_dir, remove_run_dir
 from refract.runner.invocation import Invocation
 from refract.runner.outcomes import attempt_outcome, failure_kind
@@ -78,6 +81,7 @@ class _Job:
     fresh: bool
     order: tuple[str, ...]
     started_at: float
+    remote: RemoteHostConfig | None = None
     fresh_used: bool = False
     resume_used: bool = False
     attempts: int = 0
@@ -125,24 +129,26 @@ class TargetExecutor(Invocation, TargetPool):
     ) -> TargetExecutionResult:
         if not plan.selection.targets:
             return self._unavailable()
+        backends = {plan.target(target_id).backend for target_id in plan.selection.targets}
+        remote = await self.drivers.probes.host_for(self.config, project.root, backends) if parse_remote_path(project.root) else None
         sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, session, agent)
-        order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event)
+        order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event, quotas=remote is None)
         if order is None:
             return TargetExecutionResult(_CANCELLED, "", outcome=self._outcome(_CANCELLED, None, None))
         job = _Job(job_id, project, agent, session, plan, prompt, cwd, cancel_event, fresh, order,
-                   time.monotonic(), fresh_used=fresh)
+                   time.monotonic(), remote, fresh_used=fresh)
         while True:
             remaining = tuple(target_id for target_id in order if target_id not in job.tried)
-            target, _ = await run_on(self.database.executor, self._select_target, remaining, plan, job_id)
+            target, _ = await run_on(self.database.executor, self._select_target, remaining, plan, job_id, remote)
             if target is None:
-                return job.last or self._unavailable()
+                return job.last or self._unavailable(self.drivers.probes.reasons(remote, (plan.target(t).backend for t in remaining)) if remote else "")
             job.tried.add(target.id)
             finished = await self._run_target(job, target)
             if finished is not None:
                 return finished
 
-    def _unavailable(self) -> TargetExecutionResult:
-        result = DriverResult("REQUEST_FATAL", "", "", "No admissible target", "circuit_open")
+    def _unavailable(self, reason: str = "") -> TargetExecutionResult:
+        result = DriverResult("REQUEST_FATAL", "", "", f"No admissible target: {reason}" if reason else "No admissible target", "circuit_open")
         return TargetExecutionResult(result, "", outcome=self._outcome(result, None, None, circuit_open=True))
 
     @classmethod
@@ -172,7 +178,7 @@ class TargetExecutor(Invocation, TargetPool):
 
     async def _run_target(self, job: _Job, target: TargetConfig) -> TargetExecutionResult | None:
         """Run attempts on one target; None means the job falls back to the next target."""
-        target_key = target_execution_key(target)
+        target_key = target_execution_key(target, job.remote.name if job.remote else "")
         try:
             return await self._attempts_on(job, target, target_key)
         except BaseException as exc:
@@ -220,7 +226,7 @@ class TargetExecutor(Invocation, TargetPool):
                     attempt = Attempt(result.outcome, self._failure_kind(result), result.error_code, result.error,
                                       finished.replay_safe, result.session_id, finished.streams)
                     remaining = tuple(target_id for target_id in job.order if target_id not in job.tried)
-                    eligible = await run_on(self.database.executor, self.eligible_targets, remaining, job.plan)
+                    eligible = await run_on(self.database.executor, self.eligible_targets, remaining, job.plan, job.remote)
                     step = next_step(
                         attempt, policy=target.retry, retries_done=retries_done, fresh_used=job.fresh_used,
                         target_remains=bool(eligible), cancelled=job.cancel_event.is_set(),
@@ -232,7 +238,7 @@ class TargetExecutor(Invocation, TargetPool):
                         await self._record_health(job, segment, finished)
                 if step == "resume":
                     gated = await self.router.resume_gated(
-                        job.id, job.plan, target.id, self.config.quota_threshold_percent, job.cancel_event,
+                        job.id, job.plan, target.id, self.config.quota_threshold_percent, job.cancel_event, quotas=job.remote is None,
                     )
                     if gated is None:
                         return self._cancelled(_invocation_target(job.plan, target), target_key)
@@ -244,7 +250,7 @@ class TargetExecutor(Invocation, TargetPool):
                 if step in {"retry", "fresh_session", "resume"}:
                     # Each attempt owns the probe it runs under: take the target's admission again.
                     admitted, held_probe = await run_on(
-                        self.database.executor, self.readmit_target, target, job.plan, job.id,
+                        self.database.executor, self.readmit_target, target, job.plan, job.id, job.remote,
                     )
                     probe_open = held_probe
                     if not admitted:
@@ -331,14 +337,14 @@ class TargetExecutor(Invocation, TargetPool):
 
     async def _start_attempt(
         self, job_id: str, target: TargetConfig, plan: ExecutionPlan, agent: str, session_id: str,
-        attempt_number: int, cancel_event: CancelEvent, reason: str = "initial", reasoning: str = "",
+        attempt_number: int, cancel_event: CancelEvent, reason: str = "initial", reasoning: str = "", remote: RemoteHostConfig | None = None,
     ) -> tuple[int | None, float, bool]:
         attempt_id = await run_db(
             self.database.begin_attempt, job_id, target.id, reason, reasoning, new_session=not session_id,
         )
         started_at = time.monotonic()
         log.info("Target attempt started", extra={"event": "target.attempt_started", "job_id": job_id, "target_id": target.id, "profile": plan.profile, "agent": agent, "attempt": attempt_number, "reason": reason, "timeout_s": plan.selection.timeout_s, "resumed_session": bool(session_id)})
-        probed = await self.drivers.supports_structured_streaming(target, cancel_event)
+        probed = await self.drivers.supports_structured_streaming(target, cancel_event, *((remote,) if remote else ()))
         return attempt_id, started_at, probed
 
     async def _attempt(
@@ -352,7 +358,7 @@ class TargetExecutor(Invocation, TargetPool):
         number = job.attempts
         try:
             attempt_id, started_at, streams = await self._start_attempt(
-                job.id, target, job.plan, job.agent, session_id, number, job.cancel_event, reason, effective_reasoning,
+                job.id, target, job.plan, job.agent, session_id, number, job.cancel_event, reason, effective_reasoning, job.remote,
             )
         except BaseException as exc:
             self._attach_outcome(exc, run_target, int((time.monotonic() - job.started_at) * 1000))
@@ -370,6 +376,7 @@ class TargetExecutor(Invocation, TargetPool):
                 run_dir = self.config.home / "runs" / job.id / str(number)
                 if target.backend == "agy":
                     run_dir = agy_session_dir(self.config.home, job.project.id, segment.scoped_session, job.agent, segment.session_target_key)
+                executor = SshExecutor(job.remote, f"{job.id}-{number}", address.path, probes=self.drivers.probes, reverse_port=self.config.port if ask_env else None, run_dir=run_dir) if job.remote and (address := parse_remote_path(job.project.root)) else None
                 try:
                     result, tool_started = await self._run_target_invocation(
                         job_id=job.id, attempt=number, attempt_tokens=counters, target=run_target,
@@ -378,7 +385,7 @@ class TargetExecutor(Invocation, TargetPool):
                         cancel_event=job.cancel_event, supports_streaming=streams,
                         env={**segment.bound_env, **(ask_env or {}), "REFRACT_JOB_ID": job.id},
                         instructions=instructions, run_dir=run_dir,
-                        reasoning=None if target.backend == "agy" else (effective_reasoning or None),
+                        reasoning=None if target.backend == "agy" else (effective_reasoning or None), executor=executor,
                     )
                 finally:
                     remove_run_dir(run_dir)
@@ -415,7 +422,7 @@ class TargetExecutor(Invocation, TargetPool):
         return _Finished(
             result, counters[-1] if counters else None, int((time.monotonic() - started_at) * 1000), attempt_id,
             streams, tool_started,
-            replay_safe(streams=streams, tool_started=tool_started, asked_question=asked),
+            replay_safe(streams=streams, tool_started=tool_started, asked_question=asked) and result.error_code != REMOTE_CONNECTION_LOST,
             held_probe,
         )
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Jobs can run on a project on another host. Pass `path` as `ssh://<host>/<absolute path>` to `list` and `submit`. The worker CLI runs on that host over SSH with the host's own login, and `refract ask` and `refract update-steps` reach the daemon through an SSH reverse tunnel while the daemon stays bound to loopback. The optional `[remotes."<host>"]` table sets `python` and `base_dir`. See Remote projects in `server/README.md`.
+
 ## 4.1.16 - 2026-12-18
 
 - Claude Code session questions and turn-end replies now reach the dashboard and an optional Telegram bot. The first answer continues the session.

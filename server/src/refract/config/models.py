@@ -105,6 +105,13 @@ class NotificationsConfig:
     enabled: bool = False
 
 
+@dataclass(frozen=True)
+class RemoteHostConfig:
+    name: str
+    python: str = "python3"
+    base_dir: str = "~/.refract/remote"
+
+
 @dataclass(slots=True, frozen=True)
 class DaemonConfig:
     home: Path
@@ -133,6 +140,10 @@ class DaemonConfig:
     default_strategy: str = DEFAULT_STRATEGY
     session_ask_timeout_s: int = DEFAULT_SESSION_ASK_TIMEOUT_S
     telegram_user_id: int | None = None
+    remotes: dict[str, RemoteHostConfig] = field(default_factory=dict)
+
+    def remote_host(self, name: str) -> RemoteHostConfig:
+        return self.remotes.get(name, RemoteHostConfig(name=name))
 
     @property
     def database_path(self) -> Path:
@@ -405,12 +416,25 @@ def _check_schema_version(value: Any) -> Any:
     return value
 
 
+class RemoteHostFile(_Model):
+    python: str = "python3"
+    base_dir: str = "~/.refract/remote"
+
+    @field_validator("python")
+    @classmethod
+    def _python(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9._/:-]+", value):
+            raise PydanticCustomError("remote_python", "contains invalid characters")
+        return value
+
+
 class ConfigFile(_Model):
     schema_version: Annotated[Literal[4], BeforeValidator(_check_schema_version)]
     daemon: DaemonFile
     logging: LoggingFile = LoggingFile()
     notifications: NotificationsFile = NotificationsFile()
     telegram: TelegramFile | None = None
+    remotes: dict[str, RemoteHostFile] = {}
     targets: Annotated[list[TargetFile], Field(min_length=1)]
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)]
 

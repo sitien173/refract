@@ -53,6 +53,49 @@ def _load_global(tmp_path, text: str) -> DaemonConfig:
     return load_config(path)
 
 
+def test_remote_host_config(tmp_path):
+    config = _load_global(tmp_path, _global(sections='[remotes.example]\npython = "python3"\n'))
+    assert config.remote_host("example").python == "python3"
+    assert config.remote_host("other").base_dir == "~/.refract/remote"
+    with pytest.raises(ConfigurationLoadError):
+        _load_global(tmp_path, _global(sections='[remotes.example]\npython = "python3;bad"\n'))
+    with pytest.raises(ConfigurationLoadError):
+        _load_global(tmp_path, _global(sections='[remotes.example]\nunknown = "value"\n'))
+
+
+def test_remote_host_config_defaults_without_table(tmp_path):
+    config = _load_global(tmp_path, _global())
+    assert config.remotes == {}
+    remote = config.remote_host("example")
+    assert (remote.name, remote.python, remote.base_dir) == (
+        "example", "python3", "~/.refract/remote"
+    )
+
+
+def test_remote_host_config_custom_values(tmp_path):
+    config = _load_global(
+        tmp_path,
+        _global(sections='[remotes.example]\npython = "/opt/bin/python3"\nbase_dir = "/srv/refract"\n'),
+    )
+    remote = config.remotes["example"]
+    assert (remote.name, remote.python, remote.base_dir) == (
+        "example", "/opt/bin/python3", "/srv/refract"
+    )
+
+
+@pytest.mark.parametrize(
+    ("setting", "code", "field"),
+    [("unknown = 1", "extra_forbidden", "unknown"),
+     ('python = "python3; rm"', "remote_python", "python")],
+)
+def test_remote_host_config_invalid_settings_are_issues(tmp_path, setting, code, field):
+    with pytest.raises(ConfigurationLoadError) as caught:
+        _load_global(tmp_path, _global(sections=f"[remotes.example]\n{setting}\n"))
+    assert [(issue.code, issue.loc) for issue in caught.value.issues] == [
+        (code, ("remotes", "example", field))
+    ]
+
+
 def _load_project(tmp_path, base: DaemonConfig, text: str) -> DaemonConfig:
     root = tmp_path / "project"
     (root / ".refract").mkdir(parents=True, exist_ok=True)
@@ -1091,3 +1134,62 @@ def test_example_v4_config_has_base_name_agy_target_with_reasoning(tmp_path, mon
     assert len(matches) == 1
     assert matches[0].args == ("--print-timeout", "60m")
     assert matches[0].env == {"REFRACT_DISABLE": "1"}
+
+
+def test_remote_overlay_retries_after_global_reload_without_holding_lock(tmp_path, monkeypatch) -> None:
+    import base64
+    import threading
+
+    from refract.config.catalog import Catalog
+    from refract.models import ProjectView
+
+    initial = _load_global(tmp_path, _global(sections='[remotes.example]\npython = "old"\n'))
+    lock = threading.RLock()
+    catalogs = Catalog(initial, lock, lambda config: None)
+    calls = []
+
+    async def read(host, operation, payload, *, timeout_s):
+        acquired = []
+        def check_lock():
+            ok = lock.acquire(timeout=0.2)
+            acquired.append(ok)
+            if ok:
+                lock.release()
+        thread = threading.Thread(target=check_lock)
+        thread.start()
+        thread.join()
+        assert acquired == [True]
+        calls.append(host.python)
+        if len(calls) == 1:
+            initial.config_path.write_text(
+                _global(target_extra='env = { GLOBAL = "new" }',
+                        sections='[remotes.example]\npython = "new"\n'), encoding="utf-8"
+            )
+        data = b'[[targets]]\nid = "primary"\nenv = { LOCAL = "overlay" }\n'
+        return {"files": {".refract/config.toml": base64.b64encode(data).decode()}}
+
+    monkeypatch.setattr("refract.config.catalog.call", read)
+    project = ProjectView(id="p", root="ssh://example/project", created_at="")
+    env, _ = catalogs.resolve_target_environment(project, "primary")
+    assert calls == ["old", "new"]
+    assert env == {"GLOBAL": "new", "LOCAL": "overlay"}
+
+
+def test_runtime_project_paths_and_probe_use_reloaded_config(tmp_path, monkeypatch) -> None:
+    from refract.models import ProjectView
+    from refract.runtime import Runtime
+
+    monkeypatch.setenv("REFRACT_HOME", str(tmp_path / "home"))
+    initial = _load_global(tmp_path, _global(sections='[remotes.example]\npython = "old"\n'))
+    runtime = Runtime(initial)
+    initial.config_path.write_text(
+        _global(sections='[remotes.example]\npython = "new"\n'), encoding="utf-8"
+    )
+    project = ProjectView(id="p", root="ssh://example/project", created_at="")
+    monkeypatch.setattr("refract.runtime.resolve_project", lambda db, config, path: (config, path))
+    config, path = runtime.resolve_project(project.root)
+    assert config.remote_host("example").python == "new"
+    assert path == project.root
+    monkeypatch.setattr(runtime.database, "project", lambda project_id: project)
+    assert runtime._project_catalog("p", lambda root: root) == project.root
+    runtime.database.close()

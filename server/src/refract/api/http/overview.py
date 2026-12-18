@@ -40,7 +40,7 @@ def _pending_question(ask_registry: Any, job_id: str) -> dict[str, str] | None:
 
 def _repo_info(repos: RepoMap | None, root: str | None) -> tuple[RepoInfo | None, bool]:
     """Return cached repository info for `root` and whether a non-empty root is unmapped."""
-    if repos is None or not root:
+    if repos is None or not root or root.startswith("ssh://"):
         return None, False
     info = repos.lookup(root)
     return info, info is None

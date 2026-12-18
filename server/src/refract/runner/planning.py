@@ -313,11 +313,13 @@ def resolve_execution_plan(agent: str, config: DaemonConfig, profile: str) -> Ex
     )
 
 
-def target_execution_key(target: TargetConfig) -> str:
+def target_execution_key(target: TargetConfig, host: str = "") -> str:
+    """The key of the target's health and sessions; a remote host gets its own key, `<key>@<host>`."""
     # Removed fields keep their former defaults so existing session keys stay stable.
     identity = {"isolated": False, "read_only": False, **_target_identity_data(target)}
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
-    return f"{target.id}:{hashlib.sha256(encoded).hexdigest()[:16]}"
+    key = f"{target.id}:{hashlib.sha256(encoded).hexdigest()[:16]}"
+    return f"{key}@{host}" if host else key
 
 
 __all__ = [

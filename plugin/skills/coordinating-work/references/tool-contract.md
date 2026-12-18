@@ -24,7 +24,7 @@ Call only these tools, each with only its own parameters. They belong to the `re
 
 ## Standard cycle
 
-1. Call `list(path)` once per phase. `path` is any directory inside the project; Refract resolves its Git root. A path outside Git returns `invalid_path`.
+1. Call `list(path)` once per phase. `path` is any directory inside the project; Refract resolves its Git root. A path outside Git returns `invalid_path`. For a project on a remote host, `path` is `ssh://<host>/<absolute path>`.
 2. Call `submit` with the same `path` and a self-contained `prompt`.
 3. Call `wait(job_ids)` until the job is terminal, then read `result`.
 
