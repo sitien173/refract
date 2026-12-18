@@ -30,9 +30,11 @@ export type CoordinatorProgressCardProps = {
   renderStepChildren?: (step: Step, index: number) => ReactNode;
   /** Removes the card, for example when its Coordinator session stopped mid-run. */
   onClose?: () => void;
+  /** Content shown below the steps, such as jobs that belong to no single step. */
+  footer?: ReactNode;
 };
 
-export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepChildren, onClose }: CoordinatorProgressCardProps) {
+export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepChildren, onClose, footer }: CoordinatorProgressCardProps) {
   const headingId = useId();
   const doneCount = snapshot.steps.filter((step) => step.status === "done").length;
   const current = currentStep(snapshot.steps);
@@ -96,6 +98,7 @@ export function CoordinatorProgressCard({ snapshot, nowMs, offsetMs, renderStepC
           <StepList steps={snapshot.steps} renderChildren={renderStepChildren} className="px-3 pb-3" />
         </details>
       </section>
+      {footer}
     </article>
   );
 }

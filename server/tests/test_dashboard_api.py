@@ -2480,7 +2480,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
 
         expected_active_keys = {
             "id", "state", "agent", "profile", "target", "effective_reasoning", "project_root",
-            "created_at", "started_at", "attempt_seq", "attempt_started_at",
+            "repo_root", "branch", "created_at", "started_at", "attempt_seq", "attempt_started_at",
             "timeout_s", "deadline_at", "steps", "pending_question",
         }
         for item in body["active"]:
@@ -2495,6 +2495,8 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "target": "",
             "effective_reasoning": "",
             "project_root": "/repo/one",
+            "repo_root": None,
+            "branch": None,
             "created_at": t1,
             "started_at": None,
             "attempt_seq": None,
@@ -2512,6 +2514,8 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "target": "t2",
             "effective_reasoning": "",
             "project_root": "/repo/two",
+            "repo_root": None,
+            "branch": None,
             "created_at": t2,
             "started_at": "2026-12-08T08:06:00+00:00",
             "attempt_seq": 2,
@@ -3781,3 +3785,94 @@ async def test_post_progress_close_validates_body_and_reports_outcome() -> None:
     )
     assert status == 503
     assert body["code"] == "runtime_unavailable"
+
+
+def test_overview_maps_active_jobs_and_progress_to_repositories_with_one_signal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import time
+
+    from refract.api.http.overview import get_overview
+    from refract.api.http.repos import RepoInfo, RepoMap
+    from refract.scheduling.progress import ProgressBoard
+
+    def fail_subprocess(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run must never be called during overview requests")
+
+    monkeypatch.setattr(subprocess, "run", fail_subprocess)
+
+    def job_row(job_id: str, project_root: str) -> dict[str, Any]:
+        return {
+            "id": job_id,
+            "state": "running",
+            "agent": "impl",
+            "profile": None,
+            "target": "codex",
+            "effective_reasoning": None,
+            "project_root": project_root,
+            "created_at": "2026-12-18T00:00:00+00:00",
+            "started_at": "2026-12-18T00:00:01+00:00",
+            "attempt_seq": 1,
+            "attempt_started_at": "2026-12-18T00:00:01+00:00",
+            "timeout_s": 0,
+            "steps": None,
+        }
+
+    class StubDatabase:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self.rows = rows
+
+        def active_overview_jobs(self) -> list[dict[str, Any]]:
+            return self.rows
+
+        def recent_failures(self, since: str, *, limit: int) -> tuple[int, list[dict[str, Any]]]:
+            return 0, []
+
+    repos = RepoMap()
+    repos._entries = {
+        "/repo": RepoInfo(repo_root="/repo", branch="main", removed=False),
+        "/repo/.worktrees/plan-phase-05": RepoInfo(
+            repo_root="/repo", branch="refract/plan/phase-05", removed=False
+        ),
+    }
+    base_ts = time.time()
+    board = ProgressBoard()
+    board.publish("/repo", "Plan", [{"title": "Phase 5", "status": "in_progress"}], now=base_ts - 20.0)
+    board.publish("/elsewhere", "Other", [{"title": "Step", "status": "in_progress"}], now=base_ts - 10.0)
+
+    db = StubDatabase([
+        job_row("j-worktree", "/repo/.worktrees/plan-phase-05"),
+        job_row("j-main", "/repo"),
+        job_row("j-unmapped", "/unmapped"),
+    ])
+    signals = 0
+
+    def on_unmapped() -> None:
+        nonlocal signals
+        signals += 1
+
+    overview = get_overview(db, None, progress_board=board, repos=repos, on_unmapped=on_unmapped)
+    jobs = {job["id"]: job for job in overview["active"]}
+    assert (jobs["j-worktree"]["repo_root"], jobs["j-worktree"]["branch"]) == ("/repo", "refract/plan/phase-05")
+    assert jobs["j-worktree"]["project_root"] == "/repo/.worktrees/plan-phase-05"
+    assert (jobs["j-main"]["repo_root"], jobs["j-main"]["branch"]) == ("/repo", "main")
+    assert (jobs["j-unmapped"]["repo_root"], jobs["j-unmapped"]["branch"]) == (None, None)
+    cards = {item["repo_root"]: item for item in overview["coordinator_progress"]}
+    assert cards["/repo"]["main_repo_root"] == "/repo"
+    assert cards["/repo"]["branch"] == "main"
+    assert cards["/elsewhere"]["main_repo_root"] is None
+    # An unmapped job and an unmapped snapshot in one call signal once.
+    assert signals == 1
+
+    # Only an unmapped job also signals once.
+    signals = 0
+    get_overview(StubDatabase([job_row("j-unmapped", "/unmapped")]), None, repos=repos, on_unmapped=on_unmapped)
+    assert signals == 1
+
+    # Without a RepoMap every repository field is null and nothing signals.
+    signals = 0
+    no_repos = get_overview(db, None, progress_board=board, repos=None, on_unmapped=on_unmapped)
+    assert all(job["repo_root"] is None and job["branch"] is None for job in no_repos["active"])
+    assert all(item["main_repo_root"] is None for item in no_repos["coordinator_progress"])
+    assert signals == 0

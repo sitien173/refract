@@ -28,7 +28,7 @@ type ProcessRunRecord = {
 
 type HarnessOptions = {
   gitRoot?: string | null;
-  gitRootForCwd?: (cwd: unknown) => string;
+  gitRootForCwd?: (cwd: unknown) => string | null;
   gitReject?: boolean;
   onMcpCall?: (call: McpCallRecord) => unknown;
   startNow?: number;
@@ -67,7 +67,11 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
     if (options.gitRoot === null) {
       return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } };
     }
-    const root = options.gitRootForCwd?.(e.init?.cwd) ?? options.gitRoot ?? '/repo';
+    const rootForCwd = options.gitRootForCwd?.(e.init?.cwd);
+    if (rootForCwd === null) {
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } };
+    }
+    const root = rootForCwd ?? options.gitRoot ?? '/repo';
     return { value: { exitCode: 0, stdout: `${root}\n`, stderr: '' } };
   });
   on('mcp.call', async (_$, e) => {
@@ -1152,5 +1156,54 @@ describe('publish_progress forwarding', () => {
 
     await clock.advance(1_000);
     expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(0);
+  });
+});
+
+describe('publish root', () => {
+  test('keeps publishing to the session root after a Refract call in a linked worktree', async ($, on) => {
+    const worktree = '/repo/.worktrees/x';
+    const { mcpCalls, clock } = setupHarness(on, {
+      gitRootForCwd: (cwd) => (typeof cwd === 'string' && cwd.startsWith(worktree) ? worktree : '/repo'),
+      onMcpCall: () => jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }),
+    });
+    await startSession($, '/repo');
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'in_progress' }] });
+    await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: worktree } as never);
+    await clock.advance(3_000);
+    expect(mcpCalls.filter((c) => c.tool === 'list').at(-1)?.args).toEqual({ path: worktree });
+
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'done' }] });
+    const paths = mcpCalls.filter((c) => c.tool === 'publish_progress').map((c) => c.args.path);
+    expect(paths).toEqual(['/repo', '/repo']);
+  });
+
+  test('publishes to the first followed Git root when the session started outside Git', async ($, on) => {
+    const { mcpCalls } = setupHarness(on, {
+      gitRootForCwd: (cwd) => (typeof cwd === 'string' && cwd.startsWith('/repo') ? '/repo' : null),
+      onMcpCall: () => jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }),
+    });
+    await startSession($, '/outside');
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'in_progress' }] });
+    expect(mcpCalls.filter((c) => c.tool === 'publish_progress')).toHaveLength(0);
+
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo/server' } as never);
+    await Promise.resolve();
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'done' }] });
+    const paths = mcpCalls.filter((c) => c.tool === 'publish_progress').map((c) => c.args.path);
+    expect(paths).toEqual(['/repo']);
+  });
+});
+
+describe('publish root without session.start', () => {
+  test('keeps publishing after module memory resets without a new session.start', async ($, on) => {
+    const { mcpCalls } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }),
+    });
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'in_progress' }] });
+    await Promise.resolve();
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'done' }] });
+    await Promise.resolve();
+    const paths = mcpCalls.filter((c) => c.tool === 'publish_progress').map((c) => c.args.path);
+    expect(paths).toEqual(['/repo', '/repo']);
   });
 });

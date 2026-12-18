@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from refract.api.http.repos import RepoMap
+from refract.api.http.repos import REMOVED_WORKTREES_GROUP, RepoInfo, RepoMap
 from refract.api.mcp.listing import steps_summary
 
 _FAILURE_WINDOW = timedelta(hours=24)
@@ -38,26 +38,35 @@ def _pending_question(ask_registry: Any, job_id: str) -> dict[str, str] | None:
     return {"question_id": pending.question_id, "text": pending.text}
 
 
+def _repo_info(repos: RepoMap | None, root: str | None) -> tuple[RepoInfo | None, bool]:
+    """Return cached repository info for `root` and whether a non-empty root is unmapped."""
+    if repos is None or not root:
+        return None, False
+    info = repos.lookup(root)
+    return info, info is None
+
+
+def _main_repo_root(info: RepoInfo | None) -> str | None:
+    if info is None or info.repo_root == REMOVED_WORKTREES_GROUP:
+        return None
+    return info.repo_root
+
+
 def _annotate_progress_branches(
     snapshots: list[dict[str, Any]],
     repos: RepoMap | None,
-    on_unmapped: Callable[[], None] | None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     annotated: list[dict[str, Any]] = []
     unmapped = False
     for item in snapshots:
-        root = item.get("repo_root") or ""
-        info = repos.lookup(root) if (repos is not None and root) else None
-        if info is None:
-            if repos is not None and root:
-                unmapped = True
-            branch: str | None = None
-        else:
-            branch = info.branch or None
-        annotated.append({**item, "branch": branch})
-    if unmapped and on_unmapped is not None:
-        on_unmapped()
-    return annotated
+        info, missing = _repo_info(repos, item.get("repo_root"))
+        unmapped = unmapped or missing
+        annotated.append({
+            **item,
+            "branch": info.branch or None if info is not None else None,
+            "main_repo_root": _main_repo_root(info),
+        })
+    return annotated, unmapped
 
 
 def get_overview(
@@ -82,6 +91,7 @@ def get_overview(
     running = 0
     queued = 0
     active: list[dict[str, Any]] = []
+    unmapped = False
     for row in active_rows:
         state = row["state"]
         if state == "running":
@@ -89,6 +99,8 @@ def get_overview(
         elif state == "queued":
             queued += 1
         timeout_s = row["timeout_s"]
+        info, missing = _repo_info(repos, row["project_root"])
+        unmapped = unmapped or missing
         active.append({
             "id": row["id"],
             "state": state,
@@ -97,6 +109,8 @@ def get_overview(
             "target": row["target"],
             "effective_reasoning": row["effective_reasoning"],
             "project_root": row["project_root"],
+            "repo_root": _main_repo_root(info),
+            "branch": info.branch or None if info is not None else None,
             "created_at": row["created_at"],
             "started_at": row["started_at"],
             "attempt_seq": row["attempt_seq"],
@@ -112,7 +126,9 @@ def get_overview(
         if progress_board is not None
         else []
     )
-    coordinator_progress = _annotate_progress_branches(snapshots, repos, on_unmapped)
+    coordinator_progress, progress_unmapped = _annotate_progress_branches(snapshots, repos)
+    if (unmapped or progress_unmapped) and on_unmapped is not None:
+        on_unmapped()
     return {
         "now": current.isoformat(),
         "counts": {"running": running, "queued": queued},

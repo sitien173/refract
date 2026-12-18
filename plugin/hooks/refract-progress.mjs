@@ -72,6 +72,7 @@ let coordinatorVersion = 0;
 let workerRows = [];
 let gitRoot = null;
 let gitRootResolved = false;
+let publishRoot = null;
 let sessionCwd = null;
 let lastToolPath = null;
 let rootSeq = 0;
@@ -228,6 +229,7 @@ function resetModuleState() {
   workerRows = [];
   gitRoot = null;
   gitRootResolved = false;
+  publishRoot = null;
   sessionCwd = null;
   lastToolPath = null;
   rootSeq += 1;
@@ -278,6 +280,7 @@ async function readGitRoot($, cwd) {
 async function resolveGitRoot($, cwd) {
   gitRootResolved = true;
   gitRoot = await readGitRoot($, cwd);
+  publishRoot ??= gitRoot;
   return gitRoot;
 }
 
@@ -294,6 +297,7 @@ async function followProjectPath($, path) {
   stopPolling();
   gitRoot = root;
   gitRootResolved = true;
+  publishRoot ??= root;
   workerRows = [];
   safeInvalidate($);
   startPollTimer($);
@@ -553,7 +557,7 @@ export function register(on) {
     lastToolPath = sessionCwd;
     rootSeq += 1;
     await $.tool.register(PROGRESS_TOOL_SPEC).catch(() => undefined);
-    await resolveGitRoot($, sessionCwd);
+    publishRoot = await resolveGitRoot($, sessionCwd);
     if (prevRoot !== null && gitRoot !== prevRoot) {
       workerRows = [];
     }
@@ -571,7 +575,7 @@ export function register(on) {
     coordinatorState = checked.value;
     coordinatorVersion += 1;
     await updateCoordinatorSchedule($, coordinatorState.steps, coordinatorVersion);
-    enqueuePublish($, gitRoot, coordinatorState);
+    enqueuePublish($, publishRoot, coordinatorState);
     consecutiveFailures = 0;
     ensurePolling($);
     safeInvalidate($);

@@ -424,23 +424,63 @@ function ActiveJobsTable({
   );
 }
 
-/** The step that owns a snapshot's running jobs: the first `in_progress` step, else the first `pending` step. */
-function anchorStepIndex(steps: readonly Step[]): number {
-  const inProgress = steps.findIndex((step) => step.status === "in_progress");
-  return inProgress >= 0 ? inProgress : steps.findIndex((step) => step.status === "pending");
+/** The phase number of a `phase-<NN>` last branch segment, else null. */
+function branchPhase(branch: string | null | undefined): number | null {
+  const match = branch
+    ?.split("/")
+    .pop()
+    ?.match(/^phase-(\d+)$/);
+  return match ? Number(match[1]) : null;
 }
 
-type CoordinatorGroup = { snapshot: CoordinatorProgress; anchorIndex: number; jobs: OverviewActiveJob[] };
+/** The phase number of a step titled `Phase <N>`, else null. */
+function stepPhase(title: string): number | null {
+  const match = title.match(/^Phase (\d+)\b/);
+  return match ? Number(match[1]) : null;
+}
 
-/** Gives each job to the first snapshot with the same repo root and an anchor step; the rest are unmatched. */
+/**
+ * The step that owns a job, or -1 for the card-level table. First match wins: the step titled `Phase <N>`
+ * for a `phase-<NN>` branch, the only `in_progress` step, the first `pending` step when none is in progress.
+ */
+function placeJob(steps: readonly Step[], job: OverviewActiveJob): number {
+  const phase = branchPhase(job.branch);
+  if (phase !== null) {
+    const index = steps.findIndex((step) => stepPhase(step.title) === phase);
+    if (index >= 0) return index;
+  }
+  const inProgress = steps.filter((step) => step.status === "in_progress");
+  if (inProgress.length === 1) return steps.indexOf(inProgress[0]);
+  return inProgress.length === 0 ? steps.findIndex((step) => step.status === "pending") : -1;
+}
+
+type CoordinatorGroup = { snapshot: CoordinatorProgress; stepJobs: Map<number, OverviewActiveJob[]>; cardJobs: OverviewActiveJob[] };
+
+/**
+ * Gives each job to the first card with an `in_progress` or `pending` step and the same project root, else to the
+ * first such card whose main repository root equals the job's; the rest are unmatched.
+ */
 function groupActiveJobs(snapshots: readonly CoordinatorProgress[], active: readonly OverviewActiveJob[]): { groups: CoordinatorGroup[]; unmatched: OverviewActiveJob[] } {
-  const groups = snapshots.map((snapshot) => ({ snapshot, anchorIndex: anchorStepIndex(snapshot.steps), jobs: [] as OverviewActiveJob[] }));
+  const groups = snapshots.map((snapshot) => ({ snapshot, stepJobs: new Map<number, OverviewActiveJob[]>(), cardJobs: [] as OverviewActiveJob[] }));
+  const eligible = groups.filter((g) => g.snapshot.steps.some((step) => step.status === "in_progress" || step.status === "pending"));
+  const findBy = (path: string | null | undefined, key: (snapshot: CoordinatorProgress) => string | null | undefined) => {
+    if (!path) return undefined;
+    const root = normalizePathCompare(path);
+    return eligible.find((g) => {
+      const value = key(g.snapshot);
+      return value ? normalizePathCompare(value) === root : false;
+    });
+  };
   const unmatched: OverviewActiveJob[] = [];
   for (const job of active) {
-    const root = job.project_root ? normalizePathCompare(job.project_root) : null;
-    const group = root === null ? undefined : groups.find((g) => g.anchorIndex >= 0 && g.snapshot.repo_root && normalizePathCompare(g.snapshot.repo_root) === root);
-    if (group) group.jobs.push(job);
-    else unmatched.push(job);
+    const group = findBy(job.project_root, (s) => s.repo_root) ?? findBy(job.repo_root, (s) => s.main_repo_root);
+    if (!group) {
+      unmatched.push(job);
+      continue;
+    }
+    const index = placeJob(group.snapshot.steps, job);
+    if (index < 0) group.cardJobs.push(job);
+    else group.stepJobs.set(index, [...(group.stepJobs.get(index) ?? []), job]);
   }
   return { groups, unmatched };
 }
@@ -513,8 +553,23 @@ function NowRunningCard({
       {hasData && active.length === 0 && snapshots.length === 0 && <p className="text-sm text-muted-foreground">No jobs are running.</p>}
       {groups.length > 0 && (
         <div className="flex flex-col gap-3">
-          {groups.map(({ snapshot, anchorIndex, jobs }) => {
-            const jobsKey = normalizePathCompare(snapshot.repo_root);
+          {groups.map(({ snapshot, stepJobs, cardJobs }) => {
+            const repoKey = normalizePathCompare(snapshot.repo_root);
+            // A wave phase table and the card-level table keep their own state; the table that follows the active step keeps the repository's.
+            const stepKey = (step: Step, jobs: readonly OverviewActiveJob[]) => {
+              const phase = stepPhase(step.title);
+              return phase !== null && jobs.some((job) => branchPhase(job.branch) === phase) ? `${repoKey}\nphase-${phase}` : repoKey;
+            };
+            const jobsTable = (label: string, jobs: readonly OverviewActiveJob[], jobsKey: string) =>
+              jobs.length > 0 ? (
+                <details className="group/jobs" open={!closedJobTables.has(jobsKey)} onToggle={(e) => setJobsOpen(jobsKey, e.currentTarget.open)}>
+                  <summary className="flex cursor-pointer select-none items-center gap-1.5 list-none py-1.5 text-xs font-medium text-muted-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/jobs:rotate-90" />
+                    <span>Jobs {jobs.length}</span>
+                  </summary>
+                  <ActiveJobsTable label={label} jobs={jobs} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+                </details>
+              ) : null;
             return (
               <CoordinatorProgressCard
                 key={snapshot.repo_root}
@@ -522,17 +577,11 @@ function NowRunningCard({
                 nowMs={nowMs}
                 offsetMs={offsetMs}
                 onClose={onCloseProgress ? () => closeCard(snapshot) : undefined}
-                renderStepChildren={(step, index) =>
-                  index === anchorIndex && jobs.length > 0 ? (
-                    <details className="group/jobs" open={!closedJobTables.has(jobsKey)} onToggle={(e) => setJobsOpen(jobsKey, e.currentTarget.open)}>
-                      <summary className="flex cursor-pointer select-none items-center gap-1.5 list-none py-1.5 text-xs font-medium text-muted-foreground [&::-webkit-details-marker]:hidden">
-                        <ChevronRight aria-hidden="true" className="size-3.5 shrink-0 transition-transform group-open/jobs:rotate-90" />
-                        <span>Jobs {jobs.length}</span>
-                      </summary>
-                      <ActiveJobsTable label={`${step.title} jobs`} jobs={jobs} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
-                    </details>
-                  ) : null
-                }
+                renderStepChildren={(step, index) => {
+                  const jobs = stepJobs.get(index) ?? [];
+                  return jobsTable(`${step.title} jobs`, jobs, stepKey(step, jobs));
+                }}
+                footer={jobsTable(`${snapshot.title} jobs`, cardJobs, `${repoKey}\ncard`)}
               />
             );
           })}

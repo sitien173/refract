@@ -263,6 +263,8 @@ export const OverviewActiveJobSchema = z.object({
   deadline_at: z.string().nullable(),
   steps: OverviewStepsSummarySchema.nullable(),
   pending_question: PendingQuestionSchema.nullable(),
+  repo_root: z.string().nullish(),
+  branch: z.string().nullish(),
 });
 export type OverviewActiveJob = z.infer<typeof OverviewActiveJobSchema>;
 
@@ -283,6 +285,7 @@ export const CoordinatorProgressSchema = z.object({
   updated_at: z.string(),
   finished_at: z.string().nullable(),
   branch: z.string().nullish(),
+  main_repo_root: z.string().nullish(),
 });
 export type CoordinatorProgress = z.infer<typeof CoordinatorProgressSchema>;
 
