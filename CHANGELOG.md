@@ -13,6 +13,7 @@
 - Add the `[checkpoint]` configuration keys `max_bytes`, `max_file_bytes`, and `exclude`.
 - Add the dashboard Boards view with the board state, phases, claims, post timeline, and checkpoint diffs.
 - `refract watch` and the Refract pane work in a session outside Git. They use the session directory.
+- The Refract pane shows the plan board: its slug, revision, phases with their status, and a count of new posts that mention the Coordinator. Job rows show their board phase. Board writes, posts, checkpoints, and Coordinator mentions show on the map.
 
 ## 5.0.1 - 2026-12-19
 

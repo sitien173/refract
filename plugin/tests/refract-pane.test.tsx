@@ -1283,3 +1283,94 @@ describe('refract pane', () => {
   });
 });
 
+describe('plan board', () => {
+  const boardTool = (name: string) => `mcp__plugin_refract_refract__${name}`;
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const PHASES = [
+    { number: 1, title: 'Store', status: 'done' },
+    { number: 2, title: 'Tools', status: 'implementing' },
+    { number: 3, title: 'Docs', status: 'todo' },
+  ];
+  type Post = { id: number; author_kind: string; author_job_id: string | null; mentions: string[] };
+  const post = (id: number, author_kind: string, mentions: string[], author_job_id: string | null = null): Post => ({ id, author_kind, author_job_id, mentions });
+  const boardRead = (posts: Post[], after: number, limit: number) => {
+    const page = posts.filter((p) => p.id > after).slice(0, limit).map((p) => ({ ...p, phase: null, kind: 'note', body: 'untrusted text', created_at: '' }));
+    return jsonMcpResult({
+      board: { id: 'b1', slug: 'demo', status: 'ACTIVE', revision: 3, state: {}, phases: PHASES, claims: {} },
+      checkpoints: [],
+      posts: page,
+      next_after: page.length > 0 ? page[page.length - 1]!.id : after,
+      truncated: false,
+      result_path: null,
+    });
+  };
+  const boardSummary = JSON.stringify({ board: { id: 'b1', slug: 'demo', status: 'ACTIVE', revision: 3 } });
+
+  test('shows the board phases after a board call, counts new Coordinator mentions, tags job rows, and clears the count on a board_read', async ($, on) => {
+    const stateSets: unknown[] = [];
+    on('state.set', (_$, e, next) => {
+      stateSets.push(e);
+      return next(e);
+    });
+    const posts = [post(1, 'job', ['role:coordinator'], 'aaaa1111bbbb')];
+    const { mcpCalls, clock } = setupHarness(on, {
+      onMcpCall: (call) =>
+        call.tool === 'board_read'
+          ? boardRead(posts, Number(call.args.after), Number(call.args.limit))
+          : jsonMcpResult({ active: [{ id: 'j2', agent: 'impl', target_id: 'codex', state: 'running', steps: null, phase: 2 }], recent: [], agents: [], profiles: {} }),
+      toolResult: (tool) => (tool.endsWith('board_write') || tool.endsWith('board_read') ? boardSummary : undefined),
+    });
+    await startSession($);
+    await $.tool.call({ tool: boardTool('board_write'), path: '/repo', slug: 'demo', op: 'phase', data: { number: 2, status: 'implementing' }, expected_revision: 2 } as never);
+    await flush();
+
+    expect(mcpCalls.filter((c) => c.tool === 'board_read')[0]?.args).toEqual({ path: '/repo', slug: 'demo', after: 0, limit: 50 });
+    let lines = extractRenderedLines(await renderPane($));
+    expect(lines).toContain('▤ demo');
+    expect(lines).toContain('1/3 r3');
+    expect(lines).toContain('  ✓ 1 Store');
+    expect(lines).toContain('  ● 2 Tools');
+    expect(lines).toContain('  ○ 3 Docs');
+    // The posts that were on the board at the first read are not new mentions.
+    expect(lines.some((l) => l.includes('mention'))).toBe(false);
+
+    posts.push(post(2, 'job', ['role:coordinator'], 'cccc2222dddd'), post(3, 'job', ['phase:2'], 'cccc2222dddd'), post(4, 'coordinator', ['all']), post(5, 'user', ['all']));
+    await clock.advance(3_000);
+    await flush();
+
+    lines = extractRenderedLines(await renderPane($));
+    expect(lines).toContain('  ! 2 mentions for the Coordinator');
+    expect(lines.join('\n')).not.toContain('untrusted text');
+    expect(paneRows(await renderPane($))).toContain('● impl    P2 codex  running');
+    const written = stateSets.map((set) => JSON.stringify(set)).join('\n');
+    expect(written).toContain('board phase P2');
+    expect(written).toContain('mention from job cccc2222');
+    expect(written).toContain('mention from user');
+    expect(written).not.toContain('mention from coordinator');
+    expect(written).not.toContain('mention from job aaaa1111');
+
+    await $.tool.call({ tool: boardTool('board_read'), path: '/repo', slug: 'demo' } as never);
+    await flush();
+    lines = extractRenderedLines(await renderPane($));
+    expect(lines.some((l) => l.includes('mention'))).toBe(false);
+  });
+
+  test('ignores a failed board call and follows the board of a submit with a phase', async ($, on) => {
+    const { mcpCalls } = setupHarness(on, {
+      onMcpCall: (call) => (call.tool === 'board_read' ? boardRead([], Number(call.args.after), 50) : jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} })),
+      toolResult: (tool) =>
+        tool.endsWith('submit')
+          ? JSON.stringify({ job: { id: 'j1', agent: 'impl', state: 'queued' } })
+          : JSON.stringify({ error: { code: 'invalid_state', message: 'stale revision' } }),
+    });
+    await startSession($);
+    await $.tool.call({ tool: boardTool('board_post'), path: '/repo', slug: 'demo', kind: 'prompt', body: 'x' } as never);
+    await flush();
+    expect(mcpCalls.filter((c) => c.tool === 'board_read')).toEqual([]);
+
+    await $.tool.call({ tool: boardTool('submit'), path: '/repo', agent: 'impl', prompt: 'p', session: 'demo', phase: 1 } as never);
+    await flush();
+    expect(mcpCalls.filter((c) => c.tool === 'board_read').map((c) => c.args.slug)).toEqual(['demo']);
+    expect(extractRenderedLines(await renderPane($))).toContain('▤ demo');
+  });
+});

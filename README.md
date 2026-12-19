@@ -135,9 +135,10 @@ The Refract plugin ships a Claude Code mod that opens a Refract pane beside the 
 
 The pane shows these parts:
 
-- A map of the Refract stations. Each submitted job travels from the Coordinator core to its agent and gate. A worker question travels back to You. The map is adapted from [lot-map](https://github.com/alexeyw/lot-map) under the MIT license.
+- A map of the Refract stations. Each submitted job travels from the Coordinator core to its agent and gate. A worker question and a board post that mentions the Coordinator travel back to You. Board writes, posts, and checkpoints show at Plan or Execute. The map is adapted from [lot-map](https://github.com/alexeyw/lot-map) under the MIT license.
 - The Coordinator checklist from `refract_progress`, with its elapsed time.
-- Up to 8 active Refract jobs of the repository, with their steps and elapsed time. Select a job with its arrow button.
+- The plan board that the Coordinator works on, with its slug, revision, and each phase with its status. The pane follows the board of the last board tool call, or of a `submit` with `phase`, and reads it with `board_read` at each job poll. It counts the new posts that mention `role:coordinator` or `all`, and a Coordinator `board_read` clears the count. It never shows post text.
+- Up to 8 active Refract jobs of the project, with their board phase, steps, and elapsed time. Select a job with its arrow button.
 - The live transcript of the selected job, or of the newest active job. The pane reads it from the daemon's loopback route `/dashboard/api/jobs/<id>/output` once a second. When `refract_url` is not on loopback, the pane shows no transcript.
 
 Three plugin options change the pane: `theme` (`auto`, `dark`, or `light`), `motion` (`full` or `reduced`), and `terminalView` (`text` or `braille`). In a terminal, `text` shows the rows only and `braille` also draws the map in braille dots. The transcript stays in the mod's memory and is not written to the session state. Tested with Claude Code 2.1.351.

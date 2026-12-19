@@ -1,4 +1,4 @@
-// The pane: the map, the Coordinator checklist, the job rows, and the transcript of the selected job.
+// The pane: the map, the Coordinator checklist, the plan board, the job rows, and the transcript of the selected job.
 // Adapted from lot-map hooks/pane.tsx (MIT).
 import type { EngineInterface, RenderElement, RenderInputOf, RenderSurface } from 'claude-code'
 
@@ -19,12 +19,19 @@ export type Worker = {
   state: string
   steps: { done: number; total: number; current: string | null } | null
   createdAtMs: number | null
+  /** The board phase of the job, or null for a job without a phase. */
+  phase: number | null
 }
+
+export type PlanPhase = { number: number; title: string; status: string }
+/** The plan board the Coordinator works on. mentions counts posts for the Coordinator since its last board_read. */
+export type Plan = { slug: string; status: string; revision: number; phases: PlanPhase[]; mentions: number }
 
 export type View = {
   setup: Setup
   braille: Braille | undefined
   coordinator: Coordinator | null
+  plan: Plan | null
   workers: Worker[]
   daemonDown: boolean
   selectedId: string | undefined
@@ -42,6 +49,8 @@ const LONG_TEXT = 400
 
 const STEP_MARK: Record<StepStatus, string> = { done: '✓', in_progress: '●', pending: '○', skipped: '-', failed: '✕' }
 const OK_STATES = new Set(['completed', 'success', 'succeeded', 'ok'])
+const PHASE_MARK: Record<string, string> = { todo: '○', implementing: '●', implemented: '◐', reviewing: '●', done: '✓', blocked: '✕', requeued: '↺' }
+const PHASE_COLOR: Record<string, 'ide' | 'error' | 'warning'> = { implementing: 'ide', reviewing: 'ide', blocked: 'error', requeued: 'warning' }
 
 export function formatElapsed(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms) || ms < 0) return ''
@@ -57,11 +66,15 @@ const oneLine = (text: string): string => {
   return flat.length > LONG_TEXT ? `${flat.slice(0, LONG_TEXT)}…` : flat
 }
 
-/** A worker row's text: mark, agent, target, then its step count and current step, or its state. */
+/** A worker row's text: mark, agent, board phase, target, then its step count and current step, or its state. */
 export function workerText(w: Worker): string {
   const step = w.steps !== null ? `${w.steps.done}/${w.steps.total}${w.steps.current ? ` ${w.steps.current}` : ''}` : w.state
-  return `${w.state === 'running' ? '●' : '○'} ${w.agent.padEnd(7)} ${w.targetId}  ${step}`.trimEnd()
+  const phase = w.phase !== null ? `P${w.phase} ` : ''
+  return `${w.state === 'running' ? '●' : '○'} ${w.agent.padEnd(7)} ${phase}${w.targetId}  ${step}`.trimEnd()
 }
+
+/** A plan phase row's text: mark, number, and title. */
+export const phaseText = (p: PlanPhase): string => `  ${PHASE_MARK[p.status] ?? '○'} ${p.number} ${p.title}`
 
 /** A transcript row's text. */
 export function lineText(l: Line): string {
@@ -114,6 +127,31 @@ export async function drawPane($: EngineInterface, e: PaneInput, view: View, boa
         </Text>,
       )
     })
+  }
+
+  const plan = view.plan
+  if (plan !== null) {
+    const done = plan.phases.filter(p => p.status === 'done').length
+    parts.push(
+      <Box key="plan" flexDirection="row" gap={1} alignItems="flex-start">
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          <Text color={plan.status === 'BLOCKED' ? 'error' : 'claude'} wrap="truncate-end">{`▤ ${plan.slug}${plan.status === 'ACTIVE' ? '' : ` ${plan.status}`}`}</Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text mono dimColor>{`${done}/${plan.phases.length} r${plan.revision}`}</Text>
+        </Box>
+      </Box>,
+    )
+    if (plan.mentions > 0) {
+      parts.push(<Text key="mentions" color="warning">{`  ! ${plan.mentions} ${plan.mentions === 1 ? 'mention' : 'mentions'} for the Coordinator`}</Text>)
+    }
+    for (const p of plan.phases) {
+      parts.push(
+        <Text key={`phase-${p.number}`} color={PHASE_COLOR[p.status]} dimColor={p.status === 'done'} wrap="truncate-end">
+          {phaseText(p)}
+        </Text>,
+      )
+    }
   }
 
   if (view.daemonDown) parts.push(<Text key="down" color="error">Refract daemon not reachable</Text>)

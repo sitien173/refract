@@ -1,11 +1,11 @@
-// The Refract pane: the refract_progress tool, job polling, live transcripts, and the pane beside the chat.
+// The Refract pane: the refract_progress tool, job and board polling, live transcripts, and the pane beside the chat.
 // Ported from plugin/hooks/refract-progress.mjs; the pane follows lot-map (MIT, see LICENSE-lot-map).
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Status } from '../../types'
 import { begin, change, finishJob, quietly, readBoard, runningJobs, stationOfJob } from './board'
 import { drawPane } from './pane'
-import type { Coordinator, StepStatus, Worker } from './pane'
+import type { Coordinator, Plan, PlanPhase, StepStatus, Worker } from './pane'
 import { setupFrom } from './setup'
 import type { Setup } from './setup'
 import { stationsOf } from './stations'
@@ -19,6 +19,7 @@ const TOOL_FULL_NAME = 'mcp__refract__refract_progress'
 const REFRACT_MCP_SERVER = 'plugin_refract_refract'
 const REFRACT_MCP_LIST_TOOL = 'list'
 const REFRACT_MCP_PUBLISH_PROGRESS_TOOL = 'publish_progress'
+const REFRACT_MCP_BOARD_READ_TOOL = 'board_read'
 const REFRACT_MCP_TOOL_PATTERN = /^mcp__plugin_refract_refract__/
 
 const PANE = 'refract'
@@ -35,6 +36,10 @@ const PAGES_PER_TICK = 5
 const MAX_CONSECUTIVE_FAILURES = 3
 const MAX_WORKER_ROWS = 8
 const MAX_QUESTIONS_SEEN = 64
+/** Posts in one board_read page, and the pages one board refresh reads at most. */
+const BOARD_PAGE = 50
+const MAX_BOARD_PAGES = 10
+const COORDINATOR_MENTIONS = new Set(['role:coordinator', 'all'])
 
 const STEP_STATUSES = new Set(['pending', 'in_progress', 'done', 'skipped', 'failed'])
 const TERMINAL_STATES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted'])
@@ -99,6 +104,11 @@ let transcript: Transcript | undefined
 let transcriptTimer: Timer | null = null
 let transcriptInFlight = false
 let questionsSeen: string[] = []
+let planSlug: string | null = null
+let plan: Plan | null = null
+let postCursor: number | null = null
+let boardInFlight = false
+let boardSeq = 0
 
 /** Returns a defensive copy of the current Coordinator progress list, or null. */
 export function getCoordinatorState(): Progress | null {
@@ -200,8 +210,17 @@ function resetModuleState(): void {
   transcript = undefined
   transcriptInFlight = false
   questionsSeen = []
+  forgetBoard()
   inWorker = false
   paneAutoOpened = false
+}
+
+/** Drops the followed board, so a read in flight for it changes nothing. */
+function forgetBoard(): void {
+  planSlug = null
+  plan = null
+  postCursor = null
+  boardSeq += 1
 }
 
 function safeInvalidate($: EngineInterface): void {
@@ -254,6 +273,7 @@ async function followProjectPath($: EngineInterface, path: string): Promise<void
   gitRootResolved = true
   publishRoot ??= root
   workerRows = []
+  forgetBoard()
   safeInvalidate($)
   startPollTimer($)
 }
@@ -282,6 +302,7 @@ function parseWorkerRow(item: unknown): Worker | null {
     state: typeof row.state === 'string' ? row.state : 'running',
     steps,
     createdAtMs: parseTimestamp(row.created_at),
+    phase: typeof row.phase === 'number' && Number.isInteger(row.phase) && row.phase >= 1 ? row.phase : null,
   }
 }
 
@@ -322,6 +343,82 @@ function parseList(result: unknown): { workers: Worker[]; recent: Map<string, st
     }
   }
   return { workers, recent }
+}
+
+type BoardPost = { id: number; mentions: string[]; author: string }
+
+function parsePhase(item: unknown): PlanPhase[] {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return []
+  const row = item as Record<string, unknown>
+  if (typeof row.number !== 'number') return []
+  return [{ number: row.number, title: typeof row.title === 'string' ? row.title : '', status: typeof row.status === 'string' ? row.status : 'todo' }]
+}
+
+function parsePost(item: unknown): BoardPost[] {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return []
+  const row = item as Record<string, unknown>
+  if (typeof row.id !== 'number') return []
+  const mentions = Array.isArray(row.mentions) ? row.mentions.filter((m): m is string => typeof m === 'string') : []
+  const author = row.author_kind === 'job' && typeof row.author_job_id === 'string' ? `job ${row.author_job_id.slice(0, 8)}` : String(row.author_kind ?? '')
+  return [{ id: row.id, mentions, author }]
+}
+
+/** One board_read page: the board without mention counts, its posts, and the cursor after them. A spilled page keeps the last phases. */
+function parseBoardRead(result: unknown, after: number): { board: Omit<Plan, 'mentions'>; posts: BoardPost[]; nextAfter: number } | null {
+  const parsed = mcpJson(result)
+  const b = parsed?.board as Record<string, unknown> | undefined
+  if (parsed === undefined || b === null || typeof b !== 'object' || typeof b.slug !== 'string') return null
+  const posts = Array.isArray(parsed.posts) ? parsed.posts.flatMap(parsePost) : []
+  return {
+    board: {
+      slug: b.slug,
+      status: typeof b.status === 'string' ? b.status : '',
+      revision: typeof b.revision === 'number' ? b.revision : 0,
+      phases: Array.isArray(b.phases) ? b.phases.flatMap(parsePhase) : plan?.slug === b.slug ? plan.phases : [],
+    },
+    posts,
+    // A spilled page drops trailing posts, so the cursor follows the last post the page holds.
+    nextAfter: posts.length > 0 ? (posts[posts.length - 1] as BoardPost).id : typeof parsed.next_after === 'number' ? parsed.next_after : after,
+  }
+}
+
+const mentionsCoordinator = (post: BoardPost): boolean => post.author !== 'coordinator' && post.mentions.some(m => COORDINATOR_MENTIONS.has(m))
+
+/** Reads the followed board: its phases, and new posts that mention the Coordinator. The first read of a board only moves the cursor. */
+async function refreshBoard($: EngineInterface): Promise<void> {
+  const slug = planSlug
+  const root = gitRoot
+  if (boardInFlight || slug === null || root === null) return
+  boardInFlight = true
+  const seq = boardSeq
+  try {
+    const silent = postCursor === null
+    let after = postCursor ?? 0
+    for (let page = 0; page < MAX_BOARD_PAGES; page += 1) {
+      const read = parseBoardRead(await $.mcp.call(REFRACT_MCP_SERVER, REFRACT_MCP_BOARD_READ_TOOL, { path: root, slug, after, limit: BOARD_PAGE }), after)
+      if (seq !== boardSeq || read === null) return
+      const fresh = silent ? [] : read.posts.filter(post => post.id > after && mentionsCoordinator(post))
+      plan = { ...read.board, mentions: (plan?.slug === slug ? plan.mentions : 0) + fresh.length }
+      after = Math.max(after, read.nextAfter)
+      postCursor = after
+      for (const post of fresh) await begin($, { station: 'you', label: `mention from ${post.author}`, from: 'inbound', status: 'ok' })
+      safeInvalidate($)
+      if (read.posts.length < BOARD_PAGE) break
+    }
+  } catch {
+    // A failed board read keeps the last board and never counts as a poll failure.
+  } finally {
+    boardInFlight = false
+  }
+}
+
+/** Follows the board of a slug; a new slug starts from no board and no cursor. */
+function followBoard($: EngineInterface, slug: string): void {
+  if (slug !== planSlug) {
+    forgetBoard()
+    planSlug = slug
+  }
+  void refreshBoard($)
 }
 
 function statusOfState(state: string): Status {
@@ -369,6 +466,7 @@ async function pollOnce($: EngineInterface, activeTimer: Timer | null): Promise<
     workerRows = parsed.workers
     await settleJobs($, parsed.workers, parsed.recent)
     safeInvalidate($)
+    await refreshBoard($)
     if (workerRows.length === 0 && !hasInProgressCoordinatorStep()) stopPolling()
   } catch {
     handlePollFailure($, activeTimer)
@@ -517,12 +615,15 @@ function selectedJob(chosen: string | undefined): string | undefined {
   return newest?.id ?? transcript?.job
 }
 
-/** The JSON a Refract tool answered with, wherever the tool.call result holds it. */
-function payloadOf(value: unknown, depth = 0): Record<string, unknown> | undefined {
+const isObject = (value: unknown): boolean => value !== null && typeof value === 'object' && !Array.isArray(value)
+type Has = (o: Record<string, unknown>) => boolean
+
+/** The JSON a Refract tool answered with, wherever the tool.call result holds it. has tells the payload from its wrappers. */
+function payloadOf(value: unknown, has: Has = o => isObject(o.job), depth = 0): Record<string, unknown> | undefined {
   if (depth > 4 || value === null || value === undefined) return undefined
   if (typeof value === 'string') {
     try {
-      return payloadOf(JSON.parse(value), depth + 1)
+      return payloadOf(JSON.parse(value), has, depth + 1)
     } catch {
       return undefined
     }
@@ -532,24 +633,53 @@ function payloadOf(value: unknown, depth = 0): Record<string, unknown> | undefin
       .filter(b => b !== null && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string')
       .map(b => (b as { text: string }).text)
       .join('')
-    return text ? payloadOf(text, depth + 1) : undefined
+    return text ? payloadOf(text, has, depth + 1) : undefined
   }
   if (typeof value !== 'object') return undefined
   const o = value as Record<string, unknown>
-  if (o.job !== null && typeof o.job === 'object') return o
-  if (o.structuredContent !== null && typeof o.structuredContent === 'object') return payloadOf(o.structuredContent, depth + 1)
+  if (has(o)) return o
+  if (o.structuredContent !== null && typeof o.structuredContent === 'object') return payloadOf(o.structuredContent, has, depth + 1)
   for (const key of ['result', 'content', 'text']) {
     if (key in o) {
-      const found = payloadOf(o[key], depth + 1)
+      const found = payloadOf(o[key], has, depth + 1)
       if (found !== undefined) return found
     }
   }
   return undefined
 }
 
-/** Puts a Refract tool call on the map: a submit goes out to its agent and gate, a question comes in to You. */
+/** How a successful answer of each board tool looks; an error answer has none of these keys. */
+const BOARD_RESULTS: Record<string, Has> = {
+  board_read: o => isObject(o.board),
+  board_write: o => isObject(o.board),
+  board_post: o => isObject(o.post),
+  checkpoint: o => isObject(o.checkpoint) || Array.isArray(o.changed) || Array.isArray(o.written),
+}
+
+/** Follows the board of a successful board call. A Coordinator read clears the mention count; a write, post, or checkpoint goes on the map. */
+async function noteBoardCall($: EngineInterface, name: string, e: Record<string, unknown>, result: unknown): Promise<void> {
+  const slug = typeof e.slug === 'string' ? e.slug : ''
+  const has = BOARD_RESULTS[name]
+  if (slug === '' || has === undefined || payloadOf(result, has) === undefined) return
+  if (name === 'board_read') {
+    if (slug === planSlug && plan !== null) plan = { ...plan, mentions: 0 }
+    followBoard($, slug)
+    return
+  }
+  const data = isObject(e.data) ? (e.data as Record<string, unknown>) : {}
+  const op = typeof e.op === 'string' ? e.op : ''
+  const number = name === 'board_write' ? (data.number ?? data.phase) : e.phase
+  const phase = typeof number === 'number' ? ` P${number}` : ''
+  const what = name === 'board_write' ? `board ${op}` : name === 'board_post' ? `post ${String(e.kind ?? '')}` : `checkpoint ${op}`
+  const station = name === 'board_write' && op === 'create' ? 'plan' : 'execute'
+  await begin($, { station, label: `${what}${phase}`, status: 'ok', uncounted: true })
+  followBoard($, slug)
+}
+
+/** Puts a Refract tool call on the map: a submit goes out to its agent and gate, a question comes in to You, a board call goes to Plan or Execute. */
 async function noteCall($: EngineInterface, e: Record<string, unknown>, result: unknown): Promise<void> {
   const name = String(e.tool ?? '').replace(REFRACT_MCP_TOOL_PATTERN, '')
+  if (Object.hasOwn(BOARD_RESULTS, name)) return noteBoardCall($, name, e, result)
   if (name !== 'submit' && name !== 'wait' && name !== 'answer') return
   const payload = payloadOf(result)
   const job = payload?.job as Record<string, unknown> | undefined
@@ -561,6 +691,7 @@ async function noteCall($: EngineInterface, e: Record<string, unknown>, result: 
     const { agent: station, gate } = stationsOf(agent)
     await begin($, { station, label, job: id })
     if (gate !== undefined) await begin($, { station: gate, label, job: id })
+    if (typeof e.phase === 'number' && typeof e.session === 'string' && e.session !== '') followBoard($, e.session)
     return
   }
   if (name === 'answer') {
@@ -595,7 +726,10 @@ export const register: Register = (on, options) => {
     const jobId = await quietly(() => $.env.get('REFRACT_JOB_ID'))
     inWorker = typeof jobId === 'string' && jobId.length > 0
     publishRoot = await resolveGitRoot($, sessionCwd)
-    if (prevRoot !== null && gitRoot !== prevRoot) workerRows = []
+    if (prevRoot !== null && gitRoot !== prevRoot) {
+      workerRows = []
+      forgetBoard()
+    }
     return next(e)
   })
 
@@ -662,6 +796,7 @@ export const register: Register = (on, options) => {
         setup,
         braille,
         coordinator,
+        plan,
         workers: workerRows,
         daemonDown,
         selectedId: chosen,
