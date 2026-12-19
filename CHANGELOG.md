@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.2 - 2026-12-19
+
 - Breaking: plan records move from the project checkout to a plan board in the Refract daemon. The checkout keeps only `docs/plans/<slug>/DESIGN.md` and `PLAN.md`. Plans no longer write `.handover.md` or `phase-<NN>/` folders with `prompt.md`, `notes.md`, and `journal.md`. Old plan folders stay as archive, and `executing-plans` reports them as the old format.
 - Breaking: Git is optional. Inside Git, a project is the repository root. Outside Git, it is the resolved directory. A path that is a file or does not exist returns `invalid_path`.
 - Breaking: plans create no `refs/plans` refs, phase branches, worktrees, or phase commits. Server checkpoints in `REFRACT_HOME/checkpoints/` give the review diffs and restores. In a Git project, a plan ends with one optional commit when `PLAN.md` names a message.

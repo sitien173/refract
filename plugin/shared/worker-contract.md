@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 5.0.1 -->
+<!-- refract-shared-version: 5.0.2 -->
 # Worker Contract
 
 Execution process for the phase implementer. The phase `prompt` post lists the
