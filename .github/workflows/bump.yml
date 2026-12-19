@@ -59,6 +59,10 @@ jobs:
       - name: Check lock file
         working-directory: server
         run: uv lock --check
+      - name: Install Claude Code
+        run: |
+          curl -fsSL https://claude.ai/install.sh | bash
+          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Plugin tests
         run: bash plugin/tests/run.sh
       - name: Commit and tag
