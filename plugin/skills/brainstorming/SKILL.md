@@ -18,7 +18,11 @@ for Refract calls, Git anchors, and the plan slug.
 
 - User requirements and actual repository code override consultation advice.
   Verify existing symbols, schemas, and contracts before adopting proposals.
-- Ask each question per Questions in `using-refract`.
+- Ask each question through `AskUserQuestion`, or in chat with numbered
+  options when the tool is missing or fails. Write the context first. Offer
+  two to four one-line options, the recommended one first and labeled
+  `(Recommended)`. Batch up to four questions per call only when no answer
+  changes another.
 - Produce design only. Product code, plans, and task lists belong to later
   skills.
 - Apply YAGNI: cut every feature the confirmed purpose does not need.

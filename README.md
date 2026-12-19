@@ -14,7 +14,7 @@ Refract runs coding work through three gates: **Plan, Execute, Review**. Your in
 
 Refract has two parts:
 
-- **Plugin** in [`plugin/`](plugin): skills, slash commands, and a SessionStart hook for Claude Code.
+- **Plugin** in [`plugin/`](plugin): skills, slash commands, and hooks for Claude Code.
 - **Server** in [`server/`](server): a local daemon that queues jobs, routes them to worker CLIs, and exposes them over MCP and a web dashboard.
 
 ### Architecture
@@ -115,12 +115,13 @@ claude plugin marketplace add sitien173/refract
 claude plugin install refract@refract
 ```
 
-When the daemon is not running, the plugin's SessionStart hook starts `refract serve` in the background.
+Refract applies to a session only after you run `/refract:using-refract`. That skill starts `refract serve` in the background when the daemon is not running.
 
 ### 5. Run the workflow
 
 | Command | Purpose |
 | --- | --- |
+| `/refract:using-refract` | Start a Refract session: Coordinator role, Rigor routing, and the daemon. |
 | `/refract:brainstorming <idea>` | Clarify intent and trade-offs, then write a design. |
 | `/refract:writing-plans <design>` | Turn a confirmed design into a phase plan. |
 | `/refract:executing-plans [target]` | Run one wave of phases through all three gates. |
@@ -145,7 +146,7 @@ The Coordinator sends all worker instructions in the prompt. To add an agent, ma
 
 ## Run without Refract
 
-Set `REFRACT_DISABLE=1` to skip the daemon check and tell the host agent to ignore Refract for that session:
+Refract stays off in a session until you run `/refract:using-refract`. Set `REFRACT_DISABLE=1` to also turn off the session relay hooks and the job monitor:
 
 ```bash
 REFRACT_DISABLE=1 claude -p "Summarize this repository"

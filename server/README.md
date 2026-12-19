@@ -403,8 +403,8 @@ The database uses `PRAGMA user_version=7`. Schema 7 adds the column `attempts.ne
 | `REFRACT_TELEGRAM_BOT_TOKEN` | Telegram bot token; read once and removed from the environment by `refract serve` at startup |
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
-| `REFRACT_DISABLE` | Plugin ignores Refract for the session |
-| `REFRACT_NO_UPDATE_CHECK` | Set to `1`, `true`, or `yes` in any letter case to stop the plugin update notice and background check, the daemon hourly update check, the dashboard update banner, and the update desktop notification |
+| `REFRACT_DISABLE` | Turns off the plugin session relay hooks and job monitor for the session |
+| `REFRACT_NO_UPDATE_CHECK` | Set to `1`, `true`, or `yes` in any letter case to stop the daemon hourly update check, the dashboard update banner, and the update desktop notification |
 | `REFRACT_QUOTA_PROBE` | Set to `0` to disable dashboard quota probes on `GET /dashboard/api/quotas` |
 
 ## Development

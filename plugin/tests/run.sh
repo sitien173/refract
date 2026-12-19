@@ -4,7 +4,6 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-"${repo_root}/tests/test-session-start.sh"
 "${repo_root}/tests/test-contracts.sh"
 node --test "${repo_root}/tests/progress-rows.test.mjs"
 

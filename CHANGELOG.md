@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Breaking: remove the SessionStart hook. Claude Code sessions no longer load the Refract Coordinator context by default. Run `/refract:using-refract` to start a Refract session. The skill now sets the Coordinator role and starts `refract serve` when the daemon is not running, and Claude no longer invokes it automatically. The plugin update notice is removed. The daemon check and dashboard banner still report updates.
 - Remove the Just the Docs documentation site in `site/` and its GitHub Pages workflow.
 - Breaking: remove the wrapper skills `brainstorm`, `write-plan`, `execute-plan`, `execute-plan-all`, and `report-issue`. Use `/refract:brainstorming`, `/refract:writing-plans`, `/refract:executing-plans`, `/refract:executing-plans-autonomously`, and `/refract:reporting-issues`.
 

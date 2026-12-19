@@ -2,7 +2,7 @@
 
 Refract is a monorepo with two shipped parts:
 
-- `plugin/`: host plugin for Claude Code. Skills, slash commands, and a SessionStart hook.
+- `plugin/`: host plugin for Claude Code. Skills, slash commands, and hooks.
 - `server/`: Python 3.12 daemon and `refract` CLI. MCP tools, job scheduling, backend drivers, and a React dashboard in `server/web/`.
 
 [`README.md`](README.md) covers usage. [`server/README.md`](server/README.md) covers configuration and the MCP tools. [`CONTRIBUTING.md`](CONTRIBUTING.md) covers code style; read it before writing code.

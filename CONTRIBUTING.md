@@ -178,7 +178,7 @@ Follow section 2. Guard entry points with `if __name__ == "__main__":`.
   `## Workflow`, `## Constraints`, `## Output Format`.
 - In skills, name other skills in plain backticks, such as
   `` `coordinating-work` ``. Write tools as bare calls, such as
-  `list(path)`. The SessionStart hook adds host prefixes.
+  `list(path)`.
 - Link files with relative paths.
 - Skill files have line caps checked by `plugin/tests/test-contracts.sh`.
   Read its assertions before editing a pinned file.
@@ -215,7 +215,6 @@ already editing nearby code. Do not open changes only to fix them.
 | TS query options | Mutations repeat `retry: false`, which `main.tsx` already sets globally |
 | Biome config | `biome.json` uses the deprecated `recommended` key |
 | Scripts | `scripts/bump_version.py` lacks the exec bit |
-| Hook | `refract-session-start.py` runs at module level, without a `__main__` guard |
 | Plugin portability | Plugin tests run only on Ubuntu and use GNU `date +%s%N` and `timeout` |
 
 ## 8. Changing this guide

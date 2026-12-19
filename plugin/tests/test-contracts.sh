@@ -101,8 +101,6 @@ fi
 rc=0; git -c core.excludesFile=/dev/null check-ignore -q ../server/.agents/x || rc=$?
 [[ "$rc" -eq 0 ]] || { printf 'nested .agents directory is not git-ignored\n' >&2; exit 1; }
 
-python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" hooks/refract-session-start.py
-
 python3 - <<'PY'
 import json
 import pathlib
@@ -253,21 +251,8 @@ def expected_claude_hook_cmd_for(script):
         'if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; '
         f'"$py" "${{CLAUDE_PLUGIN_ROOT}}/hooks/{script}"'
     )
-expected_claude_hook_cmd = expected_claude_hook_cmd_for("refract-session-start.py")
 assert documents[root / "hooks/hooks.json"] == {
     "hooks": {
-        "SessionStart": [
-            {
-                "matcher": "startup|resume|clear|compact",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": expected_claude_hook_cmd,
-                        "timeout": 10,
-                    }
-                ],
-            }
-        ],
         "PreToolUse": [
             {
                 "matcher": "AskUserQuestion",
@@ -429,11 +414,14 @@ for skill in skills/*/SKILL.md; do
     if [[ "$skill" != "skills/using-refract/SKILL.md" ]]; then
         grep -qi 'owns' "$skill"
     fi
-    if [[ "$skill" != "skills/coordinating-work/SKILL.md" ]]; then
+    if [[ "$skill" != "skills/coordinating-work/SKILL.md" && "$skill" != "skills/using-refract/SKILL.md" ]]; then
         test "$(wc -l < "$skill")" -le 90
     fi
 done
 test "$(wc -l < skills/coordinating-work/SKILL.md)" -le 265
+test "$(wc -l < skills/using-refract/SKILL.md)" -le 100
+grep -qx 'disable-model-invocation: true' skills/using-refract/SKILL.md
+test ! -e hooks/refract-session-start.py
 test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 105
 test "$(wc -l < skills/coordinating-work/references/review.md)" -le 100
 test "$(wc -l < skills/executing-plans/implementer-prompt.md)" -le 100

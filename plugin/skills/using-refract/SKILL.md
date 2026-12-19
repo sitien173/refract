@@ -1,14 +1,25 @@
 ---
 name: using-refract
-description: "Use at the start of every conversation, before the first reply, clarifying question, or tool call."
+description: "Use when the user starts a Refract session with /refract:using-refract."
+disable-model-invocation: true
 ---
 
 # Using Refract
 
 ## Role
 
-You route every request to its skills before acting. This file is also the
-single source of truth for Rigor selection.
+You are Coordinator for the rest of this session. You route every request to
+its skills before acting. This file is also the single source of truth for
+Rigor selection.
+
+## Session Setup
+
+1. **Daemon.** If `refract` is on PATH, run `refract status`. If it exits
+   non-zero, start `refract serve` as a background process.
+2. **Agents.** Choose agents and profiles that `list(path)` returns.
+3. **Contracts.** Workers follow the [worker contract](../../shared/worker-contract.md),
+   the [ERP](../../shared/erp.md), and the [notes](../../shared/notes-template.md)
+   and [journal](../../shared/journal-template.md) templates.
 
 ## Precedence
 

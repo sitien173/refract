@@ -15,8 +15,7 @@ import pytest
 PLUGIN_DIR = Path(__file__).resolve().parents[2] / "plugin"
 # Disable the installed copy, so only the skills of this checkout load.
 SETTINGS = json.dumps({"enabledPlugins": {"refract@refract": False}})
-# Keep built-in tools read-only and stop Refract jobs. The SessionStart hook
-# can still start the local daemon, as it does in a normal session.
+# Keep built-in tools read-only and stop Refract jobs.
 DISALLOWED_TOOLS = ("Bash", "Edit", "Write", "NotebookEdit", "mcp__plugin_refract_refract__submit")
 # A nested session or REFRACT_DISABLE in the caller environment changes the run.
 AMBIENT_ENV = ("CLAUDECODE", "REFRACT_DISABLE")
