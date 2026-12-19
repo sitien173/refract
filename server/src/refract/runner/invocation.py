@@ -15,7 +15,6 @@ from refract.scheduling.cancel import CancelEvent
 from refract.store.pool import run_db
 
 if TYPE_CHECKING:
-    from refract.remote.executor import SshExecutor
     from refract.store.database import Database
 
 log = get_logger("execution")
@@ -47,7 +46,7 @@ class Invocation:
         self, *, job_id: str, attempt: int, attempt_tokens: list[TokenCounters], target: TargetConfig, prompt: str,
         session_id: str, cwd: Path, timeout_s: int, cancel_event: CancelEvent, supports_streaming: bool,
         env: dict[str, str] | None = None, instructions: str = "", run_dir: Path | None = None,
-        reasoning: str | None = None, executor: SshExecutor | None = None,
+        reasoning: str | None = None,
     ) -> tuple[DriverResult, bool]:
         attempt_tokens.append(TokenCounters())
         consumed_tool_activity = False
@@ -174,8 +173,6 @@ class Invocation:
                 }
                 if reasoning is not None:
                     execute_kwargs["reasoning"] = reasoning
-                if executor is not None:
-                    execute_kwargs["executor"] = executor
                 attempt_result = await self.drivers.execute(**execute_kwargs)
         except BaseException as exc:
             driver_exc = exc

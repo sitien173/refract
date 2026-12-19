@@ -147,7 +147,7 @@ class RepoMap:
         unique_roots: dict[str, str] = {}
         raw_by_key: dict[str, list[str]] = {}
         for raw in roots:
-            if not raw or raw.startswith("ssh://"):
+            if not raw:
                 continue
             norm = normalize_path(raw)
             key = os.path.normcase(norm)

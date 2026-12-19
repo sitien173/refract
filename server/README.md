@@ -86,7 +86,8 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 | --- | --- |
 | `model` | Model passed to the CLI |
 | `reasoning` | Default reasoning level, translated per backend (rewrites the model variant for `agy`) |
-| `remote_id` | Id of the `[[remotes]]` entry whose host runs this target; empty for a local target. A project overlay cannot set it. |
+| `backend_profile` | Codex configuration profile |
+| `system_prompt` | System prompt for `pi` and `claude` |
 | `args` | Extra CLI options, one token per array item |
 | `max_concurrency` | Jobs this target runs at once; default `1` |
 | `retry` | `{ attempts, codes, patterns }`: retry a matching failure on the same target. A policy without `codes` or `patterns` retries nothing. |
@@ -285,71 +286,6 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. R
 
 `refract serve` removes `REFRACT_TOKEN` from its environment at startup, and target `env` rejects `REFRACT_TOKEN` alongside `REFRACT_ASK_*` keys, so workers do not inherit `REFRACT_TOKEN` through the process environment. Workers still run as the same local user and can read `~/.refract/daemon.json`.
 
-## Remote projects
-
-A job can run on a project that lives on another host. Declare the host as a `[[remotes]]` entry, then pass `path` as `ssh://<remote id>/<absolute path>` to `list` and `submit`. A Windows project path takes the form `ssh://<remote id>/C:/work/app`. Refract resolves the Git root on the host and stores the project as `ssh://<remote id>/<root>`. A path outside a Git repository, an undeclared remote id, an unreachable host, or an untrusted host key returns `invalid_path`.
-
-The worker CLI runs on the project host with that host's own login and edits the project in place. Each remote action is one `ssh -o BatchMode=yes` call to a short-lived Python supervisor. Refract writes nothing into the remote checkout. Instruction files, the `refract` shim, and attempt markers go under `base_dir` on the host, and each run folder is removed when its attempt ends.
-
-Each `[[remotes]]` entry declares one host.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `id` | required | Remote id in `ssh://<remote id>/` paths and in target `remote_id`: letters, digits, `.`, `_`, and `-` |
-| `ssh_profile` | the `id` | SSH destination, usually a `Host` entry in `~/.ssh/config` |
-| `base_dir` | `"~/.refract/remote"` | Folder on the host for run folders and attempt markers |
-| `enable_quota_probe` | `false` | Read provider quotas on the host for the quota gate |
-
-```toml
-[[remotes]]
-id = "homepc"
-ssh_profile = "homepc"
-enable_quota_probe = true
-
-[[targets]]
-id = "cc/opus"
-remote_id = "homepc"
-backend = "claude"
-model = "opus"
-```
-
-A target with `remote_id` runs only for projects on that remote. A target without `remote_id` runs only for local projects. Admission keeps only the profile targets at the project location, before `review_of` and `from_job` apply. When no target remains, `submit` fails with `agent_unrouted`.
-
-Requirements:
-
-- Daemon host: the OpenSSH client `ssh` on `PATH`, with a key or agent login that needs no prompt.
-- Project host: Git, `python3` 3.10 or newer, and the backend CLI on the `PATH` of a non-interactive SSH command. Linux, macOS, and Windows OpenSSH servers are supported. Refract always runs `python3`. When the host shell cannot find it, the call fails with "python3 is not on PATH on <remote id>".
-
-A target is available for a remote project when the probe of the host finds its backend CLI. The probe result lives 10 minutes for each remote and configuration. A missing CLI makes the target unavailable with a reason that names the remote. Circuit breakers, admission, and sessions key a target by its settings, `remote_id` included, so a remote target never shares a key with a local target.
-
-### Remote quotas
-
-With `enable_quota_probe = true`, the quota gate also applies to the targets of that remote. The daemon sends the usage URL to the supervisor. The supervisor reads the host's own Claude Code or Codex login, from `CLAUDE_CONFIG_DIR` or `CODEX_HOME` when set, fetches the usage, and returns the response body without the token. For Antigravity, it runs `agy usage --json` on the host. Readings are cached per provider and remote. With `enable_quota_probe = false`, Refract sends no quota call to the host, and the quota gate does not apply to its targets.
-
-### Remote worker callbacks
-
-An attempt that gets an ask token adds `-o LogLevel=INFO -o ExitOnForwardFailure=no -R 0:127.0.0.1:<daemon port>` to its ssh call. ssh reports the remote port it allocated, and the worker gets `REFRACT_ASK_URL` for that port on the host's loopback, `REFRACT_ASK_TOKEN`, and `REFRACT_ASK_TIMEOUT_S`. The supervisor puts a stdlib `refract` shim first on the worker's `PATH`. The shim implements `refract ask` and `refract update-steps` with the same HTTP calls as the installed CLI, so the host needs no Refract install.
-
-The daemon stays bound to loopback. A tunneled request arrives from the local ssh client with the tunneled loopback `Host` header, which the loopback check accepts; a foreign `Host` header is still rejected. Other users on the project host can reach the forwarded port, so the per-attempt token is the only guard. Refract revokes the token when the attempt ends.
-
-If the SSH server refuses the forward, for example with `AllowTcpForwarding no`, the worker runs without the `REFRACT_ASK_*` variables and the job result ends with a note that says so.
-
-### Remote failures and limits
-
-- The supervisor starts the CLI only after Refract answers its `ready` frame. An ssh failure before that answer is `transient` with error code `remote_unreachable`, and the attempt is replay safe.
-- A dropped connection after that answer fails the attempt with `remote_connection_lost`, which is not replay safe, also when the CLI start was not yet confirmed. The supervisor kills the remote process tree, and Refract then reaps the attempt on the host.
-- Cancel and timeout close the channel, and the supervisor kills the whole process tree.
-- On start, the daemon reaps the last attempt of each interrupted remote job. It waits up to 60 seconds for each unreachable host.
-- Files are not copied or synced between hosts.
-- Quotas of remote CLIs show as unknown, and the quota gate does not apply.
-- The dashboard shows the host and path only, with no branch or repository metadata.
-- Remote runs do not enforce `idle_timeout_s` or `max_line_bytes`. A line above the frame limit fails the attempt with `response_too_large`.
-- The tunnel forwards to `127.0.0.1` only.
-- A remote `agy` attempt gets a new run folder each time, so agy's stored default command folder does not carry over to the next attempt.
-
-> [!NOTE]
-> claude-remote forwards localhost HTTP MCP servers to the same port on the remote host. A Coordinator that uses claude-remote with a daemon on the client host needs claude-remote to keep the refract server local.
-
 ## Session questions
 
 Claude Code sessions can send questions to the dashboard and, when configured, Telegram. The first complete answer wins. The hooks are disabled for Refract worker jobs and when `REFRACT_DISABLE` is set to `1`, `true`, or `yes`.
@@ -478,6 +414,6 @@ uv sync --all-extras
 uv run pytest
 ```
 
-Tests that call real worker CLIs are marked `live` and skipped by default. Run them with `uv run pytest -m live`. The live remote test also needs `REFRACT_LIVE_SSH_HOST` and `REFRACT_LIVE_SSH_PATH`, a Git checkout on that host; `REFRACT_LIVE_SSH_BACKEND` picks the backend and defaults to `claude`.
+Tests that call real worker CLIs are marked `live` and skipped by default. Run them with `uv run pytest -m live`.
 
 The dashboard source is in [`web/`](web). `pnpm run build` writes the bundle to `src/refract/dashboard_static/app`, which is committed.

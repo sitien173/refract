@@ -8,11 +8,12 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from refract.config import inspection
 from refract.config.catalog import Catalog
-from refract.config.models import NAME_PATTERN, DaemonConfig
+from refract.config.models import NAME_PATTERN
 from refract.config.reasoning import BACKEND_REASONING_VALUES
 from refract.models import (
     LIST_JOB_ID_ACTION,
@@ -21,8 +22,6 @@ from refract.models import (
     OrchestrationError,
     ProjectView,
 )
-from refract.remote.paths import parse_remote_path
-from refract.remote.transport import RemoteError
 from refract.runner.agy_catalog import (
     AgyCatalog,
     drop_missing_targets,
@@ -36,11 +35,9 @@ from refract.runner.planning import (
     ExecutionPlan,
     PlanConfigError,
     execution_plan_data,
-    located_plan,
     resolve_execution_plan,
     target_execution_key,
 )
-from refract.runner.projects import remote_path_error
 from refract.scheduling.waiting import MAX_WAIT_JOBS
 from refract.store.database import Database
 
@@ -231,12 +228,8 @@ class Admission:
         # One critical section from the closing check to the job row, so that
         # shutdown_if_idle can never latch between admission and create_job.
         def run(agy_catalog: AgyCatalog | None) -> tuple[ProjectView, str, str]:
-            remote_catalog = self._remote_catalog(project_id)
             with self.lock:
-                return self._admit(
-                    job_id, project_id, agent_name, prompt, agy_catalog=agy_catalog, remote_catalog=remote_catalog,
-                    **options,
-                )
+                return self._admit(job_id, project_id, agent_name, prompt, agy_catalog=agy_catalog, **options)
 
         return run_with_catalog(run)
 
@@ -250,27 +243,14 @@ class Admission:
                 job_id, project_id, agent_name, prompt, session=session, profile=profile,
                 fresh=fresh, from_job=from_job, target=target, after=after,
                 review_of=review_of, reasoning=reasoning, agy_catalog=agy_catalog,
-                remote_catalog=self._remote_catalog(project_id),
             )
         )
-
-    def _remote_catalog(self, project_id: str) -> DaemonConfig | None:
-        """Read an ssh:// project's overlay before admission takes the lock, so ssh never holds it."""
-        project = self.database.project(project_id)
-        if project is None or parse_remote_path(project.root) is None:
-            return None
-        try:
-            return self.catalogs.for_root(project.root)
-        except RemoteError as exc:
-            raise remote_path_error(exc) from exc
-        except ValueError as exc:
-            raise plan_error(exc) from exc
 
     def _admit(
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
         review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "",
-        agy_catalog: AgyCatalog | None = None, remote_catalog: DaemonConfig | None = None,
+        agy_catalog: AgyCatalog | None = None,
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
             raise OrchestrationError(
@@ -287,12 +267,11 @@ class Admission:
             )
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
-        remote_id = remote.host if (remote := parse_remote_path(project.root)) else ""
         try:
             with self.lock:
-                catalog = remote_catalog or self.catalogs.project_catalog(project.root, self.catalogs.reload_locked())
+                catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
                 selected_profile = profile.strip() or catalog.default_profile
-                plan = located_plan(resolve_execution_plan(agent, catalog, selected_profile), remote_id)
+                plan = resolve_execution_plan(agent, catalog, selected_profile)
                 if review_ids:
                     plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:

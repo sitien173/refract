@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import secrets
@@ -9,12 +8,8 @@ from pathlib import Path
 import pytest
 
 from refract.config import TargetConfig
-from refract.config.models import RemoteHostConfig
-from refract.remote.paths import format_remote_path
-from refract.runner.drivers import TUNNEL_REFUSED_NOTE, DriverRegistry, DriverResult
-from refract.runtime import Runtime
+from refract.runner.drivers import DriverRegistry, DriverResult
 from refract.scheduling.cancel import CancelEvent
-from tests.orchestration_helpers import config
 
 PROMPT = "Reply with exactly the word PONG and nothing else."
 
@@ -192,30 +187,3 @@ async def test_live_telemetry_probe(backend: str, tmp_path: Path) -> None:
         for field in ("context_used", "input", "output")
     ), f"{backend}: probe returned no measured context or consumption"
 
-
-
-@pytest.mark.live
-@pytest.mark.asyncio
-async def test_live_remote_job(tmp_path: Path) -> None:
-    """Run one job on a real SSH host and check that its reverse tunnel was allocated.
-
-    `REFRACT_LIVE_SSH_HOST` is the remote id and SSH destination, and `REFRACT_LIVE_SSH_PATH` a Git checkout on it.
-    `REFRACT_LIVE_SSH_BACKEND` picks the backend and defaults to `claude`.
-    """
-    host = os.environ.get("REFRACT_LIVE_SSH_HOST")
-    path = os.environ.get("REFRACT_LIVE_SSH_PATH")
-    if not host or not path:
-        pytest.skip("Live remote test requires REFRACT_LIVE_SSH_HOST and REFRACT_LIVE_SSH_PATH")
-    backend = os.environ.get("REFRACT_LIVE_SSH_BACKEND", "claude")
-    target = TargetConfig(id=backend, backend=backend, remote_id=host)
-    runtime = Runtime(config(tmp_path / "home", (target,), (RemoteHostConfig(host),)))
-    project = await asyncio.to_thread(runtime.resolve_project, format_remote_path(host, path))
-    await runtime.start()
-    try:
-        submitted = await runtime.submit(project.id, "impl", PROMPT)
-        job = await runtime.wait(submitted.job_id, 300)
-        assert job.state == "succeeded", job
-        assert "PONG" in job.result.text.upper(), job.result.text
-        assert TUNNEL_REFUSED_NOTE not in job.result.text, "the SSH server refused the reverse tunnel"
-    finally:
-        await runtime.close()

@@ -13,6 +13,7 @@ Operator reference for `setting-up-refract`. Refract accepts exactly four
 Valid `reasoning` values belong to each CLI; confirm them in its `--help`
 before writing them.
 
+- `system_prompt` is passed to `pi` and `claude`.
 - To isolate a `pi` worker from context files, extensions, skills, and prompt
   templates, set `args = ["--no-context-files", "--no-extensions",
   "--no-skills", "--no-prompt-templates"]`. Add `"--tools",
@@ -23,8 +24,8 @@ before writing them.
 
 ## Target fields
 
-`id` and `backend` are required. Optional: `model`, `reasoning`,
-`remote_id`, `args`,
+`id` and `backend` are required. Optional: `model`, `backend_profile`,
+`reasoning`, `system_prompt`, `args`,
 `max_concurrency`, `retry`, `env`. A `retry` policy without
 `codes` or `patterns` retries nothing. Credentials stay in each
 CLI's own store or in the target `env` table, never in `args`: target settings

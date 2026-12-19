@@ -6,7 +6,7 @@ import asyncio
 import json
 import shutil
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,10 +14,7 @@ import coding_agent_cli
 from coding_agent_cli import Outcome, Request, Result, Usage, events
 
 from refract.config import TargetConfig, validate_target_args
-from refract.config.models import RemoteHostConfig
 from refract.logging_setup import get_logger, is_sensitive_key, redact_text
-from refract.remote.executor import SshExecutor
-from refract.remote.probe import ProbeCache
 from refract.runner.tokens import TOKEN_KEYS
 from refract.scheduling.cancel import CancelEvent
 
@@ -26,15 +23,7 @@ _DRIVERS = frozenset(coding_agent_cli.DriverRegistry().names())
 _TARGET_FATAL_REQUEST_CODES = frozenset({"invalid_args", "unsupported_option", "invalid_model"})
 _REQUEST_FATAL_CODES = frozenset({"bad_cwd", "invalid_prompt"})
 # Target fields a backend ignored before the library, which rejects them as unsupported_option.
-_IGNORED_FIELDS = {"agy": ("reasoning",)}
-
-# Appended to the result of a remote attempt whose SSH server refused the reverse tunnel.
-TUNNEL_REFUSED_NOTE = (
-    "Refract note: the SSH server refused the reverse tunnel, so refract ask and refract update-steps "
-    "were unavailable to this worker."
-)
-# The error code of a remote attempt whose ssh connection dropped after the CLI started.
-REMOTE_CONNECTION_LOST = "remote_connection_lost"
+_IGNORED_FIELDS = {"codex": ("system_prompt",), "agy": ("reasoning", "system_prompt")}
 
 # Stored text fields are redacted, then capped at this many characters.
 STREAM_TEXT_CAP = 20_000
@@ -76,8 +65,12 @@ def _owned_args(target: TargetConfig, *, reasoning: str | None = None) -> tuple[
         # The library rejects `-c` in args when Request.reasoning is set, so Refract carries the codex target
         # fields after target `args`, in the in-tree order, and they win over a conflicting `-c` entry.
         after = []
+        if target.backend_profile:
+            after += ["--profile", target.backend_profile]
         if target.model:
             after += ["--model", target.model]
+            if target.backend_profile:
+                after += ["-c", f"model={_toml_string(target.model)}"]
         effective_reasoning = target.reasoning if reasoning is None else reasoning
         if effective_reasoning:
             after += ["-c", f"model_reasoning_effort={_toml_string(effective_reasoning)}"]
@@ -136,6 +129,11 @@ def _target_args(target: TargetConfig, *, reasoning: str | None = None) -> tuple
     validate_target_args(target.id, target.backend, target.args)
     before, after = _owned_args(target, reasoning=reasoning)
     return (*before, *target.args, *after)
+
+
+def _policy(target: TargetConfig, field: str) -> str | None:
+    """Return a target policy field, or ``None`` when it is unset or the backend ignores it."""
+    return None if field in _IGNORED_FIELDS.get(target.backend, ()) else getattr(target, field) or None
 
 
 def _tokens(usage: Usage) -> dict[str, int | None]:
@@ -251,26 +249,15 @@ async def _mirror_cancel(source: CancelEvent, target: asyncio.Event) -> None:
 class DriverRegistry:
     def __init__(self) -> None:
         self._capability_cache: dict[str, bool] = {}
-        self.probes = ProbeCache()
 
     @staticmethod
     def available(target: TargetConfig) -> bool:
         return shutil.which(target.backend) is not None
 
-    def remote_available(self, target: TargetConfig, remote: RemoteHostConfig) -> bool:
-        """The last probe of `remote` found the backend and the local ssh client exists."""
-        probe = self.probes.cached(remote, target.backend)
-        return shutil.which("ssh") is not None and probe is not None and probe.present
-
     async def supports_structured_streaming(
-        self, target: TargetConfig, cancel_event: CancelEvent | None = None, remote: RemoteHostConfig | None = None,
+        self, target: TargetConfig, cancel_event: CancelEvent | None = None
     ) -> bool:
-        """Pre-execution capability check for structured streaming, cached per executable path once known.
-
-        On a remote host the cached probe answers: the library streams every backend it finds.
-        """
-        if remote is not None:
-            return (await self.probes.backend_available(remote, target.backend))[0]
+        """Pre-execution capability check for structured streaming, cached per executable path once known."""
         resolved = shutil.which(target.backend)
         if resolved is None:
             return False
@@ -309,7 +296,6 @@ class DriverRegistry:
         instructions: str = "",
         run_dir: Path | None = None,
         reasoning: str | None = None,
-        executor: SshExecutor | None = None,
     ) -> DriverResult:
         effective_reasoning = target.reasoning if reasoning is None else reasoning
         try:
@@ -352,6 +338,7 @@ class DriverRegistry:
             session_id=session_id or None,
             model=None if target.backend == "codex" else target.model or None,
             reasoning=request_reasoning,
+            system_prompt=_policy(target, "system_prompt"),
             args=args,
             env=env or {},
             timeout_s=timeout_s or None,
@@ -365,20 +352,10 @@ class DriverRegistry:
         cancel = asyncio.Event()
         mirror = asyncio.create_task(_mirror_cancel(cancel_event, cancel))
         try:
-            result = await coding_agent_cli.run(
-                request, on_event=forward, cancel=cancel, on_spawn=on_spawn, executor=executor,
-            )
+            result = await coding_agent_cli.run(request, on_event=forward, cancel=cancel, on_spawn=on_spawn)
         finally:
             mirror.cancel()
-        if executor is not None and executor.failure is not None:
-            # An ssh failure says nothing about the backend: it is transient, and replay safe only before the run.
-            code = REMOTE_CONNECTION_LOST if executor.started else "remote_unreachable"
-            return DriverResult("RETRYABLE", result.session_id or "", result.text, str(executor.failure), code)
-        normalized = _normalize(result)
-        if executor is not None and executor.tunnel_refused:
-            text = f"{normalized.text}\n\n{TUNNEL_REFUSED_NOTE}" if normalized.text else TUNNEL_REFUSED_NOTE
-            normalized = replace(normalized, text=text)
-        return normalized
+        return _normalize(result)
 
 
-__all__ = ["REMOTE_CONNECTION_LOST", "TUNNEL_REFUSED_NOTE", "DriverOutcome", "DriverRegistry", "DriverResult", "instruction_args"]
+__all__ = ["DriverOutcome", "DriverRegistry", "DriverResult", "instruction_args"]

@@ -48,9 +48,6 @@ impl = "primary"
 review = "primary"
 advise = "primary"
 general = "primary"
-
-[[remotes]]
-id = "example"
 """
 
 

@@ -43,39 +43,6 @@ async def test_submit_and_list_report_invalid_config_source(daemon: ContractDaem
 
 
 @pytest.mark.asyncio
-async def test_local_non_git_path_reports_invalid_path_with_invalid_global_config(
-    daemon: ContractDaemon, tmp_path: Path,
-) -> None:
-    with (daemon.home / "config.toml").open("a", encoding="utf-8") as handle:
-        handle.write('\n[example]\nsecret = "do-not-expose"\n')
-    outside = tmp_path / "not-a-repo"
-    outside.mkdir()
-    async with daemon.mcp_session() as session:
-        listed = await call_tool_json(session, "list", {"path": str(outside)})
-    assert listed["code"] == "invalid_path"
-
-
-@pytest.mark.asyncio
-async def test_remote_submit_and_list_report_invalid_global_config(daemon: ContractDaemon) -> None:
-    from refract.remote.paths import format_remote_path
-
-    config_path = daemon.home / "config.toml"
-    with config_path.open("a", encoding="utf-8") as handle:
-        handle.write('\n[example]\nsecret = "do-not-expose"\n')
-    path = format_remote_path("example", daemon.repo.as_posix())
-    async with daemon.mcp_session() as session:
-        listed = await call_tool_json(session, "list", {"path": path})
-        submitted = await call_tool_json(
-            session, "submit", {"path": path, "agent": "advise", "prompt": "test"},
-        )
-    for result in (listed, submitted):
-        assert result["code"] == "config_invalid"
-        assert config_path.as_posix() in result["next_action"]
-        assert "[example]" in result["message"] or "[example]" in result["next_action"]
-        assert "do-not-expose" not in str(result)
-
-
-@pytest.mark.asyncio
 async def test_submit_and_wait_succeeds(daemon: ContractDaemon) -> None:
     """Submitting a job and waiting on it reaches succeeded with output."""
     async with daemon.mcp_session() as session:
