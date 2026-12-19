@@ -1315,7 +1315,7 @@ describe("board API", () => {
 
     fetcher.mockResolvedValue(response(200, detail));
     const board = await getBoard("a/b", undefined, fetcher as typeof fetch);
-    expect(fetcher.mock.calls[1][0]).toBe("/dashboard/api/boards/a%2Fb");
+    expect(fetcher.mock.calls[1][0]).toBe("/dashboard/api/boards/a%2Fb?after=0&limit=500");
     expect(board.board.current_phase).toBeNull();
     expect(board.posts[0].kind).toBe("prompt");
 
@@ -1324,6 +1324,19 @@ describe("board API", () => {
     expect(fetcher.mock.calls[2][0]).toBe("/dashboard/api/boards/b1/diff?base=c+1&target=c%262");
     expect(fetcher.mock.calls[2][1]).toMatchObject({ cache: "no-store" });
     expect(diff.changed).toHaveLength(1);
+  });
+
+  it("follows next_after until a short page and keeps every post", async () => {
+    const post = (id: number) => ({ ...detail.posts[0], id });
+    const full = Array.from({ length: 500 }, (_, index) => post(index + 1));
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(response(200, { ...detail, posts: full, next_after: 500 }))
+      .mockResolvedValueOnce(response(200, { ...detail, posts: [post(501)], next_after: 501 }));
+    const board = await getBoard("b1", undefined, fetcher as typeof fetch);
+    expect(fetcher.mock.calls.map((call) => call[0])).toEqual(["/dashboard/api/boards/b1?after=0&limit=500", "/dashboard/api/boards/b1?after=500&limit=500"]);
+    expect(board.posts.map((item) => item.id)).toEqual([...full.map((item) => item.id), 501]);
+    expect(board.next_after).toBe(501);
   });
 
   it("rejects a board payload without its posts", async () => {

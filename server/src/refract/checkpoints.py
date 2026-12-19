@@ -274,16 +274,23 @@ def _largest(sizes: dict[str, int]) -> list[tuple[str, int]]:
     return sorted(totals.items(), key=lambda item: (-item[1], item[0]))[:5]
 
 
-def capture(root: Path, store: Path, policy: CheckpointPolicy) -> Capture:
-    """Store every included file of root and a manifest; return the manifest hash."""
+def capture(root: Path, store: Path, policy: CheckpointPolicy, *, use_cache: bool = True) -> Capture:
+    """Store every included file of root and a manifest; return the manifest hash.
+
+    A path under a symlinked or junction parent is skipped, so capture never reads outside root.
+    Without use_cache, every file is hashed again.
+    """
     root = root.resolve()
     _ensure_store(store)
     paths, excluded = _candidates(root, store)
     selected: list[tuple[str, os.stat_result]] = []
+    linked: dict[str, bool] = {}
     for path in paths:
         relative = safe_relative(path)
         if _is_secret(relative) or _matches_exclude(relative, policy.exclude):
             excluded += 1
+            continue
+        if _link_parent(root, relative, linked) is not None:
             continue
         try:
             info = os.lstat(root / relative)
@@ -295,7 +302,7 @@ def capture(root: Path, store: Path, policy: CheckpointPolicy) -> Capture:
     total = sum(sizes.values())
     if total > policy.max_bytes:
         raise CheckpointTooLarge(total, policy.max_bytes, _largest(sizes))
-    cache = _load_stat_cache(store)
+    cache = _load_stat_cache(store) if use_cache else {}
     fresh_cache: dict[str, list[Any]] = {}
     entries = []
     for path, info in selected:
@@ -384,18 +391,53 @@ def diff(store: Path, base_sha: str, target_sha: str, paths: Sequence[str] | Non
 # Restore
 
 
-def _unsafe_parent(root: Path, path: str) -> bool:
-    current = root
-    for part in _segments(path)[:-1]:
-        current = current / part
-        if current.is_symlink() or (os.name == "nt" and current.exists() and _is_junction(current)):
-            return True
-    return False
+def _link_parent(root: Path, path: str, memo: dict[str, bool] | None = None) -> str | None:
+    """Return the first parent directory of path that is a symlink or a junction."""
+    parts = _segments(path)[:-1]
+    for index in range(1, len(parts) + 1):
+        parent = "/".join(parts[:index])
+        linked = None if memo is None else memo.get(parent)
+        if linked is None:
+            full = root / parent
+            linked = _is_link(full)
+            if memo is not None:
+                memo[parent] = linked
+        if linked:
+            return parent
+    return None
 
 
 def _is_junction(path: Path) -> bool:
     is_junction = getattr(os.path, "isjunction", None)
     return bool(is_junction and is_junction(path))
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or _is_junction(path)
+
+
+def _blocked(root: Path, path: str, current: dict[str, dict[str, Any]], deletes: set[str]) -> bool:
+    """True when an entry outside the current capture and the deletions sits at path or at a parent."""
+    parts = _segments(path)
+    for index in range(1, len(parts)):
+        parent = "/".join(parts[:index])
+        if parent not in deletes and os.path.lexists(root / parent) and not (root / parent).is_dir():
+            return True
+    full = root / path
+    if path in current or not os.path.lexists(full):
+        return False
+    if _is_link(full) or not full.is_dir():
+        return True
+    for directory, dirnames, filenames in os.walk(full):
+        for name in filenames + [name for name in dirnames if _is_link(Path(directory) / name)]:
+            if (Path(directory) / name).relative_to(root).as_posix() not in deletes:
+                return True
+    return False
+
+
+def _remove_empty_tree(path: Path) -> None:
+    for directory, _, _ in os.walk(path, topdown=False):
+        os.rmdir(directory)
 
 
 def _write_entry(store: Path, root: Path, path: str, entry: dict[str, Any]) -> None:
@@ -426,7 +468,7 @@ def restore(
     root = root.resolve()
     target = load_manifest(store, target_sha)
     expected = load_manifest(store, expected_sha)
-    before = capture(root, store, policy)
+    before = capture(root, store, policy, use_cache=False)
     current = load_manifest(store, before.manifest_sha)
     selected = sorted(path for path in set(target) | set(expected) | set(current) if _covered(path, paths))
     conflicts = [path for path in selected if not _same(current.get(path), expected.get(path))]
@@ -436,13 +478,18 @@ def restore(
     unavailable = [path for path in work if (target.get(path) or {}).get("stored") is False]
     if unavailable:
         raise CheckpointConflict(unavailable, "Files above max_file_bytes have no stored content")
-    unsafe = [path for path in work if _unsafe_parent(root, path)]
+    deletes = {path for path in work if path not in target}
+    unsafe = [path for path in work if (parent := _link_parent(root, path)) is not None and parent not in deletes]
     if unsafe:
         raise CheckpointConflict(unsafe, "A parent directory is a symlink or a junction")
+    blocked = [path for path in work if path in target and _blocked(root, path, current, deletes)]
+    if blocked:
+        raise CheckpointConflict(blocked, "Files outside the current capture are in the way")
+    for path in sorted(deletes, reverse=True):
+        os.unlink(root / path)
     for path in work:
-        entry = target.get(path)
-        if entry is None:
-            os.unlink(root / path)
-        else:
-            _write_entry(store, root, path, entry)
+        if path in target:
+            if (root / path).is_dir() and not _is_link(root / path):
+                _remove_empty_tree(root / path)
+            _write_entry(store, root, path, target[path])
     return before, work

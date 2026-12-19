@@ -745,8 +745,22 @@ export function getBoards(signal?: AbortSignal, fetcher: typeof fetch = fetch): 
   return request(BoardsResponseSchema, `${base}/boards`, { signal }, fetcher);
 }
 
-export function getBoard(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardDetail> {
-  return request(BoardDetailSchema, `${base}/boards/${encodeURIComponent(id)}`, { signal }, fetcher);
+/** The server's largest page of board posts. */
+const BOARD_PAGE_POSTS = 500;
+
+/** Follows next_after until a short page, so the result holds every post. */
+export async function getBoard(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardDetail> {
+  const url = `${base}/boards/${encodeURIComponent(id)}`;
+  const posts: BoardPost[] = [];
+  let page: BoardDetail;
+  let after = 0;
+  do {
+    const query = new URLSearchParams({ after: String(after), limit: String(BOARD_PAGE_POSTS) });
+    page = await request(BoardDetailSchema, `${url}?${query}`, { signal }, fetcher);
+    posts.push(...page.posts);
+    after = page.next_after;
+  } while (page.posts.length === BOARD_PAGE_POSTS);
+  return { ...page, posts };
 }
 
 export function getBoardDiff(id: string, baseId: string, targetId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardDiff> {

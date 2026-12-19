@@ -169,7 +169,7 @@ def test_restore_refuses_when_a_path_changed_since_expected(plain: Path, tmp_pat
 
 
 @pytest.mark.skipif(not POSIX, reason="directory symlinks need POSIX")
-def test_restore_refuses_to_write_through_a_symlinked_parent(plain: Path, tmp_path: Path) -> None:
+def test_restore_refuses_to_write_through_a_symlinked_parent_unless_it_deletes_the_link(plain: Path, tmp_path: Path) -> None:
     store = tmp_path / "store"
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -179,9 +179,92 @@ def test_restore_refuses_to_write_through_a_symlinked_parent(plain: Path, tmp_pa
     (plain / "src").symlink_to(outside, target_is_directory=True)
     current = capture(plain, store, POLICY)
     with pytest.raises(CheckpointConflict) as raised:
-        restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=current.manifest_sha)
-    assert "src/app.py" in raised.value.paths
+        restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=current.manifest_sha, paths=["src/app.py"])
+    assert raised.value.paths == ["src/app.py"]
     assert list(outside.iterdir()) == []
+    _, written = restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=current.manifest_sha)
+    assert written == ["src", "src/app.py"]
+    assert not (plain / "src").is_symlink()
+    assert (plain / "src" / "app.py").read_bytes() == b"print('a')\n"
+    assert list(outside.iterdir()) == []
+
+
+def test_restore_refuses_to_overwrite_a_git_ignored_file(tmp_path: Path) -> None:
+    root = repository(tmp_path)
+    store = tmp_path / "store"
+    (root / "notes.txt").write_bytes(b"checkpoint\n")
+    base = capture(root, store, POLICY)
+    (root / "notes.txt").unlink()
+    expected = capture(root, store, POLICY)
+    (root / ".git" / "info" / "exclude").write_text("notes.txt\n", encoding="utf-8")
+    (root / "notes.txt").write_bytes(b"user data\n")
+    with pytest.raises(CheckpointConflict) as raised:
+        restore(root, store, POLICY, target_sha=base.manifest_sha, expected_sha=expected.manifest_sha)
+    assert raised.value.paths == ["notes.txt"]
+    assert (root / "notes.txt").read_bytes() == b"user data\n"
+
+
+@pytest.mark.skipif(not POSIX, reason="directory symlinks need POSIX")
+def test_capture_in_git_skips_tracked_files_under_a_symlinked_parent(tmp_path: Path) -> None:
+    root = repository(tmp_path)
+    _tree(root, {"dir/file.txt": b"inside\n"})
+    subprocess.run(["git", "-C", str(root), "add", "dir/file.txt"], check=True, capture_output=True)
+    outside = _tree(tmp_path / "outside", {"file.txt": b"outside\n"})
+    (root / "dir" / "file.txt").unlink()
+    (root / "dir").rmdir()
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    store = tmp_path / "store"
+    entries = load_manifest(store, capture(root, store, POLICY).manifest_sha)
+    assert "dir/file.txt" not in entries
+    assert entries["dir"]["link"] == str(outside)
+    assert not any(item.read_bytes() == b"outside\n" for item in (store / "objects").rglob("*") if item.is_file())
+
+
+def test_restore_hashes_current_files_without_the_stat_cache(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    app = plain / "src" / "app.py"
+    base = capture(plain, store, POLICY)
+    app.write_bytes(b"print('b')\n")
+    expected = capture(plain, store, POLICY)
+    kept = app.stat()
+    app.write_bytes(b"print('c')\n")
+    os.utime(app, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+    with pytest.raises(CheckpointConflict) as raised:
+        restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=expected.manifest_sha)
+    assert raised.value.paths == ["src/app.py"]
+    assert app.read_bytes() == b"print('c')\n"
+
+
+def test_restore_replaces_a_directory_with_a_file_and_back(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    tree = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").unlink()
+    (plain / "src").rmdir()
+    (plain / "src").write_bytes(b"flat\n")
+    flat = capture(plain, store, POLICY)
+    _, written = restore(plain, store, POLICY, target_sha=tree.manifest_sha, expected_sha=flat.manifest_sha)
+    assert written == ["src", "src/app.py"]
+    assert (plain / "src" / "app.py").read_bytes() == b"print('a')\n"
+    _, written = restore(plain, store, POLICY, target_sha=flat.manifest_sha, expected_sha=tree.manifest_sha)
+    assert written == ["src", "src/app.py"]
+    assert (plain / "src").read_bytes() == b"flat\n"
+
+
+def test_restore_refuses_a_directory_swap_that_would_remove_an_excluded_file(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    policy = CheckpointPolicy(max_bytes=10_000_000, max_file_bytes=1_000_000, exclude=("*.log",))
+    (plain / "src").rename(plain / "moved")
+    (plain / "src").write_bytes(b"flat\n")
+    flat = capture(plain, store, policy)
+    (plain / "src").unlink()
+    (plain / "moved").rename(plain / "src")
+    (plain / "src" / "debug.log").write_bytes(b"user log\n")
+    tree = capture(plain, store, policy)
+    with pytest.raises(CheckpointConflict) as raised:
+        restore(plain, store, policy, target_sha=flat.manifest_sha, expected_sha=tree.manifest_sha)
+    assert raised.value.paths == ["src"]
+    assert (plain / "src" / "app.py").read_bytes() == b"print('a')\n"
+    assert (plain / "src" / "debug.log").read_bytes() == b"user log\n"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the store path must sit inside the root")
