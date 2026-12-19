@@ -13,6 +13,7 @@ from typing import Any
 from refract.api.http.repos import repo_compare_key
 from refract.config import DaemonConfig, sanitize_config_error
 from refract.config.catalog import Catalog
+from refract.config.inspection import ConfigurationLoadError
 from refract.logging_setup import get_logger
 from refract.models import (
     ActionResult,
@@ -32,7 +33,7 @@ from refract.runner.jobs import JobNotifier, JobRunner, _noop_notifier
 from refract.runner.notify import notify_job
 from refract.runner.projects import resolve_project
 from refract.runner.recovery import recover_interrupted
-from refract.runner.submission import Admission
+from refract.runner.submission import Admission, plan_error
 from refract.scheduling import retention
 from refract.scheduling.asks import AskRegistry, answer_job
 from refract.scheduling.cancellation import Canceller, CancelStatus
@@ -87,7 +88,7 @@ class Runtime:
             config, self.database, DriverRegistry(),
             ask_registry=self.ask_registry,
             environment_resolver=self.catalogs.resolve_target_environment,
-            quota_reader=self.quotas.read,
+            quota_reader=lambda provider, remote: self.quotas.read(provider, remote=remote),
         )
         self.runner = JobRunner(
             self.database,
@@ -149,7 +150,7 @@ class Runtime:
         self._loop = asyncio.get_running_loop()
         self._closing = False
         await run_on(self.database.executor, self.prune_retained_transcripts)
-        interrupted = await recover_interrupted(self.database, self.hub, self._notify_job)
+        interrupted = await recover_interrupted(self.database, self.hub, self._notify_job, self.config.remote_host)
         for target in self.catalog.targets:
             await self.drivers.supports_structured_streaming(target)
         await self.scheduler.start()
@@ -255,7 +256,14 @@ class Runtime:
             self.hub.publish(job_id, "terminal")
 
     def resolve_project(self, path: str) -> ProjectView:
-        return resolve_project(self.database, self.config, path)
+        if not path.startswith("ssh://"):
+            return resolve_project(self.database, self.config, path)
+        try:
+            with self._lock:
+                config = self.catalogs.reload_locked()
+        except ConfigurationLoadError as exc:
+            raise plan_error(exc) from exc
+        return resolve_project(self.database, config, path)
 
     def publish_progress(
         self,
@@ -432,7 +440,7 @@ class Runtime:
         if project is None:
             raise OrchestrationError(f"Unknown project: {project_id}")
         try:
-            return load(Path(project.root))
+            return load(project.root if project.root.startswith("ssh://") else Path(project.root))
         except ValueError as exc:
             raise OrchestrationError(sanitize_config_error(exc)) from exc
 

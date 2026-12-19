@@ -18,6 +18,8 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from refract import quotas
+from refract.config.models import RemoteHostConfig
+from refract.remote.transport import RemoteError
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "quotas"
 _REAL_RUN_AGY_USAGE = quotas._run_agy_usage
@@ -1533,3 +1535,45 @@ def test_codex_infinite_limit_window_seconds_survives_with_null_minutes(
             "resets_at": "2026-05-09T16:16:42+00:00",
         }
     ]
+
+
+def test_remote_reads_are_cached_per_provider_and_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REFRACT_QUOTA_PROBE", raising=False)
+    calls: list[tuple[str, str, str, str]] = []
+
+    async def fake_call(remote, op, control, data=b"", *, timeout_s):
+        calls.append((remote.id, op, control["provider"], control["url"]))
+        return {"ok": True, "status": "ok", "body": json.dumps({"five_hour": {"utilization": 42, "resets_at": None}})}
+
+    def local_probe() -> None:
+        raise AssertionError("a remote read probed the local login")
+
+    monkeypatch.setattr(quotas, "call", fake_call)
+    monkeypatch.setattr(quotas, "_probe_claude", local_probe)
+    monitor = quotas.QuotaMonitor(clock=lambda: 10.0)
+    homepc = RemoteHostConfig("homepc", enable_quota_probe=True)
+    first = monitor.read("claude", remote=homepc)
+    assert (first["status"], first["windows"][0]["used_percent"]) == ("ok", 42.0)
+    assert monitor.read("claude", remote=homepc) == first
+    monitor.read("claude", remote=RemoteHostConfig("other", enable_quota_probe=True))
+    assert calls == [
+        ("homepc", "quota", "claude", quotas._CLAUDE_USAGE_URL),
+        ("other", "quota", "claude", quotas._CLAUDE_USAGE_URL),
+    ]
+
+
+def test_remote_read_failures_map_to_fixed_statuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REFRACT_QUOTA_PROBE", raising=False)
+
+    async def fake_call(remote, op, control, data=b"", *, timeout_s):
+        if control["provider"] == "codex":
+            raise RemoteError("ssh_failed", "Remote call failed")
+        return {"ok": True, "status": "no_login", "hint": "Run claude once on the host"}
+
+    monkeypatch.setattr(quotas, "call", fake_call)
+    monitor = quotas.QuotaMonitor(clock=lambda: 10.0)
+    homepc = RemoteHostConfig("homepc", enable_quota_probe=True)
+    claude = monitor.read("claude", remote=homepc)
+    assert (claude["status"], claude["hint"]) == ("no_login", "Run claude once on the host")
+    codex = monitor.read("codex", remote=homepc)
+    assert (codex["status"], codex["hint"]) == ("unavailable", "Remote call failed")

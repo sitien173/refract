@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from refract.config.models import RemoteHostConfig
 from refract.logging_setup import get_logger
 from refract.runner.planning import ExecutionPlan
 from refract.scheduling.cancel import CancelEvent
@@ -16,7 +17,9 @@ from refract.store.pool import run_sync
 
 log = get_logger("routing")
 
-QuotaReader = Callable[[str], Mapping[str, Any]]
+QuotaReader = Callable[[str, RemoteHostConfig | None], Mapping[str, Any]]
+# A reader bound to one project location.
+LocatedReader = Callable[[str], Mapping[str, Any]]
 ROUND_ROBIN = "round-robin"
 # `pi` has no quota provider, so its targets are never gated.
 PROVIDER_BY_BACKEND: Mapping[str, str] = {"claude": "claude", "codex": "codex", "agy": "antigravity"}
@@ -133,7 +136,7 @@ def order_targets(
     return (*(target for target in base if target not in demoted), *(item.target for item in moved)), moved
 
 
-def read_provider(reader: QuotaReader, provider: str) -> Mapping[str, Any]:
+def read_provider(reader: LocatedReader, provider: str) -> Mapping[str, Any]:
     """Seam for the Router's quota read; tests replace it so no probe runs."""
     return reader(provider)
 
@@ -154,13 +157,16 @@ class Router:
 
     async def route(
         self, job_id: str, plan: ExecutionPlan, agent: str, sticky: str, fresh: bool, threshold: int,
-        cancel_event: CancelEvent,
+        cancel_event: CancelEvent, *, remote: RemoteHostConfig | None = None,
     ) -> tuple[str, ...] | None:
-        """Return the order the job tries its targets in, or None when the job is cancelled before or during the reads."""
+        """Return the order the job tries its targets in, or None when the job is cancelled before or during the reads.
+
+        A remote project gets a quota gate only when its remote probes quotas on the host.
+        """
         if cancel_event.is_set():
             return None
         targets = plan.selection.targets
-        reader = self._reader
+        reader = self._located_reader(remote)
         providers = gateable_targets(plan) if len(targets) > 1 and reader is not None else {}
         if len(providers) == len(targets) and len(set(providers.values())) == 1:
             # One provider for every target: a gate would move the whole list and keep its order, so skip the probe.
@@ -208,12 +214,14 @@ class Router:
 
     async def resume_gated(
         self, job_id: str, plan: ExecutionPlan, target_id: str, threshold: int, cancel_event: CancelEvent,
+        *, remote: RemoteHostConfig | None = None,
     ) -> bool | None:
         """Whether the quota gate blocks a resume on `target_id`; None when the job is cancelled during the read."""
         provider = gateable_targets(plan).get(target_id)
-        if self._reader is None or provider is None:
+        reader = self._located_reader(remote)
+        if reader is None or provider is None:
             return False
-        readings = await self._read_all(self._reader, {provider}, cancel_event)
+        readings = await self._read_all(reader, {provider}, cancel_event)
         if readings is None:
             return None
         reading = readings[provider]
@@ -226,8 +234,15 @@ class Router:
         })
         return True
 
+    def _located_reader(self, remote: RemoteHostConfig | None) -> LocatedReader | None:
+        """The reader for the project location, or None when no quota gate applies there."""
+        reader = self._reader
+        if reader is None or (remote is not None and not remote.enable_quota_probe):
+            return None
+        return lambda provider: reader(provider, remote)
+
     async def _read_all(
-        self, reader: QuotaReader, providers: set[str], cancel_event: CancelEvent,
+        self, reader: LocatedReader, providers: set[str], cancel_event: CancelEvent,
     ) -> dict[str, Mapping[str, Any] | None] | None:
         """Read every provider in parallel; None when the cancel event fires before all reads finish."""
         if not providers:
@@ -247,7 +262,7 @@ class Router:
             return None
         return dict(zip(reads, finished.result(), strict=True))
 
-    async def _read(self, reader: QuotaReader, provider: str) -> Mapping[str, Any] | None:
+    async def _read(self, reader: LocatedReader, provider: str) -> Mapping[str, Any] | None:
         """One provider reading on the default executor; a failed read leaves the provider ungated."""
         try:
             return await run_sync(read_provider, reader, provider)

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from refract.config import DaemonConfig, ProfileDeclaration, TargetConfig, TargetSelection
+from refract.config.models import RemoteHostConfig
 from refract.models import ProjectView
 from refract.runner.drivers import DriverResult
 
@@ -34,7 +35,9 @@ def repository(tmp_path: Path) -> Path:
     return root
 
 
-def config(home: Path, targets: tuple[TargetConfig, ...] | None = None) -> DaemonConfig:
+def config(
+    home: Path, targets: tuple[TargetConfig, ...] | None = None, remotes: tuple[RemoteHostConfig, ...] = (),
+) -> DaemonConfig:
     resolved_targets = targets or (TargetConfig(id="primary", backend="codex"),)
     selection = TargetSelection(tuple(target.id for target in resolved_targets))
     return DaemonConfig(
@@ -42,6 +45,7 @@ def config(home: Path, targets: tuple[TargetConfig, ...] | None = None) -> Daemo
         max_jobs=2,
         default_profile="balanced",
         targets=resolved_targets,
+        remotes={remote.id: remote for remote in remotes},
         profiles={"balanced": {"impl": selection, "review": selection, "advise": selection, "general": selection}},
         profile_declarations={
             "balanced": ProfileDeclaration(

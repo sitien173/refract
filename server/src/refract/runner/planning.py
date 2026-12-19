@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -24,12 +24,10 @@ def _target_identity_data(target: TargetConfig) -> dict[str, Any]:
         "id": target.id,
         "backend": target.backend,
         "model": target.model,
-        "backend_profile": target.backend_profile,
         "reasoning": target.reasoning,
-        "system_prompt": target.system_prompt,
         "args": list(target.args),
         "max_concurrency": target.max_concurrency,
-    }
+    } | ({"remote_id": target.remote_id} if target.remote_id else {})
 
 
 def _target_data(target: TargetConfig) -> dict[str, Any]:
@@ -127,12 +125,8 @@ def _parse_targets(raw: Any) -> tuple[TargetConfig, ...]:
             # run without the restrictions they requested.
             if value.get("isolated") or value.get("read_only"):
                 raise ValueError
-            text_values = (
-                value.get("model", ""),
-                value.get("backend_profile", ""),
-                value.get("reasoning", ""),
-                value.get("system_prompt", ""),
-            )
+            # Plans stored before backend_profile and system_prompt were removed parse without them.
+            text_values = (value.get("model", ""), value.get("reasoning", ""), value.get("remote_id", ""))
             retry = _parse_retry(value.get("retry"))
             if (
                 not isinstance(target_id, str)
@@ -152,9 +146,8 @@ def _parse_targets(raw: Any) -> tuple[TargetConfig, ...]:
                     id=target_id,
                     backend=backend,
                     model=text_values[0],
-                    backend_profile=text_values[1],
-                    reasoning=text_values[2],
-                    system_prompt=text_values[3],
+                    reasoning=text_values[1],
+                    remote_id=text_values[2],
                     args=tuple(args),
                     max_concurrency=max_concurrency,
                     retry=retry,
@@ -313,9 +306,25 @@ def resolve_execution_plan(agent: str, config: DaemonConfig, profile: str) -> Ex
     )
 
 
+def located_plan(plan: ExecutionPlan, remote_id: str) -> ExecutionPlan:
+    """The plan with only the targets at the project location: `remote_id`, or local when empty."""
+    targets = tuple(target for target in plan.targets if target.remote_id == remote_id)
+    if not targets:
+        location = f"on remote {remote_id}" if remote_id else "local"
+        raise AgentUnroutedError(f"Profile {plan.profile!r} maps no {location} targets for agent {plan.agent!r}")
+    ids = {target.id for target in targets}
+    return replace(
+        plan,
+        selection=replace(plan.selection, targets=tuple(value for value in plan.selection.targets if value in ids)),
+        targets=targets,
+        environment_targets=tuple(value for value in plan.environment_targets if value in ids),
+    )
+
+
 def target_execution_key(target: TargetConfig) -> str:
+    """The key of the target's health and sessions."""
     # Removed fields keep their former defaults so existing session keys stay stable.
-    identity = {"isolated": False, "read_only": False, **_target_identity_data(target)}
+    identity = {"isolated": False, "read_only": False, "backend_profile": "", "system_prompt": "", **_target_identity_data(target)}
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
     return f"{target.id}:{hashlib.sha256(encoded).hexdigest()[:16]}"
 
@@ -325,6 +334,7 @@ __all__ = [
     "ExecutionPlan",
     "PlanConfigError",
     "execution_plan_data",
+    "located_plan",
     "parse_execution_plan",
     "resolve_execution_plan",
     "target_execution_key",
