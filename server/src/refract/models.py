@@ -17,6 +17,7 @@ ERROR_CODES = Literal[
     "daemon_stopping", "invalid_request", "response_too_large", "internal_error", "targets_unavailable",
     "csrf_rejected", "forbidden", "unauthorized", "conflict", "invalid_args", "not_found",
     "runtime_unavailable", "shutdown_unavailable", "unsupported_media_type", "agent_unrouted",
+    "checkpoint_too_large",
 ]
 FAILURE_KINDS = ("cancelled", "circuit_open", "context_overflow", "request_fatal", "target_fatal", "transient")
 class ProjectView(BaseModel):
@@ -65,6 +66,8 @@ class JobView(BaseModel):
     updated_at: str
     result: JobResult = Field(default_factory=JobResult)
     reasoning: str = ""
+    board_id: str | None = None
+    phase: int | None = None
 
 
 class JobSummary(BaseModel):
@@ -77,6 +80,7 @@ class JobSummary(BaseModel):
     state: JobState
     from_job: str = ""
     reasoning: str = ""
+    phase: int | None = None
     created_at: str
     updated_at: str
 

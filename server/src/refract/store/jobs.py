@@ -127,13 +127,15 @@ def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def create(
     conn: sqlite3.Connection, *, job_id: str, project_id: str, agent: str, profile: str, prompt: str,
     plan_json: str, session: str, fresh: bool = False, from_job: str = "", target_pin: str = "",
+    board_id: str | None = None, phase: int | None = None,
 ) -> None:
     now = utc_now()
     conn.execute(
         """INSERT INTO jobs(id, project_id, agent, profile, target_pin, session, fresh, from_job, prompt,
-           state, plan_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
+           state, plan_json, created_at, updated_at, board_id, phase)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
         (job_id, project_id, agent, profile, target_pin, session, 1 if fresh else 0, from_job, prompt,
-         plan_json, now, now),
+         plan_json, now, now, board_id, phase),
     )
 
 

@@ -2,7 +2,7 @@
 
 # Phase <N> Decision Notes
 
-<!-- Created by the worker per worker-contract.md. Append one `## Task <M>` block per task. -->
+<!-- Body of one `note` post. The worker posts one `## Task <M>` block for each task with `refract board post --kind note`, per worker-contract.md. -->
 
 ## Task <M>
 

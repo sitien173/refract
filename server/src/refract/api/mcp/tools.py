@@ -36,7 +36,7 @@ from refract.models import (
     JobView,
     OrchestrationError,
 )
-from refract.runner.projects import git_root
+from refract.runner.projects import project_root
 from refract.runner.submission import plan_error, validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
@@ -48,14 +48,13 @@ log = get_logger("server")
 _MCP_WAIT_TIMEOUT_S = 3600
 _MCP_HEARTBEAT_INTERVAL_S: float = 30.0
 _LIST_JOB_ID_ACTION = "Call list with the project path and use a listed job ID."
-_FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of")
+_FROM_JOB_CONFLICTS = ("prompt", "agent", "profile", "session", "review_of", "phase")
 _TOOL_DEFINITIONS: list[tuple[Callable[..., Any], dict[str, Any]]] = []
 
 _SUBMIT_DESCRIPTION = (
-    "Queue a coding job in the Git repository that contains path. Pass agent and a self-contained prompt. "
-    "To run a terminal job again, pass from_job instead, and set only target, fresh, and reasoning. "
-    "reasoning overrides the reasoning level for every attempt. review_of lists 1 to 16 terminal job IDs "
-    "whose backend and model this job must not use. Returns {job}."
+    "Queue a coding job in the project that contains path: its Git root inside Git, else the directory. Pass agent and a self-contained prompt. To run a terminal job "
+    "again, pass from_job instead, and set only target, fresh, and reasoning. reasoning overrides the reasoning level for every attempt. review_of lists 1 to 16 terminal "
+    "job IDs whose backend and model this job must not use. phase binds the job to that phase of the board whose slug equals session. Returns {job}."
 )
 _WAIT_DESCRIPTION = (
     "Wait until one of 1 to 16 jobs finishes or asks a question. timeout_s=0 reads at once. A timeout on a "
@@ -64,7 +63,7 @@ _WAIT_DESCRIPTION = (
     "truncated is true, read the full result at result_path."
 )
 _LIST_DESCRIPTION = (
-    "List the active and recent jobs, the agent names, and the profiles for the Git repository that contains path. "
+    "List the active and recent jobs, the agent names, and the profiles for the project that contains path. "
     "agents lists each name that a profile maps. profiles.issues lists each profile entry that the config loader "
     "dropped. Returns {active, recent, agents, profiles}."
 )
@@ -170,7 +169,7 @@ def _unknown_job() -> OrchestrationError:
 def _summary(job: JobView, project_root: str) -> dict[str, Any]:
     return JobSummary(
         id=job.id, project=project_root, agent=job.agent, profile=job.profile, target_id=job.target_id,
-        session=job.session, state=job.state, from_job=job.from_job, reasoning=job.reasoning,
+        session=job.session, state=job.state, from_job=job.from_job, reasoning=job.reasoning, phase=job.phase,
         created_at=job.created_at, updated_at=job.updated_at,
     ).model_dump(mode="json")
 
@@ -215,14 +214,14 @@ async def _job_response(runtime: Runtime, job: JobView, *, attempts: bool = Fals
 )
 @_logged_request("submit")
 async def submit(
-    path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
+    path: Annotated[str, Field(description="Absolute or home-relative project directory; inside Git, Refract uses the Git root.", min_length=1)],
     ctx: Context,
     agent: Annotated[str, Field(description="Agent name from list. Required without from_job.")] = "",
     prompt: Annotated[str, Field(description="Self-contained instructions visible to the worker. Required without from_job.")] = "",
     profile: Annotated[str, Field(description="Profile name; empty uses the project's default.")] = "",
     session: Annotated[str, Field(description="Session scope; empty uses the agent name.")] = "",
     fresh: Annotated[bool | None, Field(description="Start a new worker session instead of reusing the session. With from_job, empty copies the source job.")] = None,
-    from_job: Annotated[str, Field(description="Terminal job ID to copy. Excludes prompt, agent, profile, session, and review_of.")] = "",
+    from_job: Annotated[str, Field(description="Terminal job ID to copy. Excludes prompt, agent, profile, session, review_of, and phase.")] = "",
     target: Annotated[str, Field(description="With from_job, the target to pin; empty uses the target after the source job's last attempt.")] = "",
     review_of: Annotated[
         tuple[str, ...],
@@ -232,10 +231,11 @@ async def submit(
         str,
         Field(description="Reasoning level override for every attempt; empty uses the profile or target default, or copies the source override with from_job."),
     ] = "",
+    phase: Annotated[int | None, Field(description="Board phase number for the job; the board slug must equal session. With from_job, the source phase is copied.", ge=1)] = None,
 ) -> str:
     runtime = _runtime(ctx)
     if from_job:
-        given = [name for name, value in zip(_FROM_JOB_CONFLICTS, (prompt, agent, profile, session, review_of)) if value]
+        given = [name for name, value in zip(_FROM_JOB_CONFLICTS, (prompt, agent, profile, session, review_of, phase)) if value]
         if given:
             raise OrchestrationError(
                 f"from_job cannot be combined with {', '.join(given)}.",
@@ -257,7 +257,7 @@ async def submit(
     else:
         submission = await runtime.submit(
             project.id, agent, prompt, profile=profile, session=session, fresh=bool(fresh),
-            review_of=review_ids, reasoning=reasoning,
+            review_of=review_ids, reasoning=reasoning, phase=phase,
         )
     job = await run_db(runtime.database.job, submission.job_id)
     if job is None:
@@ -392,7 +392,7 @@ async def answer(
 )
 @_logged_request("list")
 async def list_jobs(
-    path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
+    path: Annotated[str, Field(description="Absolute or home-relative project directory; inside Git, Refract uses the Git root.", min_length=1)],
     ctx: Context,
 ) -> str:
     runtime = _runtime(ctx)
@@ -481,7 +481,7 @@ def _validate_progress_steps(raw_steps: Any) -> list[dict[str, str]]:
 )
 @_logged_request("publish_progress")
 async def publish_progress(
-    path: Annotated[str, Field(description="Absolute or home-relative directory inside the Git repository.", min_length=1)],
+    path: Annotated[str, Field(description="Absolute or home-relative project directory; inside Git, Refract uses the Git root.", min_length=1)],
     title: Annotated[str, Field(description="Non-blank heading without control characters, at most 80 characters.")],
     steps: Annotated[
         list[dict[str, Any]],
@@ -492,6 +492,9 @@ async def publish_progress(
     runtime = _runtime(ctx)
     validated_title = _validate_progress_title(title, "title")
     validated_steps = _validate_progress_steps(steps)
-    root = await run_sync(git_root, path)
+    root = await run_sync(project_root, path)
     runtime.publish_progress(root.as_posix(), validated_title, validated_steps)
     return _render_payload({"ok": True})
+
+
+from refract.api.mcp import board as _board  # noqa: F401  # pyright: ignore[reportUnusedImport]  # Registers the board tools; keep last.

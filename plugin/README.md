@@ -3,12 +3,13 @@
 A Claude Code plugin that runs coding work through three gates:
 **Plan → Execute → Review**. Claude acts as Coordinator: it brainstorms and
 plans with you, delegates implementation and independent review to the
-selected Executor, and owns every Git commit, anchor, and verification.
+selected Executor, and owns every checkpoint, the optional end commit, and
+every verification. Git is optional.
 
 ## Prerequisite: Refract
 
-Execute and Review under the `external` and `hybrid` Executors require a
-running Refract server. The `.mcp.json` entry
+Execute and Review require a running Refract server under every Executor,
+because the plan board and the checkpoints live there. The `.mcp.json` entry
 uses the default endpoint documented in the
 [tool contract](skills/coordinating-work/references/tool-contract.md).
 For another host or port, set `refract_url` in `/plugin configure refract@refract`.
@@ -123,10 +124,9 @@ Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to tur
 
 ## Executors and Rigor
 
-The Executor decides who runs implement, review, and advise work. Set a
-repository default with `git config --local refract.executor <value>`, or pass
-`--executor <value>` to the execute commands. Without either, the Executor is
-`external`.
+The Executor decides who runs implement, review, and advise work. Pass
+`--executor <value>` to the execute commands; the plan board keeps the value for
+later runs. Without it, the Executor is `external`.
 
 | Executor | Implement | Review |
 | --- | --- | --- |
@@ -175,15 +175,15 @@ prefilled link that you submit. Turn proposals off with
 ## Parallel phases
 
 - A phase may declare `**Depends on:** Phase 1, Phase 3` or `**Depends on:** none`. Without the line, it depends on the previous phase.
-- A wave is every phase whose dependencies have landed. A single-phase wave runs exactly as a sequential phase.
-- A multi-phase wave implements each phase in its own worktree, then integrates and reviews each phase on the main checkout in plan order.
+- A wave is every phase whose dependencies have their `impl` checkpoint. A single-phase wave runs exactly as a sequential phase.
+- A multi-phase wave sets file claims for every phase, runs the implement jobs at the same time in one project directory, validates once after every job ends, and reviews each phase in plan order.
 - The Coordinator waits round-robin while several jobs are active. With more than four active jobs, a worker question can expire before it is answered.
 - Wave mechanics live in `skills/coordinating-work/references/waves.md`.
 
 ## Skills
 
 - `using-refract`: opt-in entry point, run as `/refract:using-refract`. Sets the Coordinator role, selects the Rigor, and starts the daemon.
-- `coordinating-work`: Executor and Rigor, Refract lifecycle, Git ownership, review, handover.
+- `coordinating-work`: Executor and Rigor, Refract lifecycle, checkpoints, review, and the plan board.
 - `brainstorming`, `writing-plans`, `executing-plans`, `executing-plans-autonomously`: the three gates and full-plan autonomous execution.
 - `verifying-before-completion`: process discipline.
 - `reporting-issues`: drafts Refract issues and posts them after your approval.
@@ -193,7 +193,7 @@ prefilled link that you submit. Turn proposals off with
 ```text
 agents/     implementer and read-only reviewer sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
-shared/     worker contract, response protocol, phase templates
+shared/     worker contract, response protocol, note and journal post templates
 hooks/      session relay hooks and the Refract pane mod in hooks/pane/
 tests/      contract tests (`tests/run.sh`)
 ```

@@ -1,0 +1,97 @@
+"""Tests for the dashboard board routes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from starlette.applications import Starlette
+
+from refract.api.http import boards as board_routes
+from refract.api.http.common import DashboardState
+from refract.api.http.routes import register_dashboard_routes
+from refract.checkpoints import CheckpointPolicy, capture
+from refract.store.database import Database
+from tests.test_dashboard_api import api_request
+
+POLICY = CheckpointPolicy(max_bytes=1 << 20, max_file_bytes=1 << 20, exclude=())
+
+
+def _setup(tmp_path: Path):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    db = Database(tmp_path / "home" / "refract.db")
+    db.upsert_project(project_id="proj", root=root.as_posix())
+    board = db.create_board("proj", "wave", [{"number": 1, "title": "One", "files": ["a.txt"], "depends_on": []}])
+    db.write_board_state(board.id, 1, state={"current_phase": 1, "next_action": "Execute Phase 1"})
+    db.set_claims(board.id, 2, {1: ["a.txt"]}, casefold=False)
+    store = db.results_dir.parent / "checkpoints" / "proj"
+    first = capture(root, store, POLICY)
+    (root / "a.txt").write_text("two\n", encoding="utf-8")
+    second = capture(root, store, POLICY)
+    base = db.add_checkpoint(board.id, phase=1, label="base", manifest_sha=first.manifest_sha, files=first.files, bytes_=first.bytes)
+    target = db.add_checkpoint(board.id, phase=1, label="impl", manifest_sha=second.manifest_sha, files=second.files, bytes_=second.bytes)
+    for kind, body in (("prompt", "Do **phase one**."), ("note", "Done.")):
+        db.add_post(board.id, phase=1, author_kind="coordinator", author_job_id=None, kind=kind, body=body, mentions=["phase:1"])
+    app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+    return app, board, base, target, root
+
+
+@pytest.mark.asyncio
+async def test_boards_lists_every_board_with_its_project(tmp_path):
+    app, board, _base, _target, root = _setup(tmp_path)
+    status, body, headers = await api_request(app, "/dashboard/api/boards", method="GET")
+    assert status == 200
+    assert headers["cache-control"] == "no-store"
+    assert body["boards"] == [{
+        "id": board.id, "project": root.as_posix(), "slug": "wave", "status": "ACTIVE", "current_phase": 1,
+        "updated_at": body["boards"][0]["updated_at"],
+    }]
+
+
+@pytest.mark.asyncio
+async def test_board_returns_state_phases_claims_checkpoints_and_a_post_page(tmp_path):
+    app, board, base, target, _root = _setup(tmp_path)
+    status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}", method="GET")
+    assert status == 200
+    assert body["board"]["state"] == {"current_phase": 1, "next_action": "Execute Phase 1"}
+    assert body["board"]["revision"] == 3
+    assert [phase["number"] for phase in body["board"]["phases"]] == [1]
+    assert body["board"]["claims"] == {"1": ["a.txt"]}
+    assert [item["id"] for item in body["checkpoints"]] == [base.id, target.id]
+    assert [post["kind"] for post in body["posts"]] == ["prompt", "note"]
+    assert body["next_after"] == body["posts"][-1]["id"]
+    status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}?after={body['posts'][0]['id']}&limit=1", method="GET")
+    assert [post["body"] for post in body["posts"]] == ["Done."]
+    status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}?limit=0", method="GET")
+    assert (status, body["code"]) == (400, "invalid_request")
+    status, body, _ = await api_request(app, "/dashboard/api/boards/missing", method="GET")
+    assert (status, body["code"]) == (404, "not_found")
+
+
+@pytest.mark.asyncio
+async def test_board_diff_returns_the_patch_and_cuts_it_at_the_limit(tmp_path, monkeypatch):
+    app, board, base, target, _root = _setup(tmp_path)
+    path = f"/dashboard/api/boards/{board.id}/diff?base={base.id}&target={target.id}"
+    status, body, _ = await api_request(app, path, method="GET")
+    assert status == 200
+    assert body["changed"] == [{"path": "a.txt", "status": "modified", "binary": False}]
+    assert "-one" in body["patch"] and "+two" in body["patch"]
+    assert body["truncated"] is False
+    monkeypatch.setattr(board_routes, "MAX_PATCH_BYTES", 10)
+    status, body, _ = await api_request(app, path, method="GET")
+    assert body["truncated"] is True
+    assert len(body["patch"].encode("utf-8")) <= 10
+    status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}/diff?base=missing&target={target.id}", method="GET")
+    assert (status, body["code"]) == (404, "not_found")
+
+
+@pytest.mark.asyncio
+async def test_board_routes_reject_a_foreign_origin(tmp_path):
+    app, board, _base, _target, _root = _setup(tmp_path)
+    status, _body, _ = await api_request(
+        app, f"/dashboard/api/boards/{board.id}", method="GET", headers=(("Origin", "https://example.invalid"),),
+    )
+    assert status == 403

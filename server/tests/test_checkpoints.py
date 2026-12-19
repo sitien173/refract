@@ -1,0 +1,191 @@
+"""Checkpoint store: capture in and outside Git, excludes, limits, diff, and restore."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from refract.checkpoints import (
+    CheckpointConflict,
+    CheckpointPolicy,
+    CheckpointTooLarge,
+    capture,
+    diff,
+    load_manifest,
+    restore,
+)
+from tests.orchestration_helpers import repository
+
+POLICY = CheckpointPolicy(max_bytes=10_000_000, max_file_bytes=1_000_000, exclude=())
+POSIX = os.name != "nt"
+
+
+def _tree(root: Path, files: dict[str, bytes]) -> Path:
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return root
+
+
+@pytest.fixture
+def plain(tmp_path: Path) -> Path:
+    root = tmp_path / "plain"
+    root.mkdir()
+    return _tree(root, {
+        "src/app.py": b"print('a')\n",
+        "README.md": b"line\r\nwith crlf\r\n",
+        ".env": b"SECRET=1\n",
+        "keys/id_rsa": b"key\n",
+        "node_modules/pkg/index.js": b"x\n",
+        "build/out.bin": b"\0\1",
+        "docs/skip.log": b"log\n",
+    })
+
+
+def test_capture_outside_git_applies_default_secret_and_user_excludes(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    policy = CheckpointPolicy(max_bytes=10_000, max_file_bytes=1_000, exclude=("*.log",))
+    result = capture(plain, store, policy)
+    entries = load_manifest(store, result.manifest_sha)
+    assert sorted(entries) == ["README.md", "src/app.py"]
+    assert result.files == 2
+    assert result.bytes == len(b"print('a')\n") + len(b"line\r\nwith crlf\r\n")
+    assert result.excluded == 5
+    readme = entries["README.md"]
+    assert (store / "objects" / readme["sha256"][:2] / readme["sha256"]).read_bytes() == b"line\r\nwith crlf\r\n"
+    if POSIX:
+        assert (store.stat().st_mode & 0o777) == 0o700
+
+
+def test_capture_in_git_lists_tracked_and_untracked_files_and_still_drops_secrets(tmp_path: Path) -> None:
+    root = repository(tmp_path)
+    _tree(root, {".gitignore": b"ignored/\n", "ignored/x.txt": b"x", "new.txt": b"n", ".env": b"S=1", "build/kept.txt": b"k"})
+    subprocess.run(["git", "-C", str(root), "add", "-f", ".env"], check=True, capture_output=True)
+    store = tmp_path / "store"
+    result = capture(root, store, POLICY)
+    assert sorted(load_manifest(store, result.manifest_sha)) == [".gitignore", "README.md", "build/kept.txt", "new.txt"]
+    assert result.excluded == 1
+
+
+def test_capture_is_stable_and_reuses_the_stat_cache(plain: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = tmp_path / "store"
+    first = capture(plain, store, POLICY)
+    import refract.checkpoints as module
+
+    def fail(*args: object, **kwargs: object) -> str:
+        raise AssertionError("hash should come from the stat cache")
+
+    monkeypatch.setattr(module, "_hash_file", fail)
+    assert capture(plain, store, POLICY) == first
+
+
+def test_capture_above_max_bytes_names_the_largest_directories(plain: Path, tmp_path: Path) -> None:
+    with pytest.raises(CheckpointTooLarge) as raised:
+        capture(plain, tmp_path / "store", CheckpointPolicy(max_bytes=5, max_file_bytes=1_000, exclude=()))
+    assert raised.value.largest[:2] == [("README.md", 17), ("src/", 11)]
+    assert raised.value.total == 32
+
+
+def test_large_file_is_hashed_not_stored_and_cannot_be_restored(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    policy = CheckpointPolicy(max_bytes=10_000, max_file_bytes=12, exclude=())
+    base = capture(plain, store, policy)
+    entry = load_manifest(store, base.manifest_sha)["README.md"]
+    assert entry["stored"] is False
+    assert not (store / "objects" / entry["sha256"][:2] / entry["sha256"]).exists()
+    (plain / "README.md").write_bytes(b"changed")
+    changed = capture(plain, store, policy)
+    with pytest.raises(CheckpointConflict) as raised:
+        restore(plain, store, policy, target_sha=base.manifest_sha, expected_sha=changed.manifest_sha)
+    assert raised.value.paths == ["README.md"]
+    assert (plain / "README.md").read_bytes() == b"changed"
+
+
+@pytest.mark.skipif(not POSIX, reason="symlinks and exec bits need POSIX")
+def test_symlink_is_stored_as_target_text_and_exec_bit_is_kept(plain: Path, tmp_path: Path) -> None:
+    (plain / "link").symlink_to("src/app.py")
+    (plain / "src" / "app.py").chmod(0o755)
+    store = tmp_path / "store"
+    entries = load_manifest(store, capture(plain, store, POLICY).manifest_sha)
+    assert entries["link"]["link"] == "src/app.py"
+    assert entries["link"]["mode"] == 0o120000
+    assert entries["src/app.py"]["mode"] == 0o755
+
+
+def test_diff_reports_added_modified_deleted_binary_and_filters(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    base = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").write_bytes(b"print('b')\n")
+    (plain / "src" / "new.py").write_bytes(b"x = 1\n")
+    (plain / "README.md").unlink()
+    (plain / "data.bin").write_bytes(b"\0\2")
+    target = capture(plain, store, POLICY)
+    result = diff(store, base.manifest_sha, target.manifest_sha)
+    assert [(item.path, item.status, item.binary) for item in result.changed] == [
+        ("README.md", "deleted", False),
+        ("data.bin", "added", True),
+        ("src/app.py", "modified", False),
+        ("src/new.py", "added", False),
+    ]
+    assert "--- a/src/app.py\n+++ b/src/app.py\n" in result.patch
+    assert "-print('a')\n+print('b')\n" in result.patch
+    assert "+++ /dev/null" in result.patch
+    assert "Binary files a/data.bin and b/data.bin differ\n" in result.patch
+    only_src = diff(store, base.manifest_sha, target.manifest_sha, ["src"])
+    assert [item.path for item in only_src.changed] == ["src/app.py", "src/new.py"]
+
+
+def test_restore_rewrites_and_deletes_selected_paths_and_records_pre_restore(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    base = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").write_bytes(b"changed\n")
+    (plain / "src" / "extra.py").write_bytes(b"extra\n")
+    (plain / "README.md").write_bytes(b"keep me\n")
+    current = capture(plain, store, POLICY)
+    before, written = restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=current.manifest_sha, paths=["src"])
+    assert written == ["src/app.py", "src/extra.py"]
+    assert before.manifest_sha == current.manifest_sha
+    assert (plain / "src" / "app.py").read_bytes() == b"print('a')\n"
+    assert not (plain / "src" / "extra.py").exists()
+    assert (plain / "README.md").read_bytes() == b"keep me\n"
+    assert not list(plain.rglob(".refract-restore-*"))
+
+
+def test_restore_refuses_when_a_path_changed_since_expected(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    base = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").write_bytes(b"one\n")
+    expected = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").write_bytes(b"two\n")
+    with pytest.raises(CheckpointConflict) as raised:
+        restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=expected.manifest_sha)
+    assert raised.value.paths == ["src/app.py"]
+    assert (plain / "src" / "app.py").read_bytes() == b"two\n"
+
+
+@pytest.mark.skipif(not POSIX, reason="directory symlinks need POSIX")
+def test_restore_refuses_to_write_through_a_symlinked_parent(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    base = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").unlink()
+    (plain / "src").rmdir()
+    (plain / "src").symlink_to(outside, target_is_directory=True)
+    current = capture(plain, store, POLICY)
+    with pytest.raises(CheckpointConflict) as raised:
+        restore(plain, store, POLICY, target_sha=base.manifest_sha, expected_sha=current.manifest_sha)
+    assert "src/app.py" in raised.value.paths
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the store path must sit inside the root")
+def test_capture_skips_a_store_inside_the_root(plain: Path) -> None:
+    store = plain / "cache-store"
+    entries = load_manifest(store, capture(plain, store, POLICY).manifest_sha)
+    assert not any(path.startswith("cache-store") for path in entries)

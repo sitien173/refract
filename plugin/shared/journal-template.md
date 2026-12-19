@@ -2,11 +2,12 @@
 
 # Phase <N> Journal: <phase title>
 
-<!-- Created by the worker per worker-contract.md. Append every block; keep earlier sections. -->
+<!-- Body of a `journal` post. The worker posts one for each implement or `FIX:` job with `refract board post --kind journal`. The Coordinator posts the review sections below in a `review` post. -->
 
 ## META
 
 - Plan: docs/plans/<slug>/PLAN.md
+- Board: <slug>, phase <N>
 - Implementation Profile: <name or default>
 - Consultation Profile: <name, default, or n/a>
 - Review Profile: <name or default>
@@ -17,11 +18,11 @@
 
 ## Implementation Response
 
-<!-- Worker appends each full `# EXTERNAL RESPONSE` block here without overwriting prior blocks. -->
+<!-- The full `# EXTERNAL RESPONSE` block of this job. -->
 
 ## Quality Review
 
-<!-- Coordinator appends the independent review response here. -->
+<!-- Coordinator `review` post: the independent review response. -->
 
 ## Review Result
 
@@ -31,11 +32,9 @@
 
 ## Final Checkpoint
 
-- Phase base ref: refs/plans/<slug>/phase-<NN>/base
-- Phase implementation ref: refs/plans/<slug>/phase-<NN>/impl
-- Plan commit ref: refs/plans/<slug>/impl or `pending`
-- State checkpoint: temporary commit, or `n/a (untracked)` when plan artifacts
-  are excluded
+- Phase base checkpoint: <checkpoint ID>
+- Phase impl checkpoint: <checkpoint ID or `pending`>
+- End commit: <commit SHA, `none`, or `pending`>
 
-Phase refs retain review evidence after checkpoint consolidation. The plan ref
-names the sole commit retained on the branch.
+Checkpoints keep the review evidence after the plan ends. Refract never deletes
+them on its own.

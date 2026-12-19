@@ -105,6 +105,19 @@ class NotificationsConfig:
     enabled: bool = False
 
 
+DEFAULT_CHECKPOINT_MAX_BYTES = 1073741824
+DEFAULT_CHECKPOINT_MAX_FILE_BYTES = 52428800
+
+
+@dataclass(slots=True, frozen=True)
+class CheckpointConfig:
+    """Checkpoint capture limits and extra exclude globs."""
+
+    max_bytes: int = DEFAULT_CHECKPOINT_MAX_BYTES
+    max_file_bytes: int = DEFAULT_CHECKPOINT_MAX_FILE_BYTES
+    exclude: tuple[str, ...] = ()
+
+
 @dataclass(slots=True, frozen=True)
 class DaemonConfig:
     home: Path
@@ -123,6 +136,7 @@ class DaemonConfig:
     config_loaded_at: str = ""
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
+    checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
     breaker_failure_threshold: int = 3
     breaker_base_cooldown_s: int = 60
     breaker_max_cooldown_s: int = 900
@@ -394,6 +408,34 @@ class NotificationsFile(_Model):
     enabled: bool = False
 
 
+def _check_globs(value: Any) -> Any:
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, str) and (not item.strip() or "\x00" in item):
+                raise PydanticCustomError("exclude_glob", "glob must be a non-empty string without NUL")
+    return value
+
+
+class CheckpointFile(_Model):
+    max_bytes: PositiveInt = DEFAULT_CHECKPOINT_MAX_BYTES
+    max_file_bytes: PositiveInt = DEFAULT_CHECKPOINT_MAX_FILE_BYTES
+    exclude: list[str] = []
+
+    @field_validator("exclude", mode="before")
+    @classmethod
+    def _exclude(cls, value: Any) -> Any:
+        return _check_globs(value)
+
+
+class ProjectCheckpointFile(_Model):
+    exclude: list[str] = []
+
+    @field_validator("exclude", mode="before")
+    @classmethod
+    def _exclude(cls, value: Any) -> Any:
+        return _check_globs(value)
+
+
 class TelegramFile(_Model):
     user_id: PositiveInt
 
@@ -410,6 +452,7 @@ class ConfigFile(_Model):
     daemon: DaemonFile
     logging: LoggingFile = LoggingFile()
     notifications: NotificationsFile = NotificationsFile()
+    checkpoint: CheckpointFile = CheckpointFile()
     telegram: TelegramFile | None = None
     targets: Annotated[list[TargetFile], Field(min_length=1)]
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)]
@@ -434,3 +477,4 @@ class ProjectConfigFile(_Model):
     schema_version: Annotated[Literal[4], BeforeValidator(_check_schema_version)] | None = None
     targets: list[ProjectTargetFile] | None = None
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)] | None = None
+    checkpoint: ProjectCheckpointFile | None = None

@@ -2,9 +2,15 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect } from "react";
 import {
   answerSessionAsk,
+  type BoardDetail,
+  type BoardDiff,
+  type BoardsResponse,
   type CoordinatorProgress,
   closeProgress,
   DashboardApiError,
+  getBoard,
+  getBoardDiff,
+  getBoards,
   getJob,
   getOverview,
   getQuotas,
@@ -176,5 +182,50 @@ export function useAnswerSessionAsk(options?: { answer?: typeof answerSessionAsk
     mutationFn: (vars: { id: string; body: SessionAskAnswerBody }) => answer(vars.id, vars.body),
     retry: false,
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["session-asks"] }),
+  });
+}
+
+export function useBoards(options?: { load?: (signal?: AbortSignal) => Promise<BoardsResponse>; enabled?: boolean }) {
+  const load = options?.load ?? getBoards;
+  const enabled = options?.enabled ?? true;
+
+  return useQuery({
+    queryKey: ["boards"],
+    queryFn: ({ signal }) => load(signal),
+    enabled,
+    refetchInterval: enabled ? FALLBACK_POLL_MS : false,
+  });
+}
+
+export function useBoard(id: string | null, options?: { load?: (id: string, signal?: AbortSignal) => Promise<BoardDetail> }) {
+  const load = options?.load ?? getBoard;
+
+  return useQuery({
+    queryKey: ["boards", id],
+    queryFn: ({ signal }) => {
+      if (!id) throw new Error("Board ID required");
+      return load(id, signal);
+    },
+    enabled: Boolean(id),
+    refetchInterval: (q) => (q.state.error ? ERROR_POLL_MS : FALLBACK_POLL_MS),
+  });
+}
+
+/** Checkpoints never change, so a diff stays fresh for the life of the page. */
+export function useBoardDiff(
+  id: string | null,
+  range: { base: string; target: string } | null,
+  options?: { load?: (id: string, base: string, target: string, signal?: AbortSignal) => Promise<BoardDiff> },
+) {
+  const load = options?.load ?? getBoardDiff;
+
+  return useQuery({
+    queryKey: ["board-diff", id, range?.base ?? null, range?.target ?? null],
+    queryFn: ({ signal }) => {
+      if (!id || !range) throw new Error("Board and checkpoints required");
+      return load(id, range.base, range.target, signal);
+    },
+    enabled: Boolean(id && range),
+    staleTime: Number.POSITIVE_INFINITY,
   });
 }

@@ -12,7 +12,7 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from typing import Literal, Self, get_args
 
-Kind = Literal["queued", "running", "terminal", "question", "answer", "steps", "progress", "session_question"]
+Kind = Literal["queued", "running", "terminal", "question", "answer", "steps", "progress", "session_question", "board"]
 KINDS: frozenset[str] = frozenset(get_args(Kind))
 Signal = tuple[str, str]
 _BACKLOG = 1024

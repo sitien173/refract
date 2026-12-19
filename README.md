@@ -8,7 +8,7 @@
 
 Plan with one coding agent, implement and review with others.
 
-Refract runs coding work through three gates: **Plan, Execute, Review**. Your interactive agent acts as the Coordinator. It brainstorms and plans with you, hands implementation and independent review to worker CLIs, and keeps ownership of every Git commit and verification step.
+Refract runs coding work through three gates: **Plan, Execute, Review**. Your interactive agent acts as the Coordinator. It brainstorms and plans with you, hands implementation and independent review to worker CLIs, and keeps ownership of every checkpoint, the optional end commit, and every verification step.
 
 ## Overview
 
@@ -37,17 +37,19 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 - **Profiles with fallback.** Map each agent to an ordered list of targets. A circuit breaker skips unhealthy targets.
 - **Independent review.** Profiles can send review to a different target from implementation. `submit(review_of=...)` excludes the backend and model that wrote the code.
 - **Reasoning overrides.** Set the reasoning level on a target, on a profile agent entry, or on one job with `submit(reasoning=...)`.
-- **Parallel waves.** Plan phases can declare dependencies. Independent phases run in separate Git worktrees.
+- **Parallel waves.** Plan phases can declare dependencies. Independent phases run at the same time in one project directory. File claims keep the phases apart, and no phase is validated until every wave job ends.
+- **Plan board.** Each plan has a board in the daemon with its state, phases, file claims, posts, and checkpoints. The project keeps only `docs/plans/<slug>/DESIGN.md` and `PLAN.md`. Workers read their phase prompt and post notes with `refract board`.
+- **Git optional.** Refract runs in a Git repository or in a plain directory. Server checkpoints snapshot the project files for review diffs and restores, and a plan in a Git project can end with one commit.
 - **Durable jobs.** Jobs, sessions, and results persist in a local SQLite store. Jobs running during a restart are marked `interrupted` and can be retried.
 - **Worker questions and steps.** A worker can ask the Coordinator a question mid-job with `refract ask` and post a live progress checklist with `refract update-steps`.
-- **Live dashboard.** Overview and Jobs views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, view Coordinator progress, cancel, retry, and answer jobs.
+- **Live dashboard.** Overview, Jobs, and Boards views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, view Coordinator progress, cancel, retry, and answer jobs.
 - **Provider quotas.** The Overview page shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
 
 ### Requirements
 
 - Python 3.12 or newer
 - [uv](https://docs.astral.sh/uv/)
-- Git
+- Git is optional. Inside a Git repository, Refract uses its root as the project.
 - At least one worker CLI on `PATH`: `codex`, `claude`, `pi`, or `agy`
 - Claude Code as the plugin host
 

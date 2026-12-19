@@ -208,6 +208,27 @@ env = { B = "project", C = "project" }
     assert base.targets[0].env == {"A": "global", "B": "global"}
 
 
+def test_checkpoint_defaults_and_project_exclude_append(tmp_path) -> None:
+    base = _load_global(tmp_path, _global())
+    assert (base.checkpoint.max_bytes, base.checkpoint.max_file_bytes, base.checkpoint.exclude) == (1073741824, 52428800, ())
+    tuned = _load_global(tmp_path, _global() + '\n[checkpoint]\nmax_bytes = 100\nexclude = ["*.log"]\n')
+    resolved = _load_project(tmp_path, tuned, '[checkpoint]\nexclude = ["tmp/"]\n')
+    assert resolved.checkpoint.exclude == ("*.log", "tmp/")
+    assert resolved.checkpoint.max_bytes == 100
+
+
+def test_project_checkpoint_accepts_only_exclude(tmp_path) -> None:
+    base = _load_global(tmp_path, _global())
+    with pytest.raises(ValueError):
+        _load_project(tmp_path, base, "[checkpoint]\nmax_bytes = 1\n")
+
+
+def test_checkpoint_rejects_an_empty_glob_and_a_zero_limit(tmp_path) -> None:
+    for text in ('[checkpoint]\nexclude = [" "]\n', "[checkpoint]\nmax_bytes = 0\n"):
+        with pytest.raises(ValueError):
+            _load_global(tmp_path, _global() + "\n" + text)
+
+
 def test_project_overlay_cannot_add_targets(tmp_path) -> None:
     base = _load_global(tmp_path, _global())
     with pytest.raises(ValueError, match=r"Project config cannot add targets"):
@@ -273,6 +294,9 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert config.default_strategy == "quota-first"
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
+    assert set(raw["checkpoint"]) == {"max_bytes", "max_file_bytes", "exclude"}
+    assert config.checkpoint.max_bytes == raw["checkpoint"]["max_bytes"]
+    assert config.checkpoint.exclude == tuple(raw["checkpoint"]["exclude"])
     assert "telemetry" not in raw
     assert not hasattr(config, "telemetry")
     assert not hasattr(config, "ignored_keys")

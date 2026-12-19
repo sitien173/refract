@@ -12,7 +12,7 @@ You are very good at building. You build what you believe your human partner wan
 People often haven't finished working out what they want. Good questions help them think it through. When you understand the why, you make the hundred decisions they never mention the way they would have made them.
 
 This skill owns design dialogue. Load `coordinating-work` first
-for Refract calls, Git anchors, and the plan slug.
+for Refract calls and the plan slug.
 
 ## Constraints
 
@@ -49,9 +49,8 @@ Each step ends on its stated completion criterion.
    data flow, preserved invariants, errors, migration, and testing, as
    applicable. Confirm each section before the next. When an answer invalidates
    an earlier section, revisit that section first.
-6. **Write.** Propose a slug and confirm it. The Coordinator sets the plan
-   `base` anchor at a clean root before writing `docs/plans/<slug>/DESIGN.md`
-   in the format below.
+6. **Write.** Propose a slug and confirm it. Write `docs/plans/<slug>/DESIGN.md`
+   in the format below. Design needs no daemon and no Git.
 7. **Approve.** Ask for explicit approval of the whole document. Done when the
    user approves. Then offer `writing-plans`.
 

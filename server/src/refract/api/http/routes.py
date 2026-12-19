@@ -14,6 +14,8 @@ from starlette.routing import Route
 from refract import updater
 from refract.api.http.actions import action_routes
 from refract.api.http.ask import ask_routes
+from refract.api.http.board_worker import board_worker_routes
+from refract.api.http.boards import board_routes
 from refract.api.http.common import (
     DASHBOARD_HEADER,
     DASHBOARD_HEADER_VALUE,
@@ -443,10 +445,12 @@ def register_dashboard_routes(state: DashboardState) -> list[Route]:
         *action_routes(state),
         *event_routes(state),
         *session_ask_routes(state),
+        *board_routes(state),
         *_api_routes(state),
         *_app_routes(),
         *ask_routes(state),
         *steps_routes(state),
+        *board_worker_routes(state),
     ]
 
 

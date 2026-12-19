@@ -9,6 +9,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from refract.checkpoints import CheckpointPolicy, capture
 from refract.store.database import Database
 from tests.launchers import install_launcher
 
@@ -95,8 +96,51 @@ def seed(home: Path) -> None:
             database._connection.execute(
                 "UPDATE attempts SET started_at=?, finished_at=? WHERE job_id=?", (finished, finished, old)
             )
+        seed_board(database, home)
     finally:
         database.close()
+
+
+SEEDED_BOARD_SLUG = "e2e-board"
+
+
+def seed_board(database: Database, home: Path) -> None:
+    """One board on a non-Git project, with two real checkpoints so the dashboard diff has content."""
+    root = home / "board-project"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "app.py").write_text("print('one')\n", encoding="utf-8")
+    project = database.upsert_project(project_id="e2e-board-project", root=str(root))
+    store = home / "checkpoints" / project.id
+    policy = CheckpointPolicy(max_bytes=10_000_000, max_file_bytes=1_000_000, exclude=())
+    board = database.create_board(
+        project.id,
+        SEEDED_BOARD_SLUG,
+        [
+            {"number": 1, "title": "Change the app", "files": ["src/app.py"]},
+            {"number": 2, "title": "Write the notes", "files": ["NOTES.md"], "depends_on": [1]},
+        ],
+    )
+    base = capture(root, store, policy)
+    database.add_checkpoint(
+        board.id, phase=None, label="base", manifest_sha=base.manifest_sha, files=base.files, bytes_=base.bytes
+    )
+    (root / "src" / "app.py").write_text("print('two')\n", encoding="utf-8")
+    (root / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
+    impl = capture(root, store, policy)
+    database.add_checkpoint(
+        board.id, phase=1, label="impl", manifest_sha=impl.manifest_sha, files=impl.files, bytes_=impl.bytes
+    )
+    board = database.set_claims(board.id, board.revision, {1: ["src/app.py"], 2: ["NOTES.md"]}, casefold=False)
+    board = database.update_phase(board.id, board.revision, 1, {"status": "done"})
+    database.write_board_state(board.id, board.revision, state={"next_action": "Review phase 1"})
+    database.add_post(
+        board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt",
+        body="Change **app.py** to print two.", mentions=[],
+    )
+    database.add_post(
+        board.id, phase=1, author_kind="job", author_job_id="e2e-seed-000", kind="note",
+        body="Done. The patch touches `src/app.py` only.", mentions=["role:coordinator"],
+    )
 
 
 def write_config(home: Path) -> Path:

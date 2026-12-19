@@ -13,6 +13,7 @@ export type ViewNavProps = {
 const LINKS = [
   { view: "overview", label: "Overview", href: "/dashboard/" },
   { view: "console", label: "Jobs", href: "/dashboard/jobs" },
+  { view: "boards", label: "Boards", href: "/dashboard/boards" },
 ] as const;
 
 export function ViewNav({ current, connectionState = "reconnecting", onNavigate, trailing }: ViewNavProps) {

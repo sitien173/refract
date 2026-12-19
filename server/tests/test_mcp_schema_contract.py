@@ -56,7 +56,7 @@ async def test_pinned_sdk_tool_error_prefix():
 
 TOOL_SCHEMAS = {
     "submit": (
-        {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of", "reasoning"},
+        {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of", "reasoning", "phase"},
         {"path"},
     ),
     "wait": ({"job_ids", "timeout_s"}, {"job_ids"}),
@@ -64,9 +64,16 @@ TOOL_SCHEMAS = {
     "cancel": ({"job_id"}, {"job_id"}),
     "list": ({"path"}, {"path"}),
     "publish_progress": ({"path", "title", "steps"}, {"path", "title", "steps"}),
+    "board_read": ({"path", "slug", "phase", "after", "limit"}, {"path"}),
+    "board_write": ({"path", "slug", "op", "data", "expected_revision"}, {"path", "slug", "op", "data"}),
+    "board_post": ({"path", "slug", "kind", "body", "phase", "mentions"}, {"path", "slug", "kind", "body"}),
+    "checkpoint": (
+        {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths"},
+        {"path", "slug", "op"},
+    ),
 }
 JOB_KEYS = {
-    "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning",
+    "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning", "phase",
     "created_at", "updated_at",
 }
 ATTEMPT_KEYS = {
@@ -122,11 +129,11 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_surface_is_exactly_six_tools_with_exact_input_schemas():
+async def test_mcp_surface_is_exactly_ten_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == set(TOOL_SCHEMAS)
-    assert len(tools) == 6
+    assert len(tools) == 10
     assert "unknown_card" not in get_args(ERROR_CODES)
     assert len(INSTRUCTIONS) <= 2048
     for name, (properties, required) in TOOL_SCHEMAS.items():
@@ -140,6 +147,14 @@ async def test_mcp_surface_is_exactly_six_tools_with_exact_input_schemas():
     assert tools["submit"].input_schema["properties"]["reasoning"]["type"] == "string"
     assert tools["submit"].input_schema["properties"]["reasoning"]["default"] == ""
     assert tools["submit"].input_schema["properties"]["reasoning"]["description"]
+    assert tools["submit"].input_schema["properties"]["phase"]["default"] is None
+    assert tools["board_write"].input_schema["properties"]["op"]["enum"] == ["create", "state", "phase", "claims", "release"]
+    assert tools["board_post"].input_schema["properties"]["kind"]["enum"] == [
+        "prompt", "note", "journal", "review", "message", "decision",
+    ]
+    assert tools["board_read"].input_schema["properties"]["limit"]["default"] == 50
+    assert tools["checkpoint"].input_schema["properties"]["op"]["enum"] == ["capture", "diff", "restore"]
+    assert tools["checkpoint"].input_schema["properties"]["paths"]["default"] == []
     assert "reasoning" in tools["submit"].description
     assert "target, fresh, and reasoning" in tools["submit"].description
     assert tools["wait"].input_schema["properties"]["job_ids"]["type"] == "array"
@@ -172,6 +187,7 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
         assert set(job) == JOB_KEYS
         assert job["project"] == root.resolve().as_posix()
         assert job["from_job"] in {"", None}
+        assert job["phase"] is None
         waited = await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
         assert set(waited) == WAIT_KEYS
         assert set(waited["job"]) == WAIT_JOB_KEYS
@@ -196,14 +212,18 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_submit_outside_git_is_invalid_path(tmp_path, monkeypatch):
+async def test_list_accepts_a_directory_outside_git_and_a_missing_path_is_invalid_path(tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
+    missing = plain / "missing"
     async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        submitted = await _call(client, "submit", {"path": str(plain), "agent": "advise", "prompt": "hello"})
-        assert submitted["error"]["code"] == "invalid_path"
         listed = await _call(client, "list", {"path": str(plain)})
-        assert listed["error"]["code"] == "invalid_path"
+        assert "error" not in listed
+        assert listed["active"] == []
+        submitted = await _call(client, "submit", {"path": str(missing), "agent": "advise", "prompt": "hello"})
+        assert submitted["error"]["code"] == "invalid_path"
+        missing_list = await _call(client, "list", {"path": str(missing)})
+        assert missing_list["error"]["code"] == "invalid_path"
 
 
 @pytest.mark.asyncio
@@ -455,7 +475,7 @@ async def test_publish_progress_updates_board_without_writing_projects_and_valid
         outside = await _call(
             client,
             "publish_progress",
-            {"path": str(plain), "title": "Phase 3", "steps": steps},
+            {"path": str(plain / "missing"), "title": "Phase 3", "steps": steps},
         )
         assert outside["error"]["code"] == "invalid_path"
         assert runtime.database.projects() == []

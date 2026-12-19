@@ -1,0 +1,324 @@
+import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import type { BoardCheckpoint, BoardDetail, BoardDiff, BoardPhase, BoardPost, BoardSummary } from "../api";
+import { Markdown } from "../components/Markdown";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { boardPath } from "../router";
+
+export type DiffRange = { base: string; target: string };
+
+export type BoardsViewProps = {
+  boardId: string | null;
+  boards: BoardSummary[] | null;
+  boardsLoading?: boolean;
+  boardsError?: string | null;
+  detail: BoardDetail | null;
+  detailLoading?: boolean;
+  detailError?: string | null;
+  diff: BoardDiff | null;
+  diffLoading?: boolean;
+  diffError?: string | null;
+  onDiff: (range: DiffRange) => void;
+  onNavigate: (path: string) => void;
+};
+
+const LIST_PATH = "/dashboard/boards";
+const SECTION = "flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card";
+const HEADING = "text-lg font-semibold tracking-tight";
+
+function InAppLink({ href, onNavigate, className, children }: { href: string; onNavigate: (path: string) => void; className?: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      className={className ?? "font-medium underline-offset-4 hover:underline"}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        onNavigate(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function Alert({ message }: { message: string | null | undefined }) {
+  return message ? (
+    <p role="alert" className="text-sm text-destructive">
+      {message}
+    </p>
+  ) : null;
+}
+
+const authorOf = (post: BoardPost) => (post.author_job_id ? `job ${post.author_job_id}` : post.author_kind);
+
+function BoardList({ boards, loading, error, onNavigate }: { boards: BoardSummary[] | null; loading?: boolean; error?: string | null; onNavigate: (path: string) => void }) {
+  const groups = new Map<string, BoardSummary[]>();
+  for (const board of [...(boards ?? [])].sort((a, b) => a.project.localeCompare(b.project) || a.slug.localeCompare(b.slug))) {
+    groups.set(board.project, [...(groups.get(board.project) ?? []), board]);
+  }
+  return (
+    <>
+      <h1 className="text-2xl font-semibold tracking-tight">Boards</h1>
+      <Alert message={error} />
+      {loading && !boards ? <p className="text-sm text-muted-foreground">Loading boards</p> : null}
+      {boards && boards.length === 0 ? <p className="text-sm text-muted-foreground">No boards yet. A plan run creates one.</p> : null}
+      {[...groups].map(([project, items], index) => (
+        <section key={project} aria-labelledby={`board-project-${index}`} className={SECTION}>
+          <h2 id={`board-project-${index}`} className="break-all font-mono text-sm">
+            {project || "Unknown project"}
+          </h2>
+          <ul className="flex flex-col divide-y divide-border">
+            {items.map((board) => (
+              <li key={board.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <InAppLink href={boardPath(board.id)} onNavigate={onNavigate}>
+                  {board.slug}
+                </InAppLink>
+                <span className="text-sm text-muted-foreground">
+                  {board.status}
+                  {board.current_phase != null ? ` · Phase ${board.current_phase}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </>
+  );
+}
+
+function Phases({ phases, claims }: { phases: BoardPhase[]; claims: Record<string, string[]> }) {
+  const wide = useMediaQuery("(min-width: 40rem)");
+  const claimed = (phase: BoardPhase) => (claims[String(phase.number)] ?? []).join(", ") || "None";
+  return (
+    <section aria-labelledby="board-phases-heading" className={SECTION}>
+      <h2 id="board-phases-heading" className={HEADING}>
+        Phases
+      </h2>
+      {wide ? (
+        <table className="w-full text-left text-sm">
+          <caption className="sr-only">Phases</caption>
+          <thead className="text-muted-foreground">
+            <tr>
+              <th scope="col" className="py-1 pr-4 font-medium">
+                Phase
+              </th>
+              <th scope="col" className="py-1 pr-4 font-medium">
+                Title
+              </th>
+              <th scope="col" className="py-1 pr-4 font-medium">
+                Status
+              </th>
+              <th scope="col" className="py-1 font-medium">
+                Claims
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {phases.map((phase) => (
+              <tr key={phase.number} className="border-t border-border align-top">
+                <th scope="row" className="py-2 pr-4 font-medium">
+                  {phase.number}
+                </th>
+                <td className="py-2 pr-4">{phase.title}</td>
+                <td className="py-2 pr-4">{phase.status}</td>
+                <td className="break-all py-2 font-mono text-xs">{claimed(phase)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <ul className="flex flex-col divide-y divide-border">
+          {phases.map((phase) => (
+            <li key={phase.number} className="flex flex-col gap-1 py-2 text-sm">
+              <span className="font-medium">
+                Phase {phase.number}: {phase.title}
+              </span>
+              <span className="text-muted-foreground">{phase.status}</span>
+              <span className="break-all font-mono text-xs">Claims: {claimed(phase)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Posts({ posts }: { posts: BoardPost[] }) {
+  return (
+    <section aria-labelledby="board-posts-heading" className={SECTION}>
+      <h2 id="board-posts-heading" className={HEADING}>
+        Posts
+      </h2>
+      {posts.length === 0 ? <p className="text-sm text-muted-foreground">No posts yet.</p> : null}
+      <ol aria-label="Post timeline" className="flex flex-col gap-3">
+        {posts.map((post) => (
+          <li key={post.id}>
+            <article aria-labelledby={`board-post-${post.id}`} className="flex flex-col gap-2 rounded-md border border-border p-3">
+              <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h3 id={`board-post-${post.id}`} className="text-sm font-semibold">
+                  {post.kind} from {authorOf(post)}
+                </h3>
+                <span className="text-xs text-muted-foreground">
+                  Post {post.id} · {post.phase == null ? "Whole board" : `Phase ${post.phase}`} · {post.created_at}
+                </span>
+                {post.mentions.length > 0 ? <span className="text-xs text-muted-foreground">To {post.mentions.join(", ")}</span> : null}
+              </header>
+              <Markdown text={post.body} />
+            </article>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function checkpointName(item: BoardCheckpoint) {
+  return `${item.label}${item.phase == null ? "" : ` (phase ${item.phase})`} · ${item.created_at}`;
+}
+
+function Checkpoints({
+  boardId,
+  checkpoints,
+  diff,
+  diffLoading,
+  diffError,
+  onDiff,
+}: { boardId: string; checkpoints: BoardCheckpoint[] } & Pick<BoardsViewProps, "diff" | "diffLoading" | "diffError" | "onDiff">) {
+  const first = checkpoints[0]?.id ?? "";
+  const last = checkpoints[checkpoints.length - 1]?.id ?? "";
+  return (
+    <section aria-labelledby="board-checkpoints-heading" className={SECTION}>
+      <h2 id="board-checkpoints-heading" className={HEADING}>
+        Checkpoints
+      </h2>
+      {checkpoints.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No checkpoints yet.</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-border text-sm">
+          {checkpoints.map((item) => (
+            <li key={item.id} className="flex flex-wrap justify-between gap-2 py-2">
+              <span className="font-medium">{checkpointName(item)}</span>
+              <span className="text-muted-foreground">
+                {item.files.toLocaleString("en-US")} files · {item.bytes.toLocaleString("en-US")} bytes
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        key={`${boardId}-${first}-${last}`}
+        className="flex flex-wrap items-end gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const data = new FormData(e.currentTarget);
+          onDiff({ base: String(data.get("base") ?? ""), target: String(data.get("target") ?? "") });
+        }}
+      >
+        <label className="flex w-full min-w-0 flex-col gap-1 text-sm sm:w-auto">
+          Base checkpoint
+          <select name="base" defaultValue={first} className="min-h-10 w-full min-w-0 rounded-md border border-border bg-background px-2">
+            {checkpoints.map((item) => (
+              <option key={item.id} value={item.id}>
+                {checkpointName(item)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex w-full min-w-0 flex-col gap-1 text-sm sm:w-auto">
+          Target checkpoint
+          <select name="target" defaultValue={last} className="min-h-10 w-full min-w-0 rounded-md border border-border bg-background px-2">
+            {checkpoints.map((item) => (
+              <option key={item.id} value={item.id}>
+                {checkpointName(item)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <Button type="submit" disabled={checkpoints.length < 2}>
+          Show diff
+        </Button>
+      </form>
+      <Alert message={diffError} />
+      {diffLoading ? <p className="text-sm text-muted-foreground">Loading diff</p> : null}
+      {diff ? (
+        <section aria-labelledby="board-diff-heading" className="flex flex-col gap-2">
+          <h3 id="board-diff-heading" className="text-sm font-semibold">
+            Diff
+          </h3>
+          {diff.changed.length === 0 ? <p className="text-sm text-muted-foreground">No changed files.</p> : null}
+          <ul className="flex flex-col gap-1 font-mono text-xs">
+            {diff.changed.map((item) => (
+              <li key={item.path} className="break-all">
+                {item.status} {item.path}
+                {item.binary ? " (binary)" : ""}
+              </li>
+            ))}
+          </ul>
+          {diff.truncated ? <p className="text-sm text-warning-foreground">The patch is cut at 256 KiB.</p> : null}
+          {diff.patch ? <pre className="max-h-[32rem] overflow-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre">{diff.patch}</pre> : null}
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
+function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diffError, onDiff, onNavigate }: Omit<BoardsViewProps, "boardId" | "boards">) {
+  const back = (
+    <InAppLink href={LIST_PATH} onNavigate={onNavigate} className="text-sm text-muted-foreground underline-offset-4 hover:underline">
+      All boards
+    </InAppLink>
+  );
+  if (!detail) {
+    return (
+      <>
+        {back}
+        <h1 className="text-2xl font-semibold tracking-tight">Board</h1>
+        <Alert message={detailError} />
+        {detailLoading ? <p className="text-sm text-muted-foreground">Loading board</p> : null}
+      </>
+    );
+  }
+  const { board, posts, checkpoints } = detail;
+  const nextAction = typeof board.state.next_action === "string" ? board.state.next_action : null;
+  return (
+    <>
+      {back}
+      <header className="flex flex-col gap-1">
+        <h1 className="text-2xl font-semibold tracking-tight">{board.slug}</h1>
+        <p className="break-all font-mono text-xs text-muted-foreground">{board.project}</p>
+      </header>
+      <Alert message={detailError} />
+      <section aria-labelledby="board-state-heading" className={SECTION}>
+        <h2 id="board-state-heading" className={HEADING}>
+          State
+        </h2>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+          <dt className="text-muted-foreground">Status</dt>
+          <dd>{board.status}</dd>
+          <dt className="text-muted-foreground">Revision</dt>
+          <dd>{board.revision}</dd>
+          <dt className="text-muted-foreground">Current phase</dt>
+          <dd>{board.current_phase ?? "None"}</dd>
+          {nextAction ? (
+            <>
+              <dt className="text-muted-foreground">Next action</dt>
+              <dd>{nextAction}</dd>
+            </>
+          ) : null}
+        </dl>
+      </section>
+      <Phases phases={board.phases} claims={board.claims} />
+      <Posts posts={posts} />
+      <Checkpoints boardId={board.id} checkpoints={checkpoints} diff={diff} diffLoading={diffLoading} diffError={diffError} onDiff={onDiff} />
+    </>
+  );
+}
+
+export function BoardsView({ boardId, boards, boardsLoading, boardsError, ...page }: BoardsViewProps) {
+  return (
+    <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-4 py-4 sm:px-6">
+      {boardId ? <BoardPage {...page} /> : <BoardList boards={boards} loading={boardsLoading} error={boardsError} onNavigate={page.onNavigate} />}
+    </main>
+  );
+}

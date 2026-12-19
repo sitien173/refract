@@ -1,0 +1,448 @@
+"""Content-addressed project checkpoints: capture a tree, diff two captures, and restore paths with a safety check."""
+
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import tempfile
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Literal
+
+from refract.runner.projects import git_toplevel
+
+DEFAULT_EXCLUDES = (
+    ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".tox", "dist", "build", "target", ".next", ".turbo", ".refract",
+)
+SECRET_PATTERNS = (
+    ".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "*.p12", "*.pfx", ".npmrc", ".pypirc", ".netrc",
+)
+LINK_MODE = 0o120000
+_CHUNK = 1024 * 1024
+_MANIFEST_VERSION = 1
+
+
+@dataclass(frozen=True)
+class CheckpointPolicy:
+    max_bytes: int
+    max_file_bytes: int
+    exclude: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Capture:
+    manifest_sha: str
+    files: int
+    bytes: int
+    excluded: int
+
+
+@dataclass(frozen=True)
+class ChangedPath:
+    path: str
+    status: Literal["added", "modified", "deleted"]
+    binary: bool
+
+
+@dataclass(frozen=True)
+class DiffResult:
+    changed: tuple[ChangedPath, ...]
+    patch: str
+
+
+class CheckpointError(Exception):
+    """Base class for checkpoint failures."""
+
+
+class CheckpointTooLarge(CheckpointError):
+    def __init__(self, total: int, limit: int, largest: list[tuple[str, int]]) -> None:
+        super().__init__(f"Capture needs {total} bytes, above max_bytes {limit}.")
+        self.total = total
+        self.limit = limit
+        self.largest = largest
+
+
+class CheckpointConflict(CheckpointError):
+    def __init__(self, paths: list[str], reason: str) -> None:
+        super().__init__(f"{reason}: {', '.join(paths)}")
+        self.paths = paths
+        self.reason = reason
+
+
+class CheckpointMissing(CheckpointError):
+    """A manifest or object is not in the store."""
+
+
+# Paths and patterns
+
+
+def safe_relative(path: str) -> str:
+    """Return a POSIX relative path inside the root, or raise ValueError."""
+    pure = PurePosixPath(path.replace("\\", "/"))
+    if not path or pure.is_absolute() or ".." in pure.parts or ":" in pure.parts[0]:
+        raise ValueError(f"unsafe checkpoint path {path!r}")
+    return pure.as_posix()
+
+
+def _segments(path: str) -> list[str]:
+    return path.split("/")
+
+
+def _is_secret(path: str) -> bool:
+    name = _segments(path)[-1].casefold()
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_PATTERNS)
+
+
+def _matches_exclude(path: str, patterns: Sequence[str]) -> bool:
+    parts = _segments(path)
+    for raw in patterns:
+        pattern = raw.strip().replace("\\", "/")
+        pattern = pattern.removeprefix("./")
+        if pattern.endswith("/"):
+            directory = pattern.rstrip("/")
+            if "/" in directory:
+                if path.startswith(directory + "/"):
+                    return True
+            elif directory in parts[:-1] or any(fnmatch.fnmatchcase(part, directory) for part in parts[:-1]):
+                return True
+        elif fnmatch.fnmatchcase(path, pattern) or ("/" not in pattern and any(fnmatch.fnmatchcase(part, pattern) for part in parts)):
+            return True
+    return False
+
+
+def _covered(path: str, filters: Sequence[str] | None) -> bool:
+    if filters is None:
+        return True
+    for item in filters:
+        key = safe_relative(item).rstrip("/")
+        if path == key or path.startswith(key + "/"):
+            return True
+    return False
+
+
+# Store
+
+
+def _objects(store: Path) -> Path:
+    return store / "objects"
+
+
+def _object_path(store: Path, sha: str) -> Path:
+    return _objects(store) / sha[:2] / sha
+
+
+def _ensure_store(store: Path) -> None:
+    store.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(store, 0o700)
+    _objects(store).mkdir(exist_ok=True)
+
+
+def _write_object_bytes(store: Path, data: bytes) -> str:
+    sha = hashlib.sha256(data).hexdigest()
+    target = _object_path(store, sha)
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".tmp-")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temp, target)
+    return sha
+
+
+def _hash_file(path: Path, store: Path | None) -> str:
+    """Hash a file in chunks; with a store, also copy it into the store under its hash."""
+    digest = hashlib.sha256()
+    if store is None:
+        with path.open("rb") as handle:
+            while chunk := handle.read(_CHUNK):
+                digest.update(chunk)
+        return digest.hexdigest()
+    staging = _objects(store) / ".staging"
+    staging.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=staging, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as out, path.open("rb") as handle:
+            while chunk := handle.read(_CHUNK):
+                digest.update(chunk)
+                out.write(chunk)
+        sha = digest.hexdigest()
+        target = _object_path(store, sha)
+        if target.exists():
+            os.unlink(temp)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(temp, target)
+        return sha
+    except BaseException:
+        if os.path.exists(temp):
+            os.unlink(temp)
+        raise
+
+
+def read_object(store: Path, sha: str) -> bytes:
+    try:
+        return _object_path(store, sha).read_bytes()
+    except FileNotFoundError as exc:
+        raise CheckpointMissing(f"object {sha} is not in the store") from exc
+
+
+def load_manifest(store: Path, sha: str) -> dict[str, dict[str, Any]]:
+    """Return the entries of a manifest by path."""
+    data = json.loads(read_object(store, sha))
+    entries = {}
+    for entry in data["entries"]:
+        entries[safe_relative(entry["path"])] = entry
+    return entries
+
+
+# Capture
+
+
+def _git_files(root: Path) -> list[str] | None:
+    top = git_toplevel(root)
+    if top is None or top != root.resolve():
+        return None
+    completed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        capture_output=True, timeout=120, check=True,
+    )
+    return sorted({item.decode("utf-8", "surrogateescape") for item in completed.stdout.split(b"\0") if item})
+
+
+def _walk_files(root: Path, excluded: list[int]) -> Iterator[str]:
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        relative_dir = Path(directory).relative_to(root).as_posix()
+        kept = []
+        for name in dirnames:
+            full = Path(directory) / name
+            if full.is_symlink():
+                filenames.append(name)
+            elif name in DEFAULT_EXCLUDES:
+                excluded[0] += 1
+            else:
+                kept.append(name)
+        dirnames[:] = kept
+        for name in filenames:
+            yield name if relative_dir == "." else f"{relative_dir}/{name}"
+
+
+def _candidates(root: Path, store: Path) -> tuple[list[str], int]:
+    excluded = [0]
+    files = _git_files(root)
+    paths = list(_walk_files(root, excluded)) if files is None else files
+    try:
+        store_prefix = store.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        store_prefix = None
+    result = []
+    for path in paths:
+        if store_prefix and (path == store_prefix or path.startswith(store_prefix + "/")):
+            continue
+        result.append(path)
+    return result, excluded[0]
+
+
+def _load_stat_cache(store: Path) -> dict[str, list[Any]]:
+    try:
+        data = json.loads((store / "stat-cache.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_stat_cache(store: Path, cache: dict[str, list[Any]]) -> None:
+    fd, temp = tempfile.mkstemp(dir=store, prefix=".stat-")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(cache, handle)
+    os.replace(temp, store / "stat-cache.json")
+
+
+def _largest(sizes: dict[str, int]) -> list[tuple[str, int]]:
+    totals: dict[str, int] = {}
+    for path, size in sizes.items():
+        parts = _segments(path)
+        key = parts[0] + "/" if len(parts) > 1 else parts[0]
+        totals[key] = totals.get(key, 0) + size
+    return sorted(totals.items(), key=lambda item: (-item[1], item[0]))[:5]
+
+
+def capture(root: Path, store: Path, policy: CheckpointPolicy) -> Capture:
+    """Store every included file of root and a manifest; return the manifest hash."""
+    root = root.resolve()
+    _ensure_store(store)
+    paths, excluded = _candidates(root, store)
+    selected: list[tuple[str, os.stat_result]] = []
+    for path in paths:
+        relative = safe_relative(path)
+        if _is_secret(relative) or _matches_exclude(relative, policy.exclude):
+            excluded += 1
+            continue
+        try:
+            info = os.lstat(root / relative)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            selected.append((relative, info))
+    sizes = {path: info.st_size for path, info in selected if stat.S_ISREG(info.st_mode)}
+    total = sum(sizes.values())
+    if total > policy.max_bytes:
+        raise CheckpointTooLarge(total, policy.max_bytes, _largest(sizes))
+    cache = _load_stat_cache(store)
+    fresh_cache: dict[str, list[Any]] = {}
+    entries = []
+    for path, info in selected:
+        if stat.S_ISLNK(info.st_mode):
+            entries.append({"path": path, "mode": LINK_MODE, "size": 0, "link": os.readlink(root / path)})
+            continue
+        stored = info.st_size <= policy.max_file_bytes
+        cached = cache.get(path)
+        sha = None
+        if (
+            isinstance(cached, list) and len(cached) == 4 and cached[0] == info.st_size and cached[1] == info.st_mtime_ns
+            and cached[3] == stored and (not stored or _object_path(store, cached[2]).exists())
+        ):
+            sha = cached[2]
+        if sha is None:
+            sha = _hash_file(root / path, store if stored else None)
+        fresh_cache[path] = [info.st_size, info.st_mtime_ns, sha, stored]
+        mode = 0o755 if os.name != "nt" and info.st_mode & 0o111 else 0o644
+        entry: dict[str, Any] = {"path": path, "mode": mode, "size": info.st_size, "sha256": sha}
+        if not stored:
+            entry["stored"] = False
+        entries.append(entry)
+    entries.sort(key=lambda item: item["path"])
+    manifest = json.dumps({"version": _MANIFEST_VERSION, "entries": entries}, sort_keys=True, separators=(",", ":"))
+    manifest_sha = _write_object_bytes(store, manifest.encode("utf-8"))
+    _save_stat_cache(store, fresh_cache)
+    return Capture(manifest_sha=manifest_sha, files=len(entries), bytes=total, excluded=excluded)
+
+
+# Diff
+
+
+def _same(left: dict[str, Any] | None, right: dict[str, Any] | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return (left.get("sha256"), left.get("link"), left["mode"]) == (right.get("sha256"), right.get("link"), right["mode"])
+
+
+def _text(store: Path, entry: dict[str, Any] | None) -> list[str] | None:
+    """Lines of a stored UTF-8 text entry; [] for a missing side; None for binary or unstored content."""
+    if entry is None:
+        return []
+    if "link" in entry:
+        return [f"link -> {entry['link']}\n"]
+    if entry.get("stored") is False:
+        return None
+    data = read_object(store, entry["sha256"])
+    if b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8").splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return None
+
+
+def diff(store: Path, base_sha: str, target_sha: str, paths: Sequence[str] | None = None) -> DiffResult:
+    base = load_manifest(store, base_sha)
+    target = load_manifest(store, target_sha)
+    changed: list[ChangedPath] = []
+    chunks: list[str] = []
+    for path in sorted(set(base) | set(target)):
+        if not _covered(path, paths):
+            continue
+        old, new = base.get(path), target.get(path)
+        if _same(old, new):
+            continue
+        status: Literal["added", "modified", "deleted"] = "added" if old is None else "deleted" if new is None else "modified"
+        before, after = _text(store, old), _text(store, new)
+        binary = before is None or after is None
+        changed.append(ChangedPath(path=path, status=status, binary=binary))
+        if binary:
+            chunks.append(f"Binary files a/{path} and b/{path} differ\n")
+            continue
+        assert before is not None and after is not None
+        lines = list(difflib.unified_diff(
+            before, after,
+            fromfile="/dev/null" if old is None else f"a/{path}",
+            tofile="/dev/null" if new is None else f"b/{path}",
+        ))
+        if not lines and old is not None and new is not None and old["mode"] != new["mode"]:
+            lines = [f"mode change {old['mode']:o} => {new['mode']:o} {path}\n"]
+        chunks.extend(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
+    return DiffResult(changed=tuple(changed), patch="".join(chunks))
+
+
+# Restore
+
+
+def _unsafe_parent(root: Path, path: str) -> bool:
+    current = root
+    for part in _segments(path)[:-1]:
+        current = current / part
+        if current.is_symlink() or (os.name == "nt" and current.exists() and _is_junction(current)):
+            return True
+    return False
+
+
+def _is_junction(path: Path) -> bool:
+    is_junction = getattr(os.path, "isjunction", None)
+    return bool(is_junction and is_junction(path))
+
+
+def _write_entry(store: Path, root: Path, path: str, entry: dict[str, Any]) -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".refract-restore-")
+    os.close(fd)
+    try:
+        if "link" in entry:
+            os.unlink(temp)
+            os.symlink(entry["link"], temp)
+        else:
+            Path(temp).write_bytes(read_object(store, entry["sha256"]))
+            if os.name != "nt":
+                os.chmod(temp, entry["mode"])
+        os.replace(temp, target)
+    except BaseException:
+        if os.path.lexists(temp):
+            os.unlink(temp)
+        raise
+
+
+def restore(
+    root: Path, store: Path, policy: CheckpointPolicy, *, target_sha: str, expected_sha: str,
+    paths: Sequence[str] | None = None,
+) -> tuple[Capture, list[str]]:
+    """Make the selected paths match target_sha; refuse unless they match expected_sha now."""
+    root = root.resolve()
+    target = load_manifest(store, target_sha)
+    expected = load_manifest(store, expected_sha)
+    before = capture(root, store, policy)
+    current = load_manifest(store, before.manifest_sha)
+    selected = sorted(path for path in set(target) | set(expected) | set(current) if _covered(path, paths))
+    conflicts = [path for path in selected if not _same(current.get(path), expected.get(path))]
+    if conflicts:
+        raise CheckpointConflict(conflicts, "Paths changed since the expected checkpoint")
+    work = [path for path in selected if not _same(current.get(path), target.get(path))]
+    unavailable = [path for path in work if (target.get(path) or {}).get("stored") is False]
+    if unavailable:
+        raise CheckpointConflict(unavailable, "Files above max_file_bytes have no stored content")
+    unsafe = [path for path in work if _unsafe_parent(root, path)]
+    if unsafe:
+        raise CheckpointConflict(unsafe, "A parent directory is a symlink or a junction")
+    for path in work:
+        entry = target.get(path)
+        if entry is None:
+            os.unlink(root / path)
+        else:
+            _write_entry(store, root, path, entry)
+    return before, work

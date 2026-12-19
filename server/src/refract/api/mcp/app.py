@@ -47,6 +47,8 @@ Rules:
 - cancel(job_id) stops a queued or running job.
 - On session resume, call list(path) and reconcile active jobs before you submit.
 - On targets_unavailable, wait retry_after_s seconds. For other errors, follow next_action.
+- For plan state, call board_read, board_write, and board_post with the plan slug. submit(phase=N) binds a job to a board phase.
+- checkpoint captures, diffs, and restores project files, inside or outside Git.
 - publish_progress is for the hook only. Do not call it."""
 
 

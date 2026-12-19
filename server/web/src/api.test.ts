@@ -6,6 +6,9 @@ import {
   closeProgress,
   DashboardApiError,
   dismissJob,
+  getBoard,
+  getBoardDiff,
+  getBoards,
   getJob,
   getJobOutput,
   getJobs,
@@ -1281,5 +1284,50 @@ describe("session asks", () => {
     const fetcher = vi.fn().mockResolvedValue(response(409, { error: "Session ask is closed", code: "ask_closed" }));
     await expect(answerSessionAsk("ask-2", { reply: "main.py" }, fetcher as typeof fetch)).rejects.toMatchObject({ status: 409, code: "ask_closed" });
     expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ reply: "main.py" });
+  });
+});
+
+describe("board API", () => {
+  const detail = {
+    board: {
+      id: "b1",
+      project: "/work/api",
+      slug: "swarm",
+      status: "active",
+      current_phase: "bad",
+      updated_at: "2026-12-19T10:00:00Z",
+      revision: 1,
+      state: { next_action: "Run phase 1" },
+      phases: [],
+      claims: { "1": ["src"] },
+      created_at: "2026-12-19T10:00:00Z",
+    },
+    checkpoints: [],
+    posts: [{ id: 1, phase: null, author_kind: "coordinator", author_job_id: null, kind: "prompt", body: "Plan", mentions: [], created_at: "2026-12-19T10:00:00Z" }],
+    next_after: 1,
+  };
+
+  it("reads boards, one board, and a checkpoint diff from encoded URLs", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { boards: [{ ...detail.board, current_phase: 2 }] }));
+    const list = await getBoards(undefined, fetcher as typeof fetch);
+    expect(fetcher.mock.calls[0][0]).toBe("/dashboard/api/boards");
+    expect(list.boards[0]).toMatchObject({ slug: "swarm", current_phase: 2 });
+
+    fetcher.mockResolvedValue(response(200, detail));
+    const board = await getBoard("a/b", undefined, fetcher as typeof fetch);
+    expect(fetcher.mock.calls[1][0]).toBe("/dashboard/api/boards/a%2Fb");
+    expect(board.board.current_phase).toBeNull();
+    expect(board.posts[0].kind).toBe("prompt");
+
+    fetcher.mockResolvedValue(response(200, { changed: [{ path: "a.py", status: "modified", binary: false }], patch: "", truncated: false }));
+    const diff = await getBoardDiff("b1", "c 1", "c&2", undefined, fetcher as typeof fetch);
+    expect(fetcher.mock.calls[2][0]).toBe("/dashboard/api/boards/b1/diff?base=c+1&target=c%262");
+    expect(fetcher.mock.calls[2][1]).toMatchObject({ cache: "no-store" });
+    expect(diff.changed).toHaveLength(1);
+  });
+
+  it("rejects a board payload without its posts", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { ...detail, posts: undefined }));
+    await expect(getBoard("b1", undefined, fetcher as typeof fetch)).rejects.toMatchObject({ code: "invalid_response" });
   });
 });

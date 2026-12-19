@@ -6,7 +6,7 @@ import asyncio
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +78,8 @@ class Runtime:
         self._closing = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock = threading.RLock()
+        # Projects with a checkpoint restore in progress; admission refuses their jobs.
+        self._restoring: set[str] = set()
         # Jobs whose terminal transition the runner reported; `_publish_terminal` publishes only for these.
         self._terminal_jobs: set[str] = set()
         self.notifier = notifier or _noop_notifier
@@ -98,7 +100,10 @@ class Runtime:
             on_started=lambda job_id: self.hub.publish(job_id, "running"),
         )
         self.scheduler = ProjectScheduler(config.max_jobs, self.runner.run, self._publish_terminal)
-        self.admission = Admission(self.database, self.catalogs, self.target_executor, self._lock, lambda: self._closing)
+        self.admission = Admission(
+            self.database, self.catalogs, self.target_executor, self._lock, lambda: self._closing,
+            lambda project_id: project_id in self._restoring,
+        )
         self.canceller = Canceller(self.database, self.scheduler, self.hub, self.ask_registry, self._notify_job)
         self.retention = retention.RetentionSweep(self.database, lambda: self.prune_retained_transcripts())
         self.update_notifier = UpdateNotifier(
@@ -344,12 +349,14 @@ class Runtime:
         fresh: bool = False,
         review_of: Sequence[str] = (),
         reasoning: str = "",
+        phase: int | None = None,
     ) -> SubmissionResult:
         job_id = str(uuid.uuid4())
         try:
             project, agent, selected_profile = await run_on(
                 self.database.executor, self.admission.prepare, job_id, project_id, agent_name, prompt,
                 session=session, profile=profile, fresh=fresh, review_of=review_of, reasoning=reasoning,
+                phase=phase,
             )
         finally:
             # A cancelled request must not leave a committed job undispatched.
@@ -357,6 +364,23 @@ class Runtime:
         await self._notify_job(job_id)
         log.info("Job queued", extra={"event": "job.queued", "project_id": project.id, "job_id": job_id, "agent": agent, "profile": selected_profile})
         return SubmissionResult(job_id=job_id, state="queued")
+
+    def restore_checkpoint[R](self, project_id: str, restore: Callable[[], R]) -> R:
+        """Run `restore` while the project has no queued or running job; admission refuses the project until it ends."""
+        with self._lock:
+            active, _recent, _older = self.database.job_overview(project_id, recent_limit=0)
+            if active or project_id in self._restoring:
+                raise OrchestrationError(
+                    "A job of this project is queued or running, or another restore is running.",
+                    code="invalid_state",
+                    next_action="Wait for the project jobs to finish or cancel them, then restore again.",
+                )
+            self._restoring.add(project_id)
+        try:
+            return restore()
+        finally:
+            with self._lock:
+                self._restoring.discard(project_id)
 
     async def submit_from_job(
         self, from_job: str, *, project_id: str = "", target: str = "", fresh: bool | None = None,

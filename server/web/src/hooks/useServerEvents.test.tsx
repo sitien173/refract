@@ -64,6 +64,12 @@ describe("useServerEvents", () => {
     expect(keys(invalidate)).toEqual([["session-asks"]]);
   });
 
+  it("refreshes only the boards queries for a board event", () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "", kind: "board" }));
+    expect(keys(invalidate)).toEqual([["boards"]]);
+  });
+
   it("refreshes the session-asks query on a resync frame", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "resync" }));

@@ -118,17 +118,19 @@ def test_resolve_project_from_subdirectory_uses_git_root(tmp_path) -> None:
         runtime.database.close()
 
 
-def test_resolve_project_outside_git_is_invalid_path(tmp_path) -> None:
+def test_resolve_project_outside_git_uses_the_directory(tmp_path) -> None:
     plain = tmp_path / "plain"
     plain.mkdir()
     config_path = tmp_path / "config.toml"
     config_path.write_text(_CONFIG, encoding="utf-8")
     runtime = Runtime(load_config(config_path))
     try:
+        project = runtime.resolve_project(str(plain))
+        assert project.root == plain.resolve().as_posix()
+        assert [item.root for item in runtime.database.projects()] == [plain.resolve().as_posix()]
         with pytest.raises(OrchestrationError) as raised:
-            runtime.resolve_project(str(plain))
+            runtime.resolve_project(str(plain / "missing"))
         assert raised.value.code == "invalid_path"
-        assert runtime.database.projects() == []
     finally:
         runtime.database.close()
 

@@ -85,12 +85,19 @@ async def _connected_client(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_tool_surface_lists_exact_v3_contract() -> None:
     expected = {
-        "submit": {"path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of", "reasoning"},
+        "submit": {
+            "path", "agent", "prompt", "profile", "session", "fresh", "from_job", "target", "review_of", "reasoning",
+            "phase",
+        },
         "wait": {"job_ids", "timeout_s"},
         "answer": {"job_id", "answer"},
         "cancel": {"job_id"},
         "list": {"path"},
         "publish_progress": {"path", "title", "steps"},
+        "board_read": {"path", "slug", "phase", "after", "limit"},
+        "board_write": {"path", "slug", "op", "data", "expected_revision"},
+        "board_post": {"path", "slug", "kind", "body", "phase", "mentions"},
+        "checkpoint": {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths"},
     }
     tools = {tool.name: tool for tool in await mcp.list_tools()}
 
@@ -253,7 +260,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert set(tools) == {
         "submit", "wait", "answer", "cancel", "list",
-        "publish_progress",
+        "publish_progress", "board_read", "board_write", "board_post", "checkpoint",
     }
     assert "list" in tools["submit"].input_schema["properties"]["agent"]["description"]
     assert tools["wait"].input_schema["properties"]["timeout_s"]["minimum"] == 0
@@ -271,6 +278,10 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         "cancel": (False, True, True, False),
         "list": (True, False, True, False),
         "publish_progress": (False, False, True, False),
+        "board_read": (True, False, True, False),
+        "board_write": (False, False, False, False),
+        "board_post": (False, False, False, False),
+        "checkpoint": (False, True, False, False),
     }
     for name, expected_hints in expected_annotations.items():
         annotations = tools[name].annotations
@@ -283,7 +294,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         assert annotations.title == tools[name].title
         assert all(prop.get("description") for prop in tools[name].input_schema["properties"].values())
     assert set(JobSummary.model_fields) == {
-        "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning",
+        "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning", "phase",
         "created_at", "updated_at",
     }
     assert "resource_uri" not in SubmissionResult.model_fields
@@ -1806,16 +1817,16 @@ def test_v2026_http_discover_lists_protocol_version(v2026_http) -> None:
     assert _V2026_VERSION in _v2026_messages(response)[-1]["result"]["supportedVersions"]
 
 
-def test_v2026_http_tools_list_returns_the_six_tools(v2026_http) -> None:
+def test_v2026_http_tools_list_returns_the_ten_tools(v2026_http) -> None:
     client, _runtime = v2026_http
     response = _v2026_post(client, "tools/list")
     assert response.status_code == 200, response.text
     tools = _v2026_messages(response)[-1]["result"]["tools"]
     assert {tool["name"] for tool in tools} == {
         "submit", "wait", "answer", "cancel", "list",
-        "publish_progress",
+        "publish_progress", "board_read", "board_write", "board_post", "checkpoint",
     }
-    assert len(tools) == 6
+    assert len(tools) == 10
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
@@ -1906,4 +1917,4 @@ def test_2025_http_session_round_trip(v2026_http) -> None:
 
     listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
     assert listed.status_code == 200, listed.text
-    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 6
+    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 10

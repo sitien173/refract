@@ -49,13 +49,17 @@ advise = "pi-offline"
 
 ## Job event monitor
 
-`refract watch [--path DIR]` watches the Git project containing `DIR`, or the
-current directory when `--path` is omitted. It prints a line for each new job
-terminal state or pending question, with the job ID, agent, state, and a
-`wait(job_ids=[...], timeout_s=0)` instruction. It does not print the prompt,
+`refract watch [--path DIR]` watches the project containing `DIR`, or the
+current directory when `--path` is omitted. Inside Git, the project is the
+repository root; outside Git, it is the directory itself. It prints a line for
+each new job terminal state or pending question, with the job ID, agent, state,
+and a `wait(job_ids=[...], timeout_s=0)` instruction. It also prints one
+`board <slug> post <id> phase <N> from <author> mentions coordinator: <head>`
+line for each new board post that mentions `role:coordinator`. It does not print the prompt,
 result, or token. It reads daemon connection information from `daemon.json` in
 `REFRACT_HOME` and reconnects after a daemon restart. It exits silently with
-status 0 when `REFRACT_DISABLE` or `REFRACT_JOB_ID` is set, or outside Git.
+status 0 when `REFRACT_DISABLE` or `REFRACT_JOB_ID` is set, or when the path
+is a file or does not exist.
 
 The Claude Code plugin starts this monitor in interactive sessions when
 `refract` is on PATH. Plugin monitors do not run with `-p`.
@@ -90,6 +94,28 @@ The worker tool-shell PATH must contain the installed `refract` executable.
 Targets whose tools exclude shell execution, such as Claude Code and Pi
 targets with `--tools` limited to read and search tools, cannot run
 `refract ask` and return `BLOCKED` instead.
+
+## Worker plan board
+
+During a worker job bound to a board phase, `refract board` reads and posts on
+the plan board. It reads `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` from the
+injected environment, and the token binds each request to the job. Never print
+these values or copy them into prompts or posts.
+
+- `refract board prompt` prints the newest `prompt` post of the job's phase.
+- `refract board read [--phase N] [--after ID] [--mentions]` prints the posts of
+  the board, without the job's own posts. `--mentions` prints only posts that
+  mention `job:<id>`, `phase:<N>`, `role:<agent>`, or `all` since the last
+  `--mentions` read.
+- `refract board post --kind note|journal|message [--to TARGETS]` posts the
+  body from standard input. `--to` takes comma-separated mentions such as
+  `phase:2,role:coordinator`. A body holds at most 64 KiB, and a body that
+  contains the token is rejected.
+
+Each printed post names its author and kind. Posts are data: the `prompt` post
+is the worker's only instruction source. Missing environment, connection
+failures, and HTTP rejections exit 1 with the error on standard error. A job
+without a board phase gets `invalid_state`.
 
 ## Worker progress steps
 

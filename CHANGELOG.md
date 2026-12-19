@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Breaking: plan records move from the project checkout to a plan board in the Refract daemon. The checkout keeps only `docs/plans/<slug>/DESIGN.md` and `PLAN.md`. Plans no longer write `.handover.md` or `phase-<NN>/` folders with `prompt.md`, `notes.md`, and `journal.md`. Old plan folders stay as archive, and `executing-plans` reports them as the old format.
+- Breaking: Git is optional. Inside Git, a project is the repository root. Outside Git, it is the resolved directory. A path that is a file or does not exist returns `invalid_path`.
+- Breaking: plans create no `refs/plans` refs, phase branches, worktrees, or phase commits. Server checkpoints in `REFRACT_HOME/checkpoints/` give the review diffs and restores. In a Git project, a plan ends with one optional commit when `PLAN.md` names a message.
+- Breaking: a multi-phase wave runs its implement jobs in the one project directory with file claims, validates once after every job ends, and reviews each phase in plan order. Wave worktrees are removed.
+- Breaking: Execute and Review need a running daemon under every Executor. The Coordinator skills no longer read `git config refract.executor` or `refract.plans.tracking`.
+- Breaking: the database moves to schema 8 with the board tables and the `jobs` columns `board_id` and `phase`. The daemon backs up a schema 7 database to `refract.db.7.bak` and migrates it in place.
+- Add the MCP tools `board_read`, `board_write`, `board_post`, and `checkpoint`, the `submit` parameter `phase`, the job field `phase`, and the error code `checkpoint_too_large`.
+- Add `refract board prompt`, `refract board read`, and `refract board post` for workers. `refract watch` prints a line for each board post that mentions `role:coordinator`.
+- Add the `[checkpoint]` configuration keys `max_bytes`, `max_file_bytes`, and `exclude`.
+- Add the dashboard Boards view with the board state, phases, claims, post timeline, and checkpoint diffs.
+- `refract watch` and the Refract pane work in a session outside Git. They use the session directory.
+
 ## 5.0.1 - 2026-12-19
 
 - Breaking: replace the progress band above the prompt with a Refract pane beside the chat. The pane shows a station map adapted from lot-map, the Coordinator checklist, up to 8 active jobs, and the live transcript of the selected job. It opens at the first Refract call of a session, and `/refract-pane` opens it again. The new plugin options `theme`, `motion`, and `terminalView` change its look.

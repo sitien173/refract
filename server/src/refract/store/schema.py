@@ -1,4 +1,4 @@
-"""Schema v7: one DDL, `open` for a fresh file, v1-v6 migrations, and `.bak` retire for others."""
+"""Schema v8: one DDL, `open` for a fresh file, v1-v7 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -15,9 +15,10 @@ from pathlib import Path
 from typing import get_args
 
 from refract.models import FAILURE_KINDS, JobState
+from refract.store.board_schema import BOARD_DDL, JOB_BOARD_COLUMNS
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
 SIDECARS = ("", "-wal", "-shm")
@@ -66,6 +67,7 @@ _ATTEMPTS_DDL = _ATTEMPTS_V5_DDL.replace(
     "    UNIQUE (job_id, seq)", f"    {_NEW_SESSION_COLUMN},\n    UNIQUE (job_id, seq)"
 )
 _ATTEMPTS_INDEX_DDL = "CREATE INDEX attempts_job_idx ON attempts(job_id, seq)"
+
 DDL = f"""
 BEGIN;
 CREATE TABLE projects (
@@ -96,7 +98,9 @@ CREATE TABLE jobs (
     started_at TEXT,
     finished_at TEXT,
     updated_at TEXT NOT NULL,
-    dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1))
+    dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)),
+    board_id TEXT,
+    phase INTEGER
 );
 {_ATTEMPTS_DDL};
 CREATE TABLE questions (
@@ -139,6 +143,7 @@ CREATE INDEX jobs_state_idx ON jobs(state, created_at);
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at);
 {_ATTEMPTS_INDEX_DDL};
 CREATE INDEX questions_job_idx ON questions(job_id, state);
+{";\n".join(BOARD_DDL)};
 PRAGMA user_version={SCHEMA_VERSION};
 COMMIT;
 """
@@ -150,36 +155,16 @@ _ATTEMPT_COLUMNS = (
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v7 database; migrate v1-v6 in place or retire any other user_version."""
+    """Make `path` a schema v8 database; migrate v1-v7 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
-    if version == 1:
-        _migrate_v1_to_v2(path)
-        _migrate_v2_to_v3(path)
-        _migrate_v3_to_v4(path)
-        _migrate_v4_to_v5(path)
-        _migrate_v5_to_v6(path)
-        _migrate_v6_to_v7(path)
-    elif version == 2:
-        _migrate_v2_to_v3(path)
-        _migrate_v3_to_v4(path)
-        _migrate_v4_to_v5(path)
-        _migrate_v5_to_v6(path)
-        _migrate_v6_to_v7(path)
-    elif version == 3:
-        _migrate_v3_to_v4(path)
-        _migrate_v4_to_v5(path)
-        _migrate_v5_to_v6(path)
-        _migrate_v6_to_v7(path)
-    elif version == 4:
-        _migrate_v4_to_v5(path)
-        _migrate_v5_to_v6(path)
-        _migrate_v6_to_v7(path)
-    elif version == 5:
-        _migrate_v5_to_v6(path)
-        _migrate_v6_to_v7(path)
-    elif version == 6:
-        _migrate_v6_to_v7(path)
+    migrations = (
+        _migrate_v1_to_v2, _migrate_v2_to_v3, _migrate_v3_to_v4, _migrate_v4_to_v5,
+        _migrate_v5_to_v6, _migrate_v6_to_v7, _migrate_v7_to_v8,
+    )
+    if version is not None and 1 <= version < SCHEMA_VERSION:
+        for migrate in migrations[version - 1:]:
+            migrate(path)
     elif version != SCHEMA_VERSION:
         if version is not None:
             _retire(path, version)
@@ -439,6 +424,30 @@ def _migrate_v6_to_v7(path: Path) -> None:
             ) from exc
     log.info(
         "Migrated database from schema 6 to 7 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v7_to_v8(path: Path) -> None:
+    """Back up a v7 database to `<name>.7.bak*` and add the board tables and job columns in one transaction."""
+    backup, _ = _backup_files(path, 7)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            for column in JOB_BOARD_COLUMNS:
+                connection.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
+            for statement in BOARD_DDL:
+                connection.execute(statement)
+            connection.execute("PRAGMA user_version = 8")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v7 to v8 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 7 to 8 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

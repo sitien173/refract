@@ -7,7 +7,10 @@ The config keys are optional: ``name`` (executable name for the record), ``recor
 (stdout lines to print), ``log_text`` (written to the path after ``--log-file``), ``last_message`` (written to the path after ``-o``),
 ``sleep_s`` (seconds to sleep after printing), ``stderr_lines`` (stderr lines to print),
 ``ask_question`` (run ``refract ask`` with this question), ``update_steps`` (one or more
-JSON payloads piped as UTF-8 bytes to ``refract update-steps``), ``ready_file`` (path to write
+JSON payloads piped as UTF-8 bytes to ``refract update-steps``), ``write_files`` (relative path to text,
+written under the working directory), ``board_prompt_file`` (path to write the output of ``refract board prompt``),
+``board_posts`` (list of ``{kind, body, to}`` sent through ``refract board post``), ``when_prompt_contains``
+(marker to config overrides that apply when the prompt holds the marker), ``ready_file`` (path to write
 when ready), ``models_lines`` / ``models_stderr_lines`` /
 ``models_exit_code`` / ``models_sleep_s`` / ``models_crlf`` / ``models_count_file`` (for ``agy models``),
 and ``exit_code``.
@@ -49,6 +52,9 @@ if argv[:1] == ["models"] and any(
     sys.exit(config.get("models_exit_code", 0))
 
 prompt = sys.stdin.read()
+for marker, overrides in config.get("when_prompt_contains", {}).items():
+    if marker in prompt or any(marker in arg for arg in argv):
+        config.update(overrides)
 
 if config.get("record"):
     Path(config["record"]).write_text(
@@ -97,6 +103,24 @@ if config.get("update_steps") and "--version" not in argv and "--help" not in ar
             capture_output=True,
             env=os.environ.copy(),
         )
+
+for relative, text in config.get("write_files", {}).items():
+    target = Path(os.getcwd()) / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+
+if config.get("board_prompt_file"):
+    shown = subprocess.run(
+        [shutil.which("refract") or "refract", "board", "prompt"],
+        check=True, capture_output=True, env=os.environ.copy(),
+    ).stdout
+    Path(config["board_prompt_file"]).write_bytes(shown)
+
+for post in config.get("board_posts", []):
+    subprocess.run(
+        [shutil.which("refract") or "refract", "board", "post", "--kind", post["kind"], "--to", post.get("to", "")],
+        input=post["body"].encode("utf-8"), check=True, capture_output=True, env=os.environ.copy(),
+    )
 
 if config.get("ask_question"):
     answer = subprocess.run(

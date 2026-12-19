@@ -5,13 +5,14 @@ import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ViewNav } from "./components/ViewNav";
-import { useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets, useUpdate } from "./hooks/queries";
+import { useBoard, useBoardDiff, useBoards, useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets, useUpdate } from "./hooks/queries";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
 import { useServerEvents } from "./hooks/useServerEvents";
 import { type DashboardTab, daysUrl, jobPath, readRoute, routeRedirect, tabUrl } from "./router";
 import type { TranscriptRow } from "./transcript/reduce";
+import { BoardsView, type DiffRange } from "./views/BoardsView";
 import { ConsoleView } from "./views/ConsoleView";
 import { type OverviewAnchor, OverviewView } from "./views/OverviewView";
 
@@ -73,6 +74,8 @@ export function App() {
 
   const isOverview = route.view === "overview";
   const isConsole = route.view === "console";
+  const isBoards = route.view === "boards";
+  const boardId = isBoards ? (route.boardId ?? null) : null;
 
   const quotasQuery = useQuotas();
   const updateQuery = useUpdate();
@@ -114,6 +117,18 @@ export function App() {
   const output = useJobTranscript(route.jobId);
   const outputCurrent = output.jobId === route.jobId;
   const outputRows = outputCurrent ? output.rows : NO_ROWS;
+
+  const boardsQuery = useBoards({ enabled: isBoards && !boardId });
+  const boardQuery = useBoard(boardId);
+  const [diffRange, setDiffRange] = useState<(DiffRange & { boardId: string }) | null>(null);
+  const activeDiffRange = diffRange && diffRange.boardId === boardId ? diffRange : null;
+  const diffQuery = useBoardDiff(boardId, activeDiffRange);
+  const showDiff = useCallback(
+    (range: DiffRange) => {
+      if (boardId) setDiffRange({ ...range, boardId });
+    },
+    [boardId],
+  );
 
   const connectionState = useServerEvents();
 
@@ -241,6 +256,21 @@ export function App() {
           onCloseProgress={closeProgress}
           onNavigate={navigateView}
           anchor={anchor}
+        />
+      ) : isBoards ? (
+        <BoardsView
+          boardId={boardId}
+          boards={boardsQuery.data?.boards ?? null}
+          boardsLoading={boardsQuery.isLoading}
+          boardsError={boardsQuery.error ? (messageOf(boardsQuery.error) ?? "Unable to load boards.") : null}
+          detail={boardQuery.data?.board.id === boardId ? boardQuery.data : null}
+          detailLoading={boardQuery.isLoading}
+          detailError={boardQuery.error ? (messageOf(boardQuery.error) ?? "Unable to load the board.") : null}
+          diff={activeDiffRange ? (diffQuery.data ?? null) : null}
+          diffLoading={diffQuery.isFetching}
+          diffError={diffQuery.error ? (messageOf(diffQuery.error) ?? "Unable to load the diff.") : null}
+          onDiff={showDiff}
+          onNavigate={navigateView}
         />
       ) : (
         <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-3 px-4 py-4 sm:px-6">

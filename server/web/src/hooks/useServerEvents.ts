@@ -78,6 +78,10 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         void queryClient.invalidateQueries({ queryKey: ["session-asks"] });
         return;
       }
+      if (kind === "board") {
+        void queryClient.invalidateQueries({ queryKey: ["boards"] });
+        return;
+      }
       if (kind === "progress") {
         void queryClient.invalidateQueries({ queryKey: ["overview"] });
         return;

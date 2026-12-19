@@ -161,7 +161,7 @@ test("overview surfaces a live pending question under Needs attention and links 
   }
 });
 
-test("Overview Targets row shows configuration health and the 9-column target table, skips the job list query, and the navigation has 2 links", async ({ page }) => {
+test("Overview Targets row shows configuration health and the 9-column target table, skips the job list query, and the navigation has 3 links", async ({ page }) => {
   const jobListRequests: string[] = [];
   page.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
@@ -175,7 +175,7 @@ test("Overview Targets row shows configuration health and the 9-column target ta
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
   await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current", "page");
 

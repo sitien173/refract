@@ -86,7 +86,7 @@ test("views navigation switches between Jobs and Overview and shares one quota p
   await expect(tooltip).toContainText("68% used");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
   await nav.getByRole("link", { name: "Overview" }).click();
   await expect(page).toHaveURL(/\/dashboard\/$/);
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();

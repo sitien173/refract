@@ -1,7 +1,7 @@
 # Plan Checks
 
 This file owns the checks that `writing-plans` runs on a draft plan before it
-writes the plan files. Fix each gap in the draft, then check again.
+writes `PLAN.md` and the board. Fix each gap in the draft, then check again.
 
 ## Interfaces
 
@@ -30,7 +30,7 @@ Read the draft against `DESIGN.md` once:
    needed", or "same as Phase N" without the exact content.
 3. **Names.** Each file, symbol, and command has the same name in every phase.
 4. **Checks.** Each `Worker Checks` command runs only the tests for the phase
-   files or a build whose output the phase commits. Each `Verification Checks`
+   files or a build whose output the phase keeps in the project. Each `Verification Checks`
    command passed at `base`, or the first phase repairs its recorded failure.
 
 ## Conflict scan

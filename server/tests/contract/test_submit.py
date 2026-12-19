@@ -1139,3 +1139,39 @@ advise = { targets = ["agy-carbon"], timeout_s = 30 }
             assert claude_done["job"]["state"] == "succeeded"
     finally:
         daemon.stop()
+
+
+@pytest.mark.asyncio
+async def test_submit_phase_binds_the_job_to_the_board_and_from_job_copies_it(daemon: ContractDaemon) -> None:
+    """submit(phase) needs the board named by session and that phase; from_job copies board_id and phase."""
+    root = str(daemon.repo)
+    async with daemon.mcp_session() as session:
+        created = await call_tool_json(session, "board_write", {
+            "path": root, "slug": "phase-board", "op": "create",
+            "data": {"phases": [{"number": 1, "title": "One", "files": ["a.txt"], "depends_on": []}]},
+        })
+        board_id = created["board"]["id"]
+        request = {"path": root, "agent": "advise", "prompt": "Phase prompt"}
+        missing = await call_tool_json(session, "submit", {**request, "session": "no-board", "phase": 1})
+        assert missing["code"] == "invalid_request"
+        assert "board_write" in missing["next_action"]
+        unknown = await call_tool_json(session, "submit", {**request, "session": "phase-board", "phase": 2})
+        assert unknown["code"] == "invalid_request"
+        first = await call_tool_json(session, "submit", {**request, "session": "phase-board", "phase": 1})
+        first_id = first["job"]["id"]
+        assert first["job"]["phase"] == 1
+        await call_tool_json(session, "wait", {"job_ids": [first_id], "timeout_s": 15})
+        conflict = await call_tool_json(session, "submit", {"path": root, "from_job": first_id, "phase": 1})
+        assert conflict["code"] == "invalid_request"
+        second = await call_tool_json(session, "submit", {"path": root, "from_job": first_id})
+        second_id = second["job"]["id"]
+        assert second["job"]["phase"] == 1
+        await call_tool_json(session, "wait", {"job_ids": [second_id], "timeout_s": 15})
+        unbound = await call_tool_json(session, "submit", {**request, "session": "phase-board"})
+        assert unbound["job"]["phase"] is None
+        await call_tool_json(session, "wait", {"job_ids": [unbound["job"]["id"]], "timeout_s": 15})
+    rows = daemon.query_db(
+        "SELECT id, board_id, phase FROM jobs WHERE id IN (?, ?, ?)", (first_id, second_id, unbound["job"]["id"]),
+    )
+    stored = {row["id"]: (row["board_id"], row["phase"]) for row in rows}
+    assert stored == {first_id: (board_id, 1), second_id: (board_id, 1), unbound["job"]["id"]: (None, None)}

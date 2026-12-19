@@ -217,12 +217,14 @@ class Admission:
         executor: TargetExecutor,
         lock: threading.RLock,
         is_closing: Callable[[], bool],
+        is_restoring: Callable[[str], bool] = lambda _project_id: False,
     ) -> None:
         self.database = database
         self.catalogs = catalogs
         self.executor = executor
         self.lock = lock
         self.is_closing = is_closing
+        self.is_restoring = is_restoring
 
     def prepare(self, job_id: str, project_id: str, agent_name: str, prompt: str, **options: Any) -> tuple[ProjectView, str, str]:
         # One critical section from the closing check to the job row, so that
@@ -249,7 +251,7 @@ class Admission:
     def _admit(
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
-        review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "",
+        review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "", phase: int | None = None,
         agy_catalog: AgyCatalog | None = None,
     ) -> tuple[ProjectView, str, str]:
         if self.is_closing():
@@ -265,8 +267,15 @@ class Admission:
                 code="unknown_project",
                 next_action="Call submit with a path inside a Git repository.",
             )
+        if self.is_restoring(project.id):
+            raise OrchestrationError(
+                "A checkpoint restore is running in this project.",
+                code="invalid_state",
+                next_action="Wait for the restore to finish, then call submit again.",
+            )
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
+        board_id = None if phase is None else self._board_phase(project.id, session.strip() or agent, phase)
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
@@ -301,8 +310,27 @@ class Admission:
             session=session.strip() or plan.agent,
             fresh=fresh,
             from_job=from_job,
+            board_id=board_id,
+            phase=phase,
         )
         return project, plan.agent, selected_profile
+
+    def _board_phase(self, project_id: str, slug: str, phase: int) -> str:
+        """Return the ID of the board named by the session slug; raise invalid_request without that board or phase."""
+        board = self.database.board(project_id, slug)
+        if board is None:
+            raise OrchestrationError(
+                f"No board named {slug!r} exists in this project.",
+                code="invalid_request",
+                next_action="Create the board with board_write op=create, then pass its slug as session.",
+            )
+        if all(item.number != phase for item in board.phases):
+            raise OrchestrationError(
+                f"Phase {phase} does not exist on board {slug!r}.",
+                code="invalid_request",
+                next_action="Pass a phase number from board_read.",
+            )
+        return board.id
 
     def prepare_from_job(
         self, new_id: str, job_id: str, project_id: str, target: str, fresh: bool | None,
@@ -334,7 +362,7 @@ class Admission:
             fresh=bool(record.get("fresh", 0)) if fresh is None else fresh,
             from_job=job_id, target=target.strip(), after=job.target_id,
             next_target=job.result.next_target or "",
-            review_of=review_of, reasoning=resolved_reasoning,
+            review_of=review_of, reasoning=resolved_reasoning, phase=job.phase,
         )
 
     def _attempted_identities(self, review_of: tuple[str, ...]) -> set[tuple[str, str]]:

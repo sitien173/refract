@@ -23,6 +23,7 @@ from refract.config.inspection import (
 from refract.config.models import (
     CONFIG_FILE,
     REFRACT_DIR,
+    CheckpointConfig,
     ConfigFile,
     DaemonConfig,
     LoggingConfig,
@@ -337,6 +338,11 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
             backup_count=parsed.logging.backup_count,
         ),
         notifications=NotificationsConfig(enabled=parsed.notifications.enabled),
+        checkpoint=CheckpointConfig(
+            max_bytes=parsed.checkpoint.max_bytes,
+            max_file_bytes=parsed.checkpoint.max_file_bytes,
+            exclude=tuple(parsed.checkpoint.exclude),
+        ),
         breaker_failure_threshold=daemon.breaker_failure_threshold,
         breaker_base_cooldown_s=daemon.breaker_base_cooldown_s,
         breaker_max_cooldown_s=daemon.breaker_max_cooldown_s,
@@ -410,8 +416,12 @@ def _load_project_config_values(
         profile_issues.update(found)
         profiles.update(resolved)
         declarations.update(project_declared)
+    checkpoint = base.checkpoint
+    if parsed.checkpoint is not None:
+        checkpoint = replace(checkpoint, exclude=(*checkpoint.exclude, *parsed.checkpoint.exclude))
     return replace(
         base,
+        checkpoint=checkpoint,
         targets=tuple(targets),
         profiles=profiles,
         profile_declarations=declarations,

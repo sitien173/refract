@@ -8,7 +8,7 @@ description: "Use before saying work is complete, fixed, passing, reviewed, or r
 ## Role
 
 This skill owns evidence and claim discipline. For Rigor other than `quick`,
-the Coordinator chooses the revision, diff ranges, and review sequence.
+the Coordinator chooses the checkpoint, diff ranges, and review sequence.
 
 ## Iron Law
 
@@ -19,9 +19,9 @@ Stale or assumed results prove nothing about the current code.
 
 1. **Identify** each claim you intend to make and the evidence the Claim
    Standard requires. Cover every field of the Output Format.
-2. **Pin the revision.** Rigor `planned` or `full`: the revision the
-   Coordinator names. Rigor `quick` or `reviewed`: the current working tree,
-   with `git status` recorded.
+2. **Pin the revision.** Rigor `reviewed`, `planned`, or `full`: the current
+   files right after the checkpoint that the Coordinator names. Rigor `quick`:
+   the current files, with `git status` recorded in a Git project.
 3. **Run** each complete command or inspection now, at that revision.
 4. **Read** the full output, exit code, and failure count.
 5. **Compare** the results with every acceptance criterion, one at a time.
@@ -36,7 +36,7 @@ Stale or assumed results prove nothing about the current code.
 | Bug is fixed | Regression test fails without the fix and passes with it |
 | Requirements are met | Criterion-by-criterion evidence |
 | Scope is respected | Changed paths and diffs match the approved scope |
-| Worker finished correctly | Inspected diff, fresh checks, clean state, and coordinator checkpoint |
+| Worker finished correctly | Inspected checkpoint diff, fresh checks, and no unexpected changed paths |
 
 `FAIL` blocks completion. `PASS_WITH_DEBT` is acceptable only for explicit,
 assigned, non-blocking debt. Worker summaries and prior runs are not proof.
@@ -48,8 +48,8 @@ assigned, non-blocking debt. Worker summaries and prior runs are not proof.
 - **Truncated output.** Rerun with output captured to a file and read the
   summary lines.
 - **Inconsistent runs.** Report both results and mark the claim unverified.
-- **Revision moved.** HEAD or the tree changed mid-verification: restart at
-  the new revision.
+- **Revision moved.** The files changed mid-verification: capture a new
+  checkpoint and restart from it.
 
 ## Gotchas
 
@@ -67,13 +67,13 @@ Run each new check once against a state where it must fail.
 
 ```text
 # VERIFICATION
-- Revision: <sha or ref> | working tree
+- Revision: <checkpoint ID or commit SHA> | working tree
 - Changed files: <paths>
 - Checks: <command> -> <exit code, pass/fail counts> | not run - <reason>
 - Criteria: <criterion> -> met | not met, <evidence>
 - Review: Spec <status>, Quality <status> | n/a
 - Debt: <item and owner> | none
-- Clean: yes | no, <paths>
+- Unexpected changes: none | <paths>
 ```
 
 State outcomes in the past tense from evidence: passed, failed, not run.

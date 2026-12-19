@@ -223,17 +223,18 @@ async function safeClockNow($: EngineInterface): Promise<number> {
   return Date.now()
 }
 
+/** Returns the Git root of cwd, or cwd itself outside Git, because Refract also runs projects that are not Git repositories. */
 async function readGitRoot($: EngineInterface, cwd: string | null): Promise<string | null> {
   try {
     const res = await $.process.run(['git', 'rev-parse', '--show-toplevel'], cwd ? { cwd } : undefined)
     if (res && res.exitCode === 0 && typeof res.stdout === 'string') {
       const trimmed = res.stdout.replace(/[\r\n]+$/u, '')
-      return trimmed.length > 0 ? trimmed : null
+      if (trimmed.length > 0) return trimmed
     }
   } catch {
     // Treat a failed git call as outside Git.
   }
-  return null
+  return cwd
 }
 
 async function resolveGitRoot($: EngineInterface, cwd: string | null): Promise<string | null> {

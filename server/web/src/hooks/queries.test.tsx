@@ -1,9 +1,34 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DashboardApiError, type JobDetail, type Overview, type Quotas, type StatsDays, type StatsResponse, type TargetsResponse } from "../api";
+import {
+  type BoardDetail,
+  type BoardDiff,
+  type BoardsResponse,
+  DashboardApiError,
+  type JobDetail,
+  type Overview,
+  type Quotas,
+  type StatsDays,
+  type StatsResponse,
+  type TargetsResponse,
+} from "../api";
 import { deferred } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { FALLBACK_POLL_MS, useAnswerSessionAsk, useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useSessionAsks, useStats, useTargets } from "./queries";
+import {
+  FALLBACK_POLL_MS,
+  useAnswerSessionAsk,
+  useBoard,
+  useBoardDiff,
+  useBoards,
+  useCloseProgress,
+  useJobDetail,
+  useOverview,
+  useQuotas,
+  useRefreshQuotas,
+  useSessionAsks,
+  useStats,
+  useTargets,
+} from "./queries";
 
 const sampleDetail = (id: string, state = "running"): JobDetail => ({
   id,
@@ -616,5 +641,51 @@ describe("useAnswerSessionAsk", () => {
     });
 
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["session-asks"] });
+  });
+});
+
+describe("board queries", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("loads the board list, one board, and a diff under their own keys", async () => {
+    const queryClient = createTestQueryClient();
+    const wrapper = createQueryWrapper(queryClient);
+    const boards: BoardsResponse = { boards: [] };
+    const detail = { board: { id: "b1" }, checkpoints: [], posts: [], next_after: 0 } as unknown as BoardDetail;
+    const diff: BoardDiff = { changed: [], patch: "", truncated: false };
+    const loadBoards = vi.fn().mockResolvedValue(boards);
+    const loadBoard = vi.fn().mockResolvedValue(detail);
+    const loadDiff = vi.fn().mockResolvedValue(diff);
+
+    const list = renderHook(() => useBoards({ load: loadBoards }), { wrapper });
+    const board = renderHook(() => useBoard("b1", { load: loadBoard }), { wrapper });
+    const changes = renderHook(() => useBoardDiff("b1", { base: "c1", target: "c2" }, { load: loadDiff }), { wrapper });
+
+    await waitFor(() => expect(changes.result.current.data).toEqual(diff));
+    await waitFor(() => expect(list.result.current.data).toEqual(boards));
+    await waitFor(() => expect(board.result.current.data).toEqual(detail));
+    expect(loadBoard).toHaveBeenCalledWith("b1", expect.any(AbortSignal));
+    expect(loadDiff).toHaveBeenCalledWith("b1", "c1", "c2", expect.any(AbortSignal));
+    expect(queryClient.getQueryData(["boards"])).toEqual(boards);
+    expect(queryClient.getQueryData(["boards", "b1"])).toEqual(detail);
+    expect(queryClient.getQueryData(["board-diff", "b1", "c1", "c2"])).toEqual(diff);
+  });
+
+  it("does not load a board without an ID, a diff without a range, or a disabled list", async () => {
+    const wrapper = createQueryWrapper(createTestQueryClient());
+    const loadBoards = vi.fn();
+    const loadBoard = vi.fn();
+    const loadDiff = vi.fn();
+    renderHook(() => useBoards({ load: loadBoards, enabled: false }), { wrapper });
+    renderHook(() => useBoard(null, { load: loadBoard }), { wrapper });
+    renderHook(() => useBoardDiff("b1", null, { load: loadDiff }), { wrapper });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(loadBoards).not.toHaveBeenCalled();
+    expect(loadBoard).not.toHaveBeenCalled();
+    expect(loadDiff).not.toHaveBeenCalled();
   });
 });

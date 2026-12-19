@@ -14,18 +14,22 @@ EXPECTED_TOOLS = frozenset(
         "answer",
         "list",
         "publish_progress",
+        "board_read",
+        "board_write",
+        "board_post",
+        "checkpoint",
     }
 )
 
 
 @pytest.mark.asyncio
-async def test_mcp_exposes_exact_six_tools_and_annotations(daemon: ContractDaemon) -> None:
-    """MCP exposes exactly the 6 tools."""
+async def test_mcp_exposes_exact_ten_tools_and_annotations(daemon: ContractDaemon) -> None:
+    """MCP exposes exactly the 10 tools."""
     async with daemon.mcp_session() as session:
         listing = await session.list_tools()
         tools = {tool.name: tool for tool in listing.tools}
         assert set(tools) == EXPECTED_TOOLS
-        assert len(tools) == 6
+        assert len(tools) == 10
         for removed in ("retry", "get", "card_create", "card_move", "card_list", "target", "profile", "agent"):
             assert removed not in tools
 
@@ -36,3 +40,17 @@ async def test_mcp_exposes_exact_six_tools_and_annotations(daemon: ContractDaemo
             pub_hints.idempotent_hint,
             pub_hints.open_world_hint,
         ) == (False, False, True, False)
+        expected_hints = {
+            "board_read": (True, False, True, False),
+            "board_write": (False, False, False, False),
+            "board_post": (False, False, False, False),
+            "checkpoint": (False, True, False, False),
+        }
+        for name, hints in expected_hints.items():
+            annotations = tools[name].annotations
+            assert (
+                annotations.read_only_hint,
+                annotations.destructive_hint,
+                annotations.idempotent_hint,
+                annotations.open_world_hint,
+            ) == hints, name

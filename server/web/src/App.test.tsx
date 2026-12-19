@@ -223,7 +223,7 @@ it("renders OverviewView on /dashboard/ without running the job list query, poll
     within(nav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["Overview", "Jobs"]);
+  ).toEqual(["Overview", "Jobs", "Boards"]);
   expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
   expect(within(navBar).getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
 
@@ -354,7 +354,7 @@ it("renders the console heading, region, view navigation, and success token dot 
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Jobs"]);
+    ).toEqual(["Overview", "Jobs", "Boards"]);
     expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Live updates" })).toHaveTextContent("Reconnecting");
@@ -390,7 +390,7 @@ it("opens Overview and replaces the URL for the removed Insights, Targets, and U
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Jobs"]);
+    ).toEqual(["Overview", "Jobs", "Boards"]);
     expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(api.getJobs).not.toHaveBeenCalled();

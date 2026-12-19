@@ -542,7 +542,7 @@ describe('refract_progress module memory semantics', () => {
 });
 
 describe('worker polling lifecycle', () => {
-  test('resolves git root on session.start and never polls outside Git', async ($, on) => {
+  test('resolves git root on session.start and polls the session directory outside Git', async ($, on) => {
     const { mcpCalls, processCalls, clock } = setupHarness(on, { gitRoot: null });
     await startSession($, '/tmp/not-a-repo');
 
@@ -556,11 +556,14 @@ describe('worker polling lifecycle', () => {
     });
     await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: '/tmp/not-a-repo' } as never);
 
-    await clock.advance(9_000);
-    expect(mcpCalls).toHaveLength(0);
+    await clock.advance(3_000);
+    const lists = mcpCalls.filter((c) => c.tool === 'list');
+    expect(lists.length).toBeGreaterThan(0);
+    expect(lists.every((c) => c.args.path === '/tmp/not-a-repo')).toBe(true);
+    expect(mcpCalls.filter((c) => c.tool === 'publish_progress').map((c) => c.args.path)).toEqual(['/tmp/not-a-repo']);
   });
 
-  test('never polls when git rev-parse rejects', async ($, on) => {
+  test('polls the session directory when git rev-parse rejects', async ($, on) => {
     const { mcpCalls, processCalls, clock } = setupHarness(on, { gitReject: true });
     await startSession($, '/tmp/no-git');
 
@@ -569,8 +572,10 @@ describe('worker polling lifecycle', () => {
       title: 'No Git binary',
       steps: [{ title: 'Wait', status: 'in_progress' }],
     });
-    await clock.advance(9_000);
-    expect(mcpCalls).toHaveLength(0);
+    await clock.advance(3_000);
+    const lists = mcpCalls.filter((c) => c.tool === 'list');
+    expect(lists.length).toBeGreaterThan(0);
+    expect(lists.every((c) => c.args.path === '/tmp/no-git')).toBe(true);
   });
 
   test('starts a single 3000 ms poll timer on refract_progress or Refract MCP tool calls and polls only list', async ($, on) => {
@@ -1075,20 +1080,19 @@ describe('publish root', () => {
     expect(paths).toEqual(['/repo', '/repo']);
   });
 
-  test('publishes to the first followed Git root when the session started outside Git', async ($, on) => {
+  test('publishes to the session directory when the session started outside Git', async ($, on) => {
     const { mcpCalls } = setupHarness(on, {
       gitRootForCwd: (cwd) => (typeof cwd === 'string' && cwd.startsWith('/repo') ? '/repo' : null),
       onMcpCall: () => jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }),
     });
     await startSession($, '/outside');
     await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'in_progress' }] });
-    expect(mcpCalls.filter((c) => c.tool === 'publish_progress')).toHaveLength(0);
 
     await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo/server' } as never);
     await Promise.resolve();
     await callProgress($, { title: 'Plan', steps: [{ title: 'Phase 1', status: 'done' }] });
     const paths = mcpCalls.filter((c) => c.tool === 'publish_progress').map((c) => c.args.path);
-    expect(paths).toEqual(['/repo']);
+    expect(paths).toEqual(['/outside', '/outside']);
   });
 });
 

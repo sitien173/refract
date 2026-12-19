@@ -42,6 +42,17 @@ def _parser() -> argparse.ArgumentParser:
     ask = commands.add_parser("ask", help="Ask the coordinator during a worker job")
     ask.add_argument("question")
     commands.add_parser("update-steps", help="Update progress steps for the current worker job")
+    board = commands.add_parser("board", help="Read and post on the plan board during a worker job")
+    board_commands = board.add_subparsers(dest="board_command", required=True)
+    board_commands.add_parser("prompt", help="Print the prompt post of this job's phase")
+    board_read = board_commands.add_parser("read", help="Print board posts with their author and kind")
+    board_read.add_argument("--phase", type=int, default=None, help="Only posts of this phase")
+    board_read.add_argument("--after", type=int, default=0, help="Only posts with an ID above this value")
+    board_read.add_argument("--mentions", action="store_true",
+                            help="Only posts that mention this job, phase, role, or all since the last --mentions read")
+    board_post = board_commands.add_parser("post", help="Post standard input to the board")
+    board_post.add_argument("--kind", choices=("note", "journal", "message"), required=True)
+    board_post.add_argument("--to", default="", help="Comma-separated mentions, such as phase:2,role:review")
     update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
     update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
     for name, verb in (("install", "Install"), ("uninstall", "Remove")):
@@ -97,13 +108,17 @@ def _ask(question: str) -> int:
 _STEPS_TIMEOUT_S = 10
 
 
-def _steps_url(ask_url: str) -> str:
+def _worker_url(ask_url: str, route: str) -> str:
     parts = urlsplit(ask_url)
     if parts.scheme not in {"http", "https"} or not parts.netloc:
         raise ValueError("Invalid REFRACT_ASK_URL")
     path = parts.path.rstrip("/")
-    new_path = path[: -len("/ask")] + "/steps" if path.endswith("/ask") else "/steps"
+    new_path = path[: -len("/ask")] + route if path.endswith("/ask") else route
     return urlunsplit((parts.scheme, parts.netloc, new_path, "", ""))
+
+
+def _steps_url(ask_url: str) -> str:
+    return _worker_url(ask_url, "/steps")
 
 
 def _update_steps() -> int:
@@ -148,6 +163,72 @@ def _update_steps() -> int:
     except (OSError, URLError):
         sys.stderr.write("Coordinator connection failed.\n")
         return 1
+    return 0
+
+
+_BOARD_TIMEOUT_S = 10
+
+
+def _format_post(post: dict[str, object]) -> str:
+    author = post["author_kind"] if post.get("author_job_id") is None else f"job:{post['author_job_id']}"
+    mentions = post.get("mentions") or []
+    target = f" to {', '.join(str(item) for item in mentions)}" if isinstance(mentions, list) and mentions else ""
+    phase = "-" if post.get("phase") is None else post["phase"]
+    body = str(post["body"])
+    return f"--- post {post['id']} phase {phase} {post['kind']} from {author}{target} at {post['created_at']}\n{body.rstrip()}\n"
+
+
+def _board(args: argparse.Namespace) -> int:
+    ask_url = os.environ.get("REFRACT_ASK_URL")
+    token = os.environ.get("REFRACT_ASK_TOKEN")
+    if not ask_url or not token:
+        sys.stderr.write("refract board requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+        return 1
+    try:
+        url = _worker_url(ask_url, f"/board/{args.board_command}")
+    except ValueError:
+        sys.stderr.write("REFRACT_ASK_URL is invalid.\n")
+        return 1
+    payload: dict[str, object] = {"token": token}
+    if args.board_command == "read":
+        payload.update(phase=args.phase, after=args.after, mentions=args.mentions)
+    elif args.board_command == "post":
+        try:
+            body = sys.stdin.buffer.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            sys.stderr.write("Standard input must be UTF-8 text.\n")
+            return 1
+        payload.update(kind=args.kind, body=body, mentions=[item.strip() for item in args.to.split(",") if item.strip()])
+    try:
+        request = Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=_BOARD_TIMEOUT_S) as response:
+            reply = json.load(response)
+        if args.board_command == "prompt":
+            output = str(reply["post"]["body"]).rstrip() + "\n"
+        elif args.board_command == "read":
+            output = "".join(_format_post(post) for post in reply["posts"])
+        else:
+            output = f"post {reply['post']['id']}\n"
+    except HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode("utf-8", errors="replace")).get("error")
+        except (ValueError, AttributeError):
+            detail = None
+        message = detail if isinstance(detail, str) and detail and token not in detail else f"HTTP {exc.code}"
+        sys.stderr.write(f"Board request failed: {message}\n")
+        return 1
+    except (OSError, URLError):
+        sys.stderr.write("Coordinator connection failed.\n")
+        return 1
+    except (ValueError, KeyError, TypeError):
+        sys.stderr.write("Board response is invalid.\n")
+        return 1
+    sys.stdout.write(output)
     return 0
 
 
@@ -438,6 +519,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_ask(args.question))
     if args.command == "update-steps":
         raise SystemExit(_update_steps())
+    if args.command == "board":
+        raise SystemExit(_board(args))
     if args.command == "doctor":
         raise SystemExit(_doctor())
     if args.command == "status":

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { daysUrl, jobPath, readRoute, routeRedirect, TABS, tabUrl } from "./router";
+import { boardPath, daysUrl, jobPath, readRoute, routeRedirect, TABS, tabUrl } from "./router";
 
 it("routes /dashboard and /dashboard/ without console filter parameters to the overview view with no redirect", () => {
   for (const path of ["/dashboard", "/dashboard/", "/dashboard/?utm=1"]) {
@@ -148,4 +148,16 @@ it("reads show_dismissed and show_removed filters when set to 1 and redirects ov
     show_removed: "1",
   });
   expect(readRoute(new URL("http://localhost/dashboard/jobs?show_dismissed=0&show_removed=false")).filters).toEqual({});
+});
+
+it("routes the board list and a board page to the boards view without a redirect", () => {
+  for (const path of ["/dashboard/boards", "/dashboard/boards/"]) {
+    const url = new URL(`http://localhost${path}`);
+    expect(readRoute(url)).toEqual({ view: "boards", jobId: null, boardId: null, filters: {}, tab: "transcript", days: 7 });
+    expect(routeRedirect(url)).toBeNull();
+  }
+  const board = new URL(`http://localhost${boardPath("a/b c")}`);
+  expect(board.pathname).toBe("/dashboard/boards/a%2Fb%20c");
+  expect(readRoute(board)).toMatchObject({ view: "boards", boardId: "a/b c" });
+  expect(routeRedirect(board)).toBeNull();
 });

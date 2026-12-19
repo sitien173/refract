@@ -33,7 +33,7 @@ CI runs the server tests on Linux, Windows, and macOS. Keep every change portabl
 - **Pinned docs.** `plugin/tests/test-contracts.sh` asserts exact phrases in `server/README.md`, `server/CLI_ARGUMENTS.md`, the plugin skills, and `plugin/skills/coordinating-work/references/tool-contract.md`. Read its assertions before editing those files.
 - **Manifests.** The plugin description must match across `plugin/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
 - **Example config.** `server/config.v4.toml` must load and use every supported key. Adding a config key means adding it there. Values stay placeholders such as `replace-me` or `example`.
-- **Project checkout writes.** Refract writes nothing into the project checkout. A user edits `<repo>/.refract/config.toml` by hand.
+- **Project checkout writes.** Refract writes into the project checkout only on a checkpoint restore that the Coordinator requests. A user edits `<repo>/.refract/config.toml` by hand.
 - **Credentials.** Target settings other than `env` are copied into job records. Credentials go in `env` or the CLI's own login, never in `args` or a prompt.
 
 ## Server conventions

@@ -669,3 +669,87 @@ export function answerSessionAsk(id: string, body: SessionAskAnswerBody, fetcher
     fetcher,
   );
 }
+
+export const BoardSummarySchema = z.object({
+  id: z.string(),
+  project: z.string(),
+  slug: z.string(),
+  status: z.string(),
+  current_phase: z.number().nullable().catch(null),
+  updated_at: z.string(),
+});
+export type BoardSummary = z.infer<typeof BoardSummarySchema>;
+
+export const BoardsResponseSchema = z.object({ boards: z.array(BoardSummarySchema) });
+export type BoardsResponse = z.infer<typeof BoardsResponseSchema>;
+
+export const BoardPhaseSchema = z.object({
+  number: z.number(),
+  title: z.string(),
+  status: z.string(),
+  files: z.array(z.string()),
+  depends_on: z.array(z.number()),
+  base_checkpoint: z.string().nullable(),
+  impl_checkpoint: z.string().nullable(),
+  impl_job: z.string().nullable(),
+  review_job: z.string().nullable(),
+  updated_at: z.string(),
+});
+export type BoardPhase = z.infer<typeof BoardPhaseSchema>;
+
+export const BoardPostSchema = z.object({
+  id: z.number(),
+  phase: z.number().nullable(),
+  author_kind: z.string(),
+  author_job_id: z.string().nullable(),
+  kind: z.string(),
+  body: z.string(),
+  mentions: z.array(z.string()),
+  created_at: z.string(),
+});
+export type BoardPost = z.infer<typeof BoardPostSchema>;
+
+export const BoardCheckpointSchema = z.object({
+  id: z.string(),
+  phase: z.number().nullable(),
+  label: z.string(),
+  manifest_sha: z.string(),
+  files: z.number(),
+  bytes: z.number(),
+  created_at: z.string(),
+});
+export type BoardCheckpoint = z.infer<typeof BoardCheckpointSchema>;
+
+export const BoardDetailSchema = z.object({
+  board: BoardSummarySchema.extend({
+    revision: z.number(),
+    state: z.record(z.string(), z.unknown()),
+    phases: z.array(BoardPhaseSchema),
+    claims: z.record(z.string(), z.array(z.string())),
+    created_at: z.string(),
+  }),
+  checkpoints: z.array(BoardCheckpointSchema),
+  posts: z.array(BoardPostSchema),
+  next_after: z.number(),
+});
+export type BoardDetail = z.infer<typeof BoardDetailSchema>;
+
+export const BoardDiffSchema = z.object({
+  changed: z.array(z.object({ path: z.string(), status: z.string(), binary: z.boolean() })),
+  patch: z.string(),
+  truncated: z.boolean(),
+});
+export type BoardDiff = z.infer<typeof BoardDiffSchema>;
+
+export function getBoards(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardsResponse> {
+  return request(BoardsResponseSchema, `${base}/boards`, { signal }, fetcher);
+}
+
+export function getBoard(id: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardDetail> {
+  return request(BoardDetailSchema, `${base}/boards/${encodeURIComponent(id)}`, { signal }, fetcher);
+}
+
+export function getBoardDiff(id: string, baseId: string, targetId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardDiff> {
+  const query = new URLSearchParams({ base: baseId, target: targetId });
+  return request(BoardDiffSchema, `${base}/boards/${encodeURIComponent(id)}/diff?${query}`, { signal }, fetcher);
+}

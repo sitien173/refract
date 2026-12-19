@@ -6,7 +6,7 @@ This file is the only owner of Coordinator progress rules. The three coordinator
 
 ## Scope
 
-The task list carries engineering task titles only and never carries credentials or sensitive data. It is a view and never replaces Git anchors or handover state.
+The task list carries engineering task titles only and never carries credentials or sensitive data. It is a view and never replaces the board state.
 
 ## Host Tool
 
