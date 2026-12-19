@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from refract.config import DaemonConfig, TargetConfig
-from refract.config.models import RemoteHostConfig
 from refract.logging_setup import get_logger
 from refract.models import TargetView
 from refract.runner.drivers import DriverRegistry, DriverResult
@@ -61,12 +60,7 @@ class TargetPool:
         elif held_probe:
             return
 
-    def _available(self, target: TargetConfig, remote: RemoteHostConfig | None) -> bool:
-        return self.drivers.available(target) if remote is None else self.drivers.remote_available(target, remote)
-
-    def eligible_targets(
-        self, target_ids: tuple[str, ...], plan: ExecutionPlan, remote: RemoteHostConfig | None = None,
-    ) -> list[str]:
+    def eligible_targets(self, target_ids: tuple[str, ...], plan: ExecutionPlan) -> list[str]:
         """Targets of `target_ids`, in order, that are available and have a closed circuit; claims nothing."""
         now = datetime.now(UTC)
         eligible = []
@@ -74,17 +68,15 @@ class TargetPool:
             target = plan.target(target_id)
             health = self.database.target_health(target_execution_key(target))
             open_until, probe_job = str(health["circuit_open_until"]), str(health.get("probe_job_id", ""))
-            if self._available(target, remote) and not self.is_circuit_open(open_until, now, probe_job):
+            if self.drivers.available(target) and not self.is_circuit_open(open_until, now, probe_job):
                 eligible.append(target_id)
         return eligible
 
-    def readmit_target(
-        self, target: TargetConfig, plan: ExecutionPlan, job_id: str, remote: RemoteHostConfig | None = None,
-    ) -> tuple[bool, bool]:
+    def readmit_target(self, target: TargetConfig, plan: ExecutionPlan, job_id: str) -> tuple[bool, bool]:
         """Admit a target the job already ran on for another attempt: (admitted, holds the half-open probe)."""
         claimed: list[str] = []
         key = target_execution_key(target)
-        admitted = self._admit_target(target, key, datetime.now(UTC), job_id, claimed, remote)
+        admitted = self._admit_target(target, key, datetime.now(UTC), job_id, claimed)
         return admitted, bool(claimed)
 
     def _release_capacity(self, target_id: str) -> None:
@@ -133,9 +125,7 @@ class TargetPool:
                 semaphore.release()
 
 
-    def _select_target(
-        self, target_ids: tuple[str, ...], plan: ExecutionPlan, job_id: str = "", remote: RemoteHostConfig | None = None,
-    ) -> tuple[TargetConfig | None, int]:
+    def _select_target(self, target_ids: tuple[str, ...], plan: ExecutionPlan, job_id: str = "") -> tuple[TargetConfig | None, int]:
         now = datetime.now(UTC)
         healthy: list[TargetConfig] = []
         claimed_probes: list[str] = []
@@ -143,7 +133,7 @@ class TargetPool:
         for target_id in target_ids:
             target = plan.target(target_id)
             target_key = target_execution_key(target)
-            if not self._admit_target(target, target_key, now, job_id, claimed_probes, remote):
+            if not self._admit_target(target, target_key, now, job_id, claimed_probes):
                 rejected += 1
                 continue
             healthy.append(target)
@@ -158,7 +148,7 @@ class TargetPool:
 
     def _admit_target(
         self, target: TargetConfig, target_key: str, now: datetime,
-        job_id: str, claimed_probes: list[str], remote: RemoteHostConfig | None = None,
+        job_id: str, claimed_probes: list[str],
     ) -> bool:
         health = self.database.target_health(target_key)
         open_until = str(health["circuit_open_until"])
@@ -167,7 +157,7 @@ class TargetPool:
             half_open = bool(open_until) and datetime.fromisoformat(open_until) <= now and not probe_job
         except ValueError:
             half_open = False
-        if self.is_circuit_open(open_until, now, probe_job) or not self._available(target, remote):
+        if self.is_circuit_open(open_until, now, probe_job) or not self.drivers.available(target):
             return False
         if half_open:
             if not job_id or not self.database.claim_target_probe(target_key, job_id, now.isoformat()):

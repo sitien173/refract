@@ -333,33 +333,55 @@ def _target(backend: str, **settings) -> TargetConfig:
     return TargetConfig("t", backend, **settings)
 
 
-# Refract-owned argv: permission flags come from the adapter. Model and reasoning travel as Request
-# fields, so they never appear here, except for codex, which carries them in args because the library
-# rejects `-c` beside Request.reasoning.
+# Refract-owned argv: permission flags and the codex profile come from the adapter. Model, reasoning,
+# and system prompt travel as Request fields, so they never appear here, except for a codex profile,
+# which carries model and reasoning in args because the library rejects `-c` beside Request.reasoning.
 _TARGET_ARGS_CASES = {
     'agy_plain': (
         _target('agy'),
         ('--dangerously-skip-permissions',),
     ),
     'agy_ignores_policy_fields': (
-        _target('agy', model='m', reasoning='r', args=('--x',)),
+        _target('agy', model='m', reasoning='r', system_prompt='s', backend_profile='bp', args=('--x',)),
         ('--dangerously-skip-permissions', '--x'),
     ),
     'codex_plain': (
         _target('codex'),
         ('--yolo',),
     ),
+    'codex_profile': (
+        _target('codex', backend_profile='bp'),
+        ('--yolo', '--profile', 'bp'),
+    ),
     'codex_model_follows_target_args': (
         _target('codex', model='m'),
         ('--yolo', '--model', 'm'),
+    ),
+    'codex_profile_model': (
+        _target('codex', model='m', backend_profile='bp'),
+        ('--yolo', '--profile', 'bp', '--model', 'm', '-c', 'model="m"'),
+    ),
+    'codex_profile_model_escaped': (
+        _target('codex', model='a\\b"c', backend_profile='bp'),
+        ('--yolo', '--profile', 'bp', '--model', 'a\\b"c', '-c', 'model="a\\\\b\\"c"'),
     ),
     'codex_reasoning_follows_target_args': (
         _target('codex', reasoning='high'),
         ('--yolo', '-c', 'model_reasoning_effort="high"'),
     ),
     'codex_all': (
-        _target('codex', model='m', reasoning='r', args=('--x', 'y')),
-        ('--yolo', '--x', 'y', '--model', 'm', '-c', 'model_reasoning_effort="r"'),
+        _target('codex', model='m', reasoning='r', system_prompt='s', backend_profile='bp', args=('--x', 'y')),
+        ('--yolo', '--x', 'y', '--profile', 'bp', '--model', 'm', '-c', 'model="m"',
+         '-c', 'model_reasoning_effort="r"'),
+    ),
+    'codex_profile_model_reasoning': (
+        _target('codex', model='m', reasoning='high', backend_profile='bp'),
+        ('--yolo', '--profile', 'bp', '--model', 'm', '-c', 'model="m"',
+         '-c', 'model_reasoning_effort="high"'),
+    ),
+    'codex_profile_reasoning_without_model': (
+        _target('codex', reasoning='high', backend_profile='bp'),
+        ('--yolo', '--profile', 'bp', '-c', 'model_reasoning_effort="high"'),
     ),
     'pi_plain': (
         _target('pi'),
@@ -370,7 +392,7 @@ _TARGET_ARGS_CASES = {
         ('--x', '--approve'),
     ),
     'pi_all': (
-        _target('pi', model='m', reasoning='r', args=('--x',)),
+        _target('pi', model='m', reasoning='r', system_prompt='s', backend_profile='bp', args=('--x',)),
         ('--x', '--approve'),
     ),
     'claude_plain': (
@@ -378,7 +400,7 @@ _TARGET_ARGS_CASES = {
         ('--permission-mode', 'bypassPermissions'),
     ),
     'claude_all': (
-        _target('claude', model='m', reasoning='r', args=('--x',)),
+        _target('claude', model='m', reasoning='r', system_prompt='s', backend_profile='bp', args=('--x',)),
         ('--permission-mode', 'bypassPermissions', '--x'),
     ),
     'unknown_backend_passthrough': (
@@ -453,42 +475,46 @@ def test_request_maps_unset_target_fields_to_none(monkeypatch) -> None:
 
 def test_request_carries_target_policy_and_call_values(monkeypatch) -> None:
     request = _captured_request(
-        monkeypatch, _target("claude", model="m", reasoning="r"), session_id="sess", timeout_s=9,
+        monkeypatch, _target("claude", model="m", reasoning="r", system_prompt="s"), session_id="sess", timeout_s=9,
     )
 
-    assert (request.driver, request.model, request.reasoning, request.system_prompt) == ("claude", "m", "r", None)
+    assert (request.driver, request.model, request.reasoning, request.system_prompt) == ("claude", "m", "r", "s")
     assert (request.session_id, request.timeout_s) == ("sess", 9)
 
 
 # Fields the previous drivers ignored; the library would reject them as unsupported_option.
 _DROPPED_FIELDS = [
+    ("codex", "system_prompt"),
     ("agy", "reasoning"),
+    ("agy", "system_prompt"),
 ]
 
 
 @pytest.mark.parametrize(("backend", "field"), _DROPPED_FIELDS)
 def test_request_drops_fields_the_backend_ignored_before(monkeypatch, backend, field) -> None:
-    request = _captured_request(monkeypatch, _target(backend, model="m", reasoning="r"))
+    request = _captured_request(monkeypatch, _target(backend, model="m", reasoning="r", system_prompt="s"))
 
     assert getattr(request, field) is None
     assert request.model == (None if backend == "codex" else "m")
 
 
-@pytest.mark.parametrize("backend", ["claude", "pi"])
-def test_request_keeps_reasoning_the_backend_supports(monkeypatch, backend) -> None:
-    request = _captured_request(monkeypatch, _target(backend, reasoning="r"))
+@pytest.mark.parametrize(("backend", "field"), [
+    ("claude", "reasoning"), ("claude", "system_prompt"), ("pi", "reasoning"), ("pi", "system_prompt"),
+])
+def test_request_keeps_fields_the_backend_supports(monkeypatch, backend, field) -> None:
+    request = _captured_request(monkeypatch, _target(backend, reasoning="r", system_prompt="s"))
 
-    assert request.reasoning == "r"
+    assert getattr(request, field) == {"reasoning": "r", "system_prompt": "s"}[field]
 
 
 @pytest.mark.parametrize(
     "settings",
     [
-        {"model": "m", "reasoning": "high"},
-        {"reasoning": "high"},
+        {"backend_profile": "bp", "model": "m", "reasoning": "high"},
+        {"backend_profile": "bp", "reasoning": "high"},
         {"reasoning": "high", "args": ["-c", "web_search=live"]},
     ],
-    ids=["model-reasoning", "reasoning", "reasoning-with-config-args"],
+    ids=["profile-model-reasoning", "profile-reasoning", "reasoning-with-config-args"],
 )
 def test_codex_target_is_not_rejected_for_reasoning(tmp_path, settings) -> None:
     target = _target("codex", **settings)
@@ -501,8 +527,8 @@ def test_codex_target_is_not_rejected_for_reasoning(tmp_path, settings) -> None:
     assert result.error_code == "bad_cwd"
 
 
-def test_codex_target_moves_model_and_reasoning_out_of_the_request(monkeypatch) -> None:
-    request = _captured_request(monkeypatch, _target("codex", model="m", reasoning="high"))
+def test_codex_profile_target_moves_model_and_reasoning_out_of_the_request(monkeypatch) -> None:
+    request = _captured_request(monkeypatch, _target("codex", backend_profile="bp", model="m", reasoning="high"))
 
     assert (request.model, request.reasoning) == (None, None)
 

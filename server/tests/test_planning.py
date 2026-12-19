@@ -4,12 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from refract.config import TargetConfig, load_config
-from refract.config.models import RemoteHostConfig
+from refract.config import load_config
 from refract.runner.planning import (
-    AgentUnroutedError,
     execution_plan_data,
-    located_plan,
     parse_execution_plan,
     resolve_execution_plan,
     target_execution_key,
@@ -43,21 +40,6 @@ def test_plan_ignores_legacy_persisted_context_window(tmp_path) -> None:
     assert "context_window" not in data["targets"][0]
     data["targets"][0]["context_window"] = 200000
     assert parse_execution_plan(data) == plan
-
-
-def test_stored_plan_with_removed_target_keys_parses(tmp_path) -> None:
-    catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan("impl", catalog, "balanced")
-    data = execution_plan_data(plan)
-    assert "backend_profile" not in data["targets"][0]
-    assert "system_prompt" not in data["targets"][0]
-    data["targets"][0].update(backend_profile="old", system_prompt="old prompt")
-    assert parse_execution_plan(data) == plan
-
-
-def test_target_key_is_stable_after_removed_target_keys() -> None:
-    target = TargetConfig(id="primary", backend="codex", model="m", reasoning="high")
-    assert target_execution_key(target) == "primary:5dd1673af6afe200"
 
 
 def test_other_plan_snapshot_round_trips(tmp_path) -> None:
@@ -673,26 +655,3 @@ def test_plan_rejects_invalid_selection_strategy(tmp_path, bad_strategy) -> None
 
     with pytest.raises(ValueError, match="invalid target selection"):
         parse_execution_plan(data)
-
-
-def test_located_plan_keeps_targets_at_the_project_location(tmp_path) -> None:
-    local = TargetConfig(id="local", backend="codex", env={"A": "1"})
-    remote = TargetConfig(id="cc/opus", backend="claude", remote_id="homepc", env={"B": "2"})
-    homepc = RemoteHostConfig("homepc")
-    plan = resolve_execution_plan("impl", config(tmp_path / "home", (local, remote), (homepc,)), "balanced")
-    on_host = located_plan(plan, "homepc")
-    assert [target.id for target in on_host.targets] == ["cc/opus"]
-    assert on_host.selection.targets == ("cc/opus",)
-    assert on_host.environment_targets == ("cc/opus",)
-    here = located_plan(plan, "")
-    assert (here.selection.targets, here.environment_targets) == (("local",), ("local",))
-    with pytest.raises(AgentUnroutedError, match="homepc"):
-        located_plan(resolve_execution_plan("impl", config(tmp_path / "a", (local,)), "balanced"), "homepc")
-    with pytest.raises(AgentUnroutedError, match="local"):
-        located_plan(resolve_execution_plan("impl", config(tmp_path / "b", (remote,), (homepc,)), "balanced"), "")
-
-
-def test_remote_id_changes_the_target_key() -> None:
-    local = TargetConfig(id="primary", backend="codex", model="m", reasoning="high")
-    assert target_execution_key(local) == "primary:5dd1673af6afe200"
-    assert target_execution_key(replace(local, remote_id="homepc")) != target_execution_key(local)

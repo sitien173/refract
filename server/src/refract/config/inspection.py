@@ -21,7 +21,7 @@ MAX_CONFIG_ERROR_LENGTH = 512
 Scope = Literal["global", "project"]
 Loc = tuple[str | int, ...]
 
-_TARGET_TEXT = frozenset({"model", "reasoning"})
+_TARGET_TEXT = frozenset({"model", "reasoning", "system_prompt"})
 _TARGET_NUMBERS = frozenset({"max_concurrency"})
 _TYPE_CODES = frozenset({
     "string_type", "int_type", "bool_type", "dict_type", "list_type", "model_type",
@@ -63,9 +63,6 @@ _FIXED_MESSAGES = {
     "profile_cycle": "Profile inheritance cycle",
     "project_unknown_target": "Project config cannot add targets",
     "project_duplicate_target": "Duplicate project target override",
-    "duplicate_remote": "Duplicate remote id",
-    "unknown_remote": "Target remote_id names an undeclared remote",
-    "remote_name": "Remote id or ssh_profile contains invalid characters",
 }
 _HINTS = {
     "missing": "Add the required key.",
@@ -164,6 +161,8 @@ def _target_type(loc: Loc, code: str) -> str:
         return "Target has invalid retry settings"
     if tail in _TARGET_NUMBERS:
         return "Target setting must be a positive integer"
+    if tail == "backend_profile":
+        return "Target backend_profile must be a string"
     if tail in _TARGET_TEXT:
         return "Target settings must be strings"
     return "Invalid target declaration"

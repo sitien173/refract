@@ -1,8 +1,7 @@
-"""Probe provider quotas from CLI logins, local or on a remote host, and cache normalized readings."""
+"""Probe provider quotas from local CLI logins and cache normalized readings."""
 
 from __future__ import annotations
 
-import asyncio
 import http.client
 import json
 import math
@@ -22,9 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 
-from refract.config.models import RemoteHostConfig
 from refract.logging_setup import get_logger
-from refract.remote.transport import RemoteError, call
 from refract.runner.agy_catalog import run_agy_command
 
 log = get_logger("quotas")
@@ -34,8 +31,6 @@ CACHE_TTL_S: float = 300.0
 REFRESH_MIN_INTERVAL_S: float = 10.0
 REMOTE_TIMEOUT_S: float = 5.0
 AGY_USAGE_TIMEOUT_S: float = 20.0
-# The host fetches with REMOTE_TIMEOUT_S or runs agy with AGY_USAGE_TIMEOUT_S; ssh adds its own start time.
-REMOTE_QUOTA_TIMEOUT_S: float = 40.0
 MAX_RESPONSE_BYTES: int = 256 * 1024
 
 _DISABLED_HINT = "Quota probes are off"
@@ -558,41 +553,13 @@ def _probe_antigravity() -> tuple[_QuotaWindow, ...]:
     return _parse_antigravity_usage(payload)
 
 
-_REMOTE_STATUSES = frozenset({"no_login", "login_expired", "unavailable"})
-
-
-def _probe_remote(provider: str, remote: RemoteHostConfig) -> tuple[_QuotaWindow, ...]:
-    """Ask the host for the raw usage from its own login; the credentials stay on the host."""
-    url = {"claude": _CLAUDE_USAGE_URL, "codex": _CODEX_USAGE_URL}.get(provider, "")
-    control: dict[str, object] = {"provider": provider, "url": url, "user_agent": _user_agent()}
-    try:
-        reply = asyncio.run(call(remote, "quota", control, timeout_s=REMOTE_QUOTA_TIMEOUT_S))
-    except RemoteError as exc:
-        raise _ProbeFailure("unavailable", str(exc)) from None
-    status = reply.get("status")
-    if status != "ok":
-        hint = _non_empty_str(reply.get("hint")) or "probe failed"
-        raise _ProbeFailure(status if isinstance(status, str) and status in _REMOTE_STATUSES else "error", hint)
-    body = reply.get("body")
-    if not isinstance(body, str) or len(body) > MAX_RESPONSE_BYTES:
-        raise _ProbeFailure("error", "invalid response")
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        raise _ProbeFailure("error", "invalid response") from None
-    parse = {"claude": _parse_claude_usage, "codex": _parse_codex_usage}.get(provider, _parse_antigravity_usage)
-    return parse(payload)
-
-
-def _probe_entry(provider: str, remote: RemoteHostConfig | None = None) -> _QuotaEntry:
+def _probe_entry(provider: str) -> _QuotaEntry:
     if provider not in _PROVIDER_SPECS:
         raise ValueError(f"Unknown quota provider: {provider!r}")
     if not probing_enabled():
         return _make_entry(provider, status="disabled", hint=_DISABLED_HINT)
     try:
-        if remote is not None:
-            windows = _probe_remote(provider, remote)
-        elif provider == "claude":
+        if provider == "claude":
             windows = _probe_claude()
         elif provider == "codex":
             windows = _probe_codex()
@@ -624,7 +591,7 @@ class _CacheSlot:
 
 
 class QuotaMonitor:
-    """In-memory quota monitor, cached per provider and remote, with single-flight probing."""
+    """In-memory, per-provider cached quota monitor with single-flight probing."""
 
     def __init__(
         self,
@@ -637,29 +604,26 @@ class QuotaMonitor:
         # Public so a config reload can change it; the dashboard polls at this interval.
         self.ttl_s = ttl_s
         self._refresh_min_interval_s = refresh_min_interval_s
-        self._guard = threading.Lock()
-        # Keyed by provider and remote id; an empty id is the local login.
-        self._locks: dict[tuple[str, str], threading.Lock] = {}
-        self._slots: dict[tuple[str, str], _CacheSlot] = {}
+        self._locks: dict[str, threading.Lock] = {
+            provider: threading.Lock() for provider in PROVIDERS
+        }
+        self._slots: dict[str, _CacheSlot] = {
+            provider: _CacheSlot() for provider in PROVIDERS
+        }
 
     def probing_enabled(self) -> bool:
         """Return False when ``REFRACT_QUOTA_PROBE=0``, otherwise True."""
         return probing_enabled()
 
-    def read(
-        self, provider: str, *, force: bool = False, remote: RemoteHostConfig | None = None,
-    ) -> dict[str, object]:
-        """Return the normalized quota entry for ``provider`` on ``remote``, probing at most once per window."""
+    def read(self, provider: str, *, force: bool = False) -> dict[str, object]:
+        """Return the normalized quota entry for ``provider``, probing at most once per window."""
         if provider not in _PROVIDER_SPECS:
             raise ValueError(f"Unknown quota provider: {provider!r}")
         if not self.probing_enabled():
             return _make_entry(provider, status="disabled", hint=_DISABLED_HINT).to_dict()
 
-        key = (provider, remote.id if remote else "")
-        with self._guard:
-            lock = self._locks.setdefault(key, threading.Lock())
-            slot = self._slots.setdefault(key, _CacheSlot())
-        with lock:
+        with self._locks[provider]:
+            slot = self._slots[provider]
             now = self._clock()
             cache_window = (
                 min(self.ttl_s, self._refresh_min_interval_s) if force else self.ttl_s
@@ -667,7 +631,7 @@ class QuotaMonitor:
             if slot.entry is not None and (now - slot.cached_at) < cache_window:
                 return slot.entry.to_dict()
 
-            entry = _probe_entry(provider, remote)
+            entry = _probe_entry(provider)
             if entry.status == "disabled":
                 return entry.to_dict()
             if entry.status == "ok":
@@ -693,7 +657,6 @@ class QuotaMonitor:
                         extra={
                             "event": "quotas.probe_failed",
                             "provider": provider,
-                            "remote": key[1],
                             "status": entry.status,
                         },
                     )
@@ -708,7 +671,6 @@ __all__ = [
     "MAX_RESPONSE_BYTES",
     "PROVIDERS",
     "REFRESH_MIN_INTERVAL_S",
-    "REMOTE_QUOTA_TIMEOUT_S",
     "REMOTE_TIMEOUT_S",
     "QuotaMonitor",
     "probing_enabled",

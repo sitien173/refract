@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-- Jobs can run on a project on another host. Declare the host as a `[[remotes]]` entry with `id`, `ssh_profile`, `base_dir`, and `enable_quota_probe`, then pass `path` as `ssh://<remote id>/<absolute path>` to `list` and `submit`. A target with `remote_id` runs only for projects on that remote, and a target without it runs only for local projects. The worker CLI runs on the host over SSH with the host's own login, and `refract ask` and `refract update-steps` reach the daemon through an SSH reverse tunnel while the daemon stays bound to loopback. With `enable_quota_probe = true`, the host reads its own provider quotas for the quota gate. Refract runs `python3` on the host and reports "python3 is not on PATH on <remote id>" when it is missing. See Remote projects in `server/README.md`.
-- Breaking: targets no longer accept `backend_profile` or `system_prompt`, and a config that sets either key fails to load. Move a Codex profile into `args` as `["--profile", "<name>"]`, and a Claude Code or Pi system prompt into `args` as `["--system-prompt", "<text>"]`. Session keys of targets that never set these keys do not change.
-
 ## 5.0.0 - 2026-12-18
 
 - Relay channel permission requests to the dashboard and Telegram for Allow or Deny decisions.

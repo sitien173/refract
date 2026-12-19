@@ -36,8 +36,7 @@ from refract.models import (
     JobView,
     OrchestrationError,
 )
-from refract.remote.transport import RemoteError
-from refract.runner.projects import git_root, remote_path_error
+from refract.runner.projects import git_root
 from refract.runner.submission import plan_error, validate_review_of
 from refract.runtime import Runtime
 from refract.scheduling.waiting import validate_job_ids
@@ -400,9 +399,7 @@ async def list_jobs(
     project = await run_sync(runtime.resolve_project, path)
     active, recent, _more_recent = await run_db(runtime.database.job_overview, project.id)
     try:
-        catalog = await run_sync(runtime.catalogs.for_root, project.root if project.root.startswith("ssh://") else Path(project.root))
-    except RemoteError as exc:
-        raise remote_path_error(exc) from exc
+        catalog = await run_sync(runtime.catalogs.for_root, Path(project.root))
     except ValueError as exc:
         raise plan_error(exc) from exc
     return _render_payload(profiles_payload({
@@ -495,6 +492,6 @@ async def publish_progress(
     runtime = _runtime(ctx)
     validated_title = _validate_progress_title(title, "title")
     validated_steps = _validate_progress_steps(steps)
-    root = (await run_sync(runtime.resolve_project, path)).root if path.startswith("ssh://") else (await run_sync(git_root, path)).as_posix()
-    runtime.publish_progress(root, validated_title, validated_steps)
+    root = await run_sync(git_root, path)
+    runtime.publish_progress(root.as_posix(), validated_title, validated_steps)
     return _render_payload({"ok": True})
