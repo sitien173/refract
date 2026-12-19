@@ -72,7 +72,7 @@
     <div class="diagram-container">
       <svg viewBox="0 0 1080 608" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="refract_system_architecture-title refract_system_architecture-desc">
         <title id="refract_system_architecture-title">Refract system architecture</title>
-        <desc id="refract_system_architecture-desc">The Coordinator calls the Refract daemon over MCP, and the dashboard calls its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and target executor to worker CLIs. Workers ask questions and post steps back through the HTTP API. The quota monitor reads provider usage on request.</desc>
+        <desc id="refract_system_architecture-desc">The Coordinator calls the Refract daemon over MCP, and the dashboard calls its HTTP API. The runtime loads the config files, stores jobs and plan boards in SQLite, and queues jobs through the scheduler and target executor to worker CLIs. Workers edit the project files, and ask questions, post steps, and read and post board entries through the HTTP API. The runtime captures the project files into the checkpoint store and restores them on request. The quota monitor reads provider usage on request.</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
@@ -97,9 +97,13 @@
         <path d="M 616,248 H 692 Q 700,248 700,240 V 200" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
         <path d="M 764,200 V 296" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
         <path d="M 808,328 H 880" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
+        <path d="M 616,272 H 632 Q 640,272 640,280 V 440 Q 640,448 648,448 H 656" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
+        <path d="M 960,360 V 416" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
+        <path d="M 880,436 H 808" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
+        <path d="M 808,460 H 880" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
         <path d="M 348,360 V 416" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
         <path d="M 272,448 H 200" stroke="#4f5d75" stroke-width="1.2" fill="none" marker-end="url(#arrow)"/>
-        <path d="M 960,360 V 512 Q 960,520 952,520 H 448 Q 440,520 440,512 V 352 Q 440,344 432,344 H 424" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" fill="none" marker-end="url(#arrow)"/>
+        <path d="M 1040,328 H 1052 Q 1060,328 1060,336 V 512 Q 1060,520 1052,520 H 448 Q 440,520 440,512 V 352 Q 440,344 432,344 H 424" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" fill="none" marker-end="url(#arrow)"/>
 
         <!-- Arrow labels -->
         <rect x="222.5" y="151" width="27" height="12" rx="2" fill="#f5f5f5"/>
@@ -116,10 +120,16 @@
         <text x="800" y="252" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DISPATCH</text>
         <rect x="825" y="307" width="38" height="12" rx="2" fill="#f5f5f5"/>
         <text x="844" y="316" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SPAWN</text>
+        <rect x="943.5" y="383" width="33" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="960" y="392" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EDIT</text>
+        <rect x="819" y="431" width="50" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="844" y="440" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CAPTURE</text>
+        <rect x="819" y="455" width="50" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="844" y="464" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESTORE</text>
         <rect x="217" y="431" width="38" height="12" rx="2" fill="#f5f5f5"/>
         <text x="236" y="440" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PROBE</text>
-        <rect x="622" y="515" width="156" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="700" y="524" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">REFRACT ASK · UPDATE-STEPS</text>
+        <rect x="649.5" y="515" width="201" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="750" y="524" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">REFRACT ASK · UPDATE-STEPS · BOARD</text>
 
         <!-- Node: Coordinator -->
         <rect x="40" y="136" width="160" height="64" rx="6" fill="#f5f5f5"/>
@@ -155,14 +165,14 @@
         <rect x="280" y="144" width="27" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.4"/>
         <text x="293.5" y="153" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">MCP</text>
         <text x="348" y="174" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">MCP server</text>
-        <text x="348" y="190" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">jobs</text>
+        <text x="348" y="190" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">jobs · board · checkpoint</text>
         <!-- Node: HTTP API -->
         <rect x="272" y="296" width="152" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="272" y="296" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <rect x="280" y="304" width="32" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.4"/>
         <text x="296" y="313" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HTTP</text>
         <text x="348" y="334" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">HTTP API</text>
-        <text x="348" y="350" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">dashboard · /ask · /steps</text>
+        <text x="348" y="350" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">dashboard · /ask · /board</text>
         <!-- Node: Quota monitor -->
         <rect x="272" y="416" width="152" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="272" y="416" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
@@ -176,14 +186,14 @@
         <rect x="472" y="224" width="32" height="12" rx="2" fill="none" stroke="#bf4520" stroke-width="0.8" stroke-opacity="0.5"/>
         <text x="488" y="233" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
         <text x="540" y="254" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Runtime</text>
-        <text x="540" y="270" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">jobs · steps · questions</text>
+        <text x="540" y="270" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">jobs · boards · questions</text>
         <!-- Node: SQLite store -->
         <rect x="464" y="376" width="152" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="464" y="376" width="152" height="64" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
         <rect x="472" y="384" width="22" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.5"/>
         <text x="483" y="393" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DB</text>
         <text x="540" y="414" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">SQLite store</text>
-        <text x="540" y="430" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">jobs · attempts · health</text>
+        <text x="540" y="430" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">jobs · attempts · boards</text>
         <!-- Node: Scheduler -->
         <rect x="656" y="136" width="152" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="656" y="136" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
@@ -198,6 +208,13 @@
         <text x="680" y="313" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">EXEC</text>
         <text x="732" y="334" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Target executor</text>
         <text x="732" y="350" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">breaker · session lock</text>
+        <!-- Node: Checkpoint store -->
+        <rect x="656" y="416" width="152" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="656" y="416" width="152" height="64" rx="6" fill="#2d3142" stroke="#4f5d75" stroke-width="1" fill-opacity="0.05"/>
+        <rect x="664" y="424" width="32" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.5"/>
+        <text x="680" y="433" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SNAP</text>
+        <text x="732" y="454" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Checkpoint store</text>
+        <text x="732" y="470" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">content-addressed</text>
         <!-- Node: Worker CLIs -->
         <rect x="880" y="296" width="160" height="64" rx="6" fill="#f5f5f5"/>
         <rect x="880" y="296" width="160" height="64" rx="6" fill="#2d3142" stroke="#2d3142" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
@@ -205,6 +222,13 @@
         <text x="901.5" y="313" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
         <text x="960" y="334" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Worker CLIs</text>
         <text x="960" y="350" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">codex · claude · pi · agy</text>
+        <!-- Node: Project files -->
+        <rect x="880" y="416" width="160" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="880" y="416" width="160" height="64" rx="6" fill="#2d3142" stroke="#2d3142" stroke-width="1" fill-opacity="0.03" stroke-opacity="0.30"/>
+        <rect x="888" y="424" width="27" height="12" rx="2" fill="none" stroke="#5a6580" stroke-width="0.8" stroke-opacity="0.22"/>
+        <text x="901.5" y="433" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DIR</text>
+        <text x="960" y="454" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Project files</text>
+        <text x="960" y="470" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Git root or directory</text>
 
         <!-- Legend strip -->
         <line x1="40" y1="546" x2="1040" y2="546" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.10"/>

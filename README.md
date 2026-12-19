@@ -21,13 +21,13 @@ Refract has two parts:
 
 ![Refract system architecture](docs/diagrams/refract_system_architecture.svg)
 
-The Coordinator calls the daemon over MCP. The dashboard calls its HTTP API. The runtime loads the config files, stores jobs in SQLite, and queues them through the scheduler and the target executor to worker CLIs. Workers send questions and progress steps back through the HTTP API.
+The Coordinator calls the daemon over MCP. The dashboard calls its HTTP API. The runtime loads the config files, stores jobs and plan boards in SQLite, and queues jobs through the scheduler and the target executor to worker CLIs. Workers edit the project files. They send questions and progress steps, and read and post board entries, through the HTTP API. The runtime captures the project files into the checkpoint store and restores them only when the Coordinator asks.
 
 ### Data flow
 
 ![Refract data flow](docs/diagrams/refract_data_flow_diagram.svg)
 
-Each job moves through six steps: submit, route, queue, run, settle, and collect. When a failed attempt is replay-safe, the daemon retries it or falls back to the next target inside the same job.
+Each job moves through six steps: submit, route, queue, run, settle, and collect. For a plan phase, the Coordinator posts the phase prompt to the board and submits the job with `phase`. The worker reads that prompt with `refract board prompt` and posts its journal to the board. The Coordinator collects the result with `wait` and reviews a checkpoint diff. When a failed attempt is replay-safe, the daemon retries it or falls back to the next target inside the same job.
 
 ### Features
 
