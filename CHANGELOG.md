@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remove the Just the Docs documentation site in `site/` and its GitHub Pages workflow.
 - Breaking: remove the wrapper skills `brainstorm`, `write-plan`, `execute-plan`, `execute-plan-all`, and `report-issue`. Use `/refract:brainstorming`, `/refract:writing-plans`, `/refract:executing-plans`, `/refract:executing-plans-autonomously`, and `/refract:reporting-issues`.
 
 ## 5.0.0 - 2026-12-18
