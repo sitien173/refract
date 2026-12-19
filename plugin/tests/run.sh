@@ -5,7 +5,6 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 "${repo_root}/tests/test-contracts.sh"
-node --test "${repo_root}/tests/progress-rows.test.mjs"
 
 if command -v claude >/dev/null 2>&1; then
     claude plugin validate --strict "$repo_root"

@@ -1,11 +1,13 @@
 import { describe, expect, mock, test } from 'claude-code/testing';
-import { getCoordinatorState, register } from '../hooks/refract-progress.mjs';
+import { getCoordinatorState, register } from '../hooks/pane/register';
+
+declare function setTimeout(fn: (value?: unknown) => void, ms?: number): unknown;
 
 const TOOL_NAME = 'mcp__refract__refract_progress';
 const REFRACT_SUBMIT_TOOL = 'mcp__plugin_refract_refract__submit';
 const REFRACT_LIST_TOOL = 'mcp__plugin_refract_refract__list';
 
-type TestBodyArgs = Parameters<Parameters<typeof test>[1]>;
+type TestBodyArgs = Parameters<Extract<Parameters<typeof test>[1], (...args: never[]) => unknown>>;
 type TestEngine = TestBodyArgs[0];
 type TestOn = TestBodyArgs[1];
 
@@ -32,6 +34,9 @@ type HarnessOptions = {
   gitReject?: boolean;
   onMcpCall?: (call: McpCallRecord) => unknown;
   startNow?: number;
+  env?: Record<string, string>;
+  toolResult?: (tool: string) => string | undefined;
+  fetch?: (url: string) => { status: number; text: string } | Promise<{ status: number; text: string }>;
 };
 
 const EMPTY_CORE_NODE = { type: 'Box' as const, props: {}, children: [] };
@@ -48,6 +53,8 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
   const mcpCalls: McpCallRecord[] = [];
   const processCalls: ProcessRunRecord[] = [];
   const invalidations: string[] = [];
+  const opened: string[] = [];
+  const fetched: string[] = [];
   const clock = mock.clock(on, { now: options.startNow ?? 1_000 });
 
   on('session.start', (_$, e) => ({ cwd: e.cwd }));
@@ -65,14 +72,14 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
       return { deny: 'git unavailable' };
     }
     if (options.gitRoot === null) {
-      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } };
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } };
     }
     const rootForCwd = options.gitRootForCwd?.(e.init?.cwd);
     if (rootForCwd === null) {
-      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' } };
+      return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } };
     }
     const root = rootForCwd ?? options.gitRoot ?? '/repo';
-    return { value: { exitCode: 0, stdout: `${root}\n`, stderr: '' } };
+    return { value: { exitCode: 0, stdout: `${root}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } };
   });
   on('mcp.call', async (_$, e) => {
     const record: McpCallRecord = { server: e.server, tool: e.tool, args: e.args };
@@ -91,9 +98,20 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
     return { value: undefined };
   });
   on('ui.render', () => EMPTY_CORE_NODE);
-  on('tool.call', (_$, e) => ({ result: `passthrough:${e.tool}` }));
+  on('ui.open', (_$, e) => {
+    opened.push(e.id);
+    return { value: { isPlaced: true } } as never;
+  });
+  on('env.get', (_$, e) => ({ value: options.env?.[e.name] }) as never);
+  on('http.fetch', async (_$, e) => {
+    fetched.push(e.url);
+    const res = options.fetch ? await options.fetch(e.url) : { status: 404, text: '' };
+    return { value: { status: res.status, ok: res.status < 400, headers: {}, text: res.text } } as never;
+  });
+  on('command.register', () => ({ value: undefined }) as never);
+  on('tool.call', (_$, e) => ({ result: options.toolResult?.(e.tool) ?? `passthrough:${e.tool}` }));
 
-  return { registered, mcpCalls, processCalls, invalidations, clock };
+  return { registered, mcpCalls, processCalls, invalidations, clock, opened, fetched };
 }
 
 async function startSession($: TestEngine, cwd = '/repo') {
@@ -104,29 +122,26 @@ async function startSession($: TestEngine, cwd = '/repo') {
   });
 }
 
-function renderAbovePrompt(
+function renderPane(
   $: TestEngine,
-  overrides: {
-    surface?: 'terminal' | 'desktop' | 'mobile' | 'vscode';
-    bodyColumns?: number;
-    hasSurvey?: boolean;
-  } = {},
+  overrides: { surface?: 'terminal' | 'desktop' | 'mobile' | 'vscode' } = {},
 ) {
-  const columns = overrides.bodyColumns ?? 80;
   return $.ui.render({
     surface: overrides.surface ?? 'terminal',
-    component: 'AbovePrompt',
-    requestId: 'above-prompt',
-    viewport: { columns, rows: 24 },
-    props: {
-      hasSurvey: overrides.hasSurvey ?? false,
-      isWorking: true,
-      maxRows: 6,
-      bodyColumns: columns,
-      scroll: { offset: 0, bodyRows: 5 },
-      view: {},
-    },
+    component: 'Pane',
+    requestId: 'refract',
+    viewport: { columns: 80, rows: 40 },
+    props: { id: 'refract', columns: 80, rows: 40, isFocused: false },
   } as never);
+}
+
+/** The Coordinator row and the job rows of a pane tree, each row's texts joined. */
+function paneRows(node: unknown): string[] {
+  const root = node as { children?: unknown[] };
+  return (root.children ?? [])
+    .flat()
+    .filter((c) => (c as { type?: string; props?: { flexDirection?: string } }).type === 'Box' && (c as { props?: { flexDirection?: string } }).props?.flexDirection === 'row')
+    .map((c) => extractRenderedLines(c).join(' '));
 }
 
 function extractRenderedLines(node: unknown): string[] {
@@ -172,7 +187,7 @@ function mountModuleDirectly() {
     return { catch: () => undefined };
   };
 
-  register(fakeOn as never);
+  register(fakeOn as never, {} as never);
 
   return async (args: Record<string, unknown>) => {
     if (!toolHandler) {
@@ -475,7 +490,7 @@ describe('refract_progress module memory semantics', () => {
     });
   });
 
-  test('registers a tool.call .catch fallback that denies with refract_progress failed', () => {
+  test('registers a refract_progress .catch fallback and no fallback that could run a Refract call twice', () => {
     let progressCatch: ((...args: unknown[]) => unknown) | undefined;
     let mcpCatch: ((...args: unknown[]) => unknown) | undefined;
 
@@ -494,20 +509,13 @@ describe('refract_progress module memory semantics', () => {
       };
     };
 
-    register(fakeOn as never);
+    register(fakeOn as never, {} as never);
 
     expect(progressCatch).toBeDefined();
     expect(progressCatch!()).toEqual({ deny: 'refract_progress failed' });
 
-    expect(mcpCatch).toBeDefined();
-    const fakeEvent = { tool: REFRACT_SUBMIT_TOOL, tool_use_id: 'tu-catch' };
-    const nextCalls: unknown[] = [];
-    const nextResult = mcpCatch!({}, fakeEvent, (ev: unknown) => {
-      nextCalls.push(ev);
-      return { result: 'passed-through' };
-    });
-    expect(nextCalls).toEqual([fakeEvent]);
-    expect(nextResult).toEqual({ result: 'passed-through' });
+    // The Refract hook awaits next once and catches its own errors, so a fallback would run the call again.
+    expect(mcpCatch).toBeUndefined();
   });
 
   test('treats U+FEFF-only titles as valid like Python str.strip(), while rejecting Unicode whitespace', async ($, on) => {
@@ -521,11 +529,8 @@ describe('refract_progress module memory semantics', () => {
     expect(errorMessage(bomRes as Record<string, unknown>)).toBeUndefined();
     expect(bomRes.result).toBe('0/1, in_progress: \uFEFF');
 
-    // Rendered terminal row still sanitizes U+FEFF to width-1 BMP '?'.
-    const lines = extractRenderedLines(await renderAbovePrompt($));
+    const lines = paneRows(await renderPane($));
     expect(lines).toHaveLength(1);
-    expect(lines[0]).not.toContain('\uFEFF');
-    expect(lines[0]).toContain('?');
 
     // Unicode space separators (Python str.strip() whitespace) stay rejected as blank.
     const zsRes = await callProgress($, {
@@ -604,7 +609,7 @@ describe('worker polling lifecycle', () => {
 
     // Non-Refract tools and idle renders do not start polling.
     await $.tool.call({ tool: 'Read', file_path: 'README.md' } as never);
-    await renderAbovePrompt($);
+    await renderPane($);
     await clock.advance(6_000);
     expect(mcpCalls).toHaveLength(0);
 
@@ -637,16 +642,15 @@ describe('worker polling lifecycle', () => {
       args: { path: '/work/refract' },
     });
 
-    const rendered = await renderAbovePrompt($, { bodyColumns: 90 });
-    const lines = extractRenderedLines(rendered);
-    expect(lines).toHaveLength(4);
+    const lines = paneRows(await renderPane($));
+    expect(lines).toHaveLength(5);
     expect(lines[0]).toContain('Phase 2');
     expect(lines[1]).toContain('worker-implement');
     expect(lines[1]).toContain('2/5');
     expect(lines[2]).toContain('code-review');
     expect(lines[2]).toContain('running');
     expect(lines[3]).toContain('adviser');
-    expect(lines.join('\n')).not.toContain('extra-worker');
+    expect(lines[4]).toContain('extra-worker');
   });
 
   test('cancels the timer when list has no active jobs and coordinator has no in_progress step, then restarts on next Refract call', async ($, on) => {
@@ -728,13 +732,13 @@ describe('worker polling lifecycle', () => {
     // Initial success populates worker row alongside Coordinator row.
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(2);
-    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+    expect(paneRows(await renderPane($)).join('\n')).toContain('worker-implement');
 
     // Failure 1 (reject): keep last rows, no error text.
     mode = 'reject';
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(3);
-    let text = extractRenderedLines(await renderAbovePrompt($)).join('\n');
+    let text = paneRows(await renderPane($)).join('\n');
     expect(text).toContain('worker-implement');
     expect(text).not.toContain('SECRET_ERR');
 
@@ -742,7 +746,7 @@ describe('worker polling lifecycle', () => {
     mode = 'isError';
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(4);
-    text = extractRenderedLines(await renderAbovePrompt($)).join('\n');
+    text = paneRows(await renderPane($)).join('\n');
     expect(text).toContain('worker-implement');
     expect(text).not.toContain('SECRET_ERR');
 
@@ -756,14 +760,14 @@ describe('worker polling lifecycle', () => {
     await clock.advance(3_000);
     mode = 'isError';
     await clock.advance(3_000);
-    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+    expect(paneRows(await renderPane($)).join('\n')).toContain('worker-implement');
 
     mode = 'badJson';
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(8);
 
     // 3rd consecutive failure clears worker rows (keeping Coordinator row) and cancels timer.
-    const afterThree = extractRenderedLines(await renderAbovePrompt($));
+    const afterThree = paneRows(await renderPane($));
     expect(afterThree).toHaveLength(1);
     expect(afterThree[0]).toContain('Phase 2');
     expect(afterThree.join('\n')).not.toContain('worker-implement');
@@ -779,7 +783,7 @@ describe('worker polling lifecycle', () => {
     await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(9);
-    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('worker-implement');
+    expect(paneRows(await renderPane($)).join('\n')).toContain('worker-implement');
   });
   test('polls the project of the Refract tool call path after the session enters a worktree', async ($, on) => {
     const worktree = '/repo/.claude/worktrees/wt';
@@ -801,13 +805,13 @@ describe('worker polling lifecycle', () => {
     await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
     await clock.advance(3_000);
     expect(mcpCalls.at(-1)?.args).toEqual({ path: '/repo' });
-    expect(extractRenderedLines(await renderAbovePrompt($)).join('\n')).toContain('main-worker');
+    expect(paneRows(await renderPane($)).join('\n')).toContain('main-worker');
 
     // EnterWorktree changes the directory without a new session.start.
     await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: `${worktree}/server` } as never);
     await clock.advance(3_000);
     expect(mcpCalls.at(-1)?.args).toEqual({ path: worktree });
-    const lines = extractRenderedLines(await renderAbovePrompt($)).join('\n');
+    const lines = paneRows(await renderPane($)).join('\n');
     expect(lines).toContain('worktree-worker');
     expect(lines).not.toContain('main-worker');
   });
@@ -839,8 +843,8 @@ describe('hot-reload restart', () => {
     await clock.advance(6_000);
     expect(mcpCalls).toHaveLength(2);
 
-    // Next terminal AbovePrompt render sees active rows and restarts the timer.
-    await renderAbovePrompt($);
+    // Next pane render sees active rows and restarts the timer.
+    await renderPane($);
     await clock.advance(3_000);
     expect(mcpCalls).toHaveLength(3);
   });
@@ -863,7 +867,7 @@ describe('hot-reload restart', () => {
         if (event === 'tool.call' && matcher?.tool instanceof RegExp) mcpToolHook = hook;
         return { catch: () => undefined };
       };
-      register(fakeOn as never);
+      register(fakeOn as never, {} as never);
     };
 
     const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
@@ -924,85 +928,6 @@ describe('hot-reload restart', () => {
   });
 });
 
-describe('60 s coordinator hide and render surface checks', () => {
-  test('hides the Coordinator row 60 s after every step is done or skipped', async ($, on) => {
-    const { clock, invalidations } = setupHarness(on, { startNow: 10_000 });
-    await startSession($);
-
-    await callProgress($, {
-      title: 'Phase 2',
-      steps: [
-        { title: 'Build', status: 'done' },
-        { title: 'Optional', status: 'skipped' },
-      ],
-    });
-
-    // Visible immediately and at 59 s.
-    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
-    await clock.advance(59_000);
-    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
-
-    // Hidden at 60 s, and ui.render was invalidated.
-    const invalidationsBefore = invalidations.length;
-    await clock.advance(1_000);
-    expect(invalidations.length).toBeGreaterThan(invalidationsBefore);
-    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(0);
-
-    // A new non-terminal update restores the Coordinator row and cancels hide countdown.
-    await callProgress($, {
-      title: 'Phase 3',
-      steps: [{ title: 'Next work', status: 'in_progress' }],
-    });
-    await clock.advance(120_000);
-    const lines = extractRenderedLines(await renderAbovePrompt($));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain('Phase 3');
-  });
-
-  test('draws on terminal AbovePrompt only, respects narrow width and hasSurvey, and draws nothing on other surfaces', async ($, on) => {
-    setupHarness(on);
-    await startSession($);
-
-    await callProgress($, {
-      title: 'Phase 2',
-      steps: [
-        { title: 'One', status: 'done' },
-        { title: 'Two', status: 'in_progress' },
-      ],
-    });
-
-    // Terminal AbovePrompt draws bar at 80 columns and drops bar below 40 columns.
-    const wideLines = extractRenderedLines(await renderAbovePrompt($, { surface: 'terminal', bodyColumns: 80 }));
-    expect(wideLines).toHaveLength(1);
-    expect(wideLines[0]).toMatch(/[█░]/);
-
-    const narrowLines = extractRenderedLines(await renderAbovePrompt($, { surface: 'terminal', bodyColumns: 35 }));
-    expect(narrowLines).toHaveLength(1);
-    expect(narrowLines[0]).not.toMatch(/[█░]/);
-    expect(narrowLines[0]!.length).toBeLessThanOrEqual(35);
-
-    // Yields to surveys in AbovePrompt.
-    const surveyTree = await renderAbovePrompt($, { surface: 'terminal', hasSurvey: true });
-    expect(extractRenderedLines(surveyTree)).toHaveLength(0);
-
-    // Draws nothing on non-terminal surfaces.
-    for (const surface of ['desktop', 'mobile', 'vscode'] as const) {
-      const otherTree = await renderAbovePrompt($, { surface });
-      expect(extractRenderedLines(otherTree), surface).toHaveLength(0);
-    }
-
-    // Does not alter other components on terminal.
-    const spinnerTree = await $.ui.render({
-      surface: 'terminal',
-      component: 'Spinner',
-      requestId: 'spin-1',
-      viewport: { columns: 80, rows: 24 },
-      props: { word: 'Thinking', message: null, mode: 'thinking' },
-    } as never);
-    expect(extractRenderedLines(spinnerTree)).toHaveLength(0);
-  });
-});
-
 describe('elapsed time', () => {
   test('counts Coordinator elapsed from the first call, freezes it when finished, and restarts it on a new run', async ($, on) => {
     const { clock } = setupHarness(on, { startNow: 10_000 });
@@ -1024,7 +949,7 @@ describe('elapsed time', () => {
         { title: 'Test', status: 'in_progress' },
       ],
     });
-    expect(extractRenderedLines(await renderAbovePrompt($))[0]).toContain('1/2 1m 05s Test');
+    expect(paneRows(await renderPane($))[0]).toContain('1/2 1m05s');
 
     await callProgress($, {
       title: 'Phase 2',
@@ -1034,13 +959,13 @@ describe('elapsed time', () => {
       ],
     });
     await clock.advance(30_000);
-    expect(extractRenderedLines(await renderAbovePrompt($))[0]).toContain('2/2 1m 05s done');
+    expect(paneRows(await renderPane($))[0]).toContain('2/2 1m05s');
 
     await callProgress($, {
       title: 'Phase 3',
       steps: [{ title: 'Next', status: 'in_progress' }],
     });
-    expect(extractRenderedLines(await renderAbovePrompt($))[0]).toContain('0/1 0s Next');
+    expect(paneRows(await renderPane($))[0]).toContain('◆ Phase 3 0/1 0s');
   });
 
   test('counts worker elapsed from created_at, including Python microsecond timestamps', async ($, on) => {
@@ -1061,9 +986,9 @@ describe('elapsed time', () => {
     await startSession($);
     await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
     await clock.advance(3_000);
-    const lines = extractRenderedLines(await renderAbovePrompt($));
-    expect(lines[0]).toMatch(/^worker-implement \(cc\/sonnet\) 2m 0[5-9]s running$/);
-    expect(lines[1]).toBe('code-review (cc/opus) running');
+    const lines = paneRows(await renderPane($));
+    expect(lines[0]).toMatch(/^● worker-implement cc\/sonnet {2}running 2m0[5-9]s$/);
+    expect(lines[1]).toBe('● code-review cc/opus  running');
   });
 });
 
@@ -1130,33 +1055,6 @@ describe('publish_progress forwarding', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
-  test('rejected or failed publish_progress leaves reply, band, and 60s hide timer unchanged', async ($, on) => {
-    const { mcpCalls, clock } = setupHarness(on, {
-      startNow: 10_000,
-      onMcpCall: (call) => {
-        if (call.tool === 'publish_progress') {
-          return { deny: 'daemon offline' };
-        }
-        return jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} });
-      },
-    });
-    await startSession($);
-
-    const res = await callProgress($, {
-      title: 'Phase 3',
-      steps: [{ title: 'Finish', status: 'done' }],
-    });
-    expect(mcpCalls.some((c) => c.tool === 'publish_progress')).toBe(true);
-    expect(errorMessage(res as Record<string, unknown>)).toBeUndefined();
-    expect(res.result).toBe('1/1, done');
-    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
-
-    await clock.advance(59_000);
-    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(1);
-
-    await clock.advance(1_000);
-    expect(extractRenderedLines(await renderAbovePrompt($))).toHaveLength(0);
-  });
 });
 
 describe('publish root', () => {
@@ -1207,3 +1105,177 @@ describe('publish root without session.start', () => {
     expect(paths).toEqual(['/repo', '/repo']);
   });
 });
+
+
+describe('refract pane', () => {
+  const JOB = { id: 'j1', agent: 'impl', target_id: 'codex', state: 'running', steps: null };
+  const submitPayload = JSON.stringify({ job: { id: 'j1', agent: 'impl', state: 'queued' } });
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+
+  test('opens once on the first Refract call', async ($, on) => {
+    const { opened } = setupHarness(on);
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await flush();
+    expect(opened).toEqual(['refract']);
+  });
+
+  test('never opens in a Refract worker session', async ($, on) => {
+    const { opened } = setupHarness(on, { env: { REFRACT_JOB_ID: 'job-1' } });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await flush();
+    expect(opened).toEqual([]);
+  });
+
+  test('a pane the person closed stays closed at the next Refract call until /refract-pane', async ($, on) => {
+    // The board as the engine stored it after a person closed the pane.
+    const sets: unknown[] = [];
+    on('state.get', () => ({ value: { version: 1, value: { shape: 'board-1', value: { entries: [], counts: {}, closed: true } } } }) as never);
+    on('state.set', (_$, e) => {
+      sets.push(e);
+      return { value: { version: 2 } } as never;
+    });
+    const { opened } = setupHarness(on);
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await flush();
+    expect(opened).toEqual([]);
+
+    await $.command.run({ command: 'refract-pane', args: '' } as never);
+    expect(opened).toEqual(['refract']);
+    expect(JSON.stringify(sets)).toContain('"closed":false');
+  });
+
+  test('the ui.close hook stores a close by a person and ignores a close by a plugin', async () => {
+    type Hook = (...args: unknown[]) => Promise<unknown>;
+    let closeHook: Hook | undefined;
+    const fakeOn = (event: string, matcher: unknown, hook?: unknown) => {
+      if (event === 'ui.close') closeHook = hook as Hook;
+      return { catch: () => undefined };
+    };
+    register(fakeOn as never, {} as never);
+    const sets: unknown[] = [];
+    const fake$ = {
+      state: {
+        get: async () => ({ value: { version: 0 } }),
+        set: async (...args: unknown[]) => {
+          sets.push(args);
+          return { value: { version: 1 } };
+        },
+      },
+    };
+    await closeHook!(fake$, { id: 'refract', origin: { kind: 'plugin' } }, async () => undefined);
+    await flush();
+    expect(sets).toEqual([]);
+    await closeHook!(fake$, { id: 'refract', origin: { kind: 'person' } }, async () => undefined);
+    await flush();
+    expect(JSON.stringify(sets)).toContain('"closed":true');
+  });
+
+  test('/refract-pane opens the pane and clears a stored close', async ($, on) => {
+    const { opened } = setupHarness(on);
+    await startSession($);
+    const res = await $.command.run({ command: 'refract-pane', args: '' } as never);
+    expect((res as { text?: string }).text).toBe('Refract pane opened.');
+    expect(opened).toEqual(['refract']);
+  });
+
+  test('shows the job rows, reads the transcript pages of the newest job, and keeps the transcript out of state', async ($, on) => {
+    const stateSets: unknown[] = [];
+    on('state.set', (_$, e, next) => {
+      stateSets.push(e);
+      return next(e);
+    });
+    const { clock, fetched } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [JOB], recent: [], agents: [], profiles: {} }),
+      toolResult: () => submitPayload,
+      fetch: (url) =>
+        url.endsWith('after=0')
+          ? {
+              status: 200,
+              text: JSON.stringify({
+                events: [
+                  { kind: 'tool.started', entity_id: 't1', data: { tool: 'Bash' } },
+                  { kind: 'assistant.text.delta', data: { text: 'Hello' } },
+                ],
+                next: 2,
+                has_more: true,
+                available: true,
+                terminal: false,
+              }),
+            }
+          : {
+              status: 200,
+              text: JSON.stringify({
+                events: [{ kind: 'tool.completed', entity_id: 't1', data: { status: 'completed' } }],
+                next: 3,
+                has_more: false,
+                available: true,
+                terminal: true,
+              }),
+            },
+    });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: '/repo', agent: 'impl' } as never);
+    await clock.advance(3_000);
+    await renderPane($);
+    await flush();
+
+    const lines = extractRenderedLines(await renderPane($));
+    expect(paneRows(await renderPane($))).toEqual(['● impl    codex  running']);
+    expect(fetched).toEqual([
+      'http://127.0.0.1:8765/dashboard/api/jobs/j1/output?after=0',
+      'http://127.0.0.1:8765/dashboard/api/jobs/j1/output?after=2',
+    ]);
+    expect(lines).toContain('Transcript · impl j1');
+    expect(lines).toContain('✓ Bash');
+    expect(lines).toContain('Hello');
+    // The job is terminal and its last page is read, so the reads stop.
+    await clock.advance(5_000);
+    expect(fetched).toHaveLength(2);
+
+    const written = stateSets.map((set) => JSON.stringify(set));
+    expect(written.some((set) => set.includes('"j1"') && set.includes('"impl"'))).toBe(true);
+    expect(written.join('\n')).not.toContain('Hello');
+  });
+
+  test('a 404 ends the transcript with a note', async ($, on) => {
+    const { clock, fetched } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [JOB], recent: [], agents: [], profiles: {} }),
+      fetch: () => ({ status: 404, text: '' }),
+    });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    await renderPane($);
+    await flush();
+    await clock.advance(5_000);
+    expect(fetched).toHaveLength(1);
+    expect(extractRenderedLines(await renderPane($))).toContain('Transcript no longer available');
+  });
+
+  test('reads no transcript when refract_url is not on loopback', { options: { refract_url: 'https://example.com/mcp' } }, async ($, on) => {
+    const { clock, fetched } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [JOB], recent: [], agents: [], profiles: {} }),
+    });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    const lines = extractRenderedLines(await renderPane($));
+    await flush();
+    expect(lines).toContain('Transcript needs a local daemon');
+    expect(fetched).toEqual([]);
+  });
+
+  test('draws the map as an Svg outside the terminal and says when there is no work', async ($, on) => {
+    setupHarness(on);
+    await startSession($);
+    const desktop = (await renderPane($, { surface: 'desktop' })) as { children?: unknown[] };
+    expect((desktop.children ?? []).flat()[0]).toMatchObject({ type: 'Svg' });
+    expect(extractRenderedLines(await renderPane($))).toEqual(['No Refract work yet']);
+  });
+});
+

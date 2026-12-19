@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Breaking: replace the progress band above the prompt with a Refract pane beside the chat. The pane shows a station map adapted from lot-map, the Coordinator checklist, up to 8 active jobs, and the live transcript of the selected job. It opens at the first Refract call of a session, and `/refract-pane` opens it again. The new plugin options `theme`, `motion`, and `terminalView` change its look.
 - Breaking: remove the SessionStart hook. Claude Code sessions no longer load the Refract Coordinator context by default. Run `/refract:using-refract` to start a Refract session. The skill now sets the Coordinator role and starts `refract serve` when the daemon is not running, and Claude no longer invokes it automatically. The plugin update notice is removed. The daemon check and dashboard banner still report updates.
 - Remove the Just the Docs documentation site in `site/` and its GitHub Pages workflow.
 - Breaking: remove the wrapper skills `brainstorm`, `write-plan`, `execute-plan`, `execute-plan-all`, and `report-issue`. Use `/refract:brainstorming`, `/refract:writing-plans`, `/refract:executing-plans`, `/refract:executing-plans-autonomously`, and `/refract:reporting-issues`.

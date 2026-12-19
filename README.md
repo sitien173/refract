@@ -129,7 +129,16 @@ Refract applies to a session only after you run `/refract:using-refract`. That s
 
 ## Progress in Claude Code
 
-The Refract plugin ships a Claude Code terminal mod. The Coordinator calls `refract_progress` and the band above the prompt shows its row. Up to 3 active Refract jobs in the repository also show their worker steps in that band. Each row shows its elapsed time after the step count. The Coordinator row counts from the first `refract_progress` call of a run and stops when every step is done or skipped. A worker row counts from the job's `created_at`, so it includes queue time. Desktop is not drawn. Tested with Claude Code 2.1.331. Only one mod can draw in the band above the prompt.
+The Refract plugin ships a Claude Code mod that opens a Refract pane beside the chat. The pane opens at the first Refract tool call or `refract_progress` call of a session. It does not open in a Refract worker session. If you close the pane, it stays closed until you run `/refract-pane`.
+
+The pane shows these parts:
+
+- A map of the Refract stations. Each submitted job travels from the Coordinator core to its agent and gate. A worker question travels back to You. The map is adapted from [lot-map](https://github.com/alexeyw/lot-map) under the MIT license.
+- The Coordinator checklist from `refract_progress`, with its elapsed time.
+- Up to 8 active Refract jobs of the repository, with their steps and elapsed time. Select a job with its arrow button.
+- The live transcript of the selected job, or of the newest active job. The pane reads it from the daemon's loopback route `/dashboard/api/jobs/<id>/output` once a second. When `refract_url` is not on loopback, the pane shows no transcript.
+
+Three plugin options change the pane: `theme` (`auto`, `dark`, or `light`), `motion` (`full` or `reduced`), and `terminalView` (`text` or `braille`). In a terminal, `text` shows the rows only and `braille` also draws the map in braille dots. The transcript stays in the mod's memory and is not written to the session state. Tested with Claude Code 2.1.351.
 
 ## Agents
 

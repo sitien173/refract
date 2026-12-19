@@ -36,5 +36,5 @@
       }
     ]
   },
-  "modules": ["./refract-progress.mjs"]
+  "modules": ["./pane/register.tsx"]
 }

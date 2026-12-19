@@ -194,7 +194,7 @@ prefilled link that you submit. Turn proposals off with
 agents/     implementer and read-only reviewer sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
 shared/     worker contract, response protocol, phase templates
-hooks/      session relay hooks and the progress mod
+hooks/      session relay hooks and the Refract pane mod in hooks/pane/
 tests/      contract tests (`tests/run.sh`)
 ```
 
@@ -204,7 +204,7 @@ tests/      contract tests (`tests/run.sh`)
 tests/run.sh
 ```
 
-Runs the contract and progress tests, then `claude plugin validate --strict` when the CLI is available. CI requires the CLI. Versions are bumped by
+Runs the contract tests, then `claude plugin validate --strict` and the pane tests through `claude plugin test` when the CLI is available. CI requires the CLI. Versions are bumped by
 `scripts/bump_version.py`, which updates every file that holds one; the tests
 assert they match.
 

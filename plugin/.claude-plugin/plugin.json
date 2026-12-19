@@ -9,6 +9,7 @@
   "repository": "https://github.com/sitien173/refract",
   "license": "MIT",
   "engines": { "claude-code": ">=2.1.323" },
+  "types": "./types/index.d.ts",
   "userConfig": {
     "refract_url": {
       "type": "string",
@@ -29,6 +30,27 @@
       "description": "Use hooks or channel for session replies",
       "options": ["hooks", "channel"],
       "default": "hooks"
+    },
+    "theme": {
+      "type": "string",
+      "title": "Pane colours",
+      "description": "Colours of the Refract pane map: auto, dark, or light",
+      "options": ["auto", "dark", "light"],
+      "default": "auto"
+    },
+    "motion": {
+      "type": "string",
+      "title": "Pane motion",
+      "description": "With reduced, nothing on the Refract map flies, spreads, or beats",
+      "options": ["full", "reduced"],
+      "default": "full"
+    },
+    "terminalView": {
+      "type": "string",
+      "title": "Pane terminal view",
+      "description": "In a terminal, text shows the rows alone and braille also draws the map in braille dots",
+      "options": ["text", "braille"],
+      "default": "text"
     }
   },
   "channels": [

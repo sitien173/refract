@@ -289,25 +289,30 @@ assert documents[root / "hooks/hooks.json"] == {
             }
         ],
     },
-    "modules": ["./refract-progress.mjs"],
+    "modules": ["./pane/register.tsx"],
 }
 for rel in documents[root / "hooks/hooks.json"]["modules"]:
     assert (root / "hooks" / rel).is_file(), rel
-mjs_files = sorted((root / "hooks").glob("*.mjs"))
-assert mjs_files, "expected at least one hooks/*.mjs module"
-for mjs_path in mjs_files:
-    mjs_text = mjs_path.read_text()
+module_files = sorted(p for p in (root / "hooks/pane").iterdir() if p.suffix in (".ts", ".tsx"))
+assert module_files, "expected the pane module files in hooks/pane"
+assert not sorted((root / "hooks").glob("*.mjs")), "the old band module is still present"
+for module_path in module_files:
+    module_text = module_path.read_text()
     for forbidden in (
         "REFRACT_ASK_TOKEN",
         "SESSION_ID",
-        "$.env",
         "$.fs.write",
         "process.env",
         "node:fs",
-        "fetch(",
         "child_process",
     ):
-        assert forbidden not in mjs_text, f"{forbidden} found in {mjs_path.name}"
+        assert forbidden not in module_text, f"{forbidden} found in {module_path.name}"
+    # The pane reads two environment variables and fetches only the loopback transcript route.
+    for name in re.findall(r"\$\.env\.get\(\s*([^)]*)\)", module_text):
+        assert name.strip() in ("'REFRACT_JOB_ID'", "'COLORFGBG'"), f"$.env.get({name}) in {module_path.name}"
+    assert "$.env" not in re.sub(r"\$\.env\.get\(", "", module_text), f"other $.env use in {module_path.name}"
+    for call in re.findall(r"fetch\(([^,)]*)", module_text):
+        assert call.startswith("outputUrl("), f"fetch({call}) in {module_path.name}"
 assert default_endpoint in contract
 assert "dependent jobs" not in coordinator
 assert "consolidation procedure" in (root / "skills/executing-plans/SKILL.md").read_text()
