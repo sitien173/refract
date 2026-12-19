@@ -82,23 +82,8 @@ assert "tools: Read, Grep, Glob, Bash" in frontmatter.splitlines(), "reviewer ca
 assert "disallowedTools: Edit, Write, NotebookEdit" in frontmatter, "reviewer edit tools not disallowed"
 assert "${CLAUDE_PLUGIN_ROOT}/skills/coordinating-work/references/review.md" in reviewer_text
 
-commands = {
-    "brainstorm": ("Clarify intent and trade-offs, confirm a design, and write the design document.", "[idea or feature to explore]", "Invoke `brainstorming`.\n\nIdea: $ARGUMENTS\n"),
-    "write-plan": ("Turn a confirmed design into a resumable phase-based implementation plan.", "[design document path or topic]", "Invoke `writing-plans`.\n\nDesign or topic: $ARGUMENTS\n"),
-    "execute-plan": ("Run one wave of an active or named plan through Plan → Execute → Review.", "[plan directory, slug, or phase number; optional] [--executor external|subagent|inline|hybrid]", "Invoke `executing-plans` to run one wave.\n\nTarget: $ARGUMENTS\n"),
-    "execute-plan-all": ("Autonomously execute all waves of a plan through final audit and consolidation without pausing.", "[plan directory or slug; optional] [--executor external|subagent|inline|hybrid]", "Invoke `executing-plans-autonomously` to run all remaining waves through final\naudit and consolidation.\n\nTarget: $ARGUMENTS\n"),
-    "report-issue": ("Draft a Refract bug report or enhancement issue and post it after your approval.", "[problem or idea; optional]", "Invoke `reporting-issues` to draft an issue for the Refract repository.\n\nRequest: $ARGUMENTS\n"),
-}
-for name, (description, hint, body) in commands.items():
-    path = Path("skills") / name / "SKILL.md"
-    assert path.is_file(), f"{path} missing"
-    text = path.read_text()
-    frontmatter, actual_body = text.removeprefix("---\n").split("\n---\n\n", 1)
-    assert f"name: {name}" in frontmatter.splitlines()
-    assert f"description: {description}" in frontmatter.splitlines()
-    assert f"argument-hint: {hint}" in frontmatter.splitlines()
-    assert "disable-model-invocation: true" in frontmatter.splitlines()
-    assert actual_body == body, name
+for name in ("brainstorm", "write-plan", "execute-plan", "execute-plan-all", "report-issue"):
+    assert not (Path("skills") / name).exists(), f"duplicate wrapper skill {name} still exists"
 assert not Path("commands").exists(), "legacy commands directory still exists"
 assert "commands/   slash commands" not in Path("README.md").read_text(), "plugin layout still lists commands directory"
 assert "Command files in `plugin/commands/`" not in Path("../CONTRIBUTING.md").read_text(), "contributor guide still lists command files"
@@ -441,7 +426,7 @@ grep -q '^## Review Result$' shared/journal-template.md
 grep -q '^## Final Checkpoint$' shared/journal-template.md
 
 for skill in skills/*/SKILL.md; do
-    if [[ "$skill" != "skills/using-refract/SKILL.md" && ! "$skill" =~ ^skills/(brainstorm|write-plan|execute-plan|execute-plan-all|report-issue)/SKILL\.md$ ]]; then
+    if [[ "$skill" != "skills/using-refract/SKILL.md" ]]; then
         grep -qi 'owns' "$skill"
     fi
     if [[ "$skill" != "skills/coordinating-work/SKILL.md" ]]; then
@@ -470,7 +455,6 @@ for phrase in 'sitien173/refract' 'refract.issues' 'REFRACT_JOB_ID' 'Redaction c
     grep -qF -- "$phrase" "$issues_skill"
 done
 grep -qF 'load `reporting-issues`' skills/using-refract/SKILL.md
-grep -qF 'reporting-issues' skills/report-issue/SKILL.md
 forms=../.github/ISSUE_TEMPLATE
 grep -qF 'labels: ["bug"]' "$forms/bug_report.yml"
 grep -qF 'labels: ["enhancement"]' "$forms/enhancement.yml"
@@ -594,8 +578,6 @@ grep -qF 'repository-relative paths from both `<code-root>` and `<records-root>`
 grep -qF 'refract/<slug>/phase-<NN>' "$waves"
 grep -qF 'git check-ignore -q "$LOCATION"' "$waves"
 grep -qF 'Never fall back to the current directory for a wave phase.' "$waves"
-grep -qF 'one wave' skills/execute-plan/SKILL.md
-grep -qF 'all waves' skills/execute-plan-all/SKILL.md
 
 grep -q 'owns routing, admission' skills/coordinating-work/SKILL.md
 grep -q 'Canonical gates use' skills/coordinating-work/SKILL.md
@@ -763,7 +745,7 @@ test "$(wc -l < "$plan_checks")" -le 90
 grep -qF -- '- Interfaces:' skills/executing-plans/implementer-prompt.md
 grep -qF 'name its root cause with evidence' skills/using-refract/SKILL.md
 for skill in skills/*/SKILL.md; do
-    if [[ ! "$skill" =~ ^skills/(brainstorm|write-plan|execute-plan|execute-plan-all|report-issue)/SKILL\.md$ ]] && ! grep -qE '^description: "Use .*"$' "$skill"; then
+    if ! grep -qE '^description: "Use .*"$' "$skill"; then
         printf '%s description is not a double-quoted Use sentence\n' "$skill" >&2
         exit 1
     fi

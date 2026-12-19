@@ -121,10 +121,10 @@ When the daemon is not running, the plugin's SessionStart hook starts `refract s
 
 | Command | Purpose |
 | --- | --- |
-| `/refract:brainstorm <idea>` | Clarify intent and trade-offs, then write a design. |
-| `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
-| `/refract:execute-plan [target]` | Run one wave of phases through all three gates. |
-| `/refract:execute-plan-all [target]` | Run every wave through final audit without pausing. |
+| `/refract:brainstorming <idea>` | Clarify intent and trade-offs, then write a design. |
+| `/refract:writing-plans <design>` | Turn a confirmed design into a phase plan. |
+| `/refract:executing-plans [target]` | Run one wave of phases through all three gates. |
+| `/refract:executing-plans-autonomously [target]` | Run every wave through final audit without pausing. |
 
 ## Progress in Claude Code
 

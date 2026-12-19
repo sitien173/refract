@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Breaking: remove the wrapper skills `brainstorm`, `write-plan`, `execute-plan`, `execute-plan-all`, and `report-issue`. Use `/refract:brainstorming`, `/refract:writing-plans`, `/refract:executing-plans`, `/refract:executing-plans-autonomously`, and `/refract:reporting-issues`.
+
 ## 5.0.0 - 2026-12-18
 
 - Relay channel permission requests to the dashboard and Telegram for Allow or Deny decisions.

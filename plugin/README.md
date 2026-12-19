@@ -155,15 +155,15 @@ The rules live in `skills/coordinating-work/references/executors.md` and
 
 ## Commands
 
-These slash commands are user-invocable skills. Claude does not invoke them automatically.
+Each workflow skill is also a slash command. Claude also loads these skills when a request matches them.
 
 | Command | Purpose |
 | --- | --- |
-| `/refract:brainstorm <idea>` | Clarify intent and trade-offs; write `DESIGN.md`. |
-| `/refract:write-plan <design>` | Turn a confirmed design into a phase plan. |
-| `/refract:execute-plan [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
-| `/refract:execute-plan-all [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
-| `/refract:report-issue [problem or idea]` | Draft a Refract issue and post it after your approval. |
+| `/refract:brainstorming <idea>` | Clarify intent and trade-offs; write `DESIGN.md`. |
+| `/refract:writing-plans <design>` | Turn a confirmed design into a phase plan. |
+| `/refract:executing-plans [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
+| `/refract:executing-plans-autonomously [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
+| `/refract:reporting-issues [problem or idea]` | Draft a Refract issue and post it after your approval. |
 
 ## Reporting issues
 
@@ -172,7 +172,7 @@ natural stop, offers an issue draft for `sitien173/refract`. It proposes at most
 3 drafts per session, checks the draft for private data, and posts only after
 you approve the exact text. Posting uses `gh` when it is logged in, otherwise a
 prefilled link that you submit. Turn proposals off with
-`git config --global refract.issues off`. `/refract:report-issue` still works.
+`git config --global refract.issues off`. `/refract:reporting-issues` still works.
 
 ## Parallel phases
 
