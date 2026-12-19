@@ -72,7 +72,7 @@ class TargetPool:
         eligible = []
         for target_id in target_ids:
             target = plan.target(target_id)
-            health = self.database.target_health(target_execution_key(target, remote.name if remote else ""))
+            health = self.database.target_health(target_execution_key(target))
             open_until, probe_job = str(health["circuit_open_until"]), str(health.get("probe_job_id", ""))
             if self._available(target, remote) and not self.is_circuit_open(open_until, now, probe_job):
                 eligible.append(target_id)
@@ -83,7 +83,7 @@ class TargetPool:
     ) -> tuple[bool, bool]:
         """Admit a target the job already ran on for another attempt: (admitted, holds the half-open probe)."""
         claimed: list[str] = []
-        key = target_execution_key(target, remote.name if remote else "")
+        key = target_execution_key(target)
         admitted = self._admit_target(target, key, datetime.now(UTC), job_id, claimed, remote)
         return admitted, bool(claimed)
 
@@ -140,10 +140,9 @@ class TargetPool:
         healthy: list[TargetConfig] = []
         claimed_probes: list[str] = []
         rejected = 0
-        host = remote.name if remote else ""
         for target_id in target_ids:
             target = plan.target(target_id)
-            target_key = target_execution_key(target, host)
+            target_key = target_execution_key(target)
             if not self._admit_target(target, target_key, now, job_id, claimed_probes, remote):
                 rejected += 1
                 continue
@@ -154,7 +153,7 @@ class TargetPool:
         if not healthy:
             return None, rejected
         selected = healthy[0]
-        self._release_unselected_probes(claimed_probes, target_execution_key(selected, host), job_id)
+        self._release_unselected_probes(claimed_probes, target_execution_key(selected), job_id)
         return selected, rejected
 
     def _admit_target(

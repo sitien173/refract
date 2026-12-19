@@ -9,7 +9,15 @@ from typing import get_type_hints
 import pytest
 
 from refract.config.models import RemoteHostConfig
-from refract.remote.transport import LOADER, RemoteError, call, encode_frame, ssh_argv
+from refract.remote.transport import (
+    LOADER,
+    RemoteError,
+    RunControl,
+    call,
+    encode_frame,
+    run,
+    ssh_argv,
+)
 from tests.launchers import install_launcher
 
 
@@ -26,6 +34,33 @@ def test_framing_and_argv(monkeypatch):
     argv = ssh_argv(RemoteHostConfig("host"), reverse_port=123)
     assert argv[1:] == ["-o", "BatchMode=yes", "-o", "LogLevel=INFO", "-o", "ExitOnForwardFailure=no",
                         "-R", "0:127.0.0.1:123", "host", "--", f'python3 -c "{LOADER}"']
+
+
+def test_ssh_argv_uses_the_ssh_profile():
+    argv = ssh_argv(RemoteHostConfig("homepc", ssh_profile="home-alias"))
+    assert argv[argv.index("--") - 1:] == ["home-alias", "--", f'python3 -c "{LOADER}"']
+
+
+# Only Windows keeps exit codes above 255.
+@pytest.mark.parametrize("code", [127, pytest.param(9009, marks=pytest.mark.skipif(os.name != "nt", reason="POSIX exit codes are 8-bit"))])
+@pytest.mark.asyncio
+async def test_missing_python3_is_a_clear_error(tmp_path, monkeypatch, code):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    script = tmp_path / "no_python_ssh.py"
+    script.write_text(f"import sys\nsys.exit({code})\n", encoding="utf-8")
+    install_launcher(bin_dir, "ssh", script)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    with pytest.raises(RemoteError) as caught:
+        await call(RemoteHostConfig("homepc"), "probe", {}, timeout_s=10)
+    assert (caught.value.code, str(caught.value)) == ("python_missing", "python3 is not on PATH on homepc")
+    with pytest.raises(RemoteError) as caught:
+        await run(RemoteHostConfig("homepc"), RunControl("a1", ("x",), "/"), None, _ignore_line, cancel=None)
+    assert caught.value.code == "python_missing"
+
+
+async def _ignore_line(stream: str, text: str) -> None:
+    return None
 
 
 @pytest.mark.asyncio

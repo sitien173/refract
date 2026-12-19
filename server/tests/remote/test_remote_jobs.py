@@ -8,12 +8,14 @@ import os
 import shutil
 import signal
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from refract.config import TargetConfig
 from refract.config.models import RemoteHostConfig
+from refract.models import OrchestrationError
 from refract.remote import executor as remote_executor
 from refract.remote.paths import format_remote_path
 from refract.remote.transport import RemoteError, RunControl, run
@@ -26,7 +28,8 @@ from tests.orchestration_helpers import config, repository
 from tests.remote.test_supervisor_run import FAKE_TREE, alive, pids_from, wait_for
 
 HOST = "example"
-CLAUDE = TargetConfig(id="primary", backend="claude")
+REMOTE = RemoteHostConfig(HOST)
+CLAUDE = TargetConfig(id="primary", backend="claude", remote_id=HOST)
 CLAUDE_LINES = [
     json.dumps({"type": "assistant", "message": {"id": "m1", "role": "assistant",
                                                   "content": [{"type": "text", "text": "remote done"}]}}),
@@ -77,7 +80,7 @@ async def test_remote_job_runs_on_the_host_and_resumes_its_session(tmp_path, mon
     root = repository(tmp_path)
     record = tmp_path / "record.json"
     host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES, record=record)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     await runtime.start()
     launches = no_local_launch(monkeypatch)
@@ -103,7 +106,7 @@ async def test_remote_job_runs_on_the_host_and_resumes_its_session(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_ssh_failure_before_run_is_transient_replay_safe_and_keyed_by_host(tmp_path, monkeypatch, ssh_bin):
+async def test_ssh_failure_before_run_is_transient_replay_safe_and_keyed_by_remote(tmp_path, monkeypatch, ssh_bin):
     root = repository(tmp_path)
     host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
 
@@ -111,7 +114,7 @@ async def test_ssh_failure_before_run_is_transient_replay_safe_and_keyed_by_host
         raise RemoteError("ssh_failed", "Remote call failed")
 
     monkeypatch.setattr(remote_executor, "run", refused)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     await runtime.start()
     no_local_launch(monkeypatch)
@@ -123,10 +126,9 @@ async def test_ssh_failure_before_run_is_transient_replay_safe_and_keyed_by_host
         attempt = runtime.database.job_attempts(submitted.job_id)[0]
         assert attempt["replay_safe"] == 1
         assert attempt["failure_kind"] == "transient"
-        host_key = target_execution_key(CLAUDE, HOST)
-        assert host_key.endswith(f"@{HOST}")
-        assert runtime.database.target_health(host_key)["consecutive_failures"] == 1
-        assert runtime.database.target_health(target_execution_key(CLAUDE))["consecutive_failures"] == 0
+        assert runtime.database.target_health(target_execution_key(CLAUDE))["consecutive_failures"] == 1
+        local_twin = target_execution_key(replace(CLAUDE, remote_id=""))
+        assert runtime.database.target_health(local_twin)["consecutive_failures"] == 0
     finally:
         await runtime.close()
 
@@ -159,7 +161,7 @@ async def test_dropped_connection_after_run_starts_is_not_replay_safe(tmp_path, 
         return process
 
     monkeypatch.setattr("refract.remote.transport.asyncio.create_subprocess_exec", spawn)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     await runtime.start()
     no_local_launch(monkeypatch)
@@ -186,7 +188,7 @@ async def test_dropped_connection_after_run_starts_is_not_replay_safe(tmp_path, 
 @pytest.mark.asyncio
 async def test_target_is_unavailable_when_the_host_lacks_its_backend(tmp_path, monkeypatch, ssh_bin):
     root = repository(tmp_path)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     system = [os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32")] if os.name == "nt" else []
     git = shutil.which("git")
@@ -207,7 +209,7 @@ async def test_target_is_unavailable_when_the_host_lacks_its_backend(tmp_path, m
 @pytest.mark.asyncio
 async def test_restart_reaps_remote_attempts_left_running(tmp_path, monkeypatch, ssh_bin):
     root = repository(tmp_path)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     runtime.database.create_job(job_id="job-left", project_id=project.id, agent="impl", profile="balanced",
                                 prompt="left", plan_json="{}", session="left")
@@ -244,7 +246,7 @@ async def test_submission_uses_the_remote_project_config(tmp_path, monkeypatch, 
         encoding="utf-8",
     )
     host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     await runtime.start()
     launches = no_local_launch(monkeypatch)
@@ -261,12 +263,12 @@ async def test_submission_uses_the_remote_project_config(tmp_path, monkeypatch, 
 async def test_open_local_circuit_does_not_block_the_remote_host(tmp_path, monkeypatch, ssh_bin):
     root = repository(tmp_path)
     host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     runtime.database._connection.execute(
         "INSERT OR REPLACE INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, "
         "probe_job_id) VALUES (?, 1, '2999-01-01T00:00:00+00:00', 60, '')",
-        (target_execution_key(CLAUDE),),
+        (target_execution_key(replace(CLAUDE, remote_id="")),),
     )
     runtime.database._connection.commit()
     await runtime.start()
@@ -295,7 +297,7 @@ async def test_lost_launch_acknowledgement_is_reaped_and_not_replay_safe(tmp_pat
 
     monkeypatch.setattr(remote_executor, "run", lost)
     monkeypatch.setattr(remote_executor, "reap", reap)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     await runtime.start()
     no_local_launch(monkeypatch)
@@ -306,5 +308,38 @@ async def test_lost_launch_acknowledgement_is_reaped_and_not_replay_safe(tmp_pat
         attempt = runtime.database.job_attempts(submitted.job_id)[0]
         assert attempt["replay_safe"] == 0
         assert reaped[0] == f"{submitted.job_id}-1"
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_remote_project_runs_only_on_its_remote_targets(tmp_path, monkeypatch, ssh_bin):
+    root = repository(tmp_path)
+    host_cli(monkeypatch, tmp_path, "claude", CLAUDE_LINES)
+    local = TargetConfig(id="local", backend="claude")
+    runtime = Runtime(config(tmp_path / "home", (local, CLAUDE), (REMOTE,)))
+    project = await remote_project(runtime, root)
+    await runtime.start()
+    launches = no_local_launch(monkeypatch)
+    try:
+        submitted = await runtime.submit(project.id, "impl", "task")
+        assert (await runtime.wait(submitted.job_id, 30)).state == "succeeded"
+        assert [row["target"] for row in runtime.database.job_attempts(submitted.job_id)] == ["primary"]
+        assert len(launches) == 1
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_remote_project_needs_a_target_on_its_remote(tmp_path, ssh_bin):
+    root = repository(tmp_path)
+    runtime = Runtime(config(tmp_path / "home", (replace(CLAUDE, remote_id=""),), (REMOTE,)))
+    project = await remote_project(runtime, root)
+    await runtime.start()
+    try:
+        with pytest.raises(OrchestrationError) as caught:
+            await runtime.submit(project.id, "impl", "task")
+        assert caught.value.code == "agent_unrouted"
+        assert HOST in str(caught.value)
     finally:
         await runtime.close()

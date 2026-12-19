@@ -132,7 +132,7 @@ class TargetExecutor(Invocation, TargetPool):
         backends = {plan.target(target_id).backend for target_id in plan.selection.targets}
         remote = await self.drivers.probes.host_for(self.config, project.root, backends) if parse_remote_path(project.root) else None
         sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, session, agent)
-        order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event, quotas=remote is None)
+        order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event, remote=remote)
         if order is None:
             return TargetExecutionResult(_CANCELLED, "", outcome=self._outcome(_CANCELLED, None, None))
         job = _Job(job_id, project, agent, session, plan, prompt, cwd, cancel_event, fresh, order,
@@ -178,7 +178,7 @@ class TargetExecutor(Invocation, TargetPool):
 
     async def _run_target(self, job: _Job, target: TargetConfig) -> TargetExecutionResult | None:
         """Run attempts on one target; None means the job falls back to the next target."""
-        target_key = target_execution_key(target, job.remote.name if job.remote else "")
+        target_key = target_execution_key(target)
         try:
             return await self._attempts_on(job, target, target_key)
         except BaseException as exc:
@@ -238,7 +238,7 @@ class TargetExecutor(Invocation, TargetPool):
                         await self._record_health(job, segment, finished)
                 if step == "resume":
                     gated = await self.router.resume_gated(
-                        job.id, job.plan, target.id, self.config.quota_threshold_percent, job.cancel_event, quotas=job.remote is None,
+                        job.id, job.plan, target.id, self.config.quota_threshold_percent, job.cancel_event, remote=job.remote,
                     )
                     if gated is None:
                         return self._cancelled(_invocation_target(job.plan, target), target_key)

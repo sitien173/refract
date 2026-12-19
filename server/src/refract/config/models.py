@@ -60,13 +60,12 @@ class TargetConfig:
     id: str
     backend: str
     model: str = ""
-    backend_profile: str = ""
     reasoning: str = ""
-    system_prompt: str = ""
     args: tuple[str, ...] = ()
     max_concurrency: int = 1
     retry: RetryPolicy = RetryPolicy()
     env: dict[str, str] = field(default_factory=dict, repr=False)
+    remote_id: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -107,9 +106,12 @@ class NotificationsConfig:
 
 @dataclass(frozen=True)
 class RemoteHostConfig:
-    name: str
-    python: str = "python3"
+    """A declared remote. `ssh_profile` is the ssh destination; empty means `id`."""
+
+    id: str
+    ssh_profile: str = ""
     base_dir: str = "~/.refract/remote"
+    enable_quota_probe: bool = False
 
 
 @dataclass(slots=True, frozen=True)
@@ -142,8 +144,11 @@ class DaemonConfig:
     telegram_user_id: int | None = None
     remotes: dict[str, RemoteHostConfig] = field(default_factory=dict)
 
-    def remote_host(self, name: str) -> RemoteHostConfig:
-        return self.remotes.get(name, RemoteHostConfig(name=name))
+    def remote_host(self, remote_id: str) -> RemoteHostConfig:
+        remote = self.remotes.get(remote_id)
+        if remote is None:
+            raise ValueError(f"Unknown remote {remote_id}")
+        return remote
 
     @property
     def database_path(self) -> Path:
@@ -321,13 +326,12 @@ class TargetFile(_Model):
     id: str
     backend: Backend
     model: str = ""
-    backend_profile: str = ""
     reasoning: str = ""
-    system_prompt: str = ""
     args: list[str] = []
     max_concurrency: PositiveInt = 1
     retry: RetryFile = RetryFile()
     env: dict[str, str] = {}
+    remote_id: str = ""
 
     @field_validator("id")
     @classmethod
@@ -417,14 +421,18 @@ def _check_schema_version(value: Any) -> Any:
 
 
 class RemoteHostFile(_Model):
-    python: str = "python3"
+    id: str
+    ssh_profile: str = ""
     base_dir: str = "~/.refract/remote"
+    enable_quota_probe: bool = False
 
-    @field_validator("python")
+    @field_validator("id", "ssh_profile")
     @classmethod
-    def _python(cls, value: str) -> str:
-        if not re.fullmatch(r"[A-Za-z0-9._/:-]+", value):
-            raise PydanticCustomError("remote_python", "contains invalid characters")
+    def _name(cls, value: str, info: ValidationInfo) -> str:
+        # The id is the host part of ssh:// paths; ssh_profile goes on the ssh command line before `--`.
+        pattern = r"[A-Za-z0-9][A-Za-z0-9._-]*" if info.field_name == "id" else r"(?:[A-Za-z0-9_][A-Za-z0-9_.@:-]*)?"
+        if not re.fullmatch(pattern, value):
+            raise PydanticCustomError("remote_name", "contains invalid characters")
         return value
 
 
@@ -434,7 +442,7 @@ class ConfigFile(_Model):
     logging: LoggingFile = LoggingFile()
     notifications: NotificationsFile = NotificationsFile()
     telegram: TelegramFile | None = None
-    remotes: dict[str, RemoteHostFile] = {}
+    remotes: list[RemoteHostFile] = []
     targets: Annotated[list[TargetFile], Field(min_length=1)]
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)]
 

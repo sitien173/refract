@@ -39,8 +39,7 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 | --- | --- |
 | `model` | Model passed to the CLI |
 | `reasoning` | Reasoning level, translated per backend |
-| `backend_profile` | Codex configuration profile |
-| `system_prompt` | System prompt for `pi` and `claude` |
+| `remote_id` | Id of the `[[remotes]]` entry whose host runs this target; empty for a local target |
 | `args` | Extra CLI options, one token per array item |
 | `max_concurrency` | Jobs this target runs at once; default `1` |
 | `retry` | `{ attempts, codes, patterns }`: retry a matching failure on the same target. A policy without `codes` or `patterns` retries nothing. |

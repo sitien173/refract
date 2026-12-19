@@ -30,7 +30,7 @@ from refract.scheduling.hub import Hub
 from refract.store.database import Database
 from tests.launchers import install_launcher
 from tests.orchestration_helpers import config, repository
-from tests.remote.test_remote_jobs import CLAUDE, remote_project
+from tests.remote.test_remote_jobs import CLAUDE, REMOTE, remote_project
 
 # Runs as the remote CLI: reports its ask env and the shim, then calls the daemon through the tunnel.
 CALLER = r'''
@@ -119,7 +119,7 @@ def bound_token(tmp_path: Path) -> tuple[Database, AskRegistry, str, str]:
 
 
 async def call_through_tunnel(tmp_path: Path, port: int, token: str) -> tuple[object, dict]:
-    remote = RemoteHostConfig(name="example", base_dir=str(tmp_path / "remote-base"))
+    remote = RemoteHostConfig("example", base_dir=str(tmp_path / "remote-base"))
     env = {"REFRACT_ASK_URL": f"http://127.0.0.1:{port}/ask", "REFRACT_ASK_TOKEN": token, "REFRACT_ASK_TIMEOUT_S": "30"}
     control = RunControl("job-1-1", (sys.executable, "-c", CALLER), str(tmp_path), env, deadline_s=60)
     stdout: list[str] = []
@@ -204,7 +204,7 @@ async def test_remote_job_asks_a_pending_question_and_reports_steps(tmp_path, mo
     record = host_worker(tmp_path, monkeypatch)
     state = DashboardState()
     async with ask_server(state) as port:
-        runtime = Runtime(dataclasses.replace(config(tmp_path / "home", (CLAUDE,)), port=port))
+        runtime = Runtime(dataclasses.replace(config(tmp_path / "home", (CLAUDE,), (REMOTE,)), port=port))
         state.runtime = runtime
         project = await remote_project(runtime, root)
         await runtime.start()
@@ -233,7 +233,7 @@ async def test_remote_job_with_a_refused_tunnel_runs_and_notes_it(tmp_path, monk
     monkeypatch.setenv("FAKE_SSH_REFUSE_FORWARD", "1")
     root = repository(tmp_path)
     record = host_worker(tmp_path, monkeypatch)
-    runtime = Runtime(config(tmp_path / "home", (CLAUDE,)))
+    runtime = Runtime(config(tmp_path / "home", (CLAUDE,), (REMOTE,)))
     project = await remote_project(runtime, root)
     await runtime.start()
     try:

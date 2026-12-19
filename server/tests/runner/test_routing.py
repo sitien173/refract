@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from refract.config import TargetConfig, TargetSelection
+from refract.config.models import RemoteHostConfig
 from refract.runner import routing
 from refract.runner.planning import ExecutionPlan
 from refract.scheduling.cancel import CancelEvent
@@ -188,9 +189,11 @@ class FakeReader:
         self.readings = readings or {}
         self.raises = raises
         self.calls: list[tuple[str, threading.Thread]] = []
+        self.remotes: list[RemoteHostConfig | None] = []
 
-    def __call__(self, provider: str) -> dict:
+    def __call__(self, provider: str, remote: RemoteHostConfig | None = None) -> dict:
         self.calls.append((provider, threading.current_thread()))
+        self.remotes.append(remote)
         if self.raises:
             raise RuntimeError("token abc123 rejected")
         return self.readings.get(provider, _reading(status="disabled"))
@@ -204,10 +207,10 @@ FULL = _reading((99, None))
 
 
 async def _route(router, plan, *, sticky: str = "", fresh: bool = True, threshold: int = 95, job_id: str = "job-1",
-                 cancel_event: CancelEvent | None = None):
+                 cancel_event: CancelEvent | None = None, remote: RemoteHostConfig | None = None):
     return await router.route(
         job_id=job_id, plan=plan, agent=plan.agent, sticky=sticky, fresh=fresh, threshold=threshold,
-        cancel_event=cancel_event or CancelEvent(),
+        cancel_event=cancel_event or CancelEvent(), remote=remote,
     )
 
 
@@ -285,7 +288,7 @@ async def test_a_reader_that_raises_keeps_the_configured_order_and_logs_one_warn
 @pytest.mark.asyncio
 async def test_a_failing_provider_does_not_stop_the_gate_for_another_provider() -> None:
     class Mixed(FakeReader):
-        def __call__(self, provider: str) -> dict:
+        def __call__(self, provider: str, remote: RemoteHostConfig | None = None) -> dict:
             if provider == "claude":
                 raise RuntimeError("boom")
             return super().__call__(provider)
@@ -328,7 +331,7 @@ async def test_router_reads_providers_in_parallel() -> None:
     barrier = threading.Barrier(2, timeout=5)
 
     class Meeting(FakeReader):
-        def __call__(self, provider: str) -> dict:
+        def __call__(self, provider: str, remote: RemoteHostConfig | None = None) -> dict:
             barrier.wait()
             return super().__call__(provider)
 
@@ -351,7 +354,7 @@ async def test_a_cancel_during_the_reads_returns_none_and_leaves_the_counter() -
     started, release = threading.Event(), threading.Event()
 
     class Slow(FakeReader):
-        def __call__(self, provider: str) -> dict:
+        def __call__(self, provider: str, remote: RemoteHostConfig | None = None) -> dict:
             started.set()
             release.wait(5)
             return super().__call__(provider)
@@ -410,8 +413,8 @@ async def test_a_cancel_set_before_routing_returns_none_without_a_read_or_a_coun
 
 
 async def _resume_gated(router, plan, target_id: str, *, threshold: int = 95, job_id: str = "job-1",
-                        cancel_event: CancelEvent | None = None):
-    return await router.resume_gated(job_id, plan, target_id, threshold, cancel_event or CancelEvent())
+                        cancel_event: CancelEvent | None = None, remote: RemoteHostConfig | None = None):
+    return await router.resume_gated(job_id, plan, target_id, threshold, cancel_event or CancelEvent(), remote=remote)
 
 
 @pytest.mark.asyncio
@@ -501,7 +504,7 @@ async def test_a_cancel_during_the_resume_read_returns_none() -> None:
     started, release = threading.Event(), threading.Event()
 
     class Slow(FakeReader):
-        def __call__(self, provider: str) -> dict:
+        def __call__(self, provider: str, remote: RemoteHostConfig | None = None) -> dict:
             started.set()
             release.wait(5)
             return super().__call__(provider)
@@ -725,3 +728,16 @@ async def test_least_active_keeps_configured_order_without_a_load_reader(
 ) -> None:
     plan = _plan(*targets, strategy="least-active")
     assert await _route(routing.Router(None), plan) == plan.selection.targets
+
+
+@pytest.mark.asyncio
+async def test_router_gates_remote_targets_only_when_the_remote_probes_quotas() -> None:
+    reader = FakeReader({"codex": FULL})
+    plan = _plan(("codex-a", "codex"), ("claude-b", "claude"))
+    off, on = RemoteHostConfig("homepc"), RemoteHostConfig("homepc", enable_quota_probe=True)
+    assert await _route(routing.Router(reader), plan, remote=off) == ("codex-a", "claude-b")
+    assert await _resume_gated(routing.Router(reader), plan, "codex-a", remote=off) is False
+    assert reader.calls == []
+    assert await _route(routing.Router(reader), plan, remote=on) == ("claude-b", "codex-a")
+    assert await _resume_gated(routing.Router(reader), plan, "codex-a", remote=on) is True
+    assert reader.remotes and all(remote is on for remote in reader.remotes)

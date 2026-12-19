@@ -553,7 +553,6 @@ general = "primary"
     ("setting", "value", "expected"),
     [
         ("max_concurrency", "0", "positive integer"),
-        ("backend_profile", "false", "must be a string"),
     ],
 )
 def test_target_policy_types_are_strict(tmp_path, setting, value, expected) -> None:

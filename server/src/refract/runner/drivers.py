@@ -26,7 +26,7 @@ _DRIVERS = frozenset(coding_agent_cli.DriverRegistry().names())
 _TARGET_FATAL_REQUEST_CODES = frozenset({"invalid_args", "unsupported_option", "invalid_model"})
 _REQUEST_FATAL_CODES = frozenset({"bad_cwd", "invalid_prompt"})
 # Target fields a backend ignored before the library, which rejects them as unsupported_option.
-_IGNORED_FIELDS = {"codex": ("system_prompt",), "agy": ("reasoning", "system_prompt")}
+_IGNORED_FIELDS = {"agy": ("reasoning",)}
 
 # Appended to the result of a remote attempt whose SSH server refused the reverse tunnel.
 TUNNEL_REFUSED_NOTE = (
@@ -76,12 +76,8 @@ def _owned_args(target: TargetConfig, *, reasoning: str | None = None) -> tuple[
         # The library rejects `-c` in args when Request.reasoning is set, so Refract carries the codex target
         # fields after target `args`, in the in-tree order, and they win over a conflicting `-c` entry.
         after = []
-        if target.backend_profile:
-            after += ["--profile", target.backend_profile]
         if target.model:
             after += ["--model", target.model]
-            if target.backend_profile:
-                after += ["-c", f"model={_toml_string(target.model)}"]
         effective_reasoning = target.reasoning if reasoning is None else reasoning
         if effective_reasoning:
             after += ["-c", f"model_reasoning_effort={_toml_string(effective_reasoning)}"]
@@ -140,11 +136,6 @@ def _target_args(target: TargetConfig, *, reasoning: str | None = None) -> tuple
     validate_target_args(target.id, target.backend, target.args)
     before, after = _owned_args(target, reasoning=reasoning)
     return (*before, *target.args, *after)
-
-
-def _policy(target: TargetConfig, field: str) -> str | None:
-    """Return a target policy field, or ``None`` when it is unset or the backend ignores it."""
-    return None if field in _IGNORED_FIELDS.get(target.backend, ()) else getattr(target, field) or None
 
 
 def _tokens(usage: Usage) -> dict[str, int | None]:
@@ -361,7 +352,6 @@ class DriverRegistry:
             session_id=session_id or None,
             model=None if target.backend == "codex" else target.model or None,
             reasoning=request_reasoning,
-            system_prompt=_policy(target, "system_prompt"),
             args=args,
             env=env or {},
             timeout_s=timeout_s or None,

@@ -54,4 +54,7 @@ async def _reap_remote(
     except RemoteError as exc:
         stopped = False
         log.warning("Remote attempt reap failed", extra={"event": "remote.reap_failed", "job_id": job_id, "code": exc.code})
+    except ValueError:
+        stopped = False
+        log.warning("Remote attempt reap skipped", extra={"event": "remote.reap_failed", "job_id": job_id, "code": "unknown_remote"})
     log.info("Remote attempt reaped", extra={"event": "job.remote_reap", "job_id": job_id, "attempt": attempt_id, "stopped": stopped})

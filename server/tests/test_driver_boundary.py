@@ -196,7 +196,7 @@ def _mask(argv: list[str], cwd: Path) -> list[str]:
 
 # --- argv ---
 
-POLICY = {"model": "m1", "reasoning": "high", "system_prompt": "sp"}
+POLICY = {"model": "m1", "reasoning": "high"}
 
 ARGV_CASES = [
     pytest.param("claude", {}, "", ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions"], id="claude-default"),
@@ -204,7 +204,7 @@ ARGV_CASES = [
         "claude",
         {**POLICY, "args": ("--user-flag",)},
         "",
-        ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "m1", "--effort", "high", "--system-prompt", "sp", "--permission-mode", "bypassPermissions", "--user-flag"],
+        ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "m1", "--effort", "high", "--permission-mode", "bypassPermissions", "--user-flag"],
         id="claude-policy-and-user-args",
     ),
     pytest.param("claude", {}, "sess", ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--resume", "sess", "--permission-mode", "bypassPermissions"], id="claude-resume"),
@@ -216,37 +216,13 @@ ARGV_CASES = [
         ["codex", "exec", "--json", "--yolo", "--user-flag", "--model", "m1", "-c", 'model_reasoning_effort="high"', "-"],
         id="codex-policy-and-user-args",
     ),
-    pytest.param(
-        "codex",
-        {"backend_profile": "prof", "model": 'm"1'},
-        "",
-        ["codex", "exec", "--json", "--yolo", "--profile", "prof", "--model", 'm"1', "-c", 'model="m\\"1"', "-"],
-        id="codex-backend-profile",
-    ),
-    pytest.param(
-        "codex",
-        {"backend_profile": "prof", "model": "m1", "reasoning": "high"},
-        "",
-        [
-            "codex", "exec", "--json", "--yolo", "--profile", "prof", "--model", "m1", "-c", 'model="m1"',
-            "-c", 'model_reasoning_effort="high"', "-",
-        ],
-        id="codex-backend-profile-model-reasoning",
-    ),
-    pytest.param(
-        "codex",
-        {"backend_profile": "prof", "reasoning": "high"},
-        "",
-        ["codex", "exec", "--json", "--yolo", "--profile", "prof", "-c", 'model_reasoning_effort="high"', "-"],
-        id="codex-backend-profile-reasoning",
-    ),
     pytest.param("codex", {}, "sess", ["codex", "exec", "--json", "--yolo", "resume", "sess", "-"], id="codex-resume"),
     pytest.param("pi", {}, "", ["pi", "--mode", "json", "--approve"], id="pi-default"),
     pytest.param(
         "pi",
         {**POLICY, "args": ("--user-flag",)},
         "",
-        ["pi", "--mode", "json", "--model", "m1", "--thinking", "high", "--system-prompt", "sp", "--user-flag", "--approve"],
+        ["pi", "--mode", "json", "--model", "m1", "--thinking", "high", "--user-flag", "--approve"],
         id="pi-approve-after-user-args",
     ),
     pytest.param("pi", {}, "sess", ["pi", "--mode", "json", "--session", "sess", "--approve"], id="pi-resume"),

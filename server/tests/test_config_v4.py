@@ -53,47 +53,54 @@ def _load_global(tmp_path, text: str) -> DaemonConfig:
     return load_config(path)
 
 
-def test_remote_host_config(tmp_path):
-    config = _load_global(tmp_path, _global(sections='[remotes.example]\npython = "python3"\n'))
-    assert config.remote_host("example").python == "python3"
-    assert config.remote_host("other").base_dir == "~/.refract/remote"
-    with pytest.raises(ConfigurationLoadError):
-        _load_global(tmp_path, _global(sections='[remotes.example]\npython = "python3;bad"\n'))
-    with pytest.raises(ConfigurationLoadError):
-        _load_global(tmp_path, _global(sections='[remotes.example]\nunknown = "value"\n'))
+def test_remotes_list_and_target_remote_id(tmp_path):
+    config = _load_global(tmp_path, _global(
+        target_extra='remote_id = "homepc"',
+        sections='[[remotes]]\nid = "homepc"\nssh_profile = "home-alias"\nbase_dir = "/srv/refract"\n'
+                 'enable_quota_probe = true\n',
+    ))
+    remote = config.remote_host("homepc")
+    assert (remote.id, remote.ssh_profile, remote.base_dir, remote.enable_quota_probe) == (
+        "homepc", "home-alias", "/srv/refract", True
+    )
+    assert config.targets[0].remote_id == "homepc"
 
 
-def test_remote_host_config_defaults_without_table(tmp_path):
+def test_remote_defaults(tmp_path):
+    config = _load_global(tmp_path, _global(sections='[[remotes]]\nid = "homepc"\n'))
+    remote = config.remote_host("homepc")
+    assert (remote.ssh_profile, remote.base_dir, remote.enable_quota_probe) == ("homepc", "~/.refract/remote", False)
+    assert config.targets[0].remote_id == ""
+
+
+def test_undeclared_remote_is_unknown(tmp_path):
     config = _load_global(tmp_path, _global())
     assert config.remotes == {}
-    remote = config.remote_host("example")
-    assert (remote.name, remote.python, remote.base_dir) == (
-        "example", "python3", "~/.refract/remote"
-    )
-
-
-def test_remote_host_config_custom_values(tmp_path):
-    config = _load_global(
-        tmp_path,
-        _global(sections='[remotes.example]\npython = "/opt/bin/python3"\nbase_dir = "/srv/refract"\n'),
-    )
-    remote = config.remotes["example"]
-    assert (remote.name, remote.python, remote.base_dir) == (
-        "example", "/opt/bin/python3", "/srv/refract"
-    )
+    with pytest.raises(ValueError, match="Unknown remote other"):
+        config.remote_host("other")
 
 
 @pytest.mark.parametrize(
-    ("setting", "code", "field"),
-    [("unknown = 1", "extra_forbidden", "unknown"),
-     ('python = "python3; rm"', "remote_python", "python")],
+    ("sections", "target_extra", "code", "loc"),
+    [
+        ('[[remotes]]\nid = "a"\n\n[[remotes]]\nid = "a"\n', "", "duplicate_remote", ("remotes", 1)),
+        ("", 'remote_id = "nowhere"', "unknown_remote", ("targets", 0, "remote_id")),
+        ('[[remotes]]\nid = "a"\npython = "python3"\n', "", "extra_forbidden", ("remotes", 0, "python")),
+        ('[[remotes]]\nid = "a/b"\n', "", "remote_name", ("remotes", 0, "id")),
+        ('[[remotes]]\nid = "a"\nssh_profile = "-oProxyCommand=x"\n', "", "remote_name", ("remotes", 0, "ssh_profile")),
+        ('[remotes.example]\nbase_dir = "x"\n', "", "list_type", ("remotes",)),
+    ],
 )
-def test_remote_host_config_invalid_settings_are_issues(tmp_path, setting, code, field):
+def test_remote_config_issues(tmp_path, sections, target_extra, code, loc):
     with pytest.raises(ConfigurationLoadError) as caught:
-        _load_global(tmp_path, _global(sections=f"[remotes.example]\n{setting}\n"))
-    assert [(issue.code, issue.loc) for issue in caught.value.issues] == [
-        (code, ("remotes", "example", field))
-    ]
+        _load_global(tmp_path, _global(sections=sections, target_extra=target_extra))
+    assert [(issue.code, issue.loc) for issue in caught.value.issues] == [(code, loc)]
+
+
+def test_project_overlay_cannot_set_remote_id(tmp_path) -> None:
+    base = _load_global(tmp_path, _global(sections='[[remotes]]\nid = "homepc"\n'))
+    with pytest.raises(ValueError, match="Unsupported project target settings"):
+        _load_project(tmp_path, base, '[[targets]]\nid = "primary"\nremote_id = "homepc"\n')
 
 
 def _load_project(tmp_path, base: DaemonConfig, text: str) -> DaemonConfig:
@@ -166,8 +173,8 @@ def test_removed_key_fails_load_with_generic_error(tmp_path, key, expected, laye
 
 def test_target_config_has_exact_v3_fields() -> None:
     assert [field.name for field in dataclasses.fields(TargetConfig)] == [
-        "id", "backend", "model", "backend_profile", "reasoning", "system_prompt",
-        "args", "max_concurrency", "retry", "env",
+        "id", "backend", "model", "reasoning",
+        "args", "max_concurrency", "retry", "env", "remote_id",
     ]
     assert [field.name for field in dataclasses.fields(RetryPolicy)] == [
         "attempts", "codes", "patterns",
@@ -526,8 +533,8 @@ def test_duplicate_target_ids_are_rejected(tmp_path) -> None:
         (f'{_TARGET}\nargs = ["a", false]', "string_type", ("targets", 0, "args", 1)),
         (f"{_TARGET}\nmodel = 1", "string_type", ("targets", 0, "model")),
         (f"{_TARGET}\nreasoning = true", "string_type", ("targets", 0, "reasoning")),
-        (f"{_TARGET}\nsystem_prompt = 2", "string_type", ("targets", 0, "system_prompt")),
-        (f"{_TARGET}\nbackend_profile = 1.5", "string_type", ("targets", 0, "backend_profile")),
+        (f'{_TARGET}\nsystem_prompt = "s"', "extra_forbidden", ("targets", 0, "system_prompt")),
+        (f'{_TARGET}\nbackend_profile = "p"', "extra_forbidden", ("targets", 0, "backend_profile")),
     ],
 )
 def test_target_identity_and_type_errors_carry_code_and_loc(tmp_path, body, code, loc) -> None:
@@ -1143,7 +1150,7 @@ def test_remote_overlay_retries_after_global_reload_without_holding_lock(tmp_pat
     from refract.config.catalog import Catalog
     from refract.models import ProjectView
 
-    initial = _load_global(tmp_path, _global(sections='[remotes.example]\npython = "old"\n'))
+    initial = _load_global(tmp_path, _global(sections='[[remotes]]\nid = "example"\nbase_dir = "old"\n'))
     lock = threading.RLock()
     catalogs = Catalog(initial, lock, lambda config: None)
     calls = []
@@ -1159,11 +1166,11 @@ def test_remote_overlay_retries_after_global_reload_without_holding_lock(tmp_pat
         thread.start()
         thread.join()
         assert acquired == [True]
-        calls.append(host.python)
+        calls.append(host.base_dir)
         if len(calls) == 1:
             initial.config_path.write_text(
                 _global(target_extra='env = { GLOBAL = "new" }',
-                        sections='[remotes.example]\npython = "new"\n'), encoding="utf-8"
+                        sections='[[remotes]]\nid = "example"\nbase_dir = "new"\n'), encoding="utf-8"
             )
         data = b'[[targets]]\nid = "primary"\nenv = { LOCAL = "overlay" }\n'
         return {"files": {".refract/config.toml": base64.b64encode(data).decode()}}
@@ -1180,15 +1187,15 @@ def test_runtime_project_paths_and_probe_use_reloaded_config(tmp_path, monkeypat
     from refract.runtime import Runtime
 
     monkeypatch.setenv("REFRACT_HOME", str(tmp_path / "home"))
-    initial = _load_global(tmp_path, _global(sections='[remotes.example]\npython = "old"\n'))
+    initial = _load_global(tmp_path, _global(sections='[[remotes]]\nid = "example"\nbase_dir = "old"\n'))
     runtime = Runtime(initial)
     initial.config_path.write_text(
-        _global(sections='[remotes.example]\npython = "new"\n'), encoding="utf-8"
+        _global(sections='[[remotes]]\nid = "example"\nbase_dir = "new"\n'), encoding="utf-8"
     )
     project = ProjectView(id="p", root="ssh://example/project", created_at="")
     monkeypatch.setattr("refract.runtime.resolve_project", lambda db, config, path: (config, path))
     config, path = runtime.resolve_project(project.root)
-    assert config.remote_host("example").python == "new"
+    assert config.remote_host("example").base_dir == "new"
     assert path == project.root
     monkeypatch.setattr(runtime.database, "project", lambda project_id: project)
     assert runtime._project_catalog("p", lambda root: root) == project.root
@@ -1202,7 +1209,7 @@ def test_remote_revision_follows_the_global_target_environment(tmp_path, monkeyp
     from refract.config.catalog import Catalog
     from refract.models import ProjectView
 
-    initial = _load_global(tmp_path, _global(target_extra='env = { GLOBAL = "old" }'))
+    initial = _load_global(tmp_path, _global(target_extra='env = { GLOBAL = "old" }', sections='[[remotes]]\nid = "example"\n'))
     catalogs = Catalog(initial, threading.RLock(), lambda config: None)
     data = b'[[targets]]\nid = "primary"\nenv = { LOCAL = "overlay" }\n'
 
@@ -1212,7 +1219,9 @@ def test_remote_revision_follows_the_global_target_environment(tmp_path, monkeyp
     monkeypatch.setattr("refract.config.catalog.call", read)
     project = ProjectView(id="p", root="ssh://example/project", created_at="")
     _, before = catalogs.resolve_target_environment(project, "primary")
-    initial.config_path.write_text(_global(target_extra='env = { GLOBAL = "rotated" }'), encoding="utf-8")
+    initial.config_path.write_text(
+        _global(target_extra='env = { GLOBAL = "rotated" }', sections='[[remotes]]\nid = "example"\n'), encoding="utf-8"
+    )
     env, after = catalogs.resolve_target_environment(project, "primary")
     assert env == {"GLOBAL": "rotated", "LOCAL": "overlay"}
     assert before != after

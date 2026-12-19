@@ -36,6 +36,7 @@ from refract.runner.planning import (
     ExecutionPlan,
     PlanConfigError,
     execution_plan_data,
+    located_plan,
     resolve_execution_plan,
     target_execution_key,
 )
@@ -286,16 +287,16 @@ class Admission:
             )
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
-        host = remote.host if (remote := parse_remote_path(project.root)) else ""
+        remote_id = remote.host if (remote := parse_remote_path(project.root)) else ""
         try:
             with self.lock:
                 catalog = remote_catalog or self.catalogs.project_catalog(project.root, self.catalogs.reload_locked())
                 selected_profile = profile.strip() or catalog.default_profile
-                plan = resolve_execution_plan(agent, catalog, selected_profile)
+                plan = located_plan(resolve_execution_plan(agent, catalog, selected_profile), remote_id)
                 if review_ids:
                     plan = self._exclude_review_targets(plan, review_ids)
                 if from_job:
-                    plan = self._pin_target(plan, selected_profile, target, after, next_target, host)
+                    plan = self._pin_target(plan, selected_profile, target, after, next_target)
                 override = reasoning if from_job else (reasoning or plan.selection.reasoning)
                 model_overrides, missing = _validate_reasoning(plan, override, agy_catalog)
                 if missing:
@@ -306,7 +307,7 @@ class Admission:
                         selection=replace(plan.selection, reasoning=override),
                         model_overrides=model_overrides,
                     )
-                self.ensure_candidates_available(plan, host)
+                self.ensure_candidates_available(plan)
         except OrchestrationError:
             raise
         except ValueError as exc:
@@ -418,7 +419,6 @@ class Admission:
 
     def _pin_target(
         self, plan: ExecutionPlan, selected_profile: str, target: str, after: str, next_target: str = "",
-        host: str = "",
     ) -> ExecutionPlan:
         names = ", ".join(candidate.id for candidate in plan.targets)
         ids = [candidate.id for candidate in plan.targets]
@@ -431,8 +431,8 @@ class Admission:
                     code="targets_unavailable",
                     next_action=f"Call submit with from_job and target set to one of: {names}.",
                 )
-            self.ensure_candidates_available(replace(plan, targets=following), host)
-            target_id = self.following_target(plan, after, host) or ""
+            self.ensure_candidates_available(replace(plan, targets=following))
+            target_id = self.following_target(plan, after) or ""
         pinned = next((candidate for candidate in plan.targets if candidate.id == target_id), None)
         if pinned is None:
             raise OrchestrationError(
@@ -447,22 +447,22 @@ class Admission:
             environment_targets=tuple(value for value in plan.environment_targets if value == pinned.id),
         )
 
-    def following_target(self, plan: ExecutionPlan, after: str, host: str = "") -> str | None:
-        """Return the next target after ``after`` in profile order whose circuit is closed on ``host``."""
+    def following_target(self, plan: ExecutionPlan, after: str) -> str | None:
+        """Return the next target after ``after`` in profile order whose circuit is closed."""
         ids = [target.id for target in plan.targets]
         start = ids.index(after) + 1 if after in ids else 0
         now = datetime.now(UTC)
         for target in plan.targets[start:]:
-            health = self.database.target_health(target_execution_key(target, host))
+            health = self.database.target_health(target_execution_key(target))
             if not self.executor.is_circuit_open(health.get("circuit_open_until", ""), now, health.get("probe_job_id", "")):
                 return target.id
         return None
 
-    def ensure_candidates_available(self, plan: ExecutionPlan, host: str = "") -> None:
+    def ensure_candidates_available(self, plan: ExecutionPlan) -> None:
         now = datetime.now(UTC)
         opened = []
         for target in plan.targets:
-            health = self.database.target_health(target_execution_key(target, host))
+            health = self.database.target_health(target_execution_key(target))
             if self.executor.is_circuit_open(health.get("circuit_open_until", ""), now, health.get("probe_job_id", "")):
                 opened.append(health)
         if len(opened) != len(plan.targets):

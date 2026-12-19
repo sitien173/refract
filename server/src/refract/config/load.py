@@ -214,13 +214,12 @@ def _target(item: TargetFile) -> TargetConfig:
         id=item.id,
         backend=item.backend,
         model=item.model,
-        backend_profile=item.backend_profile,
         reasoning=item.reasoning,
-        system_prompt=item.system_prompt,
         args=tuple(item.args),
         max_concurrency=item.max_concurrency,
         retry=RetryPolicy(item.retry.attempts, tuple(item.retry.codes), tuple(item.retry.patterns)),
         env=dict(item.env),
+        remote_id=item.remote_id,
     )
 
 
@@ -313,6 +312,15 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         if target.id in seen:
             issues.append(make_issue("duplicate_target", ("targets", index)))
         seen.add(target.id)
+    remotes: dict[str, RemoteHostConfig] = {}
+    for index, item in enumerate(parsed.remotes):
+        if item.id in remotes:
+            issues.append(make_issue("duplicate_remote", ("remotes", index)))
+        remotes[item.id] = RemoteHostConfig(item.id, item.ssh_profile or item.id, item.base_dir, item.enable_quota_probe)
+    issues.extend(
+        make_issue("unknown_remote", ("targets", index, "remote_id"))
+        for index, target in enumerate(targets) if target.remote_id and target.remote_id not in remotes
+    )
     daemon = parsed.daemon
     declarations, profiles, profile_issues = _resolve_tolerant(
         parsed.profiles, seen, "global", daemon.default_strategy
@@ -351,7 +359,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         quota_poll_interval_s=daemon.quota_poll_interval_s,
         default_strategy=daemon.default_strategy,
         session_ask_timeout_s=daemon.session_ask_timeout_s,
-        remotes={name: RemoteHostConfig(name, item.python, item.base_dir) for name, item in parsed.remotes.items()},
+        remotes=remotes,
         telegram_user_id=parsed.telegram.user_id if parsed.telegram else None,
     )
 

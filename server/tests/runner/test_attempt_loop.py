@@ -835,7 +835,7 @@ async def test_runtime_gates_with_its_quota_monitor(tmp_path, monkeypatch) -> No
 
     monkeypatch.setattr(routing, "read_provider", _REAL_READ_PROVIDER)
     monkeypatch.setattr(
-        QuotaMonitor, "read", lambda _self, provider, *, force=False: _FULL if provider == "codex" else _DISABLED,
+        QuotaMonitor, "read", lambda _self, provider, *, force=False, remote=None: _FULL if provider == "codex" else _DISABLED,
     )
     runtime, _job, rows = await _run(
         tmp_path, ScriptedDrivers(OK), (target("a", backend="codex"), target("b")),
@@ -868,7 +868,7 @@ async def test_a_cancel_while_the_quota_is_read_returns_the_cancelled_result_bef
     targets = (TargetConfig(id="a", backend="codex"), TargetConfig(id="b", backend="claude"))
     catalog = config(tmp_path / "home", targets)
     database = Database(catalog.database_path)
-    executor = TargetExecutor(catalog, database, FakeDrivers(), quota_reader=lambda _provider: _DISABLED)
+    executor = TargetExecutor(catalog, database, FakeDrivers(), quota_reader=lambda _provider, _remote: _DISABLED)
     project = database.upsert_project(project_id="p1", root=repository(tmp_path).as_posix())
     plan = resolve_execution_plan("impl", catalog, "balanced")
     cancel_event = CancelEvent()

@@ -39,6 +39,8 @@ def remote_path_error(exc: RemoteError) -> OrchestrationError:
             "Remote host could not be reached.", code="invalid_path",
             next_action="Check the SSH connection and retry.",
         )
+    if exc.code == "python_missing":
+        return OrchestrationError(f"{exc}.", code="invalid_path", next_action="Install python3 on the remote host and retry.")
     return OrchestrationError(
         "Project path is not inside a Git repository.", code="invalid_path",
         next_action="Pass a path inside the project's Git repository.",
@@ -50,6 +52,11 @@ def resolve_project(database: Database, config: DaemonConfig, path: str) -> Proj
     try:
         remote = parse_remote_path(path)
         if remote is not None:
+            if remote.host not in config.remotes:
+                raise OrchestrationError(
+                    f"Remote {remote.host} is not declared.", code="invalid_path",
+                    next_action="Add a [[remotes]] entry with this id to the Refract config.",
+                )
             result = asyncio.run(call(config.remote_host(remote.host), "probe", {"path": remote.path}, timeout_s=10))
             root = format_remote_path(remote.host, str(result["git_root"]))
         else:

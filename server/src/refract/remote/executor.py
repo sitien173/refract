@@ -87,11 +87,11 @@ class SshExecutor:
             stopped = await reap(self.remote, self.attempt_id)
         except RemoteError as exc:
             stopped = False
-            log.warning("Remote attempt reap failed", extra={"event": "remote.reap_failed", "host": self.remote.name,
+            log.warning("Remote attempt reap failed", extra={"event": "remote.reap_failed", "host": self.remote.id,
                                                              "attempt": self.attempt_id, "code": exc.code})
         if not stopped:
             log.warning("Remote attempt not confirmed stopped", extra={
-                "event": "remote.reap_unconfirmed", "host": self.remote.name, "attempt": self.attempt_id})
+                "event": "remote.reap_unconfirmed", "host": self.remote.id, "attempt": self.attempt_id})
 
 
 _REFRACT_DIR = "refract"

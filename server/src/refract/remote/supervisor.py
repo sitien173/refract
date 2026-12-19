@@ -1,6 +1,7 @@
 """Transient supervisor, executed on the remote host using Python 3.10+."""
 
 import base64
+import http.client
 import json
 import os
 import platform
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 
@@ -362,6 +365,85 @@ def reap(control):
     return {"stopped": True}
 
 
+MAX_QUOTA_BYTES = 256 * 1024
+# Provider: the env override of the CLI home, its default under the user home, and the login file.
+QUOTA_LOGINS = {"claude": ("CLAUDE_CONFIG_DIR", ".claude", ".credentials.json"), "codex": ("CODEX_HOME", ".codex", "auth.json")}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        # A refused redirect ends as an HTTPError, so the token never goes to another URL.
+        return None
+
+
+def _quota_login(provider):
+    variable, default, name = QUOTA_LOGINS[provider]
+    override = os.environ.get(variable, "").strip()
+    path = (Path(override).expanduser() if override else Path.home() / default) / name
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    holder = data.get("claudeAiOauth" if provider == "claude" else "tokens") if isinstance(data, dict) else None
+    if not isinstance(holder, dict):
+        return None
+    token = holder.get("accessToken" if provider == "claude" else "access_token")
+    account = holder.get("account_id")
+    token = token.strip() if isinstance(token, str) else ""
+    return (token, account.strip() if isinstance(account, str) else "") if token else None
+
+
+def _agy_usage():
+    no_login = {"status": "no_login", "hint": "Run `agy` once on the host"}
+    cli = shutil.which("agy")
+    if cli is None:
+        return no_login
+    try:
+        result = subprocess.run([cli, "usage", "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=20, check=False)
+    except subprocess.TimeoutExpired:
+        return {"status": "unavailable", "hint": "agy usage timed out"}
+    except OSError:
+        return {"status": "unavailable", "hint": "failed to run agy"}
+    if result.returncode != 0:
+        return no_login if "not logged in" in (result.stdout + result.stderr).lower() else {"status": "unavailable", "hint": "agy usage failed"}
+    return {"status": "ok", "body": result.stdout}
+
+
+def quota(control):
+    """Raw provider usage from the host's own CLI login. The reply never holds the token."""
+    provider = control.get("provider")
+    if provider == "antigravity":
+        return _agy_usage()
+    if provider not in QUOTA_LOGINS:
+        raise ValueError("Unknown quota provider")
+    login = _quota_login(provider)
+    if login is None:
+        return {"status": "no_login", "hint": f"Run `{provider}` once on the host"}
+    token, account = login
+    headers = {"Authorization": "Bearer " + token, "User-Agent": str(control.get("user_agent") or "refract")}
+    if provider == "claude":
+        headers.update({"Accept": "application/json", "anthropic-beta": "oauth-2025-04-20"})
+    else:
+        headers["Accept"] = "*/*"
+        if account:
+            headers["ChatGPT-Account-Id"] = account
+    request = urllib.request.Request(str(control["url"]), method="GET", headers=headers)
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=5) as response:
+            body = response.read(MAX_QUOTA_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 401:
+            return {"status": "login_expired", "hint": f"Run `{provider}` once on the host to refresh the login"}
+        return {"status": "unavailable", "hint": f"HTTP {exc.code}"}
+    except (OSError, http.client.HTTPException):
+        return {"status": "unavailable", "hint": "network error"}
+    if len(body) > MAX_QUOTA_BYTES:
+        return {"status": "unavailable", "hint": "response too large"}
+    return {"status": "ok", "body": body.decode("utf-8", errors="replace")}
+
+
 def main():
     try:
         control = json.loads(frame_read())
@@ -369,7 +451,7 @@ def main():
         if operation == "run":
             emit({"ok": True, **run(control)})
             return
-        result = {"ok": True, **{"probe": probe, "read": read, "reap": reap}[operation](control)}
+        result = {"ok": True, **{"probe": probe, "read": read, "reap": reap, "quota": quota}[operation](control)}
     except FileTooLarge as exc:
         result = {"ok": False, "code": "file_too_large", "message": str(exc)}
     except Exception as exc:  # noqa: BLE001 - convert operation failures into a JSON error frame

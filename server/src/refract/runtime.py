@@ -88,7 +88,7 @@ class Runtime:
             config, self.database, DriverRegistry(),
             ask_registry=self.ask_registry,
             environment_resolver=self.catalogs.resolve_target_environment,
-            quota_reader=self.quotas.read,
+            quota_reader=lambda provider, remote: self.quotas.read(provider, remote=remote),
         )
         self.runner = JobRunner(
             self.database,

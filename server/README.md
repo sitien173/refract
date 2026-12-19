@@ -86,8 +86,7 @@ A target is one worker CLI with fixed settings. `id` and `backend` are required.
 | --- | --- |
 | `model` | Model passed to the CLI |
 | `reasoning` | Default reasoning level, translated per backend (rewrites the model variant for `agy`) |
-| `backend_profile` | Codex configuration profile |
-| `system_prompt` | System prompt for `pi` and `claude` |
+| `remote_id` | Id of the `[[remotes]]` entry whose host runs this target; empty for a local target. A project overlay cannot set it. |
 | `args` | Extra CLI options, one token per array item |
 | `max_concurrency` | Jobs this target runs at once; default `1` |
 | `retry` | `{ attempts, codes, patterns }`: retry a matching failure on the same target. A policy without `codes` or `patterns` retries nothing. |
@@ -288,23 +287,44 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. R
 
 ## Remote projects
 
-A job can run on a project that lives on another host. Pass `path` as `ssh://<host>/<absolute path>` to `list` and `submit`. `<host>` is an SSH destination from `~/.ssh/config`. A Windows project path takes the form `ssh://<host>/C:/work/app`. Refract resolves the Git root on the host and stores the project as `ssh://<host>/<root>`. A path outside a Git repository, an unknown host, or an untrusted host key returns `invalid_path`.
+A job can run on a project that lives on another host. Declare the host as a `[[remotes]]` entry, then pass `path` as `ssh://<remote id>/<absolute path>` to `list` and `submit`. A Windows project path takes the form `ssh://<remote id>/C:/work/app`. Refract resolves the Git root on the host and stores the project as `ssh://<remote id>/<root>`. A path outside a Git repository, an undeclared remote id, an unreachable host, or an untrusted host key returns `invalid_path`.
 
 The worker CLI runs on the project host with that host's own login and edits the project in place. Each remote action is one `ssh -o BatchMode=yes` call to a short-lived Python supervisor. Refract writes nothing into the remote checkout. Instruction files, the `refract` shim, and attempt markers go under `base_dir` on the host, and each run folder is removed when its attempt ends.
 
-The optional `[remotes."<host>"]` table configures one host. A host without a table uses the defaults.
+Each `[[remotes]]` entry declares one host.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `python` | `"python3"` | Python 3.10 or newer on the host. Windows hosts usually set `python` or `py`. |
+| `id` | required | Remote id in `ssh://<remote id>/` paths and in target `remote_id`: letters, digits, `.`, `_`, and `-` |
+| `ssh_profile` | the `id` | SSH destination, usually a `Host` entry in `~/.ssh/config` |
 | `base_dir` | `"~/.refract/remote"` | Folder on the host for run folders and attempt markers |
+| `enable_quota_probe` | `false` | Read provider quotas on the host for the quota gate |
+
+```toml
+[[remotes]]
+id = "homepc"
+ssh_profile = "homepc"
+enable_quota_probe = true
+
+[[targets]]
+id = "cc/opus"
+remote_id = "homepc"
+backend = "claude"
+model = "opus"
+```
+
+A target with `remote_id` runs only for projects on that remote. A target without `remote_id` runs only for local projects. Admission keeps only the profile targets at the project location, before `review_of` and `from_job` apply. When no target remains, `submit` fails with `agent_unrouted`.
 
 Requirements:
 
 - Daemon host: the OpenSSH client `ssh` on `PATH`, with a key or agent login that needs no prompt.
-- Project host: Git, Python 3.10 or newer, and the backend CLI on the `PATH` of a non-interactive SSH command. Linux, macOS, and Windows OpenSSH servers are supported.
+- Project host: Git, `python3` 3.10 or newer, and the backend CLI on the `PATH` of a non-interactive SSH command. Linux, macOS, and Windows OpenSSH servers are supported. Refract always runs `python3`. When the host shell cannot find it, the call fails with "python3 is not on PATH on <remote id>".
 
-A target is available for a remote project when the probe of the host finds its backend CLI. The probe result lives 10 minutes for each host and configuration. A missing CLI makes the target unavailable with a reason that names the host. Circuit breakers, admission, and sessions use a target key that includes the host.
+A target is available for a remote project when the probe of the host finds its backend CLI. The probe result lives 10 minutes for each remote and configuration. A missing CLI makes the target unavailable with a reason that names the remote. Circuit breakers, admission, and sessions key a target by its settings, `remote_id` included, so a remote target never shares a key with a local target.
+
+### Remote quotas
+
+With `enable_quota_probe = true`, the quota gate also applies to the targets of that remote. The daemon sends the usage URL to the supervisor. The supervisor reads the host's own Claude Code or Codex login, from `CLAUDE_CONFIG_DIR` or `CODEX_HOME` when set, fetches the usage, and returns the response body without the token. For Antigravity, it runs `agy usage --json` on the host. Readings are cached per provider and remote. With `enable_quota_probe = false`, Refract sends no quota call to the host, and the quota gate does not apply to its targets.
 
 ### Remote worker callbacks
 

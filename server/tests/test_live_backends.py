@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from refract.config import TargetConfig
+from refract.config.models import RemoteHostConfig
 from refract.remote.paths import format_remote_path
 from refract.runner.drivers import TUNNEL_REFUSED_NOTE, DriverRegistry, DriverResult
 from refract.runtime import Runtime
@@ -198,7 +199,7 @@ async def test_live_telemetry_probe(backend: str, tmp_path: Path) -> None:
 async def test_live_remote_job(tmp_path: Path) -> None:
     """Run one job on a real SSH host and check that its reverse tunnel was allocated.
 
-    `REFRACT_LIVE_SSH_HOST` names the host and `REFRACT_LIVE_SSH_PATH` a Git checkout on it.
+    `REFRACT_LIVE_SSH_HOST` is the remote id and SSH destination, and `REFRACT_LIVE_SSH_PATH` a Git checkout on it.
     `REFRACT_LIVE_SSH_BACKEND` picks the backend and defaults to `claude`.
     """
     host = os.environ.get("REFRACT_LIVE_SSH_HOST")
@@ -206,7 +207,8 @@ async def test_live_remote_job(tmp_path: Path) -> None:
     if not host or not path:
         pytest.skip("Live remote test requires REFRACT_LIVE_SSH_HOST and REFRACT_LIVE_SSH_PATH")
     backend = os.environ.get("REFRACT_LIVE_SSH_BACKEND", "claude")
-    runtime = Runtime(config(tmp_path / "home", (TargetConfig(id=backend, backend=backend),)))
+    target = TargetConfig(id=backend, backend=backend, remote_id=host)
+    runtime = Runtime(config(tmp_path / "home", (target,), (RemoteHostConfig(host),)))
     project = await asyncio.to_thread(runtime.resolve_project, format_remote_path(host, path))
     await runtime.start()
     try:

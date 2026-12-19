@@ -37,7 +37,7 @@ class ProbeCache:
             result = await call(remote, "probe", {"backends": due}, timeout_s=60)
         except RemoteError as exc:
             for name in due:
-                self._entries[(remote, name)] = (now, BackendProbe(False, f"Host {remote.name} is unreachable: {exc.code}"))
+                self._entries[(remote, name)] = (now, BackendProbe(False, str(exc) if exc.code == "python_missing" else f"Host {remote.id} is unreachable: {exc.code}"))
             return
         found = result.get("backends")
         found = found if isinstance(found, dict) else {}
@@ -45,7 +45,7 @@ class ProbeCache:
             info = found.get(name)
             info = info if isinstance(info, dict) else {}
             present = bool(info.get("present"))
-            reason = "" if present else f"{name} is not on PATH on {remote.name}"
+            reason = "" if present else f"{name} is not on PATH on {remote.id}"
             self._entries[(remote, name)] = (now + self._ttl_s, BackendProbe(present, reason, str(info.get("path") or "")))
 
     def cached(self, remote: RemoteHostConfig, backend: str) -> BackendProbe | None:
@@ -68,7 +68,7 @@ class ProbeCache:
 
     async def backend_available(self, remote: RemoteHostConfig, backend: str) -> tuple[bool, str]:
         await self.refresh(remote, (backend,))
-        probe = self.cached(remote, backend) or BackendProbe(False, f"{backend} was not probed on {remote.name}")
+        probe = self.cached(remote, backend) or BackendProbe(False, f"{backend} was not probed on {remote.id}")
         return probe.present, probe.reason
 
 

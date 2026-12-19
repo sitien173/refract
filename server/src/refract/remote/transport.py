@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from importlib.resources import files
 from typing import TYPE_CHECKING
@@ -24,6 +25,14 @@ LOADER = "exec(bytes([" + ",".join(str(c) for c in _LOADER_SOURCE) + "]))"
 
 def encode_frame(payload: bytes) -> bytes:
     return f"{len(payload):08d}".encode("ascii") + payload
+
+
+# A POSIX shell exits 127 and Windows cmd exits 9009 when it cannot find the command.
+_COMMAND_NOT_FOUND = frozenset({127, 9009})
+
+
+def _python_missing(remote: RemoteHostConfig) -> RemoteError:
+    return RemoteError("python_missing", f"python3 is not on PATH on {remote.id}")
 
 
 class RemoteError(Exception):
@@ -86,6 +95,8 @@ async def call(remote: RemoteHostConfig, op: str, control: dict[str, object], da
             await asyncio.wait_for(asyncio.gather(_discard(process.stdout), _discard(process.stderr)), 5)
             await process.wait()
             raise
+        if process.returncode in _COMMAND_NOT_FOUND:
+            raise _python_missing(remote)
         if process.returncode:
             raise RemoteError("ssh_failed", "SSH connection failed")
         size = int(stdout[:8])
@@ -225,6 +236,11 @@ async def run(
     except (BrokenPipeError, ConnectionResetError) as exc:
         final = None
         if not cancelled:
+            # ssh that could not start python3 exits at once and breaks the upload pipe.
+            with suppress(TimeoutError):
+                await asyncio.wait_for(process.wait(), 5)
+            if process.returncode in _COMMAND_NOT_FOUND:
+                raise _python_missing(remote) from exc
             raise RemoteError("connection_lost", "Remote connection was lost") from exc
     except BaseException:
         await close_channel()
@@ -243,6 +259,8 @@ async def run(
         process.kill()
         await process.wait()
     await asyncio.gather(stderr_drain, return_exceptions=True)
+    if final is None and not cancelled and process.returncode in _COMMAND_NOT_FOUND:
+        raise _python_missing(remote)
     if final is None and cancelled:
         return RunOutcome(returncode=None, stop_cause="cancelled", stderr_tail="", run_dir="",
                           tunnel_refused=tunnel_refused)
@@ -349,4 +367,4 @@ def ssh_argv(remote: RemoteHostConfig, *, reverse_port: int | None = None) -> li
     if reverse_port is not None:
         # The allocated-port line is an INFO message; a refused forward must not end the session.
         argv += ["-o", "LogLevel=INFO", "-o", "ExitOnForwardFailure=no", "-R", f"0:127.0.0.1:{reverse_port}"]
-    return argv + [remote.name, "--", f'{remote.python} -c "{LOADER}"']
+    return argv + [remote.ssh_profile or remote.id, "--", f'python3 -c "{LOADER}"']
