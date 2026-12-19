@@ -24,6 +24,27 @@ def _isolate_refract_home(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_refract_logging():
+    """Undo logging_setup.configure after each test.
+
+    A configured "refract" logger stops propagating. pytest then attaches its capture
+    handlers to it as well as to the root logger, so a later test that turns propagation
+    back on captures each record twice.
+    """
+    import logging
+
+    from refract import logging_setup
+
+    logger = logging.getLogger("refract")
+    handlers, propagate, level = list(logger.handlers), logger.propagate, logger.level
+    yield
+    logging_setup.shutdown()
+    logger.handlers[:] = handlers
+    logger.propagate = propagate
+    logger.setLevel(level)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_quota_probes(monkeypatch):
     """Block quota network and CLI probes and isolate provider credential env overrides."""
     from refract import quotas
