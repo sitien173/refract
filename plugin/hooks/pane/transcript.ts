@@ -3,7 +3,8 @@
 
 export type LineKind = 'assistant' | 'thinking' | 'tool' | 'file' | 'notice' | 'event'
 
-export type Line = { kind: LineKind; text: string; attempt: number; entity?: string; state?: string }
+/** detail is a tool row's short input, such as its path or command. */
+export type Line = { kind: LineKind; text: string; attempt: number; entity?: string; state?: string; detail?: string }
 
 export type Transcript = {
   job: string
@@ -19,13 +20,43 @@ export type Transcript = {
   /** The row that the next text delta of the same message extends. */
   active: number | null
   failures: number
+  /** The tool rows the job made, by tool name; rows dropped past MAX_LINES still count. */
+  toolCounts: Record<string, number>
 }
 
 /** The most rows a transcript keeps; older rows go first. */
 export const MAX_LINES = 400
 
 export function emptyTranscript(job: string): Transcript {
-  return { job, lines: [], next: 0, done: false, tools: {}, active: null, failures: 0 }
+  return { job, lines: [], next: 0, done: false, tools: {}, active: null, failures: 0, toolCounts: {} }
+}
+
+/** The most characters a tool row's detail keeps. */
+const DETAIL_LIMIT = 80
+const DETAIL_KEYS = ['description', 'command', 'file_path', 'path', 'pattern', 'url', 'query'] as const
+const PATH_KEYS = new Set<string>(['file_path', 'path'])
+/** The path segments a long path keeps at its end. */
+const PATH_TAIL = 3
+
+const clip = (text: string): string => {
+  const line = (text.split('\n')[0] ?? '').trim()
+  return line.length > DETAIL_LIMIT ? `${line.slice(0, DETAIL_LIMIT)}…` : line
+}
+
+const shortPath = (path: string): string => {
+  const parts = path.split(/[\\/]+/).filter(Boolean)
+  return parts.length > PATH_TAIL ? `…/${parts.slice(-PATH_TAIL).join('/')}` : path
+}
+
+/** A tool input's short activity or path, picked as the dashboard's brief picks it; a long path keeps its last segments. */
+export function detailOf(input: unknown): string {
+  if (typeof input === 'string') return clip(input)
+  if (input === null || typeof input !== 'object') return ''
+  for (const key of DETAIL_KEYS) {
+    const value = (input as Record<string, unknown>)[key]
+    if (typeof value === 'string' && value) return clip(PATH_KEYS.has(key) ? shortPath(value) : value)
+  }
+  return ''
 }
 
 export type Page = { events: Record<string, unknown>[]; next: number; hasMore: boolean; available: boolean; terminal: boolean }
@@ -55,6 +86,7 @@ export function applyEvents(t: Transcript, events: readonly Record<string, unkno
   if (events.length === 0) return t
   const lines = [...t.lines]
   const tools = { ...t.tools }
+  const toolCounts = { ...t.toolCounts }
   let active = t.active
   const edit = (i: number): Line => {
     const copy = { ...(lines[i] as Line) }
@@ -90,13 +122,17 @@ export function applyEvents(t: Transcript, events: readonly Record<string, unkno
         at = found >= 0 ? found : undefined
       }
       const name = data.tool ?? data.name
+      const detail = detailOf(data.input)
       if (at === undefined) {
-        lines.push({ kind: 'tool', text: String(name ?? 'Tool activity'), attempt, ...own, ...(completing ? {} : { state: 'running' }) })
+        const text = String(name ?? 'Tool activity')
+        lines.push({ kind: 'tool', text, attempt, ...own, ...(completing ? {} : { state: 'running' }) })
+        toolCounts[text] = (toolCounts[text] ?? 0) + 1
         at = lines.length - 1
         if (entity) tools[key] = at
       } else if (!completing && name !== undefined) {
         edit(at).text = String(name)
       }
+      if (!completing && detail && at !== undefined) edit(at).detail = detail
       if (completing) edit(at).state = String(data.status ?? 'completed')
       continue
     }
@@ -117,10 +153,10 @@ export function applyEvents(t: Transcript, events: readonly Record<string, unkno
     lines.push({ kind: 'event', text: kind, attempt, ...own })
   }
   const drop = Math.max(0, lines.length - MAX_LINES)
-  if (drop === 0) return { ...t, lines, tools, active }
+  if (drop === 0) return { ...t, lines, tools, active, toolCounts }
   const shifted: Record<string, number> = {}
   for (const [k, v] of Object.entries(tools)) if (v >= drop) shifted[k] = v - drop
-  return { ...t, lines: lines.slice(drop), tools: shifted, active: active === null || active < drop ? null : active - drop }
+  return { ...t, lines: lines.slice(drop), tools: shifted, active: active === null || active < drop ? null : active - drop, toolCounts }
 }
 
 /** The transcript after one page; done once the job is terminal and nothing more waits. */

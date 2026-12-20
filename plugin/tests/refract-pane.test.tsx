@@ -141,6 +141,7 @@ function paneRows(node: unknown): string[] {
   return (root.children ?? [])
     .flat()
     .filter((c) => (c as { type?: string; props?: { flexDirection?: string } }).type === 'Box' && (c as { props?: { flexDirection?: string } }).props?.flexDirection === 'row')
+    .filter((c) => (c as { props?: { key?: string } }).props?.key !== 'transcript')
     .map((c) => extractRenderedLines(c).join(' '));
 }
 
@@ -1202,7 +1203,7 @@ describe('refract pane', () => {
               status: 200,
               text: JSON.stringify({
                 events: [
-                  { kind: 'tool.started', entity_id: 't1', data: { tool: 'Bash' } },
+                  { kind: 'tool.started', entity_id: 't1', data: { tool: 'Bash', input: { command: 'uv run pytest -q' } } },
                   { kind: 'assistant.text.delta', data: { text: 'Hello' } },
                 ],
                 next: 2,
@@ -1234,8 +1235,8 @@ describe('refract pane', () => {
       'http://127.0.0.1:8765/dashboard/api/jobs/j1/output?after=0',
       'http://127.0.0.1:8765/dashboard/api/jobs/j1/output?after=2',
     ]);
-    expect(lines).toContain('Transcript · impl j1');
-    expect(lines).toContain('✓ Bash');
+    expect(lines).toContain('Transcript · impl j1 · 1 tool: 1 Bash');
+    expect(lines).toContain('✓ Bash uv run pytest -q');
     expect(lines).toContain('Hello');
     // The job is terminal and its last page is read, so the reads stop.
     await clock.advance(5_000);
@@ -1244,6 +1245,87 @@ describe('refract pane', () => {
     const written = stateSets.map((set) => JSON.stringify(set));
     expect(written.some((set) => set.includes('"j1"') && set.includes('"impl"'))).toBe(true);
     expect(written.join('\n')).not.toContain('Hello');
+  });
+
+  test('folds a run of one tool into a group row that its toggle opens', async ($, on) => {
+    const event = (kind: string, id: string, data: Record<string, unknown>) => ({ kind, entity_id: id, data });
+    const { clock } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [JOB], recent: [], agents: [], profiles: {} }),
+      fetch: () => ({
+        status: 200,
+        text: JSON.stringify({
+          events: [
+            event('tool.started', 't1', { tool: 'Read', input: { path: 'a.ts' } }),
+            event('tool.completed', 't1', { status: 'completed' }),
+            event('tool.started', 't2', { tool: 'Read', input: { path: 'b.ts' } }),
+            event('tool.completed', 't2', { status: 'completed' }),
+          ],
+          next: 4,
+          has_more: false,
+          available: true,
+          terminal: true,
+        }),
+      }),
+    });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    await renderPane($);
+    await flush();
+
+    const closed = await renderPane($);
+    expect(extractRenderedLines(closed)).toContain('✓ Read ×2 · b.ts');
+    expect(extractRenderedLines(closed)).not.toContain('  ✓ Read a.ts');
+    await $.ui.press({ plugin: 'refract', key: 'toggle-1:t1' });
+    const open = extractRenderedLines(await renderPane($));
+    expect(open).toContain('  ✓ Read a.ts');
+    expect(open).toContain('  ✓ Read b.ts');
+  });
+
+  test('shows the step bar, the result of a finished job, folded thinking, and the issues filter', async ($, on) => {
+    const event = (kind: string, data: Record<string, unknown>, id = '') => ({ kind, entity_id: id, data });
+    const { clock } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [{ ...JOB, steps: { done: 1, total: 3, current: 'Trace contracts' } }], recent: [], agents: [], profiles: {} }),
+      fetch: () => ({
+        status: 200,
+        text: JSON.stringify({
+          events: [
+            event('assistant.reasoning.delta', { text: 'first' }),
+            event('assistant.message.completed', {}),
+            event('assistant.reasoning.delta', { text: 'second' }),
+            event('tool.started', { tool: 'Bash', input: { command: 'false' } }, 't1'),
+            event('tool.completed', { status: 'error' }, 't1'),
+            event('file.changed', { path: 'a.py' }),
+            event('assistant.text.delta', { text: 'All done' }),
+          ],
+          next: 7,
+          has_more: false,
+          available: true,
+          terminal: true,
+        }),
+      }),
+    });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    await renderPane($);
+    await flush();
+
+    const tree = await renderPane($);
+    // The terminal draws the step bar as a label row and a Box filled to the done share.
+    expect(JSON.stringify(tree)).toContain('"width":"33%"');
+    const lines = extractRenderedLines(tree);
+    expect(lines).toContain('Trace contracts 1/3');
+    expect(lines).toContain('Result: All done');
+    expect(lines).toContain('… thinking ×2 · second');
+
+    await $.ui.press({ plugin: 'refract', key: 'transcript-filter' });
+    const filtered = await renderPane($);
+    expect(JSON.stringify(filtered)).toContain('"label":"■ issues"');
+    const issues = extractRenderedLines(filtered);
+    expect(issues).toContain('✕ Bash false');
+    expect(issues).toContain('✎ a.py');
+    expect(issues).not.toContain('… thinking ×2 · second');
   });
 
   test('a 404 ends the transcript with a note', async ($, on) => {
