@@ -1,36 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { DashboardApiError, JobSummary, StatsDays, StatsResponse } from "./api";
+import type { DashboardApiError, JobSummary } from "./api";
 import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ViewNav } from "./components/ViewNav";
-import {
-  useBoard,
-  useBoardDiff,
-  useBoards,
-  useCloseProgress,
-  useJobDetail,
-  useLoginRequired,
-  useLogout,
-  useOverview,
-  useQuotas,
-  useRefreshQuotas,
-  useSession,
-  useStats,
-  useTargets,
-  useUpdate,
-} from "./hooks/queries";
+import { useBoard, useBoardDiff, useBoards, useCloseProgress, useJobDetail, useLoginRequired, useLogout, useOverview, useQuotas, useSession, useUpdate } from "./hooks/queries";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
 import { useServerEvents } from "./hooks/useServerEvents";
-import { type DashboardTab, daysUrl, jobPath, readRoute, routeRedirect, tabUrl } from "./router";
+import { type DashboardTab, jobPath, readRoute, routeRedirect, tabUrl } from "./router";
 import type { TranscriptRow } from "./transcript/reduce";
 import { BoardsView, type DiffRange } from "./views/BoardsView";
 import { ConsoleView } from "./views/ConsoleView";
 import { LoginView } from "./views/LoginView";
-import { type OverviewAnchor, OverviewView } from "./views/OverviewView";
+import { OverviewView } from "./views/OverviewView";
 
 const CONSOLE_PATH = "/dashboard/jobs";
 const NO_ROWS: readonly TranscriptRow[] = [];
@@ -42,28 +27,13 @@ function withViewTransition(update: () => void) {
   else update();
 }
 
-function locationAnchor(seq: number): OverviewAnchor | null {
-  let id = location.hash.slice(1);
-  try {
-    id = decodeURIComponent(id);
-  } catch {
-    // A malformed escape keeps the raw text, which names no section.
-  }
-  return id ? { id, seq } : null;
-}
-
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : null);
 
 export function App() {
   const [route, setRoute] = useState(() => readRoute());
   const [announcement, setAnnouncement] = useState("");
 
-  const anchorSeq = useRef(0);
-  const [anchor, setAnchor] = useState<OverviewAnchor | null>(() => locationAnchor(0));
-
   const syncLocationRoute = useCallback(() => {
-    anchorSeq.current += 1;
-    setAnchor(locationAnchor(anchorSeq.current));
     const redirect = routeRedirect(new URL(location.href));
     if (redirect) history.replaceState({}, "", redirect);
     setRoute(readRoute(new URL(location.href)));
@@ -95,16 +65,7 @@ export function App() {
 
   const quotasQuery = useQuotas();
   const updateQuery = useUpdate();
-  const refreshQuotasMutation = useRefreshQuotas();
-  const refreshFailedAt = refreshQuotasMutation.error ? refreshQuotasMutation.submittedAt : 0;
-  const activeRefreshError = refreshQuotasMutation.error && refreshFailedAt >= quotasQuery.dataUpdatedAt ? refreshQuotasMutation.error : null;
-  const quotasErrorSource = activeRefreshError ?? quotasQuery.error;
-  const quotasError = quotasErrorSource ? (messageOf(quotasErrorSource) ?? "Unable to load quotas.") : null;
-  const { mutate: mutateRefreshQuotas, isPending: refreshQuotasPending } = refreshQuotasMutation;
-  const refreshQuotas = useCallback(() => {
-    if (refreshQuotasPending) return;
-    mutateRefreshQuotas();
-  }, [mutateRefreshQuotas, refreshQuotasPending]);
+  const quotasError = quotasQuery.error ? (messageOf(quotasQuery.error) ?? "Unable to load quotas.") : null;
 
   const pages = useJobPages(route.filters, undefined, isConsole);
   const latestJobsRef = useRef(pages.jobs);
@@ -117,15 +78,6 @@ export function App() {
   const { mutateAsync: closeProgress } = useCloseProgress();
   const overviewError = overviewQuery.error ? (messageOf(overviewQuery.error) ?? "Unable to load overview.") : null;
 
-  const targetsQuery = useTargets({ enabled: isOverview });
-  const targetsError = targetsQuery.error ? (messageOf(targetsQuery.error) ?? "Unable to load targets.") : null;
-
-  const statsQuery = useStats(route.days, { enabled: isOverview });
-  const statsError = statsQuery.error ? (messageOf(statsQuery.error) ?? "Unable to load usage.") : null;
-  // A failed request for a new range drops the placeholder data, so keep the last good response for the Overview panels.
-  const [lastGoodStats, setLastGoodStats] = useState<StatsResponse | null>(null);
-  if (statsQuery.data && statsQuery.data !== lastGoodStats) setLastGoodStats(statsQuery.data);
-
   const detailQuery = useJobDetail(route.jobId, { onNotFound: clearSelection });
   const detail = detailQuery.data?.id === route.jobId ? detailQuery.data : null;
   const detailError = detailQuery.error instanceof Error ? { status: (detailQuery.error as DashboardApiError).status, message: detailQuery.error.message } : null;
@@ -134,7 +86,7 @@ export function App() {
   const outputCurrent = output.jobId === route.jobId;
   const outputRows = outputCurrent ? output.rows : NO_ROWS;
 
-  const boardsQuery = useBoards({ enabled: isBoards && !boardId });
+  const boardsQuery = useBoards({ enabled: isOverview });
   const boardQuery = useBoard(boardId);
   const [diffRange, setDiffRange] = useState<(DiffRange & { boardId: string }) | null>(null);
   const activeDiffRange = diffRange && diffRange.boardId === boardId ? diffRange : null;
@@ -195,12 +147,6 @@ export function App() {
     });
   }, []);
 
-  const changeDays = useCallback((days: StatsDays) => {
-    const url = daysUrl(new URL(location.href), days);
-    history.replaceState({}, "", url);
-    setRoute(readRoute(url));
-  }, []);
-
   const followRetry = useCallback((id: string) => navigate(jobPath(id) + location.search, { keepAnnouncement: true }), [navigate]);
 
   const handleDismissed = useCallback((jobId: string, dismissed: boolean) => {
@@ -257,7 +203,7 @@ export function App() {
         onNavigate={navigateView}
         onLogout={remoteSession ? () => logout.mutate() : undefined}
         loggingOut={logout.isPending}
-        trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} onNavigate={navigateView} />}
+        trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} />}
       />
       <UpdateBanner update={updateQuery.data ?? null} />
       {route.view === "overview" ? (
@@ -266,29 +212,14 @@ export function App() {
           overviewFetchedAt={overviewQuery.dataUpdatedAt || undefined}
           overviewLoading={overviewQuery.isLoading}
           overviewError={overviewError}
-          targets={targetsQuery.data ?? null}
-          targetsLoading={targetsQuery.isLoading}
-          targetsError={targetsError}
-          stats={statsQuery.data ?? lastGoodStats}
-          statsLoading={statsQuery.isLoading}
-          statsError={statsError}
-          days={route.days}
-          onDaysChange={changeDays}
-          quotas={quotasQuery.data ?? null}
-          quotasLoading={quotasQuery.isPending}
-          quotasError={quotasError}
-          quotasRefreshing={refreshQuotasMutation.isPending}
-          onRefreshQuotas={refreshQuotas}
-          onCloseProgress={closeProgress}
-          onNavigate={navigateView}
-          anchor={anchor}
-        />
-      ) : isBoards ? (
-        <BoardsView
-          boardId={boardId}
           boards={boardsQuery.data?.boards ?? null}
           boardsLoading={boardsQuery.isLoading}
           boardsError={boardsQuery.error ? (messageOf(boardsQuery.error) ?? "Unable to load boards.") : null}
+          onCloseProgress={closeProgress}
+          onNavigate={navigateView}
+        />
+      ) : isBoards ? (
+        <BoardsView
           detail={boardQuery.data?.board.id === boardId ? boardQuery.data : null}
           detailLoading={boardQuery.isLoading}
           detailError={boardQuery.error ? (messageOf(boardQuery.error) ?? "Unable to load the board.") : null}

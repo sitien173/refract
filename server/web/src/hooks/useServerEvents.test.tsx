@@ -1,9 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StatsDays, StatsResponse } from "../api";
-import { deferred } from "../test/async";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
-import { useStats } from "./queries";
 import { type EventSourceLike, useServerEvents } from "./useServerEvents";
 
 class FakeSource implements EventSourceLike {
@@ -76,163 +73,56 @@ describe("useServerEvents", () => {
     expect(keys(invalidate)).toContainEqual(["session-asks"]);
   });
 
-  it("debounces stats invalidation for 10 s after a burst of terminal frames without invalidating removed card or targets queries", async () => {
+  it("invalidates the job, job list, and overview queries for each terminal frame and never schedules a stats refresh", async () => {
     const { invalidate, source } = setup();
-    act(() => source().emit({ job_id: "job-1", kind: "terminal" }));
-    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"]]);
+    for (const jobId of ["job-1", "job-2", "job-3"]) {
+      act(() => source().emit({ job_id: jobId, kind: "terminal" }));
+    }
+    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"], ["job", "job-2"], ["jobs"], ["overview"], ["job", "job-3"], ["jobs"], ["overview"]]);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
-    act(() => source().emit({ job_id: "job-2", kind: "terminal" }));
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(4_000);
-    });
-    act(() => source().emit({ job_id: "job-3", kind: "terminal" }));
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(9_999);
-    });
+    expect(keys(invalidate)).toHaveLength(9);
     expect(keys(invalidate)).not.toContainEqual(["stats"]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(keys(invalidate).filter((k) => k[0] === "stats")).toEqual([["stats"]]);
-    expect(keys(invalidate)).not.toContainEqual(["targets"]);
-    expect(keys(invalidate)).not.toContainEqual(["cards"]);
   });
 
-  it("invalidates job, job list, and overview queries immediately on resync and debounces stats invalidation by 10 s", async () => {
+  it("invalidates job, job list, overview, and session-asks queries immediately on resync and nothing later", async () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "resync" }));
     expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(keys(invalidate)).not.toContainEqual(["stats"]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["stats"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
   });
 
-  it("invalidates only overview on progress events without invalidating job, jobs, or stats", async () => {
+  it("invalidates only overview on progress events without invalidating job or jobs", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "progress" }));
     expect(keys(invalidate)).toEqual([["overview"]]);
-    expect(keys(invalidate)).not.toContainEqual(["job", ""]);
-    expect(keys(invalidate)).not.toContainEqual(["jobs"]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(keys(invalidate)).not.toContainEqual(["stats"]);
   });
 
-  it("invalidates overview on every non-terminal frame while never invalidating stats", async () => {
+  it("invalidates overview on every non-terminal frame", () => {
     const { invalidate, source } = setup();
     for (const kind of ["steps", "queued", "running", "question", "answer"]) {
       invalidate.mockClear();
       act(() => source().emit({ job_id: "job-1", kind }));
       expect(keys(invalidate)).toContainEqual(["overview"]);
     }
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(keys(invalidate)).not.toContainEqual(["stats"]);
   });
 
-  it("clears a pending stats debounce timer on unmount", async () => {
+  it("invalidates nothing after unmount", async () => {
     const { hook, invalidate, source } = setup();
     act(() => source().emit({ job_id: "job-1", kind: "terminal" }));
     invalidate.mockClear();
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
     hook.unmount();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(keys(invalidate)).not.toContainEqual(["stats"]);
-  });
-
-  it("refetches useStats once after a burst of terminal frames, never on steps frames, and keeps old data visible while refetching", async () => {
-    const queryClient = createTestQueryClient();
-    const makeStats = (succeeded: number): StatsResponse => ({
-      days: 7,
-      work_delegated: { by_agent: {}, by_state: { succeeded }, breakdown: [], worker_hours: 1, success_rate: 1, daily: {} },
-      failover_saves: { skipped_targets: 0, retries: 0, attempts_by_reason: {}, unknown_skipped_targets: 0, unknown_attempts: 0 },
-      tokens: {
-        total: { input: 100, uncached_input: 100, output: 10, cache_read: 0, cache_write: 0, jobs: succeeded, cache_hit_ratio: 0 },
-        by_backend: {},
-        by_model: {},
-        by_target: {},
-      },
-    });
-    const refetchDeferred = deferred<StatsResponse>();
-    const load = vi
-      .fn<(days: StatsDays, tzOffsetMinutes: number, signal?: AbortSignal) => Promise<StatsResponse>>()
-      .mockResolvedValueOnce(makeStats(1))
-      .mockImplementationOnce(() => refetchDeferred.promise);
-
-    const hook = renderHook(
-      () => {
-        useServerEvents(create);
-        return useStats(7, { load, enabled: true });
-      },
-      { wrapper: createQueryWrapper(queryClient) },
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(load).toHaveBeenCalledTimes(1);
-    expect(hook.result.current.data?.work_delegated.by_state.succeeded).toBe(1);
-
-    const source = FakeSource.instances[FakeSource.instances.length - 1];
-    // Non-terminal frames must never trigger a stats refetch
-    for (const kind of ["steps", "queued", "running", "question", "answer"]) {
-      act(() => source.emit({ job_id: "job-1", kind }));
-    }
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
-    expect(load).toHaveBeenCalledTimes(1);
-
-    // Burst of terminal frames triggers one refetch 10 s after the last terminal frame
-    act(() => source.emit({ job_id: "job-1", kind: "terminal" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
-    act(() => source.emit({ job_id: "job-2", kind: "terminal" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
-    // A steps frame in between must not extend or trigger the debounce
-    act(() => source.emit({ job_id: "job-3", kind: "steps" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_999);
-    });
-    expect(load).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(load).toHaveBeenCalledTimes(2);
-    // Old data stays visible while refetch is in flight
-    expect(hook.result.current.data?.work_delegated.by_state.succeeded).toBe(1);
-
-    await act(async () => {
-      refetchDeferred.resolve(makeStats(3));
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(hook.result.current.data?.work_delegated.by_state.succeeded).toBe(3);
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it("ignores frames that are not valid events", () => {

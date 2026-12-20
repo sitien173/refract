@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard Overview shows two panes: Now running with Needs attention, and Boards. It no longer shows the status tiles, stat panels, Quotas, Jobs, Tokens, Failover, Sessions, and Targets rows or the time range picker. The nav shows Overview and Jobs, `/dashboard/boards` redirects to `/dashboard/`, and the quota strip in the top bar has no link. The server endpoints for stats, targets, and quotas stay.
 - Add `[daemon].remote_access` (default `false`). `refract serve` binds a host that is not loopback, such as `0.0.0.0` or `::`, only when it is `true`, and exits with status 2 otherwise; there is no `--allow-remote` flag. In remote mode, a client that is not loopback logs in to the dashboard with the `mcp_token` (one password field, `refract_session` cookie, 7 day in-memory session, **Log out** control) and reaches `/mcp` only with `Authorization: Bearer <mcp_token>`. Loopback clients behave as before, and `/ask`, `/steps`, `/board/*`, `/session-ask*`, and `/dashboard/api/shutdown` stay loopback-only. Plain HTTP exposes the token and the cookie, so use a VPN, an SSH tunnel, or a reverse proxy with TLS that sends `X-Forwarded-For`.
 
 ## 5.0.2 - 2026-12-19

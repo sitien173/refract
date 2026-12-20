@@ -8,10 +8,6 @@ import { boardPath } from "../router";
 export type DiffRange = { base: string; target: string };
 
 export type BoardsViewProps = {
-  boardId: string | null;
-  boards: BoardSummary[] | null;
-  boardsLoading?: boolean;
-  boardsError?: string | null;
   detail: BoardDetail | null;
   detailLoading?: boolean;
   detailError?: string | null;
@@ -22,7 +18,7 @@ export type BoardsViewProps = {
   onNavigate: (path: string) => void;
 };
 
-const LIST_PATH = "/dashboard/boards";
+const BACK_PATH = "/dashboard/";
 const SECTION = "flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card";
 const HEADING = "text-lg font-semibold tracking-tight";
 
@@ -52,22 +48,39 @@ function Alert({ message }: { message: string | null | undefined }) {
 
 const authorOf = (post: BoardPost) => (post.author_job_id ? `job ${post.author_job_id}` : post.author_kind);
 
-function BoardList({ boards, loading, error, onNavigate }: { boards: BoardSummary[] | null; loading?: boolean; error?: string | null; onNavigate: (path: string) => void }) {
+/** The boards grouped by project. `headingLevel` is the level of the Boards heading; project headings are one level lower. */
+export function BoardList({
+  boards,
+  loading,
+  error,
+  headingLevel,
+  onNavigate,
+}: {
+  boards: BoardSummary[] | null;
+  loading?: boolean;
+  error?: string | null;
+  headingLevel: 1 | 2;
+  onNavigate: (path: string) => void;
+}) {
   const groups = new Map<string, BoardSummary[]>();
   for (const board of [...(boards ?? [])].sort((a, b) => a.project.localeCompare(b.project) || a.slug.localeCompare(b.slug))) {
     groups.set(board.project, [...(groups.get(board.project) ?? []), board]);
   }
+  const Title = `h${headingLevel}` as const;
+  const ProjectTitle = `h${headingLevel + 1}` as "h2" | "h3";
   return (
-    <>
-      <h1 className="text-2xl font-semibold tracking-tight">Boards</h1>
+    <section aria-labelledby="boards-heading" className="flex flex-col gap-4">
+      <Title id="boards-heading" className={headingLevel === 1 ? "text-2xl font-semibold tracking-tight" : HEADING}>
+        Boards
+      </Title>
       <Alert message={error} />
       {loading && !boards ? <p className="text-sm text-muted-foreground">Loading boards</p> : null}
       {boards && boards.length === 0 ? <p className="text-sm text-muted-foreground">No boards yet. A plan run creates one.</p> : null}
       {[...groups].map(([project, items], index) => (
         <section key={project} aria-labelledby={`board-project-${index}`} className={SECTION}>
-          <h2 id={`board-project-${index}`} className="break-all font-mono text-sm">
+          <ProjectTitle id={`board-project-${index}`} className="break-all font-mono text-sm">
             {project || "Unknown project"}
-          </h2>
+          </ProjectTitle>
           <ul className="flex flex-col divide-y divide-border">
             {items.map((board) => (
               <li key={board.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
@@ -83,7 +96,7 @@ function BoardList({ boards, loading, error, onNavigate }: { boards: BoardSummar
           </ul>
         </section>
       ))}
-    </>
+    </section>
   );
 }
 
@@ -263,10 +276,10 @@ function Checkpoints({
   );
 }
 
-function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diffError, onDiff, onNavigate }: Omit<BoardsViewProps, "boardId" | "boards">) {
+function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diffError, onDiff, onNavigate }: BoardsViewProps) {
   const back = (
-    <InAppLink href={LIST_PATH} onNavigate={onNavigate} className="text-sm text-muted-foreground underline-offset-4 hover:underline">
-      All boards
+    <InAppLink href={BACK_PATH} onNavigate={onNavigate} className="text-sm text-muted-foreground underline-offset-4 hover:underline">
+      Overview
     </InAppLink>
   );
   if (!detail) {
@@ -315,10 +328,10 @@ function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diff
   );
 }
 
-export function BoardsView({ boardId, boards, boardsLoading, boardsError, ...page }: BoardsViewProps) {
+export function BoardsView(props: BoardsViewProps) {
   return (
     <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-4 py-4 sm:px-6">
-      {boardId ? <BoardPage {...page} /> : <BoardList boards={boards} loading={boardsLoading} error={boardsError} onNavigate={page.onNavigate} />}
+      <BoardPage {...props} />
     </main>
   );
 }

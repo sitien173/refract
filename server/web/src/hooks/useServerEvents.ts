@@ -5,7 +5,6 @@ import { z } from "zod";
 const EVENTS_URL = "/dashboard/api/events";
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 30_000;
-export const STATS_DEBOUNCE_MS = 10_000;
 const CLOSED = 2;
 
 const ServerEventSchema = z.object({ job_id: z.string(), kind: z.string() });
@@ -36,7 +35,6 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
   useEffect(() => {
     let source: EventSourceLike | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let statsTimer: ReturnType<typeof setTimeout> | null = null;
     let delay = RECONNECT_MIN_MS;
     let stopped = false;
 
@@ -46,16 +44,6 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
       for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"]]) {
         void queryClient.invalidateQueries({ queryKey });
       }
-    };
-
-    const scheduleStatsInvalidation = () => {
-      if (stopped) return;
-      if (statsTimer !== null) clearTimeout(statsTimer);
-      statsTimer = setTimeout(() => {
-        statsTimer = null;
-        if (stopped) return;
-        void queryClient.invalidateQueries({ queryKey: ["stats"] });
-      }, STATS_DEBOUNCE_MS);
     };
 
     const onEvent = (raw: string) => {
@@ -71,7 +59,6 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
       const { job_id, kind } = parsed.data;
       if (kind === "resync") {
         invalidateAll();
-        scheduleStatsInvalidation();
         return;
       }
       if (kind === "session_question") {
@@ -89,9 +76,6 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
       void queryClient.invalidateQueries({ queryKey: ["job", job_id] });
       void queryClient.invalidateQueries({ queryKey: ["jobs"] });
       void queryClient.invalidateQueries({ queryKey: ["overview"] });
-      if (kind === "terminal") {
-        scheduleStatsInvalidation();
-      }
     };
 
     const connect = () => {
@@ -127,7 +111,6 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     return () => {
       stopped = true;
       if (timer !== null) clearTimeout(timer);
-      if (statsTimer !== null) clearTimeout(statsTimer);
       source?.close();
     };
   }, [queryClient, create]);

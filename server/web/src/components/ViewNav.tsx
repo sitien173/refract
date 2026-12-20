@@ -16,7 +16,6 @@ export type ViewNavProps = {
 const LINKS = [
   { view: "overview", label: "Overview", href: "/dashboard/" },
   { view: "console", label: "Jobs", href: "/dashboard/jobs" },
-  { view: "boards", label: "Boards", href: "/dashboard/boards" },
 ] as const;
 
 export function ViewNav({ current, connectionState = "reconnecting", onNavigate, trailing, onLogout, loggingOut = false }: ViewNavProps) {
@@ -29,7 +28,8 @@ export function ViewNav({ current, connectionState = "reconnecting", onNavigate,
           <span className="text-sm font-semibold tracking-tight text-foreground">Refract</span>
           <nav aria-label="Views" className="flex items-center gap-1.5">
             {LINKS.map((link) => {
-              const isCurrent = current === link.view;
+              // A board page belongs to the Overview, which lists the boards.
+              const isCurrent = (current === "boards" ? "overview" : current) === link.view;
               return (
                 <a
                   key={link.view}

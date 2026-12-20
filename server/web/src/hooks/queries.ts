@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   answerSessionAsk,
@@ -16,8 +16,6 @@ import {
   getQuotas,
   getSession,
   getSessionAsks,
-  getStats,
-  getTargets,
   getUpdate,
   isLoginRequiredError,
   isTerminalJobState,
@@ -29,16 +27,11 @@ import {
   type Session,
   type SessionAskAnswerBody,
   type SessionAsks,
-  type StatsDays,
-  type StatsResponse,
-  type TargetsResponse,
   type UpdateStatus,
 } from "../api";
 
 /** Fallback refetch interval; the server event stream triggers the real refreshes. */
 export const FALLBACK_POLL_MS = 30_000;
-/** Targets poll interval; no SSE signal exists for target health or config reloads. */
-export const TARGETS_POLL_MS = 15_000;
 /** Fallback quotas poll interval; the server sends `poll_interval_s` from `[daemon] quota_poll_interval_s`. */
 export const QUOTAS_POLL_MS = 300_000;
 export const UPDATE_POLL_MS = 300_000;
@@ -102,19 +95,6 @@ export function useUpdate(options?: { load?: (signal?: AbortSignal) => Promise<U
   });
 }
 
-export function useRefreshQuotas(options?: { load?: (options: { refresh: true }) => Promise<Quotas> }) {
-  const load = options?.load ?? getQuotas;
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: () => load({ refresh: true }),
-    onSuccess: async (data) => {
-      await queryClient.cancelQueries({ queryKey: ["quotas"] });
-      queryClient.setQueryData(["quotas"], data);
-    },
-  });
-}
-
 export function useCloseProgress(options?: { close?: typeof closeProgress }) {
   const close = options?.close ?? closeProgress;
   const queryClient = useQueryClient();
@@ -135,34 +115,6 @@ export function useOverview(options?: { load?: (signal?: AbortSignal) => Promise
     queryFn: ({ signal }) => load(signal),
     enabled,
     refetchInterval: enabled ? FALLBACK_POLL_MS : false,
-  });
-}
-
-export function useTargets(options?: { load?: (signal?: AbortSignal) => Promise<TargetsResponse>; enabled?: boolean }) {
-  const load = options?.load ?? getTargets;
-  const enabled = options?.enabled ?? true;
-
-  return useQuery({
-    queryKey: ["targets"],
-    queryFn: ({ signal }) => load(signal),
-    enabled,
-    refetchInterval: enabled ? TARGETS_POLL_MS : false,
-  });
-}
-
-/** `new Date().getTimezoneOffset()` is positive west of UTC; the stats API wants a UTC offset, east positive. */
-const browserUtcOffsetMinutes = () => -new Date().getTimezoneOffset() || 0;
-
-export function useStats(days: StatsDays, options?: { load?: (days: StatsDays, tzOffsetMinutes: number, signal?: AbortSignal) => Promise<StatsResponse>; enabled?: boolean }) {
-  const load = options?.load ?? getStats;
-  const enabled = options?.enabled ?? true;
-  const tzOffsetMinutes = browserUtcOffsetMinutes();
-
-  return useQuery({
-    queryKey: ["stats", days, tzOffsetMinutes],
-    queryFn: ({ signal }) => load(days, tzOffsetMinutes, signal),
-    enabled,
-    placeholderData: keepPreviousData,
   });
 }
 

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoardCheckpoint, BoardDetail, BoardPhase, BoardSummary } from "../api";
-import { BoardsView, type BoardsViewProps } from "./BoardsView";
+import { BoardList, BoardsView, type BoardsViewProps } from "./BoardsView";
 
 const AT = "2026-12-19T10:00:00Z";
 
@@ -58,7 +58,7 @@ const detail: BoardDetail = {
 const screenWidth = (wide: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
 
 function renderView(overrides: Partial<BoardsViewProps> = {}) {
-  const props: BoardsViewProps = { boardId: null, boards, detail: null, diff: null, onDiff: vi.fn(), onNavigate: vi.fn(), ...overrides };
+  const props: BoardsViewProps = { detail: null, diff: null, onDiff: vi.fn(), onNavigate: vi.fn(), ...overrides };
   render(<BoardsView {...props} />);
   return props;
 }
@@ -67,11 +67,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("BoardsView list", () => {
-  it("groups boards by project and opens a board inside the app", () => {
-    const props = renderView();
-    expect(screen.getByRole("heading", { level: 1, name: "Boards" })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
+describe("BoardList", () => {
+  const renderList = (overrides: Partial<Parameters<typeof BoardList>[0]> = {}) => {
+    const props = { boards, headingLevel: 2 as const, onNavigate: vi.fn(), ...overrides };
+    render(<BoardList {...props} />);
+    return props;
+  };
+
+  it("groups boards by project under an h2 Boards heading and opens a board inside the app", () => {
+    const props = renderList();
+    expect(screen.getByRole("heading", { level: 2, name: "Boards" })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
+    expect(screen.getByRole("region", { name: "Boards" })).toBeInTheDocument();
     expect(screen.getByText("active · Phase 2")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: "swarm" });
     expect(link).toHaveAttribute("href", "/dashboard/boards/b1");
@@ -79,14 +86,20 @@ describe("BoardsView list", () => {
     expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/boards/b1");
   });
 
-  it("shows an empty message, a loading message, and an error", () => {
-    renderView({ boards: [], boardsError: "Boards failed" });
+  it("uses an h1 Boards heading and h2 project headings at level 1", () => {
+    renderList({ headingLevel: 1 });
+    expect(screen.getByRole("heading", { level: 1, name: "Boards" })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
+  });
+
+  it("shows an empty message and an error", () => {
+    renderList({ boards: [], error: "Boards failed" });
     expect(screen.getByText("No boards yet. A plan run creates one.")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Boards failed");
   });
 
   it("shows a loading message before the first list arrives", () => {
-    renderView({ boards: null, boardsLoading: true });
+    renderList({ boards: null, loading: true });
     expect(screen.getByText("Loading boards")).toBeInTheDocument();
   });
 });
@@ -94,7 +107,7 @@ describe("BoardsView list", () => {
 describe("BoardsView board page", () => {
   it("shows the state, the phase table with claims, and posts rendered as Markdown", () => {
     screenWidth(true);
-    renderView({ boardId: "b1", detail });
+    renderView({ detail });
     expect(screen.getByRole("heading", { level: 1, name: "swarm" })).toBeInTheDocument();
     expect(screen.getByText("Review phase 2")).toBeInTheDocument();
     const table = screen.getByRole("table", { name: "Phases" });
@@ -109,23 +122,24 @@ describe("BoardsView board page", () => {
 
   it("lists phases instead of a table on a narrow screen", () => {
     screenWidth(false);
-    renderView({ boardId: "b1", detail });
+    renderView({ detail });
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getByText("Phase 2: Tools")).toBeInTheDocument();
     expect(screen.getByText("Claims: src/tools, tests")).toBeInTheDocument();
   });
 
-  it("links back to the board list", () => {
-    const props = renderView({ boardId: "b1", detail: null, detailLoading: true, detailError: "Board failed" });
+  it("links back to the Overview, which lists the boards", () => {
+    const props = renderView({ detail: null, detailLoading: true, detailError: "Board failed" });
     expect(screen.getByText("Loading board")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Board failed");
-    fireEvent.click(screen.getByRole("link", { name: "All boards" }));
-    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/boards");
+    const back = screen.getByRole("link", { name: "Overview" });
+    expect(back).toHaveAttribute("href", "/dashboard/");
+    fireEvent.click(back);
+    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/");
   });
 
   it("asks for a diff of the chosen checkpoints and shows the changed files and patch", () => {
     const props = renderView({
-      boardId: "b1",
       detail,
       diff: {
         changed: [
@@ -149,7 +163,7 @@ describe("BoardsView board page", () => {
   });
 
   it("disables the diff until the board has two checkpoints", () => {
-    renderView({ boardId: "b1", detail: { ...detail, checkpoints: [checkpoint("c1", "base", null)] } });
+    renderView({ detail: { ...detail, checkpoints: [checkpoint("c1", "base", null)] } });
     expect(screen.getByRole("button", { name: "Show diff" })).toBeDisabled();
   });
 });

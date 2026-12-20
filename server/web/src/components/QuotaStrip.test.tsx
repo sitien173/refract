@@ -176,7 +176,7 @@ it("shows loading and query-error states when no quota data is loaded", () => {
   expect(screen.getByRole("region", { name: "Quota summary" })).toHaveTextContent("Quotas unavailable");
 });
 
-it("navigates in the app on a plain tap of a phone pill and leaves modified clicks to the browser", () => {
+it("shows each phone provider as plain text with no link", () => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }));
   const quotas: Quotas = {
     probing: false,
@@ -192,15 +192,10 @@ it("navigates in the app on a plain tap of a phone pill and leaves modified clic
       },
     ],
   };
-  const onNavigate = vi.fn();
-  render(<QuotaStrip quotas={quotas} now={NOW} onNavigate={onNavigate} />);
+  render(<QuotaStrip quotas={quotas} now={NOW} />);
 
-  const pill = within(screen.getByRole("region", { name: "Quota summary" })).getByRole("link");
-  expect(pill).toHaveAttribute("href", "/dashboard/#quotas");
-  expect(fireEvent.click(pill)).toBe(false);
-  expect(onNavigate).toHaveBeenCalledWith("/dashboard/#quotas");
-
-  onNavigate.mockClear();
-  fireEvent.click(pill, { ctrlKey: true });
-  expect(onNavigate).not.toHaveBeenCalled();
+  const strip = screen.getByRole("region", { name: "Quota summary" });
+  expect(within(strip).queryByRole("link")).not.toBeInTheDocument();
+  expect(strip).toHaveTextContent("Claude");
+  expect(strip).toHaveTextContent("5h 22% used");
 });

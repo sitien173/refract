@@ -42,8 +42,8 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 - **Git optional.** Refract runs in a Git repository or in a plain directory. Server checkpoints snapshot the project files for review diffs and restores, and a plan in a Git project can end with one commit.
 - **Durable jobs.** Jobs, sessions, and results persist in a local SQLite store. Jobs running during a restart are marked `interrupted` and can be retried.
 - **Worker questions and steps.** A worker can ask the Coordinator a question mid-job with `refract ask` and post a live progress checklist with `refract update-steps`.
-- **Live dashboard.** Overview, Jobs, and Boards views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, view Coordinator progress, cancel, retry, and answer jobs.
-- **Provider quotas.** The Overview page shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
+- **Live dashboard.** Overview and Jobs views at `http://127.0.0.1:8765/dashboard/`. Overview shows running work, items that need attention, and your plan boards. Watch transcripts, view Coordinator progress, cancel, retry, and answer jobs.
+- **Provider quotas.** The dashboard top bar shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
 
 ### Requirements
 

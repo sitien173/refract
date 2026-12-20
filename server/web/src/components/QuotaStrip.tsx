@@ -88,17 +88,14 @@ function statusTextClass(status: QuotaStatus): string {
   return "text-muted-foreground";
 }
 
-const QUOTAS_PATH = "/dashboard/#quotas";
-
 export type QuotaStripProps = {
   quotas: Quotas | null;
   loading?: boolean;
   error?: string | null;
   now?: number;
-  onNavigate?: (path: string) => void;
 };
 
-export function QuotaStrip({ quotas, loading, error, now, onNavigate }: QuotaStripProps) {
+export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
   const isWide = useMediaQuery("(min-width: 40rem)");
   if (error && !quotas) {
     return (
@@ -130,17 +127,11 @@ export function QuotaStrip({ quotas, loading, error, now, onNavigate }: QuotaStr
         {quotas.providers.map((provider) => {
           const peak = headerWindow(provider.windows);
           return (
-            <a
+            <div
               key={provider.id}
-              href={QUOTAS_PATH}
-              onClick={(e) => {
-                if (!onNavigate || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                e.preventDefault();
-                onNavigate(QUOTAS_PATH);
-              }}
               data-stale={provider.stale ? "true" : undefined}
               className={cn(
-                "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground",
+                "inline-flex shrink-0 items-center gap-2 rounded-md px-2.5 py-1 text-xs text-foreground",
                 provider.stale ? "border border-dashed border-warning-foreground/50 bg-warning-surface/60" : "border border-border bg-card",
               )}
             >
@@ -153,7 +144,7 @@ export function QuotaStrip({ quotas, loading, error, now, onNavigate }: QuotaStr
               ) : (
                 <span className={statusTextClass(provider.status)}>{provider.status === "ok" ? "No data" : QUOTA_STATUS_LABELS[provider.status]}</span>
               )}
-            </a>
+            </div>
           );
         })}
       </section>
