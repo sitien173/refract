@@ -11,7 +11,7 @@ from tests.contract.conftest import SERVER_DIR, ContractDaemon, write_config
 
 
 def test_serve_refuses_non_loopback_and_removes_allow_remote(tmp_path: Path) -> None:
-    """refract serve exits non-zero on non-loopback host and --allow-remote is removed."""
+    """refract serve exits 2 on a host that is not loopback without remote_access, and --allow-remote is removed."""
     home = tmp_path / "home"
     home.mkdir()
     write_config(home, port=8765)
@@ -45,7 +45,8 @@ def test_serve_refuses_non_loopback_and_removes_allow_remote(tmp_path: Path) -> 
         timeout=10,
         check=False,
     )
-    assert bad_proc.returncode != 0
+    assert bad_proc.returncode == 2
+    assert "[daemon].remote_access" in bad_proc.stderr
 
 
 def test_mcp_rejects_foreign_host_and_origin(daemon: ContractDaemon) -> None:

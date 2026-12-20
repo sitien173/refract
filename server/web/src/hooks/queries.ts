@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   answerSessionAsk,
   type BoardDetail,
@@ -14,14 +14,19 @@ import {
   getJob,
   getOverview,
   getQuotas,
+  getSession,
   getSessionAsks,
   getStats,
   getTargets,
   getUpdate,
+  isLoginRequiredError,
   isTerminalJobState,
   type JobDetail,
+  login,
+  logout,
   type Overview,
   type Quotas,
+  type Session,
   type SessionAskAnswerBody,
   type SessionAsks,
   type StatsDays,
@@ -228,4 +233,49 @@ export function useBoardDiff(
     enabled: Boolean(id && range),
     staleTime: Number.POSITIVE_INFINITY,
   });
+}
+
+export function useSession(options?: { load?: (signal?: AbortSignal) => Promise<Session> }) {
+  const load = options?.load ?? getSession;
+
+  return useQuery({
+    queryKey: ["session"],
+    queryFn: ({ signal }) => load(signal),
+  });
+}
+
+/**
+ * The mutation is dropped as soon as the login view unmounts (`gcTime: 0`), so the token does not stay in the mutation cache.
+ * It resolves after every active query has refetched, so the login view stays pending until the dashboard has its data.
+ */
+export function useLogin(options?: { login?: typeof login }) {
+  const doLogin = options?.login ?? login;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (token: string) => doLogin(token),
+    retry: false,
+    gcTime: 0,
+    onSuccess: () => queryClient.invalidateQueries(),
+  });
+}
+
+export function useLogout(options?: { logout?: typeof logout }) {
+  const doLogout = options?.logout ?? logout;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => doLogout(),
+    retry: false,
+    onSuccess: () => queryClient.invalidateQueries(),
+  });
+}
+
+/** True while an enabled query holds a `login_required` error, for example after the session expired. A login refetches enabled queries only. */
+export function useLoginRequired(): boolean {
+  const queryCache = useQueryClient().getQueryCache();
+  return useSyncExternalStore(
+    (notify) => queryCache.subscribe(notify),
+    () => queryCache.getAll().some((query) => query.isActive() && isLoginRequiredError(query.state.error)),
+  );
 }

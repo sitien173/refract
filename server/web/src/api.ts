@@ -434,6 +434,24 @@ function resolveRequestOptions(
   return { fetcher: fetch, signal: maybeSignal };
 }
 
+function apiError(response: Response, data: unknown): DashboardApiError {
+  const errorData = data && typeof data === "object" ? (data as { error?: string; code?: string }) : null;
+  return new DashboardApiError(errorData?.error || `Dashboard request failed (${response.status})`, response.status, errorData?.code || "http_error");
+}
+
+/** For routes that answer 204 with no body. */
+async function requestNoContent(url: string, init: RequestInit, fetcher: typeof fetch): Promise<void> {
+  const response = await fetcher(url, { ...init, cache: "no-store" });
+  if (response.ok) return;
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    /* non-JSON error body */
+  }
+  throw apiError(response, data);
+}
+
 async function request<T>(schema: z.ZodType<T>, url: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<T> {
   const response = await fetcher(url, { ...init, cache: "no-store" });
   let data: unknown = null;
@@ -442,10 +460,7 @@ async function request<T>(schema: z.ZodType<T>, url: string, init: RequestInit =
   } catch {
     /* non-JSON error body */
   }
-  if (!response.ok) {
-    const errorData = data && typeof data === "object" ? (data as { error?: string; code?: string }) : null;
-    throw new DashboardApiError(errorData?.error || `Dashboard request failed (${response.status})`, response.status, errorData?.code || "http_error");
-  }
+  if (!response.ok) throw apiError(response, data);
   if (data === null || typeof data !== "object") {
     throw new DashboardApiError("Dashboard returned an invalid response", response.status, "invalid_response");
   }
@@ -611,6 +626,28 @@ export function getUpdate(fetcherOrSignal?: typeof fetch | AbortSignal | { signa
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(UpdateStatusSchema, `${base}/update`, { signal }, fetcher);
 }
+
+export const SessionSchema = z.object({ login_required: z.boolean(), authenticated: z.boolean() });
+export type Session = z.infer<typeof SessionSchema>;
+
+export function getSession(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Session> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(SessionSchema, `${base}/session`, { signal }, fetcher);
+}
+
+const DASHBOARD_WRITE_HEADERS = { "X-Refract-Dashboard": "1", "Content-Type": "application/json" };
+
+/** Opens a remote session. The token goes only in the POST body; the server answers 204 and sets an HttpOnly cookie. */
+export function login(token: string, fetcher: typeof fetch = fetch): Promise<void> {
+  return requestNoContent(`${base}/login`, { method: "POST", headers: DASHBOARD_WRITE_HEADERS, body: JSON.stringify({ token }) }, fetcher);
+}
+
+export function logout(fetcher: typeof fetch = fetch): Promise<void> {
+  return requestNoContent(`${base}/logout`, { method: "POST", headers: DASHBOARD_WRITE_HEADERS, body: "{}" }, fetcher);
+}
+
+/** True for the 401 the server sends to a remote client that has no valid session. */
+export const isLoginRequiredError = (error: unknown): boolean => error instanceof DashboardApiError && error.status === 401 && error.code === "login_required";
 
 export const SessionAskOptionSchema = z.object({
   label: z.string(),

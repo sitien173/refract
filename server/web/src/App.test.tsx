@@ -15,6 +15,9 @@ const api = vi.hoisted(() => ({
   getStats: vi.fn(),
   getTargets: vi.fn(),
   getUpdate: vi.fn(),
+  getSession: vi.fn(),
+  login: vi.fn(),
+  logout: vi.fn(),
   postJobAction: vi.fn(),
   submitFromJob: vi.fn(),
   dismissJob: vi.fn(),
@@ -137,6 +140,7 @@ beforeEach(() => {
   api.getStats.mockImplementation((days: StatsDays) => Promise.resolve(sampleStats(days)));
   api.getTargets.mockResolvedValue(sampleTargets());
   api.getUpdate.mockResolvedValue({ update_available: false, latest_version: null });
+  api.getSession.mockResolvedValue({ login_required: false, authenticated: false });
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
   api.submitFromJob.mockResolvedValue({ job_id: "new-job", state: "queued", from_job: "old" });
   api.dismissJob.mockResolvedValue({ job_id: "old", dismissed: true });
@@ -1068,4 +1072,105 @@ it("keeps a direct URL open after dismissing a job that the list did not show", 
   expect(announcements()).toHaveTextContent("Job dismissed");
   expect(location.pathname).toBe("/dashboard/jobs/old");
   expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
+});
+
+const loginRequiredError = () => new DashboardApiError("Login required", 401, "login_required");
+const viewsNav = () => screen.queryByRole("navigation", { name: "Views" });
+const logOut = () => screen.queryByRole("button", { name: "Log out" });
+
+it("renders only the login view when the session requires a login", async () => {
+  api.getSession.mockResolvedValue({ login_required: true, authenticated: false });
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(screen.getByLabelText("MCP token")).toBeInTheDocument();
+  expect(viewsNav()).not.toBeInTheDocument();
+  expect(logOut()).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
+});
+
+it("shows the dashboard after a correct token and keeps the field and an error after a wrong one", async () => {
+  let authenticated = false;
+  api.getSession.mockImplementation(() => Promise.resolve({ login_required: true, authenticated }));
+  api.login.mockImplementation(async (token: string) => {
+    if (token !== "good-token") throw new DashboardApiError("Invalid token", 401, "invalid_token");
+    authenticated = true;
+  });
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  fireEvent.change(screen.getByLabelText("MCP token"), { target: { value: "bad-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+  await settle();
+  expect(api.login).toHaveBeenCalledWith("bad-token");
+  expect(screen.getByRole("alert")).toHaveTextContent("That token was not accepted");
+  expect(screen.getByLabelText("MCP token")).toHaveValue("bad-token");
+  expect(viewsNav()).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("MCP token"), { target: { value: "good-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+  await settle();
+  expect(api.login).toHaveBeenLastCalledWith("good-token");
+  expect(screen.queryByLabelText("MCP token")).not.toBeInTheDocument();
+  expect(viewsNav()).toBeInTheDocument();
+  expect(logOut()).toBeInTheDocument();
+});
+
+it("shows the login view when a query fails with login_required, then the dashboard again after a login", async () => {
+  let expired = true;
+  api.getJobs.mockImplementation(() => (expired ? Promise.reject(loginRequiredError()) : Promise.resolve(jobsPage(["after-login"]))));
+  api.getSession.mockResolvedValue({ login_required: true, authenticated: true });
+  api.login.mockImplementation(async () => {
+    expired = false;
+  });
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(screen.getByLabelText("MCP token")).toBeInTheDocument();
+  expect(viewsNav()).not.toBeInTheDocument();
+
+  fireEvent.change(screen.getByLabelText("MCP token"), { target: { value: "good-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+  await settle();
+  expect(screen.queryByLabelText("MCP token")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /after-login/ })).toBeInTheDocument();
+});
+
+it("shows Log out only for an authenticated remote session, and returns to the login view after logging out", async () => {
+  let authenticated = true;
+  api.getSession.mockImplementation(() => Promise.resolve({ login_required: true, authenticated }));
+  api.logout.mockImplementation(async () => {
+    authenticated = false;
+  });
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(logOut()).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Log out" }));
+  await settle();
+  expect(api.logout).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText("MCP token")).toBeInTheDocument();
+  expect(viewsNav()).not.toBeInTheDocument();
+});
+
+it("shows neither the login view nor Log out to a loopback client", async () => {
+  api.getSession.mockResolvedValue({ login_required: false, authenticated: false });
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(api.getSession).toHaveBeenCalled();
+  expect(viewsNav()).toBeInTheDocument();
+  expect(logOut()).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("MCP token")).not.toBeInTheDocument();
+});
+
+it("keeps rendering the dashboard when the session request fails", async () => {
+  api.getSession.mockRejectedValue(new DashboardApiError("Not found", 404, "http_error"));
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(viewsNav()).toBeInTheDocument();
+  expect(logOut()).not.toBeInTheDocument();
 });

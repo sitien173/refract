@@ -2,12 +2,15 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import type { ServerEventConnectionState } from "../hooks/useServerEvents";
 import type { DashboardView } from "../router";
+import { Button } from "./ui/button";
 
 export type ViewNavProps = {
   current: DashboardView;
   connectionState?: ServerEventConnectionState;
   onNavigate: (path: string) => void;
   trailing?: ReactNode;
+  onLogout?: () => void;
+  loggingOut?: boolean;
 };
 
 const LINKS = [
@@ -16,7 +19,7 @@ const LINKS = [
   { view: "boards", label: "Boards", href: "/dashboard/boards" },
 ] as const;
 
-export function ViewNav({ current, connectionState = "reconnecting", onNavigate, trailing }: ViewNavProps) {
+export function ViewNav({ current, connectionState = "reconnecting", onNavigate, trailing, onLogout, loggingOut = false }: ViewNavProps) {
   const isLive = connectionState === "live";
 
   return (
@@ -54,6 +57,11 @@ export function ViewNav({ current, connectionState = "reconnecting", onNavigate,
             <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", isLive ? "bg-success" : "bg-warning")} />
             <span className={isLive ? "text-foreground" : "text-warning-foreground"}>{isLive ? "Live" : "Reconnecting"}</span>
           </div>
+          {onLogout && (
+            <Button variant="ghost" size="sm" className="max-sm:order-2" disabled={loggingOut} onClick={onLogout}>
+              Log out
+            </Button>
+          )}
         </div>
       </div>
     </header>

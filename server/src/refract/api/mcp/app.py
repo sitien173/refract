@@ -15,17 +15,20 @@ from typing import Any
 
 from mcp.server import CacheHint, MCPServer
 from starlette.applications import Starlette
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from refract.api.http.common import DashboardState
+from refract.api.http.auth import auth_routes
+from refract.api.http.common import DashboardState, is_loopback_request
 from refract.api.http.repos import RepoRefresher
 from refract.api.http.routes import register_dashboard_routes
 from refract.api.mcp.responses import _error_boundary
 from refract.api.mcp.tasks import WaitTasks
 from refract.api.mcp.tools import tool_definitions
 from refract.config import DaemonConfig, load_config, refract_home
+from refract.daemon_control import connect_host
 from refract.logging_setup import configure as configure_logging
 from refract.logging_setup import get_logger
 from refract.runtime import Runtime
@@ -203,19 +206,28 @@ def _authorized_bearer(scope: Mapping[str, Any], expected: str) -> bool:
 
 
 class _McpBearerAuth:
-    """ASGI wrapper that enforces an optional bearer token on the MCP mount."""
+    """ASGI wrapper that enforces a bearer token on the MCP mount.
 
-    def __init__(self, app: ASGIApp, *, enabled: bool = False, token: str = "") -> None:
+    The token is required when ``mcp_auth`` is on. In remote mode it is also required for a client that is
+    not loopback and for a loopback client whose Host header is not loopback.
+    """
+
+    def __init__(self, app: ASGIApp, *, enabled: bool = False, token: str = "", remote_access: bool = False) -> None:
         self._app = app
         self._enabled = enabled
         self._token = token
+        self._remote_access = remote_access
 
-    def configure(self, *, enabled: bool, token: str) -> None:
+    def configure(self, *, enabled: bool, token: str, remote_access: bool = False) -> None:
         self._enabled = enabled
         self._token = token
+        self._remote_access = remote_access
+
+    def _requires_bearer(self, scope: Scope) -> bool:
+        return self._enabled or (self._remote_access and not is_loopback_request(Request(scope)))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and self._enabled and not _authorized_bearer(scope, self._token):
+        if scope["type"] == "http" and self._requires_bearer(scope) and not _authorized_bearer(scope, self._token):
             response = JSONResponse(
                 {"error": "Unauthorized"},
                 status_code=401,
@@ -252,7 +264,11 @@ def create_application(
         session_idle_timeout=None,
         host=host or config_host,
     )
-    mcp_auth_guard = _McpBearerAuth(mcp_application, enabled=bool(getattr(config, "mcp_auth", False)))
+    mcp_auth_guard = _McpBearerAuth(
+        mcp_application,
+        enabled=bool(getattr(config, "mcp_auth", False)),
+        remote_access=bool(getattr(config, "remote_access", False)),
+    )
     session_manager = instance.session_manager
     home_dir = getattr(config, "home", None) or refract_home()
 
@@ -267,15 +283,19 @@ def create_application(
                 active_home = getattr(resolved, "home", None) or home_dir
                 daemon_file = active_home / "daemon.json"
                 mcp_auth_enabled = bool(getattr(resolved, "mcp_auth", False))
-                mcp_token: str | None = None
-                if mcp_auth_enabled:
-                    mcp_token = await run_sync(_load_or_create_mcp_token, active_home / MCP_TOKEN_FILE)
-                mcp_auth_guard.configure(enabled=mcp_auth_enabled, token=mcp_token or "")
+                remote_access = bool(getattr(resolved, "remote_access", False))
+                bearer = ""
+                if mcp_auth_enabled or remote_access:
+                    bearer = await run_sync(_load_or_create_mcp_token, active_home / MCP_TOKEN_FILE)
+                mcp_token = bearer if mcp_auth_enabled else None
+                mcp_auth_guard.configure(enabled=mcp_auth_enabled, token=bearer, remote_access=remote_access)
+                state.login_token = bearer if remote_access else ""
+                state.remote_access = remote_access
                 ask_token = secrets.token_hex(32)
                 token = await run_sync(
                     _write_daemon_file,
                     daemon_file,
-                    host or getattr(resolved, "host", config_host),
+                    connect_host(host or getattr(resolved, "host", config_host)),
                     port if port is not None else getattr(resolved, "port", 8765),
                     mcp_token=mcp_token,
                     ask_token=ask_token,
@@ -301,12 +321,14 @@ def create_application(
             app.state.runtime = None
             state.shutdown_token = ""
             state.ask_token = ""
+            state.remote_access = False
+            state.login_token = ""
             mcp_auth_guard.configure(enabled=False, token="")
             if token:
                 await run_sync(_remove_daemon_file, daemon_file, token)
 
     application = Starlette(
-        routes=[*register_dashboard_routes(state), Mount("/", app=mcp_auth_guard)],
+        routes=[*auth_routes(state), *register_dashboard_routes(state), Mount("/", app=mcp_auth_guard)],
         lifespan=lifespan,
     )
     application.state.refract_dashboard = state

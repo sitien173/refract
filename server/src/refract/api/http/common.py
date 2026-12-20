@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import inspect
 import ipaddress
 import json
+import secrets
+import threading
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -25,9 +29,61 @@ MALFORMED_BODY = "Malformed request body"
 NOTHING_MODIFIED = "Nothing was modified."
 
 
+SESSION_COOKIE = "refract_session"
+SESSION_MAX_AGE_S = 7 * 24 * 60 * 60
+
+
+class SessionStore:
+    """In-memory dashboard login sessions that expire after ``SESSION_MAX_AGE_S`` seconds.
+
+    Session IDs are random and are compared with ``hmac.compare_digest``. A restart ends every session.
+    """
+
+    def __init__(self) -> None:
+        self.clock: Callable[[], float] = time.monotonic
+        self._expires: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def create(self) -> str:
+        session_id = secrets.token_urlsafe(32)
+        with self._lock:
+            self._purge()
+            self._expires[session_id] = self.clock() + SESSION_MAX_AGE_S
+        return session_id
+
+    def valid(self, session_id: str | None) -> bool:
+        with self._lock:
+            self._purge()
+            return self._find(session_id) is not None
+
+    def revoke(self, session_id: str | None) -> None:
+        with self._lock:
+            known = self._find(session_id)
+            if known is not None:
+                del self._expires[known]
+
+    def _purge(self) -> None:
+        now = self.clock()
+        for known in [known for known, expires in self._expires.items() if expires <= now]:
+            del self._expires[known]
+
+    def _find(self, session_id: str | None) -> str | None:
+        if not session_id:
+            return None
+        supplied = session_id.encode("utf-8")
+        match: str | None = None
+        for known in self._expires:
+            if hmac.compare_digest(known.encode("utf-8"), supplied):
+                match = known
+        return match
+
+
 @dataclass
 class DashboardState:
     runtime: Any = None
+    remote_access: bool = False
+    login_token: str = field(default="", repr=False)
+    sessions: SessionStore = field(default_factory=SessionStore, repr=False)
     shutdown_token: str = ""
     ask_token: str = ""
     request_exit: Callable[[], None] | None = None
@@ -147,6 +203,12 @@ def _is_loopback_client(request: Request) -> bool:
         return False
 
 
+def is_loopback_request(request: Request) -> bool:
+    """True when the client address is loopback and every Host header names a loopback host."""
+    hosts = request.headers.getlist("host")
+    return _is_loopback_client(request) and bool(hosts) and all(is_loopback_host(host) for host in hosts)
+
+
 def _forbidden(
     unchanged: str = "No configuration was changed.",
     recovery: str = "Use a loopback browser.",
@@ -171,8 +233,62 @@ def loopback_route(path: str, endpoint: Callable[[Request], Awaitable[Response] 
     return Route(path, guarded, methods=methods)
 
 
+def _dashboard_state(request: Request) -> DashboardState | None:
+    state = getattr(getattr(request.scope.get("app"), "state", None), "refract_dashboard", None)
+    return state if isinstance(state, DashboardState) else None
+
+
+def remote_client(request: Request) -> bool:
+    """True for a client that is not loopback while the daemon runs in remote mode."""
+    state = _dashboard_state(request)
+    return state is not None and state.remote_access and not _is_loopback_client(request)
+
+
+def login_required() -> Response:
+    return api_error(
+        "Login required",
+        401,
+        code="login_required",
+        unchanged=NOTHING_MODIFIED,
+        recovery="Log in with the MCP token.",
+    )
+
+
+def dashboard_route(
+    path: str,
+    endpoint: Callable[[Request], Awaitable[Response] | Response],
+    methods: list[str],
+    *,
+    session_required: bool = True,
+) -> Route:
+    """Serve ``endpoint`` to loopback clients as ``loopback_route`` does, and in remote mode to other clients.
+
+    A client that is not loopback needs ``[daemon].remote_access`` and, unless ``session_required`` is false,
+    a valid login session cookie. The state comes from ``app.state.refract_dashboard``; an app without it
+    never serves a client that is not loopback.
+    """
+
+    async def guarded(request: Request) -> Response:
+        if _is_loopback_client(request):
+            if not is_loopback_host(_host_name(request)):
+                return _forbidden()
+        else:
+            state = _dashboard_state(request)
+            if state is None or not state.remote_access:
+                return _forbidden()
+            if session_required and not state.sessions.valid(request.cookies.get(SESSION_COOKIE)):
+                return login_required()
+        if inspect.iscoroutinefunction(endpoint):
+            return await endpoint(request)
+        return await run_sync(cast(Callable[[Request], Response], endpoint), request)
+
+    return Route(path, guarded, methods=methods)
+
+
 def _check_origin(request: Request, origin_split: SplitResult) -> Response | None:
-    if not origin_split.hostname or not is_loopback_host(origin_split.hostname):
+    if not origin_split.hostname:
+        return api_error("CSRF check failed: non-loopback Origin", 403, code="csrf_rejected")
+    if not is_loopback_host(origin_split.hostname) and not remote_client(request):
         return api_error("CSRF check failed: non-loopback Origin", 403, code="csrf_rejected")
 
     origin_scheme = origin_split.scheme.lower()

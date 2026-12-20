@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from refract.config import DaemonConfig, TargetConfig
+from refract.daemon_control import connect_host, netloc
 from refract.logging_setup import get_logger
 from refract.models import ProjectView
 from refract.runner.agy_catalog import clear_cache_on_error
@@ -428,7 +429,7 @@ class TargetExecutor(Invocation, TargetPool):
             job_id, agent_timeout_s=plan.selection.timeout_s, started_at=started_at, attempt_id=attempt_id
         )
         return {
-            "REFRACT_ASK_URL": f"http://{self.config.host}:{self.config.port}/ask",
+            "REFRACT_ASK_URL": f"http://{netloc(connect_host(self.config.host), self.config.port)}/ask",
             "REFRACT_ASK_TOKEN": token,
             "REFRACT_ASK_TIMEOUT_S": str(self.config.ask_timeout_s),
         }

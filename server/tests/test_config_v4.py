@@ -283,10 +283,11 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert set(raw["daemon"]) == {
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
         "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
-        "quota_threshold_percent", "quota_poll_interval_s", "default_strategy",
+        "remote_access", "quota_threshold_percent", "quota_poll_interval_s", "default_strategy",
         "session_ask_timeout_s",
     }
     assert config.session_ask_timeout_s == 600
+    assert config.remote_access is False
     assert raw["telegram"] == {"user_id": 123456789}
     assert config.telegram_user_id == 123456789
     assert config.quota_threshold_percent == 95
@@ -329,6 +330,20 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     env_values = [value for target in config.targets for key, value in target.env.items() if key != "REFRACT_DISABLE"]
     assert env_values
     assert all("example" in value or "replace-me" in value for value in env_values)
+
+
+def test_remote_access_defaults_to_false_and_loads_true(tmp_path) -> None:
+    assert _load_global(tmp_path, _global()).remote_access is False
+    enabled = _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nremote_access = true')
+    assert _load_global(tmp_path, enabled).remote_access is True
+
+
+def test_remote_access_rejects_non_boolean_value(tmp_path) -> None:
+    text = _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nremote_access = "yes"')
+    with pytest.raises(ConfigurationLoadError) as caught:
+        _load_global(tmp_path, text)
+    assert _issues(caught) == [("bool_type", ("daemon", "remote_access"))]
+    assert caught.value.issues[0].msg == "[daemon].remote_access must be true or false"
 
 
 def test_session_ask_timeout_defaults_to_600_and_telegram_is_off(tmp_path) -> None:

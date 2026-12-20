@@ -102,3 +102,20 @@ it("defines theme status tokens plus reduced-transparency and reduced-motion pre
   );
   expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.view-nav-link:active[\s\S]*?scale:\s*1;/);
 });
+
+it("shows no Log out control unless a logout handler is given", () => {
+  render(<ViewNav current="overview" onNavigate={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+});
+
+it("shows a Log out button in the header that calls the handler and disables while logging out", () => {
+  const onLogout = vi.fn();
+  const { rerender } = render(<ViewNav current="overview" onNavigate={vi.fn()} onLogout={onLogout} />);
+  const button = within(screen.getByRole("banner")).getByRole("button", { name: "Log out" });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(onLogout).toHaveBeenCalledTimes(1);
+
+  rerender(<ViewNav current="overview" onNavigate={vi.fn()} onLogout={onLogout} loggingOut />);
+  expect(screen.getByRole("button", { name: "Log out" })).toBeDisabled();
+});

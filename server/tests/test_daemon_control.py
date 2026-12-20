@@ -148,6 +148,13 @@ def test_post_shutdown_returns_reply_and_sends_bearer(monkeypatch: pytest.Monkey
     assert timeout == 3.0
 
 
+def test_post_shutdown_connects_to_loopback_for_wildcard_bind_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = fake_open(monkeypatch)
+    daemon_control.post_shutdown("tok", "::", 9, 3.0)
+    [(request, _timeout)] = seen
+    assert request.full_url == "http://[::1]:9/dashboard/api/shutdown"
+
+
 def test_post_shutdown_force_sends_json_body(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = fake_open(monkeypatch)
     daemon_control.post_shutdown("tok", "127.0.0.1", 9, 3.0, force=True)
@@ -232,6 +239,25 @@ def test_daemon_answers_treats_http_error_as_running(monkeypatch: pytest.MonkeyP
     assert daemon_control.daemon_answers("example", 12) is True
 
 
+def test_daemon_answers_connects_to_loopback_for_wildcard_bind_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = fake_open(monkeypatch)
+    assert daemon_control.daemon_answers("0.0.0.0", 12) is True
+    assert seen == [("http://127.0.0.1:12/mcp", 2)]
+
+
+def test_port_open_connects_to_loopback_for_wildcard_bind_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, int]] = []
+
+    def refuse(address: tuple[str, int], timeout: float) -> None:
+        seen.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(daemon_control.socket, "create_connection", refuse)
+    assert daemon_control.port_open("0.0.0.0", 12) is False
+    assert daemon_control.port_open("[::]", 12) is False
+    assert seen == [("127.0.0.1", 12), ("::1", 12)]
+
+
 def test_daemon_answers_returns_false_when_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         daemon_control, "open_direct",
@@ -292,6 +318,23 @@ def test_configured_endpoint_reads_valid_config(home: Path) -> None:
 @pytest.mark.parametrize(("host", "port", "expected"), [("localhost", 80, "localhost:80"), ("::1", 80, "[::1]:80")])
 def test_netloc_formats_host_and_port(host: str, port: int, expected: str) -> None:
     assert daemon_control.netloc(host, port) == expected
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("0.0.0.0", "127.0.0.1"),
+        ("::", "::1"),
+        ("[::]", "::1"),
+        ("127.0.0.1", "127.0.0.1"),
+        ("::1", "::1"),
+        ("localhost", "localhost"),
+        ("192.168.1.5", "192.168.1.5"),
+        ("fe80::1", "fe80::1"),
+    ],
+)
+def test_connect_host_maps_only_wildcard_addresses_to_loopback(host: str, expected: str) -> None:
+    assert daemon_control.connect_host(host) == expected
 
 
 @pytest.mark.parametrize(("value", "expected"), [(0, 0), (3, 3), (-1, None), (True, None), ("2", None)])

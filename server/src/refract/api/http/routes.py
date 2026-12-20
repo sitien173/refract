@@ -24,7 +24,7 @@ from refract.api.http.common import (
     api_error,
     api_json_response,
     api_runtime,
-    loopback_route,
+    dashboard_route,
 )
 from refract.api.http.events import event_routes
 from refract.api.http.insights import get_stats
@@ -406,11 +406,11 @@ def _app_asset(request: Request) -> Response:
 
 def _app_routes() -> list[Route]:
     return [
-        loopback_route("/dashboard/assets", _app_asset, methods=["GET"]),
-        loopback_route("/dashboard/assets/{path:path}", _app_asset, methods=["GET"]),
-        loopback_route("/dashboard", _app_shell, methods=["GET"]),
-        loopback_route("/dashboard/", _app_shell, methods=["GET"]),
-        loopback_route("/dashboard/{path:path}", _app_shell, methods=["GET"]),
+        dashboard_route("/dashboard/assets", _app_asset, methods=["GET"], session_required=False),
+        dashboard_route("/dashboard/assets/{path:path}", _app_asset, methods=["GET"], session_required=False),
+        dashboard_route("/dashboard", _app_shell, methods=["GET"], session_required=False),
+        dashboard_route("/dashboard/", _app_shell, methods=["GET"], session_required=False),
+        dashboard_route("/dashboard/{path:path}", _app_shell, methods=["GET"], session_required=False),
     ]
 
 
@@ -426,17 +426,17 @@ def _api_routes(state: DashboardState) -> list[Route]:
     # Fallback for unknown /dashboard/api/* routes and unsupported HTTP methods on
     # registered API routes (which Starlette falls through to match here as JSON 404).
     return [
-        loopback_route("/dashboard/api/live", bound(_live), methods=["GET"]),
-        loopback_route("/dashboard/api/overview", bound(_overview), methods=["GET"]),
-        loopback_route("/dashboard/api/stats", bound(_stats), methods=["GET"]),
-        loopback_route("/dashboard/api/quotas", quotas, methods=["GET"]),
-        loopback_route("/dashboard/api/jobs", bound(_jobs), methods=["GET"]),
-        loopback_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),
-        loopback_route("/dashboard/api/jobs/{job_id}", bound(_job_detail), methods=["GET"]),
-        loopback_route("/dashboard/api/targets", bound(_targets), methods=["GET"]),
-        loopback_route("/dashboard/api/update", bound(_update), methods=["GET"]),
-        loopback_route("/dashboard/api", _api_fallback, methods=all_methods),
-        loopback_route("/dashboard/api/{rest:path}", _api_fallback, methods=all_methods),
+        dashboard_route("/dashboard/api/live", bound(_live), methods=["GET"]),
+        dashboard_route("/dashboard/api/overview", bound(_overview), methods=["GET"]),
+        dashboard_route("/dashboard/api/stats", bound(_stats), methods=["GET"]),
+        dashboard_route("/dashboard/api/quotas", quotas, methods=["GET"]),
+        dashboard_route("/dashboard/api/jobs", bound(_jobs), methods=["GET"]),
+        dashboard_route("/dashboard/api/jobs/{job_id}/output", bound(_job_output), methods=["GET"]),
+        dashboard_route("/dashboard/api/jobs/{job_id}", bound(_job_detail), methods=["GET"]),
+        dashboard_route("/dashboard/api/targets", bound(_targets), methods=["GET"]),
+        dashboard_route("/dashboard/api/update", bound(_update), methods=["GET"]),
+        dashboard_route("/dashboard/api", _api_fallback, methods=all_methods),
+        dashboard_route("/dashboard/api/{rest:path}", _api_fallback, methods=all_methods),
     ]
 
 

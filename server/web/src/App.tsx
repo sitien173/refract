@@ -5,7 +5,22 @@ import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ViewNav } from "./components/ViewNav";
-import { useBoard, useBoardDiff, useBoards, useCloseProgress, useJobDetail, useOverview, useQuotas, useRefreshQuotas, useStats, useTargets, useUpdate } from "./hooks/queries";
+import {
+  useBoard,
+  useBoardDiff,
+  useBoards,
+  useCloseProgress,
+  useJobDetail,
+  useLoginRequired,
+  useLogout,
+  useOverview,
+  useQuotas,
+  useRefreshQuotas,
+  useSession,
+  useStats,
+  useTargets,
+  useUpdate,
+} from "./hooks/queries";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
@@ -14,6 +29,7 @@ import { type DashboardTab, daysUrl, jobPath, readRoute, routeRedirect, tabUrl }
 import type { TranscriptRow } from "./transcript/reduce";
 import { BoardsView, type DiffRange } from "./views/BoardsView";
 import { ConsoleView } from "./views/ConsoleView";
+import { LoginView } from "./views/LoginView";
 import { type OverviewAnchor, OverviewView } from "./views/OverviewView";
 
 const CONSOLE_PATH = "/dashboard/jobs";
@@ -132,6 +148,12 @@ export function App() {
 
   const connectionState = useServerEvents();
 
+  const session = useSession().data;
+  const logout = useLogout();
+  const loginRequiredError = useLoginRequired();
+  const remoteSession = session?.login_required === true && session.authenticated;
+  const needsLogin = loginRequiredError || (session?.login_required === true && !session.authenticated);
+
   useEffect(() => {
     const redirect = routeRedirect(new URL(location.href));
     if (redirect) {
@@ -225,12 +247,16 @@ export function App() {
     }
   }, [route.jobId, pages.jobs, pages.loading, pages.error, clearHiddenSelection]);
 
+  if (needsLogin) return <LoginView />;
+
   return (
     <div className={isConsole ? "flex h-dvh flex-col overflow-y-auto [&>.view-nav-bar]:shrink-0" : "min-h-screen"}>
       <ViewNav
         current={route.view}
         connectionState={connectionState}
         onNavigate={navigateView}
+        onLogout={remoteSession ? () => logout.mutate() : undefined}
+        loggingOut={logout.isPending}
         trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} onNavigate={navigateView} />}
       />
       <UpdateBanner update={updateQuery.data ?? null} />

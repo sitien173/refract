@@ -72,13 +72,20 @@ def read_daemon_endpoint() -> Endpoint | None:
     return host, port
 
 
+def connect_host(host: str) -> str:
+    """The address a local client dials for bind `host`: loopback for a wildcard address, else `host`."""
+    if host == "0.0.0.0":
+        return "127.0.0.1"
+    return "::1" if host in {"::", "[::]"} else host
+
+
 def netloc(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def port_open(host: str, port: int) -> bool:
     try:
-        socket.create_connection((host, port), timeout=1.0).close()
+        socket.create_connection((connect_host(host), port), timeout=1.0).close()
     except OSError:
         return False
     return True
@@ -92,7 +99,7 @@ def open_direct(request: str | urllib.request.Request, timeout: float):  # type:
 def daemon_answers(host: str, port: int) -> bool:
     """The `refract status` probe: any HTTP reply means running."""
     try:
-        with open_direct(f"http://{netloc(host, port)}/mcp", 2):
+        with open_direct(f"http://{netloc(connect_host(host), port)}/mcp", 2):
             return True
     except HTTPError:
         return True
@@ -126,7 +133,7 @@ def post_shutdown(
 ) -> bytes | bool | ShutdownFailure:
     """POST the shutdown request. Returns the raw reply, True when nothing is listening, or the failure."""
     request = urllib.request.Request(
-        f"http://{netloc(host, port)}/dashboard/api/shutdown",
+        f"http://{netloc(connect_host(host), port)}/dashboard/api/shutdown",
         data=b'{"force": true}' if force else b"",
         method="POST",
         headers={

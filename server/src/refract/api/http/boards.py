@@ -17,7 +17,7 @@ from refract.api.http.common import (
     api_json_response,
     api_runtime,
     check_same_origin_get,
-    loopback_route,
+    dashboard_route,
 )
 from refract.checkpoints import CheckpointMissing, diff
 from refract.store.boards import MENTION, BoardView
@@ -168,8 +168,8 @@ def board_routes(state: DashboardState) -> list[Route]:
         return endpoint
 
     return [
-        loopback_route("/dashboard/api/boards", bound(_boards), methods=["GET"]),
-        loopback_route("/dashboard/api/boards/{board_id}/diff", bound(_diff), methods=["GET"]),
-        loopback_route("/dashboard/api/boards/{board_id}", bound(_board), methods=["GET"]),
-        loopback_route("/dashboard/api/mentions", bound(_mentions), methods=["GET"]),
+        dashboard_route("/dashboard/api/boards", bound(_boards), methods=["GET"]),
+        dashboard_route("/dashboard/api/boards/{board_id}/diff", bound(_diff), methods=["GET"]),
+        dashboard_route("/dashboard/api/boards/{board_id}", bound(_board), methods=["GET"]),
+        dashboard_route("/dashboard/api/mentions", bound(_mentions), methods=["GET"]),
     ]

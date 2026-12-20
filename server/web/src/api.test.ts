@@ -15,6 +15,7 @@ import {
   getLive,
   getOverview,
   getQuotas,
+  getSession,
   getSessionAsks,
   getStats,
   getTargets,
@@ -22,6 +23,8 @@ import {
   JobDetailSchema,
   JobSummarySchema,
   LiveSchema,
+  login,
+  logout,
   OverviewActiveJobSchema,
   OverviewSchema,
   ProviderQuotaSchema,
@@ -29,6 +32,7 @@ import {
   QuotasSchema,
   QuotaWindowSchema,
   SessionAsksSchema,
+  SessionSchema,
   STATS_DAYS,
   StatsResponseSchema,
   submitFromJob,
@@ -1342,5 +1346,54 @@ describe("board API", () => {
   it("rejects a board payload without its posts", async () => {
     const fetcher = vi.fn().mockResolvedValue(response(200, { ...detail, posts: undefined }));
     await expect(getBoard("b1", undefined, fetcher as typeof fetch)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+});
+
+describe("dashboard login API", () => {
+  const noBody = () => response(204, null, vi.fn().mockRejectedValue(new SyntaxError("Unexpected end of JSON input")));
+
+  it("reads the session state from the session route", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, { login_required: true, authenticated: false }));
+    await expect(getSession(fetcher as typeof fetch)).resolves.toEqual({ login_required: true, authenticated: false });
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/session", expect.objectContaining({ cache: "no-store" }));
+    expect(SessionSchema.safeParse({ login_required: false }).success).toBe(false);
+    fetcher.mockResolvedValue(response(200, { login_required: true }));
+    await expect(getSession(fetcher as typeof fetch)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("posts the token as JSON with the dashboard header and keeps it out of the URL", async () => {
+    const fetcher = vi.fn().mockResolvedValue(noBody());
+    await expect(login("s3cret-token", fetcher as typeof fetch)).resolves.toBeUndefined();
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe("/dashboard/api/login");
+    expect(init).toMatchObject({
+      method: "POST",
+      cache: "no-store",
+      headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "s3cret-token" }),
+    });
+  });
+
+  it("maps a 401 invalid_token login to DashboardApiError", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(401, { error: "Invalid token", code: "invalid_token" }));
+    const error = await login("wrong", fetcher as typeof fetch).catch((e) => e);
+    expect(error).toBeInstanceOf(DashboardApiError);
+    expect(error).toMatchObject({ status: 401, code: "invalid_token", message: "Invalid token" });
+  });
+
+  it("posts logout with the dashboard header and accepts 204", async () => {
+    const fetcher = vi.fn().mockResolvedValue(noBody());
+    await expect(logout(fetcher as typeof fetch)).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledWith(
+      "/dashboard/api/logout",
+      expect.objectContaining({ method: "POST", headers: { "X-Refract-Dashboard": "1", "Content-Type": "application/json" } }),
+    );
+  });
+
+  it("maps a 401 login_required response from any route to DashboardApiError with that code", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(401, { error: "Login required", code: "login_required" }));
+    const error = await getJobs({}, fetcher as typeof fetch).catch((e) => e);
+    expect(error).toBeInstanceOf(DashboardApiError);
+    expect(error).toMatchObject({ status: 401, code: "login_required" });
   });
 });

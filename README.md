@@ -170,6 +170,15 @@ MCP bearer authentication is off by default (`[daemon] mcp_auth = false`). Set `
 
 - **Claude Code:** export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code (`plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`).
 
+## Remote access
+
+`refract serve` binds `127.0.0.1` by default. A host that is not loopback needs `remote_access = true` under `[daemon]` in `~/.refract/config.toml`. The default is `false`, and without it `refract serve` exits with status 2 for such a host. There is no `--allow-remote` flag.
+
+With `remote_access = true`, a client that is not loopback reaches the dashboard only after a login with the content of `~/.refract/mcp_token`, and reaches `/mcp` only with `Authorization: Bearer <mcp_token>`. A session lasts 7 days, and the dashboard has a **Log out** control. Delete `mcp_token` and restart the daemon to rotate the token. The worker routes `/ask`, `/steps`, `/board/*`, and `/session-ask*`, and `/dashboard/api/shutdown`, stay loopback-only. A loopback client behaves as before. See [Remote access](server/README.md#remote-access) for the full rule.
+
+> [!WARNING]
+> The daemon serves plain HTTP. Plain HTTP exposes the token and the session cookie on the network. Use a VPN, an SSH tunnel, or a reverse proxy with TLS. A reverse proxy on the same host as the daemon must send `X-Forwarded-For`, or the daemon treats every proxied client as loopback.
+
 ## Repository layout
 
 ```text

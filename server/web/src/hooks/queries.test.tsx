@@ -22,9 +22,13 @@ import {
   useBoards,
   useCloseProgress,
   useJobDetail,
+  useLogin,
+  useLoginRequired,
+  useLogout,
   useOverview,
   useQuotas,
   useRefreshQuotas,
+  useSession,
   useSessionAsks,
   useStats,
   useTargets,
@@ -687,5 +691,123 @@ describe("board queries", () => {
     expect(loadBoards).not.toHaveBeenCalled();
     expect(loadBoard).not.toHaveBeenCalled();
     expect(loadDiff).not.toHaveBeenCalled();
+  });
+});
+
+describe("session hooks", () => {
+  const remoteSession = { login_required: true, authenticated: false };
+  const loginRequired = () => new DashboardApiError("Login required", 401, "login_required");
+
+  it("loads the session state under the session key", async () => {
+    const queryClient = createTestQueryClient();
+    const load = vi.fn().mockResolvedValue(remoteSession);
+    const { result } = renderHook(() => useSession({ load }), { wrapper: createQueryWrapper(queryClient) });
+    await waitFor(() => expect(result.current.data).toEqual(remoteSession));
+    expect(load).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(queryClient.getQueryData(["session"])).toEqual(remoteSession);
+  });
+
+  it("posts the token on login, then refetches every active query", async () => {
+    const queryClient = createTestQueryClient();
+    const wrapper = createQueryWrapper(queryClient);
+    const loadSession = vi.fn().mockResolvedValue(remoteSession);
+    const loadQuotas = vi.fn().mockResolvedValue(sampleQuotas);
+    const doLogin = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() => ({ session: useSession({ load: loadSession }), quotas: useQuotas({ load: loadQuotas }), login: useLogin({ login: doLogin }) }), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.quotas.data).toBeDefined());
+    await waitFor(() => expect(result.current.session.data).toBeDefined());
+
+    await act(async () => {
+      await result.current.login.mutateAsync("tok-1");
+    });
+
+    expect(doLogin).toHaveBeenCalledWith("tok-1");
+    expect(loadSession).toHaveBeenCalledTimes(2);
+    expect(loadQuotas).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the error and refetches nothing when the login fails", async () => {
+    const queryClient = createTestQueryClient();
+    const loadSession = vi.fn().mockResolvedValue(remoteSession);
+    const doLogin = vi.fn().mockRejectedValue(new DashboardApiError("Invalid token", 401, "invalid_token"));
+    const { result } = renderHook(() => ({ session: useSession({ load: loadSession }), login: useLogin({ login: doLogin }) }), { wrapper: createQueryWrapper(queryClient) });
+    await waitFor(() => expect(result.current.session.data).toBeDefined());
+
+    await act(async () => {
+      await result.current.login.mutateAsync("wrong").catch(() => {});
+    });
+
+    await waitFor(() => expect(result.current.login.error).toMatchObject({ code: "invalid_token" }));
+    expect(loadSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the token in neither the query cache nor the mutation cache once the login view unmounts", async () => {
+    const queryClient = createTestQueryClient();
+    const { result, unmount } = renderHook(() => useLogin({ login: vi.fn().mockResolvedValue(undefined) }), { wrapper: createQueryWrapper(queryClient) });
+    await act(async () => {
+      await result.current.mutateAsync("tok-secret");
+    });
+    unmount();
+    expect(
+      JSON.stringify(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .map((query) => query.state),
+      ),
+    ).not.toContain("tok-secret");
+    await waitFor(() => expect(queryClient.getMutationCache().getAll()).toHaveLength(0));
+  });
+
+  it("posts logout, then refetches every active query", async () => {
+    const queryClient = createTestQueryClient();
+    const loadSession = vi.fn().mockResolvedValue({ login_required: true, authenticated: true });
+    const doLogout = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() => ({ session: useSession({ load: loadSession }), logout: useLogout({ logout: doLogout }) }), { wrapper: createQueryWrapper(queryClient) });
+    await waitFor(() => expect(result.current.session.data).toBeDefined());
+
+    await act(async () => {
+      await result.current.logout.mutateAsync();
+    });
+
+    expect(doLogout).toHaveBeenCalledTimes(1);
+    expect(loadSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a login_required error from any query, and clears it once a refetch succeeds", async () => {
+    const queryClient = createTestQueryClient();
+    const load = vi.fn().mockRejectedValueOnce(loginRequired()).mockResolvedValue(sampleQuotas);
+    const { result } = renderHook(() => ({ quotas: useQuotas({ load }), loginRequired: useLoginRequired() }), { wrapper: createQueryWrapper(queryClient) });
+    await waitFor(() => expect(result.current.loginRequired).toBe(true));
+
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+
+    await waitFor(() => expect(result.current.loginRequired).toBe(false));
+  });
+
+  it("ignores a login_required error held by a query that is no longer enabled", async () => {
+    const queryClient = createTestQueryClient();
+    const load = vi.fn().mockRejectedValue(loginRequired());
+    const { result, rerender } = renderHook(({ enabled }) => ({ overview: useOverview({ load, enabled }), loginRequired: useLoginRequired() }), {
+      wrapper: createQueryWrapper(queryClient),
+      initialProps: { enabled: true },
+    });
+    await waitFor(() => expect(result.current.loginRequired).toBe(true));
+
+    rerender({ enabled: false });
+
+    await waitFor(() => expect(result.current.loginRequired).toBe(false));
+  });
+
+  it("ignores errors other than login_required", async () => {
+    const queryClient = createTestQueryClient();
+    const load = vi.fn().mockRejectedValue(new DashboardApiError("Boom", 500, "http_error"));
+    const { result } = renderHook(() => ({ quotas: useQuotas({ load }), loginRequired: useLoginRequired() }), { wrapper: createQueryWrapper(queryClient) });
+    await waitFor(() => expect(result.current.quotas.error).not.toBeNull());
+    expect(result.current.loginRequired).toBe(false);
   });
 });
