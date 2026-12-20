@@ -1,6 +1,6 @@
 # Refract server
 
-Version 5.0.2 · [Repository](https://github.com/sitien173/refract)
+Version 5.0.3 · [Repository](https://github.com/sitien173/refract)
 
 A local daemon that runs coding-agent CLIs as durable jobs. A Coordinator agent submits jobs over MCP. The daemon picks a target from a profile, runs the worker CLI in the project directory, and stores the session and result. Inside Git, the project is the repository root. Outside Git, it is the directory itself. A plan board in the daemon holds every plan record except `DESIGN.md` and `PLAN.md`.
 
