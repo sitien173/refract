@@ -10,6 +10,7 @@ breaker_base_cooldown_s = 60
 breaker_max_cooldown_s = 900
 ask_timeout_s = 300
 mcp_auth = false
+remote_access = false
 quota_threshold_percent = 95
 quota_poll_interval_s = 300
 default_strategy = "quota-first"

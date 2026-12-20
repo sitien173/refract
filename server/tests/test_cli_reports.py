@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.error import URLError
 
@@ -100,3 +101,48 @@ def test_status_output_matches_the_snapshot(
         capsys.readouterr().out
         == '{"running": false, "url": "http://127.0.0.1:9911", "pid": null}\n'
     )
+
+
+def _remote_config(home: Path, host: str) -> None:
+    text = CONFIG.replace("port = 9911", f'port = 9911\nhost = "{host}"\nremote_access = true')
+    (home / "config.toml").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("host", "daemon_host", "url"),
+    [("0.0.0.0", "127.0.0.1", "http://127.0.0.1:9911"), ("::", "::1", "http://[::1]:9911")],
+)
+def test_status_connects_to_loopback_for_wildcard_bind_host(
+    home: Path, monkeypatch: pytest.MonkeyPatch, host: str, daemon_host: str, url: str
+) -> None:
+    from refract import daemon_control
+
+    _remote_config(home, host)
+    seen: list[str] = []
+
+    def answer(target: str, **_kwargs: object) -> nullcontext[None]:
+        seen.append(target)
+        return nullcontext()
+
+    monkeypatch.setattr(cli, "urlopen", answer)
+    monkeypatch.setattr(daemon_control, "read_daemon_file", lambda: ("t", daemon_host, 9911, 42))
+    payload, code = cli.status_report(cli.load_config())
+    assert (payload, code) == ({"running": True, "url": url, "pid": 42}, 0)
+    assert seen == [f"{url}/mcp"]
+
+
+def test_stats_connects_to_loopback_for_wildcard_bind_host(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _remote_config(home, "0.0.0.0")
+    seen: list[str] = []
+
+    def refused(target: str, **_kwargs: object) -> None:
+        seen.append(target)
+        raise URLError("refused")
+
+    monkeypatch.setattr(cli, "urlopen", refused)
+    assert run(["stats"]) == 1
+    assert len(seen) == 1
+    assert seen[0].startswith("http://127.0.0.1:9911/dashboard/api/stats?days=")
+    assert capsys.readouterr().err == "Refract daemon is not running.\n"

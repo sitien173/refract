@@ -1,5 +1,5 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   answerSessionAsk,
   type BoardDetail,
@@ -14,26 +14,24 @@ import {
   getJob,
   getOverview,
   getQuotas,
+  getSession,
   getSessionAsks,
-  getStats,
-  getTargets,
   getUpdate,
+  isLoginRequiredError,
   isTerminalJobState,
   type JobDetail,
+  login,
+  logout,
   type Overview,
   type Quotas,
+  type Session,
   type SessionAskAnswerBody,
   type SessionAsks,
-  type StatsDays,
-  type StatsResponse,
-  type TargetsResponse,
   type UpdateStatus,
 } from "../api";
 
 /** Fallback refetch interval; the server event stream triggers the real refreshes. */
 export const FALLBACK_POLL_MS = 30_000;
-/** Targets poll interval; no SSE signal exists for target health or config reloads. */
-export const TARGETS_POLL_MS = 15_000;
 /** Fallback quotas poll interval; the server sends `poll_interval_s` from `[daemon] quota_poll_interval_s`. */
 export const QUOTAS_POLL_MS = 300_000;
 export const UPDATE_POLL_MS = 300_000;
@@ -97,19 +95,6 @@ export function useUpdate(options?: { load?: (signal?: AbortSignal) => Promise<U
   });
 }
 
-export function useRefreshQuotas(options?: { load?: (options: { refresh: true }) => Promise<Quotas> }) {
-  const load = options?.load ?? getQuotas;
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: () => load({ refresh: true }),
-    onSuccess: async (data) => {
-      await queryClient.cancelQueries({ queryKey: ["quotas"] });
-      queryClient.setQueryData(["quotas"], data);
-    },
-  });
-}
-
 export function useCloseProgress(options?: { close?: typeof closeProgress }) {
   const close = options?.close ?? closeProgress;
   const queryClient = useQueryClient();
@@ -130,34 +115,6 @@ export function useOverview(options?: { load?: (signal?: AbortSignal) => Promise
     queryFn: ({ signal }) => load(signal),
     enabled,
     refetchInterval: enabled ? FALLBACK_POLL_MS : false,
-  });
-}
-
-export function useTargets(options?: { load?: (signal?: AbortSignal) => Promise<TargetsResponse>; enabled?: boolean }) {
-  const load = options?.load ?? getTargets;
-  const enabled = options?.enabled ?? true;
-
-  return useQuery({
-    queryKey: ["targets"],
-    queryFn: ({ signal }) => load(signal),
-    enabled,
-    refetchInterval: enabled ? TARGETS_POLL_MS : false,
-  });
-}
-
-/** `new Date().getTimezoneOffset()` is positive west of UTC; the stats API wants a UTC offset, east positive. */
-const browserUtcOffsetMinutes = () => -new Date().getTimezoneOffset() || 0;
-
-export function useStats(days: StatsDays, options?: { load?: (days: StatsDays, tzOffsetMinutes: number, signal?: AbortSignal) => Promise<StatsResponse>; enabled?: boolean }) {
-  const load = options?.load ?? getStats;
-  const enabled = options?.enabled ?? true;
-  const tzOffsetMinutes = browserUtcOffsetMinutes();
-
-  return useQuery({
-    queryKey: ["stats", days, tzOffsetMinutes],
-    queryFn: ({ signal }) => load(days, tzOffsetMinutes, signal),
-    enabled,
-    placeholderData: keepPreviousData,
   });
 }
 
@@ -228,4 +185,49 @@ export function useBoardDiff(
     enabled: Boolean(id && range),
     staleTime: Number.POSITIVE_INFINITY,
   });
+}
+
+export function useSession(options?: { load?: (signal?: AbortSignal) => Promise<Session> }) {
+  const load = options?.load ?? getSession;
+
+  return useQuery({
+    queryKey: ["session"],
+    queryFn: ({ signal }) => load(signal),
+  });
+}
+
+/**
+ * The mutation is dropped as soon as the login view unmounts (`gcTime: 0`), so the token does not stay in the mutation cache.
+ * It resolves after every active query has refetched, so the login view stays pending until the dashboard has its data.
+ */
+export function useLogin(options?: { login?: typeof login }) {
+  const doLogin = options?.login ?? login;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (token: string) => doLogin(token),
+    retry: false,
+    gcTime: 0,
+    onSuccess: () => queryClient.invalidateQueries(),
+  });
+}
+
+export function useLogout(options?: { logout?: typeof logout }) {
+  const doLogout = options?.logout ?? logout;
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: () => doLogout(),
+    retry: false,
+    onSuccess: () => queryClient.invalidateQueries(),
+  });
+}
+
+/** True while an enabled query holds a `login_required` error, for example after the session expired. A login refetches enabled queries only. */
+export function useLoginRequired(): boolean {
+  const queryCache = useQueryClient().getQueryCache();
+  return useSyncExternalStore(
+    (notify) => queryCache.subscribe(notify),
+    () => queryCache.getAll().some((query) => query.isActive() && isLoginRequiredError(query.state.error)),
+  );
 }

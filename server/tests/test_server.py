@@ -241,10 +241,14 @@ def test_serve_refuses_non_loopback_host(tmp_path, monkeypatch, capsys) -> None:
     with pytest.raises(SystemExit) as refused:
         cli.main(["serve"])
     assert refused.value.code == 2
-    assert "loopback is the only supported bind address" in capsys.readouterr().err
+    assert "[daemon].remote_access" in capsys.readouterr().err
     with pytest.raises(SystemExit) as explicit:
         cli.main(["serve", "--host", "0.0.0.0"])
     assert explicit.value.code == 2
+    assert "[daemon].remote_access" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as wildcard_v6:
+        cli.main(["serve", "--host", "::"])
+    assert wildcard_v6.value.code == 2
     with pytest.raises(SystemExit) as removed:
         cli.main(["serve", "--allow-remote"])
     assert removed.value.code == 2
@@ -253,6 +257,63 @@ def test_serve_refuses_non_loopback_host(tmp_path, monkeypatch, capsys) -> None:
     cli.main(["serve", "--host", "::1"])
     cli.main(["serve", "--host", "localhost"])
     assert launched == ["::1", "localhost"]
+
+
+def test_serve_accepts_wildcard_hosts_in_remote_mode(tmp_path, monkeypatch) -> None:
+    import uvicorn
+
+    from refract import cli
+    from refract.api.mcp import app as server
+
+    home = tmp_path / "refract"
+    home.mkdir()
+    remote = _serve_config("0.0.0.0", 9123).replace(
+        'default_profile = "balanced"', 'default_profile = "balanced"\nremote_access = true'
+    )
+    (home / "config.toml").write_text(remote, encoding="utf-8")
+    monkeypatch.setenv("REFRACT_HOME", str(home))
+    launched: list[str] = []
+    application = SimpleNamespace(state=SimpleNamespace(refract_dashboard=SimpleNamespace()))
+    monkeypatch.setattr(server, "create_application", lambda config, *, host, port, logging_overrides: application)
+
+    def fake_run(self) -> None:
+        self.started = True
+        launched.append(self.config.host)
+
+    monkeypatch.setattr(uvicorn.Server, "run", fake_run)
+
+    cli.main(["serve"])
+    cli.main(["serve", "--host", "::"])
+    cli.main(["serve", "--host", "192.168.1.5"])
+    assert launched == ["0.0.0.0", "::", "192.168.1.5"]
+
+
+@pytest.mark.parametrize(("host", "expected"), [("0.0.0.0", "http://127.0.0.1:9123/ask"), ("::", "http://[::1]:9123/ask")])
+def test_ask_url_connects_to_loopback_for_wildcard_bind_host(tmp_path, host: str, expected: str) -> None:
+    from dataclasses import replace
+
+    from refract.runner.attempts import TargetExecutor
+    from tests.orchestration_helpers import config as make_config
+
+    settings = replace(make_config(tmp_path / "home"), host=host, port=9123)
+    registry = SimpleNamespace(issue_token=lambda *_args, **_kwargs: "ask-token")
+    executor = TargetExecutor(settings, None, None, ask_registry=registry)  # type: ignore[arg-type]
+    env = executor._issue_ask_env("job", SimpleNamespace(selection=SimpleNamespace(timeout_s=60)), 0.0)  # type: ignore[arg-type]
+    assert env is not None
+    assert env["REFRACT_ASK_URL"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("host", "expected"), [("0.0.0.0", "127.0.0.1"), ("::", "::1")])
+async def test_daemon_json_host_connects_to_loopback_for_wildcard_bind_host(tmp_path, host: str, expected: str) -> None:
+    from refract.api.mcp.app import create_application
+    from tests.orchestration_helpers import config as make_config
+
+    settings = make_config(tmp_path / "home")
+    application = create_application(settings, host=host, port=9123)
+    async with application.router.lifespan_context(application):
+        data = json.loads((settings.home / "daemon.json").read_text(encoding="utf-8"))
+    assert (data["host"], data["port"]) == (expected, 9123)
 
 
 @pytest.mark.asyncio

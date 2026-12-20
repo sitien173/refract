@@ -384,7 +384,9 @@ def _status() -> int:
 
 def status_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
     """Probe the configured endpoint. Returns the status payload and exit code."""
-    url = f"http://{config.host}:{config.port}"
+    from refract.daemon_control import connect_host, netloc, read_daemon_file
+
+    url = f"http://{netloc(connect_host(config.host), config.port)}"
     # Any HTTP reply means the port is served; only a failed connection means stopped.
     try:
         with urlopen(f"{url}/mcp", timeout=2):
@@ -395,20 +397,20 @@ def status_report(config: DaemonConfig) -> tuple[dict[str, object], int]:
         running = False
     pid = None
     if running:
-        from refract.daemon_control import read_daemon_file
-
         try:
             daemon_info = read_daemon_file()
         except (OSError, ValueError):
             daemon_info = None
         if daemon_info is not None:
             _token, host, port, file_pid = daemon_info
-            if host == config.host and port == config.port:
+            if host == connect_host(config.host) and port == config.port:
                 pid = file_pid
     return {"running": running, "url": url, "pid": pid}, 0 if running else 1
 
 
 def _stats(args: argparse.Namespace) -> int:
+    from refract.daemon_control import connect_host, netloc
+
     try:
         config = load_config()
     except ValueError as exc:
@@ -416,7 +418,7 @@ def _stats(args: argparse.Namespace) -> int:
         return 1
     offset = datetime.now().astimezone().utcoffset()
     tz_offset_minutes = int(offset.total_seconds() // 60) if offset is not None else 0
-    url = (f"http://{config.host}:{config.port}/dashboard/api/stats?days={args.days}"
+    url = (f"http://{netloc(connect_host(config.host), config.port)}/dashboard/api/stats?days={args.days}"
            f"&tz_offset_minutes={tz_offset_minutes}")
     try:
         with urlopen(url, timeout=2) as response:
@@ -487,11 +489,11 @@ def _logging_overrides(args: argparse.Namespace) -> dict[str, str]:
     return {name: str(value) for name, value in overrides.items() if value is not None}
 
 
-def _refuse_non_loopback(host: str | None) -> None:
-    if host is not None and not _is_loopback_bind(host):
+def _refuse_non_loopback(host: str, remote_access: bool) -> None:
+    if not remote_access and not _is_loopback_bind(host):
         sys.stderr.write(
-            f"Refusing to bind host {host!r}: loopback is the only supported bind address "
-            "(127.0.0.1, ::1, or localhost).\n"
+            f"Refusing to bind host {host!r}: a host that is not loopback needs "
+            "[daemon].remote_access = true in config.toml.\n"
         )
         raise SystemExit(2)
 
@@ -544,7 +546,6 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     provide_telegram_token(os.environ.pop("REFRACT_TELEGRAM_BOT_TOKEN", None))
     logging_overrides = _logging_overrides(args)
-    _refuse_non_loopback(getattr(args, "host", None))
     try:
         config = load_config()
     except ValueError as exc:
@@ -553,7 +554,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     # Resolve transport settings locally; MCPServer has no mutable transport config.
     host = args.host if getattr(args, "host", None) is not None else config.host
     port = args.port if getattr(args, "port", None) is not None else config.port
-    _refuse_non_loopback(host)
+    _refuse_non_loopback(host, config.remote_access)
 
     # Import after configuration so startup uses the final settings.
     from refract.api.mcp.app import create_application

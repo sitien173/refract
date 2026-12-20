@@ -30,11 +30,7 @@ const seededJob = (page: Page) => jobsNav(page).getByRole("button", { name: /^ad
 test("overview fits a 414 px screen", async ({ page }) => {
   await page.goto("/dashboard/");
   await expect(page.getByRole("heading", { name: "Now running" })).toBeVisible();
-  await expectNoHorizontalScroll(page);
-
-  const range = page.getByRole("button", { name: "30 days" });
-  await range.click();
-  await expect(range).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("heading", { name: "Boards", exact: true })).toBeVisible();
   await expectNoHorizontalScroll(page);
 });
 
@@ -225,29 +221,13 @@ test("job action dialogs fit a 414 px screen", async ({ page, request }) => {
   }
 });
 
-async function expectQuotasJumpClearsNav(page: Page): Promise<void> {
-  await page.getByRole("region", { name: "Quota summary" }).getByRole("link").first().tap();
-  await expect(page).toHaveURL(/\/dashboard\/#quotas$/);
-  const quotas = page.locator("#quotas");
-  await expect(quotas).toBeInViewport();
-  const navBox = await page.getByRole("banner").boundingBox();
-  const quotasBox = await quotas.boundingBox();
-  expect(navBox).not.toBeNull();
-  expect(quotasBox).not.toBeNull();
-  if (!navBox || !quotasBox) return;
-  expect(quotasBox.y).toBeGreaterThanOrEqual(navBox.y + navBox.height);
-  await expectNoHorizontalScroll(page);
-}
-
-test("quota pill opens the quotas section on a 414 px screen", async ({ page }) => {
-  await page.goto("/dashboard/jobs");
-  await expect(firstJob(page)).toBeVisible();
-  await expectQuotasJumpClearsNav(page);
-});
-
-test("quota pill on the overview scrolls to the quotas section on a 414 px screen", async ({ page }) => {
-  await page.goto("/dashboard/");
-  await expect(page.getByRole("heading", { name: "Now running" })).toBeVisible();
-  expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await expectQuotasJumpClearsNav(page);
+test("quota pills are plain text without a link on a 414 px screen", async ({ page }) => {
+  for (const path of ["/dashboard/jobs", "/dashboard/"]) {
+    await page.goto(path);
+    const strip = page.getByRole("region", { name: "Quota summary" });
+    await expect(strip).toBeVisible();
+    await expect(strip).toContainText("Claude");
+    await expect(strip.getByRole("link")).toHaveCount(0);
+    await expectNoHorizontalScroll(page);
+  }
 });

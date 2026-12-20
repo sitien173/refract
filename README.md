@@ -42,8 +42,8 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 - **Git optional.** Refract runs in a Git repository or in a plain directory. Server checkpoints snapshot the project files for review diffs and restores, and a plan in a Git project can end with one commit.
 - **Durable jobs.** Jobs, sessions, and results persist in a local SQLite store. Jobs running during a restart are marked `interrupted` and can be retried.
 - **Worker questions and steps.** A worker can ask the Coordinator a question mid-job with `refract ask` and post a live progress checklist with `refract update-steps`.
-- **Live dashboard.** Overview, Jobs, and Boards views at `http://127.0.0.1:8765/dashboard/`. Watch transcripts, view Coordinator progress, cancel, retry, and answer jobs.
-- **Provider quotas.** The Overview page shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
+- **Live dashboard.** Overview and Jobs views at `http://127.0.0.1:8765/dashboard/`. Overview shows running work, items that need attention, and your plan boards. Watch transcripts, view Coordinator progress, cancel, retry, and answer jobs.
+- **Provider quotas.** The dashboard top bar shows Claude, Codex, and Antigravity quota windows from your local CLI logins. Set `REFRACT_QUOTA_PROBE=0` to turn the probes off.
 
 ### Requirements
 
@@ -169,6 +169,15 @@ REFRACT_DISABLE=1 claude -p "Summarize this repository"
 MCP bearer authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` under `[daemon]` in `~/.refract/config.toml` and restart the daemon to require `Authorization: Bearer <token>` on `/mcp`. The daemon creates `~/.refract/mcp_token` once (`0600` on POSIX; folder ACL on Windows), reuses it across restarts, and publishes `mcp_token` in `~/.refract/daemon.json` while keeping `/ask` and `/dashboard` unaffected.
 
 - **Claude Code:** export `REFRACT_TOKEN="$(cat ~/.refract/mcp_token)"` before starting Claude Code (`plugin/.mcp.json` sends `Authorization: Bearer ${REFRACT_TOKEN:-}`).
+
+## Remote access
+
+`refract serve` binds `127.0.0.1` by default. A host that is not loopback needs `remote_access = true` under `[daemon]` in `~/.refract/config.toml`. The default is `false`, and without it `refract serve` exits with status 2 for such a host. There is no `--allow-remote` flag.
+
+With `remote_access = true`, a client that is not loopback reaches the dashboard only after a login with the content of `~/.refract/mcp_token`, and reaches `/mcp` only with `Authorization: Bearer <mcp_token>`. A session lasts 7 days, and the dashboard has a **Log out** control. Delete `mcp_token` and restart the daemon to rotate the token. The worker routes `/ask`, `/steps`, `/board/*`, and `/session-ask*`, and `/dashboard/api/shutdown`, stay loopback-only. A loopback client behaves as before. See [Remote access](server/README.md#remote-access) for the full rule.
+
+> [!WARNING]
+> The daemon serves plain HTTP. Plain HTTP exposes the token and the session cookie on the network. Use a VPN, an SSH tunnel, or a reverse proxy with TLS. A reverse proxy on the same host as the daemon must send `X-Forwarded-For`, or the daemon treats every proxied client as loopback.
 
 ## Repository layout
 

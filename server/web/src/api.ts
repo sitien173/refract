@@ -132,113 +132,17 @@ export const OutputPageSchema = z.object({
 });
 export type OutputPage = z.infer<typeof OutputPageSchema>;
 
-export const TargetViewSchema = z.object({
-  id: z.string(),
-  model: z.string(),
-  backend: z.string(),
-  max_concurrency: z.number(),
-  active: z.number(),
-  healthy: z.boolean(),
-  circuit_open_until: z.string(),
-  breaker_state: z.string(),
-  cooldown_s: z.number(),
-  probing: z.boolean(),
-});
-export type TargetView = z.infer<typeof TargetViewSchema>;
-
-export const ConfigHealthSchema = z.object({
-  attempted_at: z.string(),
-  successful_at: z.string(),
-  source_path: z.string(),
-  modification_time: z.string(),
-  revision: z.string(),
-  valid: z.boolean(),
-  latest_error: z.string(),
-  last_known_good_revision: z.string(),
-});
-export type ConfigHealth = z.infer<typeof ConfigHealthSchema>;
-
-export const TargetsResponseSchema = z.object({
-  targets: z.array(TargetViewSchema),
-  config: ConfigHealthSchema,
-});
-export type TargetsResponse = z.infer<typeof TargetsResponseSchema>;
-
-export const TokenTotalsSchema = z.object({
-  input: z.number(),
-  uncached_input: z.number(),
-  output: z.number(),
-  cache_read: z.number(),
-  cache_write: z.number(),
-  jobs: z.number(),
-  cache_hit_ratio: z.number(),
-});
-export type TokenTotals = z.infer<typeof TokenTotalsSchema>;
-
-export const StatsSeriesTokenEntrySchema = z.object({
-  total: z.number(),
-  cache_hit_ratio: z.number().nullable(),
-});
-export type StatsSeriesTokenEntry = z.infer<typeof StatsSeriesTokenEntrySchema>;
-
-export const StatsSeriesBucketSchema = z.object({
-  start_s: z.number(),
-  jobs_finished_by_state: z.record(z.string(), z.number()),
-  success_rate_by_target: z.record(z.string(), z.number().nullable()),
-  mean_attempt_duration_ms_by_project: z.record(z.string(), z.number().nullable()),
-  tokens_by_model: z.record(z.string(), StatsSeriesTokenEntrySchema),
-  attempts_by_reason: z.record(z.string(), z.number()),
-  new_sessions_by_target: z.record(z.string(), z.number()).optional(),
-  new_sessions_unknown: z.number().optional(),
-});
-export type StatsSeriesBucket = z.infer<typeof StatsSeriesBucketSchema>;
-
-export const StatsResponseSchema = z.object({
-  days: z.number(),
-  bucket_s: z.number().optional(),
-  series: z.array(StatsSeriesBucketSchema).optional(),
-  work_delegated: z.object({
-    by_agent: z.record(z.string(), z.record(z.string(), z.number())),
-    by_state: z.record(z.string(), z.number()),
-    breakdown: z.array(
-      z.object({
-        profile: z.string(),
-        agent: z.string(),
-        target: z.string(),
-        state: z.string(),
-        jobs: z.number(),
-      }),
-    ),
-    worker_hours: z.number(),
-    success_rate: z.number(),
-    daily: z.record(z.string(), z.object({ succeeded: z.number(), failed: z.number() })),
-  }),
-  failover_saves: z.object({
-    skipped_targets: z.number(),
-    retries: z.number(),
-    attempts_by_reason: z.record(z.string(), z.number()),
-    unknown_skipped_targets: z.number(),
-    unknown_attempts: z.number(),
-  }),
-  tokens: z.object({
-    total: TokenTotalsSchema,
-    by_backend: z.record(z.string(), TokenTotalsSchema),
-    by_model: z.record(z.string(), TokenTotalsSchema),
-    by_target: z.record(z.string(), TokenTotalsSchema),
-  }),
-  new_sessions: z
-    .object({
-      total: z.number(),
-      unknown_attempts: z.number(),
-      by_target: z.array(z.object({ target: z.string(), backend: z.string(), sessions: z.number() })),
-      by_agent: z.record(z.string(), z.number()),
-      by_project: z.record(z.string(), z.number()),
-    })
-    .optional(),
-});
-export const STATS_DAYS = [1, 7, 30, 365] as const;
-export type StatsDays = (typeof STATS_DAYS)[number];
-export type StatsResponse = z.infer<typeof StatsResponseSchema>;
+/** One time bucket of the daily series; only `lib/series` still reads it. */
+export type StatsSeriesBucket = {
+  start_s: number;
+  jobs_finished_by_state: Record<string, number>;
+  success_rate_by_target: Record<string, number | null>;
+  mean_attempt_duration_ms_by_project: Record<string, number | null>;
+  tokens_by_model: Record<string, { total: number; cache_hit_ratio: number | null }>;
+  attempts_by_reason: Record<string, number>;
+  new_sessions_by_target?: Record<string, number>;
+  new_sessions_unknown?: number;
+};
 
 export const OverviewStepsSummarySchema = z.object({
   done: z.number(),
@@ -434,6 +338,24 @@ function resolveRequestOptions(
   return { fetcher: fetch, signal: maybeSignal };
 }
 
+function apiError(response: Response, data: unknown): DashboardApiError {
+  const errorData = data && typeof data === "object" ? (data as { error?: string; code?: string }) : null;
+  return new DashboardApiError(errorData?.error || `Dashboard request failed (${response.status})`, response.status, errorData?.code || "http_error");
+}
+
+/** For routes that answer 204 with no body. */
+async function requestNoContent(url: string, init: RequestInit, fetcher: typeof fetch): Promise<void> {
+  const response = await fetcher(url, { ...init, cache: "no-store" });
+  if (response.ok) return;
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    /* non-JSON error body */
+  }
+  throw apiError(response, data);
+}
+
 async function request<T>(schema: z.ZodType<T>, url: string, init: RequestInit = {}, fetcher: typeof fetch = fetch): Promise<T> {
   const response = await fetcher(url, { ...init, cache: "no-store" });
   let data: unknown = null;
@@ -442,10 +364,7 @@ async function request<T>(schema: z.ZodType<T>, url: string, init: RequestInit =
   } catch {
     /* non-JSON error body */
   }
-  if (!response.ok) {
-    const errorData = data && typeof data === "object" ? (data as { error?: string; code?: string }) : null;
-    throw new DashboardApiError(errorData?.error || `Dashboard request failed (${response.status})`, response.status, errorData?.code || "http_error");
-  }
+  if (!response.ok) throw apiError(response, data);
   if (data === null || typeof data !== "object") {
     throw new DashboardApiError("Dashboard returned an invalid response", response.status, "invalid_response");
   }
@@ -488,11 +407,6 @@ export function getJobOutput(
   return request(OutputPageSchema, `${base}/jobs/${encodeURIComponent(id)}/output?after=${after}`, { signal }, fetcher);
 }
 
-export function getTargets(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<TargetsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  return request(TargetsResponseSchema, `${base}/targets`, { signal }, fetcher);
-}
-
 export function getOverview(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Overview> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(OverviewSchema, `${base}/overview`, { signal }, fetcher);
@@ -501,18 +415,6 @@ export function getOverview(fetcherOrSignal?: typeof fetch | AbortSignal | { sig
 export function getLive(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Live> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(LiveSchema, `${base}/live`, { signal }, fetcher);
-}
-
-/** `tzOffsetMinutes` is the UTC offset in minutes, east positive; `-new Date().getTimezoneOffset()` in a browser. */
-export function getStats(
-  days: StatsDays,
-  tzOffsetMinutes: number,
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch },
-  maybeSignal?: AbortSignal,
-): Promise<StatsResponse> {
-  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  const offset = tzOffsetMinutes || 0;
-  return request(StatsResponseSchema, `${base}/stats?days=${days}&tz_offset_minutes=${offset}`, { signal }, fetcher);
 }
 
 export function postJobAction(
@@ -598,19 +500,37 @@ export function submitFromJob(
   );
 }
 
-export function getQuotas(
-  fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch; refresh?: boolean },
-  maybeSignal?: AbortSignal,
-): Promise<Quotas> {
+export function getQuotas(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Quotas> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
-  const refresh = Boolean(fetcherOrSignal && typeof fetcherOrSignal === "object" && "refresh" in fetcherOrSignal && fetcherOrSignal.refresh);
-  return request(QuotasSchema, `${base}/quotas${refresh ? "?refresh=1" : ""}`, { signal }, fetcher);
+  return request(QuotasSchema, `${base}/quotas`, { signal }, fetcher);
 }
 
 export function getUpdate(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<UpdateStatus> {
   const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
   return request(UpdateStatusSchema, `${base}/update`, { signal }, fetcher);
 }
+
+export const SessionSchema = z.object({ login_required: z.boolean(), authenticated: z.boolean() });
+export type Session = z.infer<typeof SessionSchema>;
+
+export function getSession(fetcherOrSignal?: typeof fetch | AbortSignal | { signal?: AbortSignal; fetcher?: typeof fetch }, maybeSignal?: AbortSignal): Promise<Session> {
+  const { fetcher, signal } = resolveRequestOptions(fetcherOrSignal, maybeSignal);
+  return request(SessionSchema, `${base}/session`, { signal }, fetcher);
+}
+
+const DASHBOARD_WRITE_HEADERS = { "X-Refract-Dashboard": "1", "Content-Type": "application/json" };
+
+/** Opens a remote session. The token goes only in the POST body; the server answers 204 and sets an HttpOnly cookie. */
+export function login(token: string, fetcher: typeof fetch = fetch): Promise<void> {
+  return requestNoContent(`${base}/login`, { method: "POST", headers: DASHBOARD_WRITE_HEADERS, body: JSON.stringify({ token }) }, fetcher);
+}
+
+export function logout(fetcher: typeof fetch = fetch): Promise<void> {
+  return requestNoContent(`${base}/logout`, { method: "POST", headers: DASHBOARD_WRITE_HEADERS, body: "{}" }, fetcher);
+}
+
+/** True for the 401 the server sends to a remote client that has no valid session. */
+export const isLoginRequiredError = (error: unknown): boolean => error instanceof DashboardApiError && error.status === 401 && error.code === "login_required";
 
 export const SessionAskOptionSchema = z.object({
   label: z.string(),

@@ -1,16 +1,17 @@
 import { expect, test } from "@playwright/test";
 
-test("lists the seeded board, opens it, and shows a checkpoint diff", async ({ page }) => {
+test("lists the seeded board on Overview, opens it, and shows a checkpoint diff", async ({ page }) => {
   await page.goto("/dashboard/");
-  await page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Boards" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/boards$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Boards" })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Boards" })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("heading", { level: 2, name: /board-project$/ })).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Views" });
+  await expect(nav.getByRole("link", { name: "Boards" })).toHaveCount(0);
+  const boards = page.getByRole("region", { name: "Boards", exact: true });
+  await expect(boards.getByRole("heading", { level: 2, name: "Boards" })).toBeVisible();
+  await expect(boards.getByRole("heading", { level: 3, name: /board-project$/ })).toBeVisible();
 
   await page.getByRole("link", { name: "e2e-board" }).click();
   await expect(page).toHaveURL(/\/dashboard\/boards\/[^/]+$/);
   await expect(page.getByRole("heading", { level: 1, name: "e2e-board" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "State" })).toContainText("Review phase 1");
   const phases = page.getByRole("table", { name: "Phases" });
   await expect(phases.getByRole("row", { name: /Change the app done src\/app\.py/ })).toBeVisible();
@@ -27,15 +28,30 @@ test("lists the seeded board, opens it, and shows a checkpoint diff", async ({ p
   await expect(diff.getByText("added NOTES.md")).toBeVisible();
   await expect(diff.locator("pre")).toContainText("+print('two')");
 
-  await page.getByRole("link", { name: "All boards" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/boards$/);
+  await page.getByRole("main").getByRole("link", { name: "Overview" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/$/);
+  await expect(page.getByRole("region", { name: "Boards", exact: true })).toBeVisible();
+});
+
+test("a direct board URL opens the board page and the list URL redirects to Overview", async ({ page }) => {
+  await page.goto("/dashboard/");
+  await page.getByRole("link", { name: "e2e-board" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/boards\/[^/]+$/);
+  const boardUrl = page.url();
+  await page.goto(boardUrl);
+  await expect(page).toHaveURL(boardUrl);
+  await expect(page.getByRole("heading", { level: 1, name: "e2e-board" })).toBeVisible();
+
+  await page.goto("/dashboard/boards");
+  await expect(page).toHaveURL(/\/dashboard\/$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
 });
 
 test.describe("on a 414 px screen", () => {
   test.use({ viewport: { width: 414, height: 896 }, hasTouch: true });
 
   test("lists phases without a table and does not scroll sideways", async ({ page }) => {
-    await page.goto("/dashboard/boards");
+    await page.goto("/dashboard/");
     await page.getByRole("link", { name: "e2e-board" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "e2e-board" })).toBeVisible();
     await expect(page.getByRole("table", { name: "Phases" })).toHaveCount(0);

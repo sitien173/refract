@@ -16,6 +16,7 @@ from refract.api.http.common import (
     api_error,
     api_json_response,
     check_csrf,
+    dashboard_route,
     loopback_route,
     map_orchestration_error,
     parse_json_body,
@@ -243,10 +244,10 @@ def action_routes(state: DashboardState) -> list[Route]:
         return await _close_progress(state, request)
 
     return [
-        loopback_route("/dashboard/api/jobs/{job_id}/cancel", cancel, methods=["POST"]),
-        loopback_route("/dashboard/api/jobs/{job_id}/dismiss", dismiss, methods=["POST"]),
-        loopback_route("/dashboard/api/jobs", submit_from_job, methods=["POST"]),
-        loopback_route("/dashboard/api/jobs/{job_id}/answer", answer, methods=["POST"]),
-        loopback_route("/dashboard/api/progress/close", close_progress, methods=["POST"]),
+        dashboard_route("/dashboard/api/jobs/{job_id}/cancel", cancel, methods=["POST"]),
+        dashboard_route("/dashboard/api/jobs/{job_id}/dismiss", dismiss, methods=["POST"]),
+        dashboard_route("/dashboard/api/jobs", submit_from_job, methods=["POST"]),
+        dashboard_route("/dashboard/api/jobs/{job_id}/answer", answer, methods=["POST"]),
+        dashboard_route("/dashboard/api/progress/close", close_progress, methods=["POST"]),
         loopback_route("/dashboard/api/shutdown", shutdown, methods=["POST"]),
     ]

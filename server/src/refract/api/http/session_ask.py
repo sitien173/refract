@@ -25,6 +25,7 @@ from refract.api.http.common import (
     api_runtime,
     check_csrf,
     check_same_origin_get,
+    dashboard_route,
     loopback_route,
 )
 from refract.scheduling.session_asks import (
@@ -210,7 +211,7 @@ def session_ask_routes(state: DashboardState) -> list[Route]:
                 channel_asks[ask.id] = time.monotonic()
         else:
             return _invalid("kind must be question, reply or permission")
-        return api_json_response({"id": ask.id, "deadline_s": int(ask.deadline - ask.created_at)})
+        return api_json_response({"id": ask.id, "deadline_s": round(ask.deadline - ask.created_at)})
 
     async def channel(request: Request) -> Response:
         if not _authorized(state, request):
@@ -340,6 +341,6 @@ def session_ask_routes(state: DashboardState) -> list[Route]:
         loopback_route("/session-ask/close", close, methods=["POST"]),
         loopback_route("/session-ask/channel", channel, methods=["POST"]),
         loopback_route("/session-ask/{ask_id}/wait", wait, methods=["POST"]),
-        loopback_route("/dashboard/api/session-questions", listing, methods=["GET"]),
-        loopback_route("/dashboard/api/session-questions/{ask_id}/answer", answer, methods=["POST"]),
+        dashboard_route("/dashboard/api/session-questions", listing, methods=["GET"]),
+        dashboard_route("/dashboard/api/session-questions/{ask_id}/answer", answer, methods=["POST"]),
     ]

@@ -206,8 +206,8 @@ def _section_type(loc: Loc, code: str) -> str:
         return _DEFAULT_STRATEGY_MESSAGE
     if tail in {"host", "default_profile"}:
         return f"[daemon].{tail} must be a non-empty string"
-    if tail == "mcp_auth":
-        return "[daemon].mcp_auth must be true or false"
+    if tail in {"mcp_auth", "remote_access"}:
+        return f"[daemon].{tail} must be true or false"
     return "Configuration setting must be a positive integer"
 
 

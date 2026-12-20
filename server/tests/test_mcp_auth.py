@@ -519,3 +519,136 @@ def test_mcp_auth_on_when_config_loaded_in_lifespan(
         token = (home / "mcp_token").read_text(encoding="utf-8").strip()
         assert _mcp_post(client, auth_header=None).status_code == 401
         assert _mcp_post(client, auth_header=f"Bearer {token}").status_code == 200
+
+
+# Remote access mode: the bearer rule for /mcp and the login token.
+
+_REMOTE_PEER = ("203.0.113.5", 4000)
+_LOOPBACK_PEER = ("127.0.0.1", 4000)
+
+
+def _remote_application(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, daemon_extra: str = "remote_access = true", host: str = "0.0.0.0"
+) -> tuple[Any, Path]:
+    home = tmp_path / "home"
+    monkeypatch.setenv("REFRACT_HOME", str(home))
+    monkeypatch.setattr(server_app, "configure_logging", lambda _settings: None)
+    cfg = load_config(_write_config(home, daemon_extra=daemon_extra))
+    return server_app.create_application(cfg, host=host, port=9350), home
+
+
+def _token(home: Path) -> str:
+    return (home / "mcp_token").read_text(encoding="utf-8").strip()
+
+
+@pytest.mark.parametrize(
+    "auth_header",
+    [None, "Bearer wrong-token", "Basic dXNlcjpwYXNz"],
+    ids=["missing", "wrong", "basic"],
+)
+def test_remote_mode_requires_the_bearer_token_for_a_client_that_is_not_loopback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_header: str | None
+) -> None:
+    application, home = _remote_application(tmp_path, monkeypatch)
+    with TestClient(application, base_url="http://203.0.113.9:9350", client=_REMOTE_PEER) as client:
+        denied = _mcp_post(client, auth_header=auth_header)
+        assert denied.status_code == 401
+        assert denied.headers.get("www-authenticate") == "Bearer"
+        allowed = _mcp_post(client, auth_header=f"Bearer {_token(home)}")
+        assert allowed.status_code == 200, allowed.text
+        assert len(_mcp_messages(allowed)[-1]["result"]["tools"]) == 10
+
+
+def test_remote_mode_requires_the_bearer_token_for_a_loopback_client_with_a_foreign_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application, home = _remote_application(tmp_path, monkeypatch)
+    with TestClient(application, base_url="http://127.0.0.1:9350", client=_LOOPBACK_PEER) as client:
+        foreign = {"Host": "rebind.example:9350"}
+        assert _mcp_post(client, extra_headers=foreign).status_code == 401
+        assert _mcp_post(client, auth_header="Bearer wrong", extra_headers=foreign).status_code == 401
+        allowed = _mcp_post(client, auth_header=f"Bearer {_token(home)}", extra_headers=foreign)
+        assert allowed.status_code == 200, allowed.text
+
+
+def test_remote_mode_keeps_the_mcp_auth_rule_for_a_loopback_client_with_a_loopback_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application, _ = _remote_application(tmp_path, monkeypatch)
+    with TestClient(application, base_url="http://127.0.0.1:9350", client=_LOOPBACK_PEER) as client:
+        assert _mcp_post(client).status_code == 200
+
+
+def test_remote_mode_with_mcp_auth_on_still_requires_the_bearer_for_a_loopback_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application, home = _remote_application(
+        tmp_path, monkeypatch, daemon_extra="remote_access = true\nmcp_auth = true"
+    )
+    with TestClient(application, base_url="http://127.0.0.1:9350", client=_LOOPBACK_PEER) as client:
+        assert _mcp_post(client).status_code == 401
+        assert _mcp_post(client, auth_header=f"Bearer {_token(home)}").status_code == 200
+
+
+def test_remote_access_off_keeps_the_mcp_rule_for_a_loopback_client_with_a_foreign_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application, _ = _remote_application(tmp_path, monkeypatch, daemon_extra="", host="127.0.0.1")
+    with TestClient(application, base_url="http://127.0.0.1:9350", client=_LOOPBACK_PEER) as client:
+        # The MCP SDK Host check answers, not the bearer rule.
+        assert _mcp_post(client, extra_headers={"Host": "rebind.example:9350"}).status_code == 421
+        assert _mcp_post(client).status_code == 200
+
+
+def test_remote_mode_creates_the_token_file_and_keeps_it_out_of_daemon_json_when_mcp_auth_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application, home = _remote_application(tmp_path, monkeypatch)
+    with TestClient(application, base_url="http://127.0.0.1:9350", client=_LOOPBACK_PEER):
+        token = _token(home)
+        assert len(token) == 64
+        assert os.name == "nt" or stat.S_IMODE((home / "mcp_token").stat().st_mode) == 0o600
+        data = json.loads((home / "daemon.json").read_text(encoding="utf-8"))
+        assert "mcp_token" not in data
+        assert data["host"] == "127.0.0.1"
+        state = application.state.refract_dashboard
+        assert state.remote_access is True
+        assert state.login_token == token
+    assert application.state.refract_dashboard.remote_access is False
+    assert application.state.refract_dashboard.login_token == ""
+
+
+def test_remote_access_off_leaves_the_dashboard_state_closed_and_creates_no_token_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    application, home = _remote_application(tmp_path, monkeypatch, daemon_extra="", host="127.0.0.1")
+    with TestClient(application, base_url="http://127.0.0.1:9350", client=_LOOPBACK_PEER):
+        state = application.state.refract_dashboard
+        assert state.remote_access is False
+        assert state.login_token == ""
+        assert not (home / "mcp_token").exists()
+
+
+def test_the_mcp_token_logs_a_client_in_and_opens_the_dashboard_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    application, home = _remote_application(tmp_path, monkeypatch)
+    base = "http://203.0.113.9:9350"
+    headers = {"Origin": base, "X-Refract-Dashboard": "1", "Content-Type": "application/json"}
+    with TestClient(application, base_url=base, client=_REMOTE_PEER) as client:
+        token = _token(home)
+        assert client.get("/dashboard/api/targets").status_code == 401
+        assert client.post("/dashboard/api/login", json={"token": "wrong"}, headers=headers).status_code == 401
+        login = client.post("/dashboard/api/login", json={"token": token}, headers=headers)
+        assert login.status_code == 204
+        client.cookies.clear()
+        session_id = login.cookies.get("refract_session") or login.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+        assert client.get("/dashboard/api/targets", headers={"Cookie": f"refract_session={session_id}"}).status_code == 200
+        shutdown = client.post(
+            "/dashboard/api/shutdown",
+            json={},
+            headers={**headers, "Cookie": f"refract_session={session_id}", "Authorization": f"Bearer {token}"},
+        )
+        assert shutdown.status_code == 403
+    assert token not in caplog.text
+    assert session_id not in caplog.text

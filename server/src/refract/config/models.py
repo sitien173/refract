@@ -142,6 +142,7 @@ class DaemonConfig:
     breaker_max_cooldown_s: int = 900
     ask_timeout_s: int = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
+    remote_access: bool = False
     quota_threshold_percent: int = DEFAULT_QUOTA_THRESHOLD_PERCENT
     quota_poll_interval_s: int = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: str = DEFAULT_STRATEGY
@@ -361,6 +362,7 @@ class DaemonFile(_Model):
     breaker_max_cooldown_s: PositiveInt = 900
     ask_timeout_s: PositiveInt = DEFAULT_ASK_TIMEOUT_S
     mcp_auth: bool = False
+    remote_access: bool = False
     quota_threshold_percent: Annotated[int, Field(ge=1, le=100)] = DEFAULT_QUOTA_THRESHOLD_PERCENT
     quota_poll_interval_s: PositiveInt = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: Strategy = DEFAULT_STRATEGY

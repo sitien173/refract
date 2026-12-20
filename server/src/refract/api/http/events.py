@@ -15,7 +15,7 @@ from refract.api.http.common import (
     DashboardState,
     api_runtime,
     check_same_origin_get,
-    loopback_route,
+    dashboard_route,
 )
 from refract.scheduling.hub import Subscription
 
@@ -90,4 +90,4 @@ def event_routes(state: DashboardState) -> list[Route]:
     async def events(request: Request) -> Response:
         return _events(state, request)
 
-    return [loopback_route("/dashboard/api/events", events, methods=["GET"])]
+    return [dashboard_route("/dashboard/api/events", events, methods=["GET"])]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import pytest
@@ -206,3 +207,16 @@ def test_checkpoint_rows(db: Database) -> None:
     assert db.checkpoint("missing") is None
     assert [item.id for item in db.checkpoints(board.id)] == [base.id, phase.id]
     assert (phase.phase, phase.label, phase.files, phase.bytes) == (1, "impl", 4, 12)
+
+
+def test_checkpoints_keep_insert_order_when_timestamps_tie(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    # A coarse clock gives every row the same created_at, and the IDs sort in reverse insert order.
+    monkeypatch.setattr("refract.store.boards.utc_now", lambda: "2026-12-20T00:00:00+00:00")
+    ids = iter([uuid.UUID(int=3), uuid.UUID(int=2), uuid.UUID(int=1)])
+    monkeypatch.setattr("refract.store.boards.uuid.uuid4", lambda: next(ids))
+    added = [
+        db.add_checkpoint(board.id, phase=None, label=label, manifest_sha="a" * 64, files=1, bytes_=1)
+        for label in ("base", "candidate", "final")
+    ]
+    assert [item.id for item in db.checkpoints(board.id)] == [item.id for item in added]

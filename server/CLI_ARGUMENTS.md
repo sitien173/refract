@@ -28,6 +28,14 @@ retry and the circuit breaker.
 `profiles` sections. `[daemon].default_profile` is also required and must name
 one configured profile. Refract does not fabricate configuration entries.
 
+`[daemon].host` defaults to `127.0.0.1`. `refract serve` accepts a host that is not
+loopback, from `--host` or `[daemon].host`, only when `[daemon].remote_access` is
+`true` (default `false`). Otherwise it exits with status 2. There is no
+`--allow-remote` flag. With `remote_access = true`, a client that is not loopback
+needs a login with `~/.refract/mcp_token` for the dashboard and a bearer token for
+`/mcp`. Worker routes stay loopback-only. See the Remote access section of
+`server/README.md`.
+
 `REFRACT_HOME` overrides the state directory; otherwise it defaults to
 `~/.refract`. `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE`, `REFRACT_LOG_MAX_BYTES`,
 and `REFRACT_LOG_BACKUP_COUNT` override logging settings. Relative log paths

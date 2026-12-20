@@ -469,5 +469,5 @@ def get_checkpoint(conn: sqlite3.Connection, checkpoint_id: str) -> CheckpointVi
 
 
 def list_checkpoints(conn: sqlite3.Connection, board_id: str) -> list[CheckpointView]:
-    rows = conn.execute("SELECT * FROM checkpoints WHERE board_id=? ORDER BY created_at, id", (board_id,)).fetchall()
+    rows = conn.execute("SELECT * FROM checkpoints WHERE board_id=? ORDER BY created_at, rowid", (board_id,)).fetchall()
     return [_checkpoint_view(row) for row in rows]

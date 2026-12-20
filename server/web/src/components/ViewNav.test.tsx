@@ -4,7 +4,7 @@ import { createEvent, fireEvent, render, screen, within } from "@testing-library
 import { expect, it, vi } from "vitest";
 import { ViewNav } from "./ViewNav";
 
-it("renders a sticky translucent top bar with exactly the Overview, Jobs, and Boards links and no removed view links", () => {
+it("renders a sticky translucent top bar with exactly the Overview and Jobs links and no removed view links", () => {
   render(<ViewNav current="overview" onNavigate={vi.fn()} />);
 
   const header = screen.getByRole("banner");
@@ -12,11 +12,10 @@ it("renders a sticky translucent top bar with exactly the Overview, Jobs, and Bo
 
   const nav = within(header).getByRole("navigation", { name: "Views" });
   const links = within(nav).getAllByRole("link");
-  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Boards"]);
+  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs"]);
   expect(links[0]).toHaveAttribute("href", "/dashboard/");
   expect(links[1]).toHaveAttribute("href", "/dashboard/jobs");
-  expect(links[2]).toHaveAttribute("href", "/dashboard/boards");
-  for (const name of ["Insights", "Targets", "Usage", /card/i]) {
+  for (const name of ["Boards", "Insights", "Targets", "Usage", /card/i]) {
     expect(within(nav).queryByRole("link", { name })).not.toBeInTheDocument();
   }
 });
@@ -37,7 +36,7 @@ it("marks only the active view link with aria-current and applies pressable acti
   expect(overview).not.toHaveAttribute("aria-current");
 
   rerender(<ViewNav current="boards" onNavigate={vi.fn()} />);
-  expect(screen.getByRole("link", { name: "Boards" })).toHaveAttribute("aria-current", "page");
+  expect(overview).toHaveAttribute("aria-current", "page");
   expect(jobs).not.toHaveAttribute("aria-current");
 });
 
@@ -101,4 +100,21 @@ it("defines theme status tokens plus reduced-transparency and reduced-motion pre
     /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{[\s\S]*?\.view-nav-bar\s*\{[\s\S]*?background:\s*var\(--color-card\);[\s\S]*?backdrop-filter:\s*none;/,
   );
   expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.view-nav-link:active[\s\S]*?scale:\s*1;/);
+});
+
+it("shows no Log out control unless a logout handler is given", () => {
+  render(<ViewNav current="overview" onNavigate={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Log out" })).not.toBeInTheDocument();
+});
+
+it("shows a Log out button in the header that calls the handler and disables while logging out", () => {
+  const onLogout = vi.fn();
+  const { rerender } = render(<ViewNav current="overview" onNavigate={vi.fn()} onLogout={onLogout} />);
+  const button = within(screen.getByRole("banner")).getByRole("button", { name: "Log out" });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(onLogout).toHaveBeenCalledTimes(1);
+
+  rerender(<ViewNav current="overview" onNavigate={vi.fn()} onLogout={onLogout} loggingOut />);
+  expect(screen.getByRole("button", { name: "Log out" })).toBeDisabled();
 });
