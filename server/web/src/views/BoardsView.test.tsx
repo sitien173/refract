@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BoardCheckpoint, BoardDetail, BoardPhase, BoardSummary } from "../api";
+import type { BoardCheckpoint, BoardDetail, BoardPhase, BoardSummary, PhaseJournal } from "../api";
+import { createQueryWrapper } from "../test/query";
 import { BoardList, BoardsView, type BoardsViewProps } from "./BoardsView";
 
 const AT = "2026-12-19T10:00:00Z";
@@ -59,9 +60,73 @@ const screenWidth = (wide: boolean) => vi.stubGlobal("matchMedia", (query: strin
 
 function renderView(overrides: Partial<BoardsViewProps> = {}) {
   const props: BoardsViewProps = { detail: null, diff: null, onDiff: vi.fn(), onNavigate: vi.fn(), ...overrides };
-  render(<BoardsView {...props} />);
+  render(<BoardsView {...props} />, { wrapper: createQueryWrapper() });
   return props;
 }
+
+const journal = (overrides: Partial<PhaseJournal["phase"]> = {}): PhaseJournal => ({
+  phase: {
+    number: 2,
+    title: "Tools",
+    status: "running",
+    summary: "Tools are wired",
+    spec_status: "pass",
+    quality_status: null,
+    base_checkpoint: null,
+    impl_checkpoint: null,
+    impl_job: "host-1",
+    review_job: null,
+    files: ["src/tools"],
+    depends_on: [1],
+    claims: ["src/tools"],
+    updated_at: AT,
+    ...overrides,
+  },
+  jobs: [
+    {
+      id: "host-1",
+      agent: "impl",
+      state: "succeeded",
+      target: "host",
+      model: "sonnet",
+      started_at: "2026-12-19T10:01:00Z",
+      finished_at: "2026-12-19T10:09:00Z",
+      tokens: { context_used: null, context_window: null, input: null, output: null, cache_read: null, cache_write: null },
+    },
+  ],
+  posts: [
+    {
+      id: 5,
+      phase: 2,
+      kind: "result",
+      author_kind: "coordinator",
+      author_job_id: "host-1",
+      mentions: [],
+      created_at: "2026-12-19T10:09:30Z",
+      size_bytes: 321,
+      first_line: "Implemented the tools",
+    },
+    {
+      id: 6,
+      phase: 2,
+      kind: "question",
+      author_kind: "job",
+      author_job_id: "host-1",
+      mentions: ["role:coordinator"],
+      created_at: "2026-12-19T10:05:00Z",
+      size_bytes: 12,
+      first_line: "Which path?",
+    },
+  ],
+});
+
+const field = (region: HTMLElement, label: string) => within(region).getByText(label).nextElementSibling;
+
+const serveJournal = (body: unknown, status = 200) => {
+  const fetcher = vi.fn().mockResolvedValue({ ok: status < 400, status, json: async () => body });
+  vi.stubGlobal("fetch", fetcher);
+  return fetcher;
+};
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -160,6 +225,65 @@ describe("BoardsView board page", () => {
     expect(within(diff).getByText("added logo.png (binary)")).toBeInTheDocument();
     expect(within(diff).getByText("The patch is cut at 256 KiB.")).toBeInTheDocument();
     expect(diff.querySelector("pre")).toHaveTextContent("+++ b/src/a.py");
+  });
+
+  it("loads nothing until a phase is chosen, then shows its journal from the server", async () => {
+    screenWidth(true);
+    const fetcher = serveJournal(journal());
+    renderView({ detail });
+    expect(screen.queryByRole("region", { name: "Phase 2 journal" })).toBeNull();
+    expect(fetcher).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 2" }));
+    const region = await screen.findByRole("region", { name: "Phase 2 journal" });
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/boards/b1/phases/2/journal", expect.objectContaining({ cache: "no-store" }));
+    expect(screen.getByRole("button", { name: "Journal for phase 2" })).toHaveAttribute("aria-pressed", "true");
+    expect(field(region, "Status")).toHaveTextContent("running");
+    expect(field(region, "Summary")).toHaveTextContent("Tools are wired");
+    expect(field(region, "Spec status")).toHaveTextContent("pass");
+    expect(field(region, "Quality status")).toHaveTextContent("Not set");
+
+    const jobs = within(region).getByRole("table", { name: "Phase jobs" });
+    expect(within(jobs).getByRole("row", { name: /host-1 impl succeeded sonnet 2026-12-19T10:01:00Z 2026-12-19T10:09:00Z/ })).toBeInTheDocument();
+
+    const posts = within(region).getByRole("list", { name: "Phase posts" });
+    expect(within(posts).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(posts).getAllByRole("listitem")[0]).toHaveTextContent("Post 5 · result from job host-1 · 2026-12-19T10:09:30Z · 321 bytes");
+    expect(within(posts).getAllByRole("listitem")[0]).toHaveTextContent("Implemented the tools");
+    expect(within(posts).getAllByRole("listitem")[1]).toHaveTextContent("To role:coordinator");
+  });
+
+  it("shows Not set for each null status and never renders PENDING", async () => {
+    screenWidth(true);
+    serveJournal({ ...journal({ summary: null, spec_status: null, quality_status: null }), jobs: [], posts: [] });
+    renderView({ detail });
+    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 2" }));
+    const region = await screen.findByRole("region", { name: "Phase 2 journal" });
+    for (const label of ["Summary", "Spec status", "Quality status"]) expect(field(region, label)).toHaveTextContent("Not set");
+    expect(within(region).getByText("No jobs yet.")).toBeInTheDocument();
+    expect(within(region).getByText("No posts yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/pending/i)).toBeNull();
+  });
+
+  it("lists the jobs instead of a table on a narrow screen", async () => {
+    screenWidth(false);
+    serveJournal(journal());
+    renderView({ detail });
+    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 2" }));
+    const region = await screen.findByRole("region", { name: "Phase 2 journal" });
+    expect(within(region).queryByRole("table")).toBeNull();
+    const jobs = within(region).getByRole("list", { name: "Phase jobs" });
+    expect(jobs).toHaveTextContent("host-1 · impl · succeeded");
+    expect(jobs).toHaveTextContent("Model sonnet");
+  });
+
+  it("switches to another phase and shows a journal error", async () => {
+    screenWidth(true);
+    const fetcher = serveJournal({ error: "Phase does not exist on this board.", code: "not_found" }, 404);
+    renderView({ detail });
+    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 1" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Phase does not exist on this board."));
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/boards/b1/phases/1/journal", expect.anything());
   });
 
   it("disables the diff until the board has two checkpoints", () => {

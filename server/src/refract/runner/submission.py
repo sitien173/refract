@@ -38,10 +38,14 @@ from refract.runner.planning import (
     resolve_execution_plan,
     target_execution_key,
 )
+from refract.runner.stored_plan import plan_target_identities, stored_reasoning, stored_review_of
 from refract.scheduling.waiting import MAX_WAIT_JOBS
+from refract.store.attempts import HOST_TARGET
 from refract.store.database import Database
 
 COPYABLE_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
+HOST_AGENTS = ("impl", "review")
+HOST_BACKEND = "claude"
 
 
 def validate_agent_request(agent_name: str, prompt: str) -> tuple[str, str]:
@@ -78,82 +82,6 @@ def validate_review_of(review_of: Sequence[str]) -> tuple[str, ...]:
             next_action=f"Pass 1 to {MAX_WAIT_JOBS} distinct job IDs in review_of.",
         )
     return ids
-
-
-def _plan_target_identities(plan_json: str, job_id: str) -> dict[str, tuple[str, str]]:
-    try:
-        data = json.loads(plan_json)
-    except (TypeError, ValueError) as exc:
-        raise OrchestrationError(
-            f"Stored execution plan for job {job_id} in review_of is invalid.",
-            code="config_invalid",
-            next_action="Inspect the listed job before retrying.",
-        ) from exc
-    raw_targets = data.get("targets") if isinstance(data, dict) else None
-    raw_overrides = data.get("model_overrides") if isinstance(data, dict) else None
-    if not isinstance(raw_targets, list) or (raw_overrides is not None and not isinstance(raw_overrides, dict)):
-        detail = "is missing targets" if not isinstance(raw_targets, list) else "has invalid model_overrides"
-        raise OrchestrationError(
-            f"Stored execution plan for job {job_id} in review_of {detail}.",
-            code="config_invalid", next_action="Inspect the listed job before retrying.",
-        )
-    overrides = raw_overrides or {}
-    identities: dict[str, tuple[str, str]] = {}
-    for item in raw_targets:
-        if not isinstance(item, dict):
-            continue
-        target_id, backend, model = item.get("id"), item.get("backend"), item.get("model", "")
-        if isinstance(target_id, str) and target_id and isinstance(backend, str) and backend and isinstance(model, str):
-            variant = overrides.get(target_id)
-            effective_model = variant if isinstance(variant, str) and variant else model
-            identities[target_id] = review_identity(backend, effective_model)
-    return identities
-
-
-def _load_plan_dict(plan_json: str, job_id: str) -> dict[str, Any]:
-    if not plan_json:
-        return {}
-    try:
-        data = json.loads(plan_json)
-    except (TypeError, ValueError) as exc:
-        raise OrchestrationError(
-            f"Stored execution plan for job {job_id} is invalid.",
-            code="config_invalid",
-            next_action="Submit a new job instead of copying this one.",
-        ) from exc
-    return data if isinstance(data, dict) else {}
-
-
-def _stored_review_of(plan_json: str, job_id: str) -> tuple[str, ...]:
-    data = _load_plan_dict(plan_json, job_id)
-    if "review_of" not in data:
-        return ()
-    raw = data["review_of"]
-    if (
-        not isinstance(raw, list)
-        or not all(isinstance(item, str) and item.strip() for item in raw)
-        or len(set(raw)) != len(raw)
-    ):
-        raise OrchestrationError(
-            f"Stored review_of metadata for job {job_id} is invalid.",
-            code="config_invalid",
-            next_action="Submit a new job instead of copying this one.",
-        )
-    return tuple(raw)
-
-
-def _stored_reasoning(plan_json: str, job_id: str) -> str:
-    selection = _load_plan_dict(plan_json, job_id).get("selection")
-    if not isinstance(selection, dict) or "reasoning" not in selection:
-        return ""
-    raw = selection["reasoning"]
-    if not isinstance(raw, str):
-        raise OrchestrationError(
-            f"Stored reasoning metadata for job {job_id} is invalid.",
-            code="config_invalid",
-            next_action="Submit a new job instead of copying this one.",
-        )
-    return raw
 
 
 def _has_pi_reasoning_suffix(model: str) -> bool:
@@ -254,25 +182,7 @@ class Admission:
         review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "", phase: int | None = None,
         agy_catalog: AgyCatalog | None = None,
     ) -> tuple[ProjectView, str, str]:
-        if self.is_closing():
-            raise OrchestrationError(
-                "The daemon is stopping.",
-                code="daemon_stopping",
-                next_action="Wait, then call submit again.",
-            )
-        project = self.database.project(project_id)
-        if project is None:
-            raise OrchestrationError(
-                "Project is not registered.",
-                code="unknown_project",
-                next_action="Call submit with a path inside a Git repository.",
-            )
-        if self.is_restoring(project.id):
-            raise OrchestrationError(
-                "A checkpoint restore is running in this project.",
-                code="invalid_state",
-                next_action="Wait for the restore to finish, then call submit again.",
-            )
+        project = self._open_project(project_id)
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
         board_id = None if phase is None else self._board_phase(project.id, session.strip() or agent, phase)
@@ -315,6 +225,58 @@ class Admission:
         )
         return project, plan.agent, selected_profile
 
+    def _open_project(self, project_id: str) -> ProjectView:
+        """The registered project; raise while the daemon is stopping or a checkpoint restore runs in it."""
+        if self.is_closing():
+            raise OrchestrationError(
+                "The daemon is stopping.",
+                code="daemon_stopping",
+                next_action="Wait, then call submit again.",
+            )
+        project = self.database.project(project_id)
+        if project is None:
+            raise OrchestrationError(
+                "Project is not registered.",
+                code="unknown_project",
+                next_action="Call submit with a path inside a Git repository.",
+            )
+        if self.is_restoring(project.id):
+            raise OrchestrationError(
+                "A checkpoint restore is running in this project.",
+                code="invalid_state",
+                next_action="Wait for the restore to finish, then call submit again.",
+            )
+        return project
+
+    def open_host(self, job_id: str, project_id: str, session: str, phase: int, agent: str, model: str, prompt: str) -> int:
+        """Write a running host job, its attempt 1, and its plan entry in one transaction; returns the attempt ID.
+
+        A host job skips profile routing, target health, and circuit checks. It shares the shutdown and restore
+        guards and the board phase check with `submit`.
+        """
+        bad = next((name for name, value in (("model", model), ("prompt", prompt)) if not value.strip()), None)
+        if bad is not None or agent not in HOST_AGENTS:
+            raise OrchestrationError(
+                f"Invalid {bad or 'agent'} for a host job.",
+                code="invalid_request",
+                next_action="Pass agent impl or review, a non-blank model alias, and a non-blank prompt.",
+            )
+        model = model.strip()
+        plan = {
+            "profile": "host",
+            "agent": agent,
+            "selection": {"targets": [HOST_TARGET], "timeout_s": 0, "reasoning": ""},
+            "targets": [{"id": HOST_TARGET, "backend": HOST_BACKEND, "model": model}],
+        }
+        with self.lock:
+            project = self._open_project(project_id)
+            slug = session.strip()
+            board_id = self._board_phase(project.id, slug, phase)
+            return self.database.open_host_job(
+                job_id=job_id, project_id=project.id, agent=agent, session=slug, prompt=prompt.strip(),
+                plan_json=json.dumps(plan, ensure_ascii=False), board_id=board_id, phase=phase, model=model,
+            )
+
     def _board_phase(self, project_id: str, slug: str, phase: int) -> str:
         """Return the ID of the board named by the session slug; raise invalid_request without that board or phase."""
         board = self.database.board(project_id, slug)
@@ -340,13 +302,19 @@ class Admission:
         job = self.database.job(job_id)
         if job is None or (project_id and job.project_id != project_id):
             raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
+        record = self.database.job_record(job_id) or {}
+        if record.get("owner") == "host":
+            raise OrchestrationError(
+                "A host job cannot be copied.",
+                code="invalid_request",
+                next_action="Call open_host_job for a new sub-agent, or submit a new job with agent and prompt.",
+            )
         if job.state not in COPYABLE_STATES:
             raise OrchestrationError(
                 f"Job cannot be copied from state {job.state}.",
                 code="invalid_state",
                 next_action="Call wait or submit a new job.",
             )
-        record = self.database.job_record(job_id) or {}
         if record.get("content_pruned"):
             raise OrchestrationError(
                 "The job's prompt was pruned and cannot be copied.",
@@ -354,8 +322,8 @@ class Admission:
                 next_action="Call submit with a new prompt.",
             )
         plan_json = record.get("plan_json") or ""
-        review_of = _stored_review_of(plan_json, job_id)
-        resolved_reasoning = _stored_reasoning(plan_json, job_id) if reasoning is None else reasoning
+        review_of = stored_review_of(plan_json, job_id)
+        resolved_reasoning = stored_reasoning(plan_json, job_id) if reasoning is None else reasoning
         self.prepare(
             new_id, job.project_id, job.agent, str(record.get("prompt") or ""),
             session=job.session, profile=job.profile,
@@ -380,7 +348,7 @@ class Admission:
             attempts = self.database.job_attempts(source_id)
             if not attempts:
                 continue
-            snapshots = _plan_target_identities(record.get("plan_json") or "", source_id)
+            snapshots = plan_target_identities(record.get("plan_json") or "", source_id)
             for attempt in attempts:
                 attempt_target = attempt["target"]
                 identity = snapshots.get(attempt_target)

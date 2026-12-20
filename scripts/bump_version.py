@@ -20,7 +20,6 @@ TARGETS = [
     ("server/README.md", rf"^Version {V} ·"),
     ("server/CLI_ARGUMENTS.md", rf"^Refract {V} ·"),
     ("plugin/shared/erp.md", SHARED),
-    ("plugin/shared/journal-template.md", SHARED),
     ("plugin/shared/notes-template.md", SHARED),
     ("plugin/shared/worker-contract.md", SHARED),
 ]

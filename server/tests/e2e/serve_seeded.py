@@ -102,6 +102,7 @@ def seed(home: Path) -> None:
 
 
 SEEDED_BOARD_SLUG = "e2e-board"
+SEEDED_HOST_JOB_ID = "e2e-host-impl"
 
 
 def seed_board(database: Database, home: Path) -> None:
@@ -131,7 +132,9 @@ def seed_board(database: Database, home: Path) -> None:
         board.id, phase=1, label="impl", manifest_sha=impl.manifest_sha, files=impl.files, bytes_=impl.bytes
     )
     board = database.set_claims(board.id, board.revision, {1: ["src/app.py"], 2: ["NOTES.md"]}, casefold=False)
-    board = database.update_phase(board.id, board.revision, 1, {"status": "done"})
+    board = database.update_phase(
+        board.id, board.revision, 1, {"status": "done", "summary": "The app prints two.", "spec_status": "PASS"}
+    )
     database.write_board_state(board.id, board.revision, state={"next_action": "Review phase 1"})
     database.add_post(
         board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt",
@@ -141,6 +144,12 @@ def seed_board(database: Database, home: Path) -> None:
         board.id, phase=1, author_kind="job", author_job_id="e2e-seed-000", kind="note",
         body="Done. The patch touches `src/app.py` only.", mentions=["role:coordinator"],
     )
+    # A host job of phase 1: its `result` post comes from the server when the job succeeds.
+    database.open_host_job(
+        job_id=SEEDED_HOST_JOB_ID, project_id=project.id, agent="impl", session=SEEDED_HOST_JOB_ID,
+        prompt="Seeded host job", plan_json=_PLAN, board_id=board.id, phase=1, model="sonnet",
+    )
+    database.finish_host_job(SEEDED_HOST_JOB_ID, "succeeded", text="Phase 1 is implemented.")
 
 
 def write_config(home: Path) -> Path:

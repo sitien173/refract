@@ -31,8 +31,8 @@ each phase report and continuing. Stop for the user only at a hard stop.
 | End commit question at consolidation | Make the commit when `PLAN.md` names a message and no staged path is in `base_dirty`. |
 
 Log every decision with its finding and rationale in a `decision` post and in
-the phase's `completed_phases` summary on the board. Record each deferral as a
-`debt` entry with an owner.
+the phase `summary` that `board_write op=phase` sets. Record each deferral with
+`board_write op=debt_add` and an owner.
 
 ## Hard Stops
 

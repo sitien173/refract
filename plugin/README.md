@@ -131,12 +131,26 @@ later runs. Without it, the Executor is `external`.
 | Executor | Implement | Review |
 | --- | --- | --- |
 | `external` | Refract external agent | Refract external agent |
-| `subagent` | `refract:implementer` | Read-only `refract:reviewer` |
+| `subagent` | `refract:implementer` as a host job | Read-only `refract:reviewer` as a host job |
 | `inline` | Coordinator session | Coordinator session, recorded as debt |
-| `hybrid` | `refract:implementer`, or the Coordinator | Refract external agent |
+| `hybrid` | `refract:implementer` as a host job, or the Coordinator | Refract external agent |
 
 When the Executor is unavailable, the Coordinator proposes the next one in the
 order `external`, `subagent`, `inline`.
+
+A host job gives a sub-agent the same board access as an external worker. The
+Coordinator calls `open_host_job` before the launch and `close_host_job` with the
+reply when the sub-agent returns. The sub-agent runs `refract board prompt --job <id>`,
+`refract board context --job <id>`, and `refract board post --job <id>`, asks with
+`refract ask --job <id>`, and reports steps with `refract update-steps --job <id>`.
+The Coordinator posts no copy of its notes or reply: the server writes the reply as
+the `result` post. The job token stays in a file under `<REFRACT_HOME>/host-tokens/`
+and never appears in a prompt or a post. A host job past `[daemon] host_job_lease_s`
+(default 3600 s) becomes `interrupted`; every `refract` call renews the lease.
+`cancel` rejects a host job: stop the sub-agent, then close the job as `cancelled`.
+
+Before the Coordinator answers a question with a path that the phase does not
+claim, it adds the path to `PLAN.md` and the claims, and posts a `decision`.
 
 Rigor decides which gates run. `using-refract` selects it from the risk of the
 request, and you can name another value.
@@ -150,6 +164,21 @@ request, and you can name another value.
 
 The rules live in `skills/coordinating-work/references/executors.md` and
 `skills/coordinating-work/references/rigor.md`.
+
+## Plan board
+
+Posts have 9 kinds: `prompt`, `note`, `journal`, `review`, `message`, `decision`,
+`result`, `question`, and `answer`. Workers post only `note` and `message`. The
+server writes `result` (one for each succeeded job), `question`, and `answer`. The
+plugin writes no new `journal` posts. `board_read` returns post headers, the debt
+rows, and, with `view="journal"` and a phase, the phase journal. Debt and completed
+phases are rows: `board_write` has `debt_add` and `debt_remove`, and `op=phase`
+sets `summary`, `spec_status`, and `quality_status`. Workers read the board only with
+`refract board prompt` and `refract board context`.
+
+Review patches leave out the text of generated files that match
+`[checkpoint] patch_exclude`. The user sets it by hand in
+`<repo>/.refract/config.toml`; see `skills/coordinating-work/references/checkpoints.md`.
 
 ## Commands
 
@@ -193,7 +222,7 @@ prefilled link that you submit. Turn proposals off with
 ```text
 agents/     implementer and read-only reviewer sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
-shared/     worker contract, response protocol, note and journal post templates
+shared/     worker contract, response protocol, note post template
 hooks/      session relay hooks and the Refract pane mod in hooks/pane/
 tests/      contract tests (`tests/run.sh`)
 ```

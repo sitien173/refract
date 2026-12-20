@@ -31,9 +31,9 @@ reviewer contract. Submit later review jobs prompt-only, scoped to the phase del
 - the selected profile, plan `session`, and `phase=<N>`,
 - an instruction to post steps with `refract update-steps`; a failed call never stops the review.
 
-Pass `review_of` with the phase implement job ID and the ID of every `FIX:` job of the phase. Omit job IDs
-that do not exist, such as an implement step run as a sub-agent or inline, and omit `review_of` when no job
-ID remains. On `agent_unrouted` whose message names `review_of`, submit the review without `review_of` and
+Pass `review_of` with the phase implement job ID and the ID of every `FIX:` job of the phase. A host job ID
+counts like an external job ID, and the server compares backend and model exactly. Omit job IDs that do not
+exist, such as an implement step run inline, and omit `review_of` when no job ID remains. On `agent_unrouted` whose message names `review_of`, submit the review without `review_of` and
 cap Quality at `PASS_WITH_DEBT` with debt "Quality reviewed by the implementer's model", owner `user`. For
 any other `agent_unrouted`, follow [tool-contract.md](tool-contract.md) and do not cap Quality.
 
@@ -46,7 +46,7 @@ and those results, runs a targeted test only to reproduce a suspected blocking
 finding, and opens its response with the `# CODE QUALITY REVIEW` block from
 Gate 3.
 
-Review through a read-only target. Capture again afterwards, confirm an empty diff against the reviewed candidate, and record the review as a `review` post.
+Review through a read-only target. Capture again afterwards, confirm an empty diff against the reviewed candidate, and record the triage and the statuses in a `review` post. Post no copy of the reviewer reply: the server stores a succeeded review job reply as its `result` post.
 
 ## Review-fix loop
 
@@ -66,7 +66,7 @@ accepts a blocking finding:
 | The fix changes code beyond what the finding names | Re-review the fix delta. |
 | Any other fix that addresses its finding, such as a local logic fix with a regression test, a rename, documentation, style, or a test-only change | Close the finding and record the decision in a `review` post. |
 
-5. Exit when no blocking findings remain.
+5. Exit when no blocking findings remain. Set `spec_status` after the specification check and `quality_status` after the quality review and this loop, each with `board_write op=phase`.
 
 A re-review passes `review_of` with the implement job ID and every `FIX:` job ID, omitting missing IDs and
 falling back only on `agent_unrouted` whose message names `review_of`. Bound this to one automatic fix cycle.
@@ -86,12 +86,14 @@ workflow requires it.
 After both reviews pass and no job is active:
 
 1. When a fix cycle ran, run every declared command fresh once. Post the
-   evidence as a `journal` post.
-2. Record the last passing candidate as the phase `impl_checkpoint` and set the
-   phase `done` with `board_write op=phase`.
+   evidence as a `review` post.
+2. Record the last passing candidate as the phase `impl_checkpoint`, and set the
+   phase `done` with its `summary` in one `board_write op=phase`.
 3. Release the phase claims with `board_write op=release`.
-4. Write the board state: `completed_phases`, `current_phase`, `next_action`,
-   `checklist`, `fix_jobs`, and `debt`.
+4. Add each debt item with `board_write op=debt_add`.
+5. Write the board state: `current_phase`, `next_action`, `checklist`, and
+   `fix_jobs`. Do not write `completed_phases` or `debt` there. Read the phase
+   journal with `board_read(view="journal", phase=<N>)` for the phase report.
 
 ## Finalize plan
 

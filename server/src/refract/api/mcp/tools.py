@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import time
-import unicodedata
 from collections.abc import Awaitable, Callable, Mapping
 from functools import wraps
 from pathlib import Path
@@ -17,8 +16,8 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from refract.api.http.steps import MAX_STEP_TITLE_LENGTH, MAX_STEPS, STEP_STATUSES
 from refract.api.mcp.listing import agent_names, profiles_payload, steps_summary
+from refract.api.mcp.progress_validation import validate_progress_steps, validate_progress_title
 from refract.api.mcp.responses import (
     RefractError,
     _internal_error,
@@ -76,7 +75,6 @@ _PUBLISH_PROGRESS_DESCRIPTION = (
     "Hook only. The Claude Code progress hook calls this tool to publish the Coordinator checklist. "
     "Do not call it. Returns {ok}."
 )
-_FORBIDDEN_TITLE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
 def _tool(*, output_model: type[BaseModel] | None = None, **options: Any):
@@ -370,9 +368,12 @@ async def answer(
     job_id: Annotated[str, Field(description="Job ID returned by submit.", min_length=1)],
     answer: Annotated[str, Field(description="Answer to deliver to the running worker.", min_length=1, max_length=8192)],
     ctx: Context,
+    question_id: Annotated[
+        str, Field(description="Question ID from the wait result pending_question; a different open question returns invalid_state.")
+    ] = "",
 ) -> str:
     runtime = _runtime(ctx)
-    await runtime.job_answer(job_id, answer)
+    await runtime.job_answer(job_id, answer, expected_question_id=question_id or None)
     current = await run_db(runtime.database.job, job_id)
     if current is None:
         raise _internal_error(_request_id(ctx))
@@ -412,61 +413,6 @@ async def list_jobs(
     }, catalog), structured=True)
 
 
-def _validate_progress_title(value: Any, label: str) -> str:
-    if not isinstance(value, str):
-        raise OrchestrationError(
-            f"{label} must be a string.",
-            code="invalid_request",
-            next_action=f"Pass {label} as a non-blank string of at most {MAX_STEP_TITLE_LENGTH} characters.",
-        )
-    if any(unicodedata.category(ch) in _FORBIDDEN_TITLE_CATEGORIES for ch in value):
-        raise OrchestrationError(
-            f"{label} must not contain control characters.",
-            code="invalid_request",
-            next_action=f"Remove control characters from {label} and retry.",
-        )
-    if not value.strip():
-        raise OrchestrationError(
-            f"{label} must not be blank.",
-            code="invalid_request",
-            next_action=f"Pass a non-blank {label}.",
-        )
-    if len(value) > MAX_STEP_TITLE_LENGTH:
-        raise OrchestrationError(
-            f"{label} must be at most {MAX_STEP_TITLE_LENGTH} characters.",
-            code="invalid_request",
-            next_action=f"Shorten {label} to at most {MAX_STEP_TITLE_LENGTH} characters.",
-        )
-    return value
-
-
-def _validate_progress_steps(raw_steps: Any) -> list[dict[str, str]]:
-    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= MAX_STEPS:
-        raise OrchestrationError(
-            f"steps must be a list of 1 to {MAX_STEPS} items.",
-            code="invalid_request",
-            next_action=f"Pass between 1 and {MAX_STEPS} step objects.",
-        )
-    validated: list[dict[str, str]] = []
-    for index, item in enumerate(raw_steps, start=1):
-        if not isinstance(item, dict) or set(item) != {"title", "status"}:
-            raise OrchestrationError(
-                f"step {index} must have only title and status.",
-                code="invalid_request",
-                next_action="Give each step object only title and status keys.",
-            )
-        step_title = _validate_progress_title(item.get("title"), f"step {index} title")
-        status = item.get("status")
-        if not isinstance(status, str) or status not in STEP_STATUSES:
-            raise OrchestrationError(
-                f"step {index} status is invalid.",
-                code="invalid_request",
-                next_action="Use pending, in_progress, done, skipped, or failed for each step status.",
-            )
-        validated.append({"title": step_title, "status": status})
-    return validated
-
-
 @_tool(
     title="Publish Coordinator Progress",
     description=_PUBLISH_PROGRESS_DESCRIPTION,
@@ -490,11 +436,12 @@ async def publish_progress(
     ctx: Context,
 ) -> str:
     runtime = _runtime(ctx)
-    validated_title = _validate_progress_title(title, "title")
-    validated_steps = _validate_progress_steps(steps)
+    validated_title = validate_progress_title(title, "title")
+    validated_steps = validate_progress_steps(steps)
     root = await run_sync(project_root, path)
     runtime.publish_progress(root.as_posix(), validated_title, validated_steps)
     return _render_payload({"ok": True})
 
 
 from refract.api.mcp import board as _board  # noqa: F401  # pyright: ignore[reportUnusedImport]  # Registers the board tools; keep last.
+from refract.api.mcp import host_jobs as _host_jobs  # noqa: F401  # pyright: ignore[reportUnusedImport]  # Registers the host job tools; keep last.

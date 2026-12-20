@@ -251,6 +251,50 @@ def test_ask_client_timeout_is_ask_timeout_plus_ten(monkeypatch, capsys) -> None
     assert seen["timeout"] == 310
 
 
+def test_ask_with_job_uses_daemon_json_and_the_token_file(monkeypatch, capsys, tmp_path) -> None:
+    import io
+    import json
+
+    from refract import cli
+    from tests.test_board_cli import HOST_TOKEN, host_job
+
+    job = host_job(monkeypatch, tmp_path, port=9456)
+    seen: dict[str, object] = {}
+
+    def answering(request, timeout=None):
+        seen.update(url=request.full_url, payload=json.loads(request.data.decode("utf-8")), timeout=timeout)
+        return io.BytesIO(b'{"answer": "use one.py"}')
+
+    monkeypatch.setattr(cli, "urlopen", answering)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["ask", "--job", job, "Which file?"])
+    assert exc_info.value.code == 0
+    assert seen["url"] == "http://127.0.0.1:9456/ask"
+    assert seen["payload"] == {"token": HOST_TOKEN, "question": "Which file?"}
+    assert capsys.readouterr().out == "use one.py\n"
+
+
+@pytest.mark.parametrize("failure", ["bad_id", "missing_file", "non_loopback"])
+def test_ask_with_job_errors_exit_one_without_a_request_or_the_token(monkeypatch, capsys, tmp_path, failure) -> None:
+    from refract import cli
+    from tests.test_board_cli import HOST_TOKEN, host_job
+
+    job = host_job(
+        monkeypatch, tmp_path, host="192.0.2.10" if failure == "non_loopback" else "127.0.0.1", write=failure != "missing_file",
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(cli, "urlopen", lambda *args, **kwargs: calls.append(args))
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["ask", "--job", "..\\" + job if failure == "bad_id" else job, "Which file?"])
+    assert exc_info.value.code == 1
+    out = capsys.readouterr()
+    assert calls == []
+    assert out.out == ""
+    assert out.err.strip()
+    assert HOST_TOKEN not in out.err
+    assert "env-decoy-token" not in out.err
+
+
 @pytest.mark.asyncio
 async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_path, caplog) -> None:
     import logging

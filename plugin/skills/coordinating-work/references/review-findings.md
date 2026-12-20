@@ -41,12 +41,14 @@ Under `executing-plans-autonomously`, decide each item that this table sends
 to the user, and log the decision per that skill.
 
 Never drop a finding silently. Each finding ends as accepted or rejected.
-Record each result and its reason in a `review` post. Under Rigor `reviewed`,
+Record each result and its reason in a `review` post. The `review` post holds
+triage and statuses only. Do not copy the reviewer reply into it, because the
+server stores a review job reply as its `result` post. Under Rigor `reviewed`,
 also list each result in the final report.
 
 Derive the Gate 3 status only after every finding ends. Only accepted
 `blocking` findings enter the fix batch. Accepted `non-blocking` findings
-become debt with a named owner per Gate 3. Rejected findings do not count
+become debt with a named owner per Gate 3, written with `board_write op=debt_add`. Rejected findings do not count
 toward the Gate 3 status. Report their count with the `# REVIEW` block.
 
 ## Reporting

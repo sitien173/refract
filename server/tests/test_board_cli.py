@@ -1,4 +1,4 @@
-"""Tests for refract board prompt, read, and post."""
+"""Tests for refract board prompt, context, and post, and for the --job option."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from refract import cli
+from refract import cli, host_tokens
 
 TOKEN = "secret-worker-token"
+HOST_TOKEN = "host-file-token"
+MORE = "more posts remain: run refract board context again\n"
 
 
 class _Response:
@@ -33,7 +35,22 @@ def _stdin(data: bytes) -> Any:
     return type("Stdin", (), {"buffer": io.BytesIO(data)})()
 
 
-def _run(monkeypatch, argv: list[str], reply: dict[str, Any], stdin: bytes = b"") -> tuple[int, dict[str, Any]]:
+def host_job(
+    monkeypatch, tmp_path, job_id: str = "host-job", *, host: str = "127.0.0.1", port: int = 9123, write: bool = True,
+) -> str:
+    """Point REFRACT_HOME at tmp_path with a daemon.json and, for a host job, its token file; set decoy ask variables."""
+    monkeypatch.setenv("REFRACT_HOME", str(tmp_path))
+    (tmp_path / "daemon.json").write_text(json.dumps({"token": "daemon-secret", "host": host, "port": port, "pid": 1}))
+    if write:
+        host_tokens.write_token(tmp_path, job_id, HOST_TOKEN)
+    monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:1/ask")
+    monkeypatch.setenv("REFRACT_ASK_TOKEN", "env-decoy-token")
+    return job_id
+
+
+def _run(
+    monkeypatch, argv: list[str], reply: dict[str, Any], stdin: bytes = b"", *, env: bool = True,
+) -> tuple[int, dict[str, Any]]:
     captured: dict[str, Any] = {}
 
     def fake_urlopen(request: Any, timeout: float | None = None) -> _Response:
@@ -43,8 +60,9 @@ def _run(monkeypatch, argv: list[str], reply: dict[str, Any], stdin: bytes = b""
         return _Response(reply)
 
     monkeypatch.setattr(cli, "urlopen", fake_urlopen)
-    monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:8765/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", TOKEN)
+    if env:
+        monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:8765/ask")
+        monkeypatch.setenv("REFRACT_ASK_TOKEN", TOKEN)
     monkeypatch.setattr(sys, "stdin", _stdin(stdin))
     with pytest.raises(SystemExit) as exit_info:
         cli.main(argv)
@@ -67,16 +85,93 @@ def test_board_prompt_prints_the_prompt_body(monkeypatch, capsys):
     assert capsys.readouterr().out == "Do phase 2.\n"
 
 
-def test_board_read_sends_filters_and_prints_author_and_kind(monkeypatch, capsys):
+def test_board_context_prints_each_post_and_the_more_line(monkeypatch, capsys):
     posts = [_post(), _post(id=4, phase=None, author_kind="coordinator", author_job_id=None, kind="decision", body="ok", mentions=[])]
-    code, captured = _run(monkeypatch, ["board", "read", "--phase", "2", "--after", "1", "--mentions"], {"posts": posts})
+    code, captured = _run(monkeypatch, ["board", "context"], {"board": "wave", "posts": posts, "more": False})
     assert code == 0
-    assert captured["url"] == "http://127.0.0.1:8765/board/read"
-    assert captured["payload"] == {"token": TOKEN, "phase": 2, "after": 1, "mentions": True}
-    assert capsys.readouterr().out == (
+    assert captured["url"] == "http://127.0.0.1:8765/board/context"
+    assert captured["payload"] == {"token": TOKEN}
+    shown = (
         "--- post 3 phase 2 message from job:job-1 to phase:2 at 2026-12-19T00:00:00Z\nhello\n"
         "--- post 4 phase - decision from coordinator at 2026-12-19T00:00:00Z\nok\n"
     )
+    assert capsys.readouterr().out == shown
+    code, _captured = _run(monkeypatch, ["board", "context"], {"board": "wave", "posts": posts, "more": True})
+    assert code == 0
+    assert capsys.readouterr().out == shown + MORE
+
+
+def test_board_read_is_removed(monkeypatch):
+    monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:8765/ask")
+    monkeypatch.setenv("REFRACT_ASK_TOKEN", TOKEN)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["board", "read"])
+    assert exit_info.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("daemon_host", "base"),
+    [("127.0.0.1", "http://127.0.0.1:9123"), ("localhost", "http://localhost:9123"), ("0.0.0.0", "http://127.0.0.1:9123"),
+     ("::1", "http://[::1]:9123"), ("::", "http://[::1]:9123")],
+)
+def test_board_commands_with_job_use_daemon_json_and_the_token_file(monkeypatch, capsys, tmp_path, daemon_host, base):
+    job = host_job(monkeypatch, tmp_path, host=daemon_host)
+    code, captured = _run(monkeypatch, ["board", "prompt", "--job", job], {"post": _post(kind="prompt", body="Do it.\n")}, env=False)
+    assert code == 0
+    assert captured["url"] == f"{base}/board/prompt"
+    assert captured["payload"] == {"token": HOST_TOKEN}
+    assert capsys.readouterr().out == "Do it.\n"
+    code, captured = _run(monkeypatch, ["board", "context", "--job", job], {"posts": [_post()], "more": False}, env=False)
+    assert (code, captured["url"], captured["payload"]) == (0, f"{base}/board/context", {"token": HOST_TOKEN})
+    assert "hello" in capsys.readouterr().out
+    code, captured = _run(
+        monkeypatch, ["board", "post", "--kind", "note", "--job", job], {"post": {"id": 9}}, stdin=b"done\n", env=False,
+    )
+    assert code == 0
+    assert captured["url"] == f"{base}/board/post"
+    assert captured["payload"] == {"token": HOST_TOKEN, "kind": "note", "body": "done\n", "mentions": []}
+    assert capsys.readouterr().out == "post 9\n"
+
+
+@pytest.mark.parametrize("failure", ["bad_id", "missing_file", "empty_file", "non_loopback", "no_daemon_file"])
+def test_board_job_errors_exit_one_without_a_request_or_the_token(monkeypatch, capsys, tmp_path, failure):
+    job = host_job(
+        monkeypatch, tmp_path, host="192.0.2.10" if failure == "non_loopback" else "127.0.0.1",
+        write=failure not in {"missing_file", "empty_file"},
+    )
+    if failure == "empty_file":
+        host_tokens.token_path(tmp_path, job).parent.mkdir(parents=True)
+        host_tokens.token_path(tmp_path, job).write_text("  \n")
+    if failure == "no_daemon_file":
+        (tmp_path / "daemon.json").unlink()
+    if failure == "bad_id":
+        job = "../" + job
+    calls: list[object] = []
+    monkeypatch.setattr(cli, "urlopen", lambda *args, **kwargs: calls.append(args))
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["board", "context", "--job", job])
+    assert exit_info.value.code == 1
+    out = capsys.readouterr()
+    assert calls == []
+    assert out.out == ""
+    assert out.err.strip()
+    for secret in (HOST_TOKEN, "daemon-secret", "env-decoy-token"):
+        assert secret not in out.err
+
+
+def test_board_job_http_error_hides_the_host_token(monkeypatch, capsys, tmp_path):
+    job = host_job(monkeypatch, tmp_path)
+
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        raise HTTPError(request.full_url, 403, "error", {}, io.BytesIO(json.dumps({"error": f"bad {HOST_TOKEN}"}).encode()))
+
+    monkeypatch.setattr(cli, "urlopen", fake_urlopen)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["board", "prompt", "--job", job])
+    assert exit_info.value.code == 1
+    out = capsys.readouterr()
+    assert out.err.strip()
+    assert HOST_TOKEN not in out.err
 
 
 def test_board_post_sends_utf8_stdin_and_mentions(monkeypatch, capsys):
@@ -94,6 +189,13 @@ def test_board_post_sends_utf8_stdin_and_mentions(monkeypatch, capsys):
 def test_board_post_rejects_a_coordinator_kind(monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["board", "post", "--kind", "prompt"])
+    assert exit_info.value.code == 2
+
+
+def test_board_post_rejects_the_journal_kind(monkeypatch):
+    monkeypatch.setattr(sys, "stdin", _stdin(b"body"))
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["board", "post", "--kind", "journal"])
     assert exit_info.value.code == 2
 
 

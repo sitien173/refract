@@ -1,4 +1,4 @@
-"""Schema v8: one DDL, `open` for a fresh file, v1-v7 migrations, and `.bak` retire for others."""
+"""Schema v9: one DDL, `open` for a fresh file, v1-v8 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -10,23 +10,24 @@ import sqlite3
 import tempfile
 import time
 from contextlib import closing
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
 
 from refract.models import FAILURE_KINDS, JobState
-from refract.store.board_schema import BOARD_DDL, JOB_BOARD_COLUMNS
+from refract.store.board_schema import (
+    BOARD_DDL,
+    BOARD_DDL_V8,
+    JOB_BOARD_COLUMNS,
+    JOB_OWNER_COLUMN,
+)
+from refract.store.schema_support import SIDECARS, backup_files, utc_now  # noqa: F401  # SIDECARS and utc_now stay importable from here.
+from refract.store.schema_v9 import migrate_v8_to_v9
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
-SIDECARS = ("", "-wal", "-shm")
 _PROBE_RETRY_DELAY_S = 0.05
-
-
-def utc_now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -100,7 +101,8 @@ CREATE TABLE jobs (
     updated_at TEXT NOT NULL,
     dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)),
     board_id TEXT,
-    phase INTEGER
+    phase INTEGER,
+    {JOB_OWNER_COLUMN}
 );
 {_ATTEMPTS_DDL};
 CREATE TABLE questions (
@@ -155,12 +157,12 @@ _ATTEMPT_COLUMNS = (
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v8 database; migrate v1-v7 in place or retire any other user_version."""
+    """Make `path` a schema v9 database; migrate v1-v8 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     migrations = (
         _migrate_v1_to_v2, _migrate_v2_to_v3, _migrate_v3_to_v4, _migrate_v4_to_v5,
-        _migrate_v5_to_v6, _migrate_v6_to_v7, _migrate_v7_to_v8,
+        _migrate_v5_to_v6, _migrate_v6_to_v7, _migrate_v7_to_v8, migrate_v8_to_v9,
     )
     if version is not None and 1 <= version < SCHEMA_VERSION:
         for migrate in migrations[version - 1:]:
@@ -211,36 +213,9 @@ def _probe_scratch_copy(path: Path) -> int:
             return int(probe.execute("PRAGMA user_version").fetchone()[0])
 
 
-def _backup_files(path: Path, version: int) -> tuple[str, list[str]]:
-    """Copy the database and its -wal and -shm to `<name>.<version>.bak*` using exclusive create.
-
-    Every name in SIDECARS is claimed for the backup with mode "xb", an empty file standing in for an absent source
-    sidecar. Any existing entry, even a dangling symlink, fails with FileExistsError; the copies this attempt made are
-    removed and the whole set retries under the next counter. No existing file is overwritten.
-    """
-    present = [suffix for suffix in SIDECARS if os.path.lexists(f"{path}{suffix}")]
-    counter = 0
-    while True:
-        backup = f"{path}.{version}.bak" + (f".{counter}" if counter else "")
-        counter += 1
-        created: list[str] = []
-        try:
-            for suffix in SIDECARS:
-                _copy_exclusive(f"{path}{suffix}" if suffix in present else None, f"{backup}{suffix}", created)
-        except BaseException as exc:
-            for name in created:
-                os.unlink(name)
-            if isinstance(exc, FileExistsError):
-                continue
-            raise
-        break
-    _fsync_directory(path.parent)
-    return backup, present
-
-
 def _retire(path: Path, version: int) -> None:
     """Back up the database and its -wal and -shm to `<name>.<version>.bak*`, then unlink the originals."""
-    backup, present = _backup_files(path, version)
+    backup, present = backup_files(path, version)
     # A crash between unlinks leaves the main file beside a complete durable backup; a later backup of it loses nothing.
     for suffix in reversed(present):
         os.unlink(f"{path}{suffix}")
@@ -280,7 +255,7 @@ def _rewrite_plan_json(connection: sqlite3.Connection) -> None:
 
 def _migrate_v1_to_v2(path: Path) -> None:
     """Back up a v1 database to `<name>.1.bak*` and migrate it to v2 in one transaction."""
-    backup, _ = _backup_files(path, 1)
+    backup, _ = backup_files(path, 1)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -307,7 +282,7 @@ def _migrate_v1_to_v2(path: Path) -> None:
 
 def _migrate_v2_to_v3(path: Path) -> None:
     """Back up a v2 database to `<name>.2.bak*` and migrate it to v3 in one transaction."""
-    backup, _ = _backup_files(path, 2)
+    backup, _ = backup_files(path, 2)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -331,7 +306,7 @@ def _migrate_v2_to_v3(path: Path) -> None:
 
 def _migrate_v3_to_v4(path: Path) -> None:
     """Back up a v3 database to `<name>.3.bak*` and migrate it to v4 in one transaction."""
-    backup, _ = _backup_files(path, 3)
+    backup, _ = backup_files(path, 3)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -357,7 +332,7 @@ def _migrate_v4_to_v5(path: Path) -> None:
     rename rewrites the `questions.attempt_id` foreign key text. Foreign keys stay off for the transaction so the drop
     does not null the links.
     """
-    backup, _ = _backup_files(path, 4)
+    backup, _ = backup_files(path, 4)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("PRAGMA foreign_keys = OFF")
@@ -386,7 +361,7 @@ def _migrate_v4_to_v5(path: Path) -> None:
 
 def _migrate_v5_to_v6(path: Path) -> None:
     """Back up a v5 database to `<name>.5.bak*` and migrate it to v6 in one transaction."""
-    backup, _ = _backup_files(path, 5)
+    backup, _ = backup_files(path, 5)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -409,7 +384,7 @@ def _migrate_v5_to_v6(path: Path) -> None:
 
 def _migrate_v6_to_v7(path: Path) -> None:
     """Back up a v6 database to `<name>.6.bak*` and migrate it to v7 in one transaction."""
-    backup, _ = _backup_files(path, 6)
+    backup, _ = backup_files(path, 6)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -430,13 +405,13 @@ def _migrate_v6_to_v7(path: Path) -> None:
 
 def _migrate_v7_to_v8(path: Path) -> None:
     """Back up a v7 database to `<name>.7.bak*` and add the board tables and job columns in one transaction."""
-    backup, _ = _backup_files(path, 7)
+    backup, _ = backup_files(path, 7)
     with closing(sqlite3.connect(path, isolation_level=None)) as connection:
         try:
             connection.execute("BEGIN IMMEDIATE")
             for column in JOB_BOARD_COLUMNS:
                 connection.execute(f"ALTER TABLE jobs ADD COLUMN {column}")
-            for statement in BOARD_DDL:
+            for statement in BOARD_DDL_V8:
                 connection.execute(statement)
             connection.execute("PRAGMA user_version = 8")
             connection.execute("COMMIT")
@@ -450,25 +425,3 @@ def _migrate_v7_to_v8(path: Path) -> None:
         "Migrated database from schema 7 to 8 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
-
-
-def _fsync_directory(directory: Path) -> None:
-    if os.name == "nt":  # Windows cannot open a directory for fsync; NTFS journals metadata.
-        return
-    fd = os.open(directory, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _copy_exclusive(src: str | None, dst: str, created: list[str]) -> None:
-    if os.path.lexists(dst):  # On Windows, "xb" follows a dangling symlink and creates its target.
-        raise FileExistsError(dst)
-    with open(dst, "xb") as out:
-        created.append(dst)
-        if src is not None:
-            with open(src, "rb") as source:
-                shutil.copyfileobj(source, out)
-        out.flush()
-        os.fsync(out.fileno())

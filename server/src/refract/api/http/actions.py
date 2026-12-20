@@ -184,7 +184,9 @@ async def _answer(state: DashboardState, request: Request) -> Response:
         return api_error("answer must be a non-empty string", 400, code="invalid_request")
 
     try:
-        result = await runtime.job_answer(request.path_params["job_id"], answer, expected_question_id=question_id)
+        result = await runtime.job_answer(
+            request.path_params["job_id"], answer, expected_question_id=question_id, author_kind="user",
+        )
         return api_json_response({"job_id": result.job_id, "state": result.state, "success": result.success})
     except OrchestrationError as exc:
         return map_orchestration_error(exc)

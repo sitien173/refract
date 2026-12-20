@@ -18,7 +18,7 @@ test("lists the seeded board on Overview, opens it, and shows a checkpoint diff"
   await expect(phases.getByRole("row", { name: /Write the notes todo NOTES\.md/ })).toBeVisible();
 
   const timeline = page.getByRole("list", { name: "Post timeline" });
-  await expect(timeline.getByRole("article")).toHaveCount(2);
+  await expect(timeline.getByRole("article")).toHaveCount(3);
   await expect(timeline.getByRole("article", { name: "prompt from coordinator" }).locator("strong")).toHaveText("app.py");
   await expect(timeline.getByRole("article", { name: "note from job e2e-seed-000" })).toContainText("To role:coordinator");
 
@@ -31,6 +31,34 @@ test("lists the seeded board on Overview, opens it, and shows a checkpoint diff"
   await page.getByRole("main").getByRole("link", { name: "Overview" }).click();
   await expect(page).toHaveURL(/\/dashboard\/$/);
   await expect(page.getByRole("region", { name: "Boards", exact: true })).toBeVisible();
+});
+
+test("selecting a phase on the board page shows its journal from the server", async ({ page }) => {
+  await page.goto("/dashboard/");
+  await page.getByRole("link", { name: "e2e-board" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "e2e-board" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Phase 1 journal" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Journal for phase 1" }).click();
+  const journal = page.getByRole("region", { name: "Phase 1 journal" });
+  await expect(journal.getByText("Status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("done");
+  await expect(journal.getByText("Summary", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("The app prints two.");
+  await expect(journal.getByText("Spec status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("PASS");
+  await expect(journal.getByText("Quality status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("Not set");
+  await expect(journal.getByRole("row", { name: /e2e-host-impl impl succeeded sonnet/ })).toBeVisible();
+  const posts = journal.getByRole("list", { name: "Phase posts" });
+  await expect(posts.getByRole("listitem")).toHaveCount(3);
+  await expect(posts.getByRole("listitem").nth(1)).toContainText("note from job e2e-seed-000");
+  await expect(posts.getByRole("listitem").nth(1)).toContainText("Done. The patch touches");
+  await expect(posts.getByRole("listitem").nth(2)).toContainText("result from job e2e-host-impl");
+  await expect(posts.getByRole("listitem").nth(2)).toContainText("Phase 1 is implemented.");
+  await expect(journal.getByText(/pending/i)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Journal for phase 2" }).click();
+  const second = page.getByRole("region", { name: "Phase 2 journal" });
+  await expect(second.getByText("Spec status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("Not set");
+  await expect(second.getByText("No jobs yet.")).toBeVisible();
+  await expect(second.getByText("No posts yet.")).toBeVisible();
 });
 
 test("a direct board URL opens the board page and the list URL redirects to Overview", async ({ page }) => {

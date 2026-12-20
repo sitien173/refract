@@ -163,6 +163,7 @@ class FakeRuntime:
     def __init__(self) -> None:
         self.cancel_calls: list[str] = []
         self.answer_calls: list[tuple[str, str, str | None]] = []
+        self.answer_authors: list[str] = []
         self.jobs: dict[str, dict[str, Any]] = {}
 
     async def cancel(self, job_id: str) -> ActionResult:
@@ -174,9 +175,10 @@ class FakeRuntime:
         return ActionResult(success=True, job_id=job_id, state="cancelled")
 
     async def job_answer(
-        self, job_id: str, answer: str, expected_question_id: str | None = None
+        self, job_id: str, answer: str, expected_question_id: str | None = None, author_kind: str = "coordinator"
     ) -> ActionResult:
         self.answer_calls.append((job_id, answer, expected_question_id))
+        self.answer_authors.append(author_kind)
         if job_id == "missing":
             raise OrchestrationError("Job does not exist.", code="unknown_job")
         if job_id == "terminal-job":
@@ -327,6 +329,7 @@ async def test_post_answer_matching_stale_and_validation() -> None:
     assert body == {"job_id": "job-1", "state": "running", "success": True}
     assert headers.get("cache-control") == "no-store"
     assert runtime.answer_calls == [("job-1", "Proceed with step 2", "q-1")]
+    assert runtime.answer_authors == ["user"]
 
     # Stale question_id -> 409 invalid_state
     payload_stale = json.dumps({"answer": "Proceed", "question_id": "stale-qid"}).encode()

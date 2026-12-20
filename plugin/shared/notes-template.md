@@ -6,23 +6,26 @@
 
 ## Task <M>
 
+<!-- Keep only the sections that have content. Test evidence is always required. -->
+
 ### Decisions made
-- none
+- <decision and reason>
 
 ### Spec deviations
-- none
+- <deviation and reason>
 
 ### Tradeoffs accepted
-- none
+- <tradeoff>
 
 ### Assumptions
-- none
+- <assumption>
 
 ### Follow-ups for human
-- none
+- <follow-up>
 
 ### Test evidence
 - RED -> GREEN:
   - RED: `<exact command>` -> `<exact behavioral assertion failure; not ImportError/SyntaxError>`
   - GREEN: `<exact command>` -> `<exact pass/skip counts>`
-- Root cause (bugfix only): <reproduction and root-cause evidence, or `none`>
+- No test ran: <one line that says why>
+- Root cause (bugfix only): <reproduction and root-cause evidence>

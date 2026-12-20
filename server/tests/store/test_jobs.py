@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from refract.store import attempts, health, jobs, schema, sessions, transcripts
+from refract.store import attempts, boards, health, jobs, schema, sessions, transcripts
 from refract.store.pool import Pool
 
 
@@ -36,6 +36,12 @@ def test_create_start_and_finish_succeeds_once(pool):
     row = jobs.record(conn, "j")
     assert (row["state"], row["result"], row["target"]) == ("succeeded", "done", "t1")
     assert row["finished_at"]
+
+
+def test_new_job_is_owned_by_the_daemon(pool):
+    conn = pool.connection
+    make_job(conn)
+    assert jobs.record(conn, "j")["owner"] == "daemon"
 
 
 def test_terminal_write_on_terminal_job_changes_nothing_and_reports_loss(pool):
@@ -350,3 +356,135 @@ def test_set_dismissed_refuses_other_states_and_keeps_updated_at(pool, state):
 
 def test_set_dismissed_returns_unknown_job_when_missing(pool):
     assert jobs.set_dismissed(pool.connection, "missing", True) == "unknown_job"
+
+
+PHASES = [{"number": 1, "title": "One", "files": ["one"], "depends_on": []}]
+RESULT_LIMIT = boards.MAX_POST_BYTES
+
+
+def board_job(conn, job_id="j", *, host=False):
+    board = boards.get(conn, "p", "wave") or boards.create(conn, "p", "wave", PHASES)
+    if host:
+        jobs.create_host(
+            conn, job_id=job_id, project_id="p", agent="impl", profile="host", prompt="hello", plan_json="{}",
+            session="wave", board_id=board.id, phase=1,
+        )
+    else:
+        make_job(conn, job_id, board_id=board.id, phase=1)
+        jobs.start(conn, job_id)
+    return board
+
+
+def results(conn, board):
+    return boards.list_posts(conn, board.id, kind="result")
+
+
+def test_succeeded_board_job_gets_one_result_post_with_the_reply(pool):
+    conn = pool.connection
+    board = board_job(conn)
+    assert jobs.finish(conn, "j", "succeeded", result="the reply", target="t1") is True
+    [post] = results(conn, board)
+    assert (post.author_kind, post.author_job_id, post.phase, post.body, post.mentions) == (
+        "job", "j", 1, "the reply", (),
+    )
+    assert jobs.finish(conn, "j", "succeeded", result="again", target="t1") is False
+    assert [item.body for item in results(conn, board)] == ["the reply"]
+
+
+def test_host_job_closed_succeeded_gets_one_result_post(pool):
+    conn = pool.connection
+    board = board_job(conn, host=True)
+    assert jobs.finish_host(conn, "j", "succeeded", result="ERP reply") is True
+    [post] = results(conn, board)
+    assert (post.author_kind, post.author_job_id, post.phase, post.body) == ("job", "j", 1, "ERP reply")
+    assert jobs.finish_host(conn, "j", "succeeded", result="late") is False
+    assert len(results(conn, board)) == 1
+
+
+@pytest.mark.parametrize("state", ["failed", "cancelled"])
+def test_job_that_does_not_succeed_gets_no_result_post(pool, state):
+    conn = pool.connection
+    board = board_job(conn, "daemon-job")
+    board_job(conn, "host-job", host=True)
+    assert jobs.finish(conn, "daemon-job", state, result="partial", error="stop") is True
+    assert jobs.finish_host(conn, "host-job", state, result="partial", error="stop") is True
+    assert results(conn, board) == []
+
+
+def test_interrupted_jobs_get_no_result_post(pool):
+    conn = pool.connection
+    board = board_job(conn)
+    jobs.interrupt_running(conn)
+    assert results(conn, board) == []
+
+
+def test_job_without_a_board_gets_no_post(pool):
+    conn = pool.connection
+    board = boards.create(conn, "p", "wave", PHASES)
+    make_job(conn)
+    jobs.start(conn, "j")
+    assert jobs.finish(conn, "j", "succeeded", result="done") is True
+    assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 0
+    assert boards.list_posts(conn, board.id) == []
+
+
+def test_result_post_and_finish_commit_together(pool):
+    conn = pool.connection
+    board_job(conn)
+    conn.execute("""CREATE TRIGGER reject_post BEFORE INSERT ON posts
+                    BEGIN SELECT RAISE(ABORT, 'post rejected'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="post rejected"):
+        jobs.finish(conn, "j", "succeeded", result="done", target="t1")
+    row = jobs.record(conn, "j")
+    assert (row["state"], row["result"]) == ("running", None)
+
+
+def test_host_result_post_and_finish_commit_together(pool):
+    conn = pool.connection
+    board_job(conn, host=True)
+    conn.execute("""CREATE TRIGGER reject_post BEFORE INSERT ON posts
+                    BEGIN SELECT RAISE(ABORT, 'post rejected'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="post rejected"):
+        jobs.finish_host(conn, "j", "succeeded", result="done")
+    assert jobs.record(conn, "j")["state"] == "running"
+
+
+@pytest.mark.parametrize("host", [False, True])
+def test_reply_above_the_post_limit_is_cut_with_a_full_result_line(pool, host):
+    conn = pool.connection
+    board = board_job(conn, host=host)
+    reply = "é" * (RESULT_LIMIT // 2 + 10)
+    if host:
+        jobs.finish_host(conn, "j", "succeeded", result=reply)
+    else:
+        jobs.finish(conn, "j", "succeeded", result=reply)
+    [post] = results(conn, board)
+    assert len(post.body.encode("utf-8")) <= RESULT_LIMIT
+    assert len(post.body.encode("utf-8")) >= RESULT_LIMIT - 1
+    head, _, last = post.body.rpartition("\n")
+    assert last == "Full result: job j"
+    assert head and set(head) == {"é"}
+    assert jobs.record(conn, "j")["result"] == reply
+
+
+def test_reply_at_the_post_limit_is_kept_whole(pool):
+    conn = pool.connection
+    board = board_job(conn)
+    reply = "x" * RESULT_LIMIT
+    jobs.finish(conn, "j", "succeeded", result=reply)
+    assert [post.body for post in results(conn, board)] == [reply]
+
+
+def test_result_post_hides_secrets_like_other_post_bodies(pool):
+    conn = pool.connection
+    board = board_job(conn)
+    jobs.finish(conn, "j", "succeeded", result="api_key=abc123 done")
+    assert [post.body for post in results(conn, board)] == ["api_key=[REDACTED] done"]
+
+
+def test_empty_reply_still_gets_one_result_post(pool):
+    conn = pool.connection
+    board = board_job(conn)
+    jobs.finish(conn, "j", "succeeded", result="  ")
+    [post] = results(conn, board)
+    assert post.body.strip()

@@ -35,7 +35,10 @@ def _line(job_id: str, job: dict, project: Path, seen: set[tuple[str, str]]) -> 
         return None
     if state not in _TERMINAL and not job.get("pending_question"):
         return None
-    key = (job_id, state)
+    question = job.get("pending_question")
+    question_id = question.get("question_id") if isinstance(question, dict) else None
+    # A pending question has its own key, so each question of a running job reports once.
+    key = (job_id, f"question:{question_id}") if state not in _TERMINAL and question_id is not None else (job_id, state)
     if key in seen:
         return None
     seen.add(key)

@@ -11,10 +11,11 @@ from typing import Any
 
 from refract.models import TERMINAL_STATES
 from refract.store import attempts as attempt_rows
-from refract.store import health, questions, sessions
+from refract.store import boards, health, questions, sessions
 from refract.store.pool import tx, writes
 from refract.store.schema import utc_now
 
+EMPTY_REPLY = "The job returned an empty reply."
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
 _TERMINAL_SQL = ",".join("?" for _ in _TERMINAL)
 DISMISSABLE_STATES = ("failed", "cancelled", "interrupted")
@@ -139,6 +140,21 @@ def create(
     )
 
 
+@writes
+def create_host(
+    conn: sqlite3.Connection, *, job_id: str, project_id: str, agent: str, profile: str, prompt: str,
+    plan_json: str, session: str, board_id: str, phase: int,
+) -> None:
+    """Insert a host job already `running`; it has no process, so `pgid` stays null."""
+    now = utc_now()
+    conn.execute(
+        """INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, started_at,
+           updated_at, board_id, phase, owner)
+           VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'host')""",
+        (job_id, project_id, agent, profile, session, prompt, plan_json, now, now, now, board_id, phase),
+    )
+
+
 def record(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
     row = conn.execute(f"{RECORD} WHERE j.id=?", (job_id,)).fetchone()
     return dict(row) if row else None
@@ -172,6 +188,23 @@ def set_dismissed(conn: sqlite3.Connection, job_id: str, dismissed: bool) -> str
     return "unknown_job" if row is None else "invalid_state"
 
 
+def _result_body(job_id: str, reply: str) -> str:
+    """The reply as a post body; above the post limit it keeps the first part and ends with the job ID line."""
+    if not reply.strip():
+        return EMPTY_REPLY
+    return questions.post_body(reply, f"\nFull result: job {job_id}")
+
+
+def _post_result(conn: sqlite3.Connection, job_id: str, reply: str) -> None:
+    """Add the `result` post of a succeeded board job inside the caller's transaction; a job without a board adds none."""
+    binding = questions.board_binding(conn, job_id)
+    if binding is not None:
+        boards.add_post(
+            conn, binding[0], phase=binding[1], author_kind="job", author_job_id=job_id, kind="result",
+            body=_result_body(job_id, reply), mentions=(),
+        )
+
+
 def finish(
     conn: sqlite3.Connection, job_id: str, state: str, *, result: str = "", error: str = "",
     failure_kind: str | None = None, target: str = "", model: str = "", duration_ms: int | None = None,
@@ -199,10 +232,33 @@ def finish(
         )
         health.release_job_probes(conn, job_id)
         if state == "succeeded":
+            _post_result(conn, job_id, result)
             row = conn.execute(f"{RECORD} WHERE j.id=?", (job_id,)).fetchone()
             if row["target"]:
                 sessions.set_sticky_target(conn, row["project_id"], row["session"], row["agent"], row["target"])
         return True
+
+
+def finish_host(conn: sqlite3.Connection, job_id: str, state: str, *, result: str = "", error: str = "") -> bool:
+    """Compare-and-set a running host job to a terminal state; close and lease expiry both use this one write.
+
+    The state, the result, the running attempt, the open questions, and a succeeded job's `result` post change in one
+    transaction. A job that is
+    not a running host job changes nothing and the call returns false. Unlike `finish`, it sets no sticky target.
+    """
+    with tx(conn):
+        now = utc_now()
+        changed = conn.execute(
+            "UPDATE jobs SET state=?, result=?, error=?, finished_at=?, updated_at=? "
+            "WHERE id=? AND owner='host' AND state='running'",
+            (state, result, error, now, now, job_id),
+        ).rowcount == 1
+        if changed:
+            questions.expire_open(conn, job_id)
+            attempt_rows.close_running(conn, job_id, state)
+            if state == "succeeded":
+                _post_result(conn, job_id, result)
+        return changed
 
 
 @writes

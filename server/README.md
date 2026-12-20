@@ -29,16 +29,18 @@ uv run refract --help
 | `refract status` | Report whether the configured daemon answers and its PID when available. Exit 0 when running, 1 otherwise. |
 | `refract stop [--force]` | Stop the daemon when idle. `--force` interrupts running jobs and keeps queued jobs for the next start. |
 | `refract restart [--force]` | Stop and start the daemon. `--force` interrupts running jobs; queued jobs remain queued for the restarted daemon. |
-| `refract ask "<question>"` | Ask the Coordinator a question from inside a worker job. |
+| `refract ask [--job ID] "<question>"` | Ask the Coordinator a question from inside a worker job. |
 | `refract watch [--path DIR]` | Print current-project job endings, pending questions, and board posts that mention `role:coordinator` for the Claude Code monitor. Defaults to the current directory. |
-| `refract board prompt` | Print the newest `prompt` post of the worker job's phase. Uses `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. |
-| `refract board read [--phase N] [--after ID] [--mentions]` | Print posts of the worker job's board, without the job's own posts. `--mentions` prints only posts that mention the job, its phase, its agent role, or `all` since the last `--mentions` read. |
-| `refract board post --kind note\|journal\|message [--to TARGETS]` | Post the body from standard input. `--to` takes comma-separated mentions such as `phase:2,role:coordinator`. A body holds at most 64 KiB and must not contain the job token. |
-| `refract update-steps` | Read `{"steps":[{"title":str,"status":str}]}` as UTF-8 JSON from standard input and post the worker job's live checklist to `/steps` using `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. Prints nothing and exits 0 on success; writes the error to standard error and exits 1 on failure. |
+| `refract board prompt [--job ID]` | Print the newest `prompt` post of the worker job's phase. Without `--job`, uses `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. |
+| `refract board context [--job ID]` | Print the `decision` posts of the job's phase, the newest `result` post of each dependency phase, and the posts that mention the job, its phase, its agent role, or `all`. The first call prints all of them, and later calls print only newer posts, at most 50 for each call. |
+| `refract board post --kind note\|message [--to TARGETS] [--job ID]` | Post the body from standard input. `--to` takes comma-separated mentions such as `phase:2,role:coordinator`. A body holds at most 64 KiB and must not contain the job token. |
+| `refract update-steps [--job ID]` | Read `{"steps":[{"title":str,"status":str}]}` as UTF-8 JSON from standard input and post the worker job's live checklist to `/steps` using `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. Prints nothing and exits 0 on success; writes the error to standard error and exits 1 on failure. |
 | `refract update [--check]` | Check for the latest Refract release and print the server and per-host update commands (`--check` updates the 24-hour cache quietly). |
 | `refract install -p claude [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through Claude Code. `-p` accepts `claude` or `all`. Scope is `user`, `project`, or `local`. `--dry-run` prints planned commands. `--source` selects a plugin path or URL. |
 | `refract uninstall -p claude [--scope S] [--dry-run]` | Remove the Claude Code plugin with the same host, scope, and dry-run options. |
 | `refract stats [--days N] [--json]` | Show local usage stats. `--days` is `1`, `7`, `30`, or `365`; the default is `7`. `--json` prints the API response unchanged. Needs a running daemon. |
+
+`--job <id>` serves a host sub-agent, whose shell has no `REFRACT_ASK_URL` or `REFRACT_ASK_TOKEN`. It makes the command read the host and port from `daemon.json` (loopback only) and the token from `<REFRACT_HOME>/host-tokens/<id>`. The command never prints the token, and each call renews the lease of the host job. See [Host job option](CLI_ARGUMENTS.md#host-job-option).
 
 In interactive Claude Code sessions, the plugin monitor runs `refract watch`.
 It reports job endings and pending questions for the current Git project. Plugin
@@ -67,6 +69,7 @@ The daemon reloads targets and profiles on the next tool call after the file cha
 | `breaker_base_cooldown_s` | `60` | First cooldown for an open circuit |
 | `breaker_max_cooldown_s` | `900` | Cooldown ceiling |
 | `ask_timeout_s` | `300` | How long `refract ask` waits for an answer |
+| `host_job_lease_s` | `3600` | Seconds a host job may run without a `refract` call from its sub-agent. Each call with the host token renews the lease. Past it, the job becomes `interrupted`, its token is revoked, and its open question expires |
 | `session_ask_timeout_s` | `600` | Seconds a Claude Code tool question waits for an answer; from 30 to 3540 |
 | `mcp_auth` | `false` | Require `Authorization: Bearer <token>` on `/mcp` using `~/.refract/mcp_token` |
 | `remote_access` | `false` | Allow a `host` that is not loopback and serve clients that are not loopback after a login with `mcp_token`; see [Remote access](#remote-access) |
@@ -87,8 +90,16 @@ The daemon stores plan checkpoints under `REFRACT_HOME/checkpoints/`. A checkpoi
 | `max_bytes` | `1073741824` | Largest total file size of one capture. A larger capture fails with `checkpoint_too_large`. |
 | `max_file_bytes` | `52428800` | Largest file whose content a capture stores. A larger file is hashed only and cannot be restored. |
 | `exclude` | `[]` | Extra globs to leave out. A glob that ends in `/` names a directory. |
+| `patch_exclude` | `[]` | Globs of paths that stay in the capture but leave their text out of a review patch. A glob that ends in `/` names a directory. An empty string or a NUL character fails validation. |
 
-In a Git project, a capture includes the files that `git ls-files --cached --others --exclude-standard` lists. Outside Git, it walks the tree and skips `.git/`, `.hg/`, `.svn/`, `node_modules/`, `.venv/`, `venv/`, `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.tox/`, `dist/`, `build/`, `target/`, `.next/`, `.turbo/`, and `.refract/`. A capture never includes `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`, `.npmrc`, `.pypirc`, or `.netrc`. A project's `.refract/config.toml` can add globs with `[checkpoint] exclude`.
+In a Git project, a capture includes the files that `git ls-files --cached --others --exclude-standard` lists. Outside Git, it walks the tree and skips `.git/`, `.hg/`, `.svn/`, `node_modules/`, `.venv/`, `venv/`, `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, `.tox/`, `dist/`, `build/`, `target/`, `.next/`, `.turbo/`, and `.refract/`. A capture never includes `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`, `*.pfx`, `.npmrc`, `.pypirc`, or `.netrc`. A project's `.refract/config.toml` can add globs with `[checkpoint] exclude` and `[checkpoint] patch_exclude`; a project pattern adds to the daemon patterns.
+
+A changed path that matches `patch_exclude` stays in `checkpoint op=diff` `changed` with `patch_excluded: true`. It keeps its claim attribution and counts for `unclaimed`, because the capture holds the file. The patch has one line for it, `Generated file a/<path> and b/<path> differ`, and the `note` gives the count. A pattern that matches a source file hides its text from the reviewer. A user adds the pattern by hand, for example for the committed dashboard bundle:
+
+```toml
+[checkpoint]
+patch_exclude = ["server/src/refract/dashboard_static/app/"]
+```
 
 ### `[telegram]`
 
@@ -244,21 +255,23 @@ On the first start, the daemon migrates `refract.db` from schema 1 through to sc
 
 ## MCP tools
 
-The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Ten self-describing MCP tools cover the job lifecycle, the plan board, and hook progress:
+The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Twelve self-describing MCP tools cover the job lifecycle, host jobs, the plan board, and hook progress:
 
 | Tool | Purpose |
 | --- | --- |
 | `submit` | Queue a job with an agent and a prompt, or pass `from_job` to copy a finished job. With `from_job`, set only `target`, `fresh`, and `reasoning`, and never combine `from_job` with `review_of`. Pass `reasoning` to override the profile or target reasoning level for every attempt. Pass `review_of` with 1 to 16 distinct terminal job IDs to exclude their attempted backend and model from a review job. Pass `phase` to bind the job to that phase of the board whose slug equals `session`. |
 | `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question; `timeout_s=0` reads a job at once |
-| `cancel` | Stop a queued or running job; returns `cancel_status` |
-| `answer` | Reply to a worker's pending question |
+| `cancel` | Stop a queued or running job; returns `cancel_status`. A host job rejects it: stop the sub-agent, then call `close_host_job` with `state=cancelled`. |
+| `answer` | Reply to a worker's pending question. Pass `question_id` from `pending_question`; a question ID that is no longer open returns `invalid_state`. |
 | `list` | Active and recent jobs, agents, and profiles for a project |
-| `board_read` | List the boards of a project, or read one board: state, phases, claims, checkpoints, and a page of posts after a post ID |
-| `board_write` | Create a board, or change its state, a phase, or the claims. Every change except `op=create` needs `expected_revision`. |
-| `board_post` | Append a Coordinator post: `prompt`, `note`, `journal`, `review`, `message`, or `decision`, with optional mentions |
+| `open_host_job` | Open a `running` job record for a host sub-agent: `path`, `session` (the board slug), `phase`, `agent` (`impl` or `review`), `model` (the Agent tool alias, such as `sonnet`), and the launch `prompt`. Returns `{job}`. The token goes to `<REFRACT_HOME>/host-tokens/<job-id>` and never into a response. |
+| `close_host_job` | Close a host job as `succeeded`, `failed`, or `cancelled` with `result` and `error`. It revokes the token and deletes its file. A closed or expired job returns `invalid_state`. |
+| `board_read` | List the boards of a project, or read one board: state, phases, claims, checkpoints, debt rows, and a page of post headers after a post ID. `post_ids` (at most 20) returns full bodies. `view="journal"` with `phase` returns `{phase, jobs, posts}`. |
+| `board_write` | Create a board, or change its state, a phase, the claims, or the debt rows. `op` is `create`, `state`, `phase`, `claims`, `release`, `debt_add`, or `debt_remove`. Every change except `op=create` needs `expected_revision`. |
+| `board_post` | Append a Coordinator post: `prompt`, `note`, `journal`, `review`, `message`, `decision`, or `result`, with optional mentions. It rejects `question` and `answer`. |
 | `checkpoint` | Capture, diff, or restore the project files of a board |
 
-Separate from the five job tools (`submit`, `wait`, `cancel`, `answer`, `list`) and the four board tools, `publish_progress(path, title, steps)` is a hook-only write tool for the Claude Code progress hook to publish Coordinator checklists to the dashboard (`title` non-blank up to 80 characters, `steps` 1 to 12 items). Coordinators must not call `publish_progress`.
+Separate from the five job tools (`submit`, `wait`, `cancel`, `answer`, `list`), the two host job tools, and the four board tools, `publish_progress(path, title, steps)` is a hook-only write tool for the Claude Code progress hook to publish Coordinator checklists to the dashboard (`title` non-blank up to 80 characters, `steps` 1 to 12 items). Coordinators must not call `publish_progress`.
 
 The same URL serves two protocol generations. Requests for protocol 2026-07-28 are stateless: there is no `initialize` call and no session. Clients from 2025 call `initialize` and receive an `Mcp-Session-Id` session. Those sessions do not expire while idle. Refract advertises no change notifications and no resource subscriptions, and `subscriptions/listen` is refused. For protocol 2026-07-28 only, `tools/list` carries a cache hint of 5 minutes with private scope. Responses to 2025-era clients carry no cache hint.
 
@@ -275,14 +288,36 @@ One board exists for each project and plan slug. The slug is also the job `sessi
 - a state object and a status: `ACTIVE`, `BLOCKED`, or `DONE`. Every write sends `expected_revision`, and a stale revision returns `invalid_state`.
 - one row for each phase with its files, dependencies, status, checkpoint IDs, and job IDs.
 - file claims for each phase. Overlapping claims of two phases are rejected. On Windows and macOS, claims compare paths without letter case.
+- debt rows: `board_write op=debt_add` takes `{phase, item, owner}` and `op=debt_remove` takes `{id}`. `board_read` lists them. `op=state` rejects the keys `debt` and `completed_phases` with `invalid_request`.
 - append-only posts with mentions `phase:<N>`, `job:<id>`, `role:<name>`, or `all`.
 - checkpoints: snapshots of the project files, stored as described in [`[checkpoint]`](#checkpoint).
+
+Each phase row also holds `summary`, `spec_status`, and `quality_status` (`PASS`, `PASS_WITH_DEBT`, `FAIL`, or null for not set). The Coordinator sets them with `board_write op=phase`, and completes a phase with `status=done` and `summary`.
+
+Posts have 9 kinds: `prompt`, `note`, `journal`, `review`, `message`, `decision`, `result`, `question`, and `answer`. Workers post only `note` and `message`, and `board_post` rejects `question` and `answer`. The server writes:
+
+- a `result` post for each succeeded board job, with the job reply. It writes one for each job. A reply above 64 KiB is cut, and the last line names the job ID. A job that does not succeed gets none. The Coordinator writes `result` only under Executor `inline`.
+- a `question` post, authored `job:<id>`, when a job asks with `refract ask`.
+- an `answer` post after an accepted answer, authored `coordinator` for the MCP `answer` tool and `user` for a dashboard answer, that mentions `job:<id>`. An expired question gets none.
+
+A job without a board phase gets no `result`, `question`, or `answer` post. Old `journal` posts stay, and the plugin writes no new ones.
+
+`board_read` returns post headers (`id`, `phase`, `kind`, `author_kind`, `author_job_id`, `mentions`, `created_at`, `size_bytes`, and `first_line` of at most 160 bytes) and no bodies. `post_ids` returns full bodies. `view="journal"` with `phase` returns the phase row, its jobs with state, target, model, times, and tokens, and the phase post headers. A response over the limit spills to a `.json` file at `result_path`.
 
 The server sets each post author from the worker token or the MCP caller, never from the body. It rejects a worker post that contains the worker's token and redacts other bodies. Posts are untrusted data: the `prompt` post of a phase is the only instruction source for its worker.
 
 `checkpoint(op="diff")` writes a unified diff to `REFRACT_HOME/diffs/<id>.patch` and returns its path, the changed paths with the phase whose claim covers each one, and the unclaimed paths. `checkpoint(op="restore")` refuses while a project job is queued or running, and refuses unless each path matches the `expected` checkpoint. It captures a `pre-restore` checkpoint first. A restore is the only Refract write to the project files.
 
 `refract watch` prints one line for each post that mentions `role:coordinator`. Refract never deletes a board or a checkpoint on its own.
+
+### Host jobs
+
+A host sub-agent runs as a board job like an external worker. The Coordinator calls `open_host_job`, launches the sub-agent with the job ID, and calls `close_host_job` with its reply. The sub-agent runs `refract board prompt|context|post`, `refract ask`, and `refract update-steps`, each with `--job <id>`. The job has `owner = host` and a null process group. It uses no scheduler capacity and does not block an external job of the same project, session, and agent. It counts in live job lists, `shutdown_if_idle`, the checkpoint restore guard, and `review_of`. Stats count it as a job and skip it in token, failover, and new-session metrics.
+
+- The token goes to `<REFRACT_HOME>/host-tokens/<job-id>` with mode 0600 in a directory with mode 0700 (the mode has no effect on Windows). No tool response, log, or post holds it. Any process of the same OS user can read the file, as it can read `daemon.json`.
+- `[daemon] host_job_lease_s` (default 3600) is the lease. Each worker call with the token renews it. Past it, the job and its attempt become `interrupted`, and the server revokes the token, deletes the file, and expires an open question. A daemon restart also marks host jobs `interrupted` and deletes all old token files. `interrupted` does not prove that the sub-agent stopped.
+- `cancel`, dashboard Cancel, and dashboard Retry reject a host job with the next action "Stop the sub-agent in the host, then call close_host_job with state=cancelled.". `submit(from_job=<host job>)` returns `invalid_request`. `close_host_job` on a closed job returns `invalid_state` with the current state.
+- `review_of` accepts a host job ID. It compares the backend `claude` and the exact model alias, so a host job on `sonnet` excludes only a review target with model `sonnet`.
 
 ### MCP authentication
 
@@ -355,7 +390,7 @@ The full contract for Coordinator agents is in [`tool-contract.md`](../plugin/sk
 
 ## Worker questions
 
-Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. Running `refract update-steps` reads `{"steps":[{"title":str,"status":str}]}` as UTF-8 bytes from standard input and posts `{token, steps}` to `/steps` derived from `REFRACT_ASK_URL` (1 to 12 steps; status in `pending`, `in_progress`, `done`, `skipped`, `failed`; non-blank title up to 80 characters with no control characters). Unchanged step lists skip the database write and the `steps` hub event. A new attempt starts with no steps, `submit(from_job=...)` does not copy steps, and 7-day content pruning clears `steps`. The worker's tool shell must have `refract` on `PATH`.
+Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. A host sub-agent has neither, so it passes `--job <id>` instead; see [Host jobs](#host-jobs). Running `refract ask "<question>"` blocks until the Coordinator calls `answer` or `ask_timeout_s` passes. Running `refract update-steps` reads `{"steps":[{"title":str,"status":str}]}` as UTF-8 bytes from standard input and posts `{token, steps}` to `/steps` derived from `REFRACT_ASK_URL` (1 to 12 steps; status in `pending`, `in_progress`, `done`, `skipped`, `failed`; non-blank title up to 80 characters with no control characters). Unchanged step lists skip the database write and the `steps` hub event. A new attempt starts with no steps, `submit(from_job=...)` does not copy steps, and 7-day content pruning clears `steps`. The worker's tool shell must have `refract` on `PATH`.
 
 `refract serve` removes `REFRACT_TOKEN` from its environment at startup, and target `env` rejects `REFRACT_TOKEN` alongside `REFRACT_ASK_*` keys, so workers do not inherit `REFRACT_TOKEN` through the process environment. Workers still run as the same local user and can read `~/.refract/daemon.json`.
 
@@ -396,6 +431,7 @@ Read endpoints for the dashboard include:
 - `GET /dashboard/api/jobs/{job_id}`: job detail, including `attempts` in `seq` order using the same attempt format as MCP `wait`.
 - `GET /dashboard/api/boards`: every board as `{id, project, slug, status, current_phase, updated_at}`, listed in the Overview Boards pane.
 - `GET /dashboard/api/boards/{board_id}?after=&limit=`: board state, phases, claims, checkpoints, and up to `limit` posts after the post ID `after` (default 200, at most 500). The board page shows them, renders posts as Markdown, and compares two checkpoints.
+- `GET /dashboard/api/boards/{board_id}/phases/{phase}/journal`: the phase journal, the same `{phase, jobs, posts}` that `board_read(view="journal")` returns. The board page shows it for each phase.
 - `GET /dashboard/api/boards/{board_id}/diff?base=&target=`: changed paths and the patch between two checkpoints of the board, cut at 256 KiB with a `truncated` flag.
 - `GET /dashboard/api/mentions?root=&target=&after=`: posts of the project that mention `target` after the post ID `after`, for `refract watch`.
 - `GET /dashboard/api/stats`: local usage analytics for 1, 7, 30, or 365 day windows; see [Stats](#stats).
@@ -466,9 +502,9 @@ Token charts credit tokens to the attempt that used them, not to the job. For ea
 
 `refract stats` prints the job count, worker hours, success rate, failover saves, and model count. Use `--json` for every field, including `bucket_s` and `series`. The text output reads only the earlier fields and `new_sessions.total`, which it prints as `New worker sessions: <total>`.
 
-### Database schema 8
+### Database schema 9
 
-The database uses `PRAGMA user_version=8`. Schema 8 adds the tables `boards`, `phases`, `posts`, `mentions`, `board_reads`, `claims`, and `checkpoints`, and the nullable columns `jobs.board_id` and `jobs.phase`. Schema 7 added the column `attempts.new_session`, an integer that is `1` when the attempt started a new backend session, `0` when it continued a session, and `NULL` when the attempt was recorded before schema 7. Schema 5 added `resume` to the values that `attempts.reason` accepts, and schema 4 added `attempts.reasoning`. On start, a schema 1 database is backed up to `refract.db.1.bak` and migrated to schema 2, a schema 2 database is backed up to `refract.db.2.bak` and migrated to schema 3, a schema 3 database is backed up to `refract.db.3.bak` and migrated to schema 4, a schema 4 database is backed up to `refract.db.4.bak` and migrated to schema 5, a schema 5 database is backed up to `refract.db.5.bak` and migrated to schema 6, a schema 6 database is backed up to `refract.db.6.bak` and migrated to schema 7, and a schema 7 database is backed up to `refract.db.7.bak` and migrated to schema 8. Each step runs in one transaction and copies the `-wal` and `-shm` files with the backup. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 8 database; see [Restart policy](#restart-policy).
+The database uses `PRAGMA user_version=9`. Schema 9 adds `jobs.owner` (`daemon` or `host`), the `phases` columns `summary`, `spec_status`, and `quality_status`, and the `board_debt` table, rebuilds `posts` for the kinds `result`, `question`, and `answer`, and moves the state keys `debt` and `completed_phases` into rows. Schema 8 added the tables `boards`, `phases`, `posts`, `mentions`, `board_reads`, `claims`, and `checkpoints`, and the nullable columns `jobs.board_id` and `jobs.phase`. Schema 7 added the column `attempts.new_session`, an integer that is `1` when the attempt started a new backend session, `0` when it continued a session, and `NULL` when the attempt was recorded before schema 7. Schema 5 added `resume` to the values that `attempts.reason` accepts, and schema 4 added `attempts.reasoning`. On start, a schema 1 database is backed up to `refract.db.1.bak` and migrated to schema 2, a schema 2 database is backed up to `refract.db.2.bak` and migrated to schema 3, a schema 3 database is backed up to `refract.db.3.bak` and migrated to schema 4, a schema 4 database is backed up to `refract.db.4.bak` and migrated to schema 5, a schema 5 database is backed up to `refract.db.5.bak` and migrated to schema 6, a schema 6 database is backed up to `refract.db.6.bak` and migrated to schema 7, a schema 7 database is backed up to `refract.db.7.bak` and migrated to schema 8, and a schema 8 database is backed up to `refract.db.8.bak` and migrated to schema 9. Each step runs in one transaction and copies the `-wal` and `-shm` files with the backup. A database with any other `user_version` is retired to `refract.db.<user_version>.bak`, with its `-wal` and `-shm` files, and replaced with a new schema 9 database; see [Restart policy](#restart-policy).
 
 ## Environment variables
 

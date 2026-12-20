@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import os
 import sys
-import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from refract.api.mcp.checkpoint_patch import write_patch
 from refract.api.mcp.responses import (
     ENVELOPE_MARGIN_BYTES,
     _fits_response,
@@ -35,12 +34,15 @@ from refract.models import OrchestrationError
 from refract.runner.submission import plan_error
 from refract.runtime import Runtime
 from refract.store.boards import MAX_POST_BYTES, BoardView, CheckpointView, PostKind, claim_key
+from refract.store.journal import post_header
 from refract.store.pool import run_db, run_sync
 
 MAX_READ_LIMIT = 200
+MAX_POST_IDS = 20
 # Claims compare case-insensitive paths on the platforms whose default file systems ignore case.
 CASEFOLD_CLAIMS = sys.platform in ("win32", "darwin")
-WriteOp = Literal["create", "state", "phase", "claims", "release"]
+WriteOp = Literal["create", "state", "phase", "claims", "release", "debt_add", "debt_remove"]
+ReadView = Literal["", "journal"]
 CheckpointOp = Literal["capture", "diff", "restore"]
 _MAX_LISTED_PATHS = 20
 _DIFF_NOTE = "Paths that the checkpoint excludes, such as secrets and [checkpoint] exclude globs, do not appear."
@@ -50,32 +52,47 @@ _WRITE_KEYS: dict[str, frozenset[str]] = {
     "state": frozenset({"status", "state"}),
     "claims": frozenset({"claims"}),
     "release": frozenset({"phase"}),
+    "debt_add": frozenset({"phase", "item", "owner"}),
+    "debt_remove": frozenset({"id"}),
 }
+# Rows hold these now; `op=state` cannot write them into the state object.
+_ROW_STATE_KEYS = ("debt", "completed_phases")
 
 _READ_DESCRIPTION = (
     "Read the plan boards of the project that contains path. Without slug, returns {boards}. With slug, returns "
-    "{board, checkpoints, posts, next_after, truncated, result_path}: the board state, phases, and claims, and up to "
-    "limit posts with an ID above after. phase limits the phases, claims, checkpoints, and posts to one phase. "
-    "If truncated is true, read the full page at result_path. Read the next page with after=next_after."
+    "{board, checkpoints, debt, posts, next_after, truncated, result_path}: the board state, phases, claims, and debt "
+    "rows, and up to limit post headers with an ID above after. A header has id, phase, kind, author_kind, "
+    "author_job_id, mentions, created_at, size_bytes, and first_line, and no body. phase limits the phases, claims, "
+    "checkpoints, debt, and posts to one phase. post_ids lists at most 20 post IDs and returns {posts, truncated, "
+    "result_path} with the full body of each; it ignores phase, after, and limit. view=journal with phase returns "
+    "{phase, jobs, posts, truncated, result_path}: the phase row, the jobs of the phase, and the phase post headers. "
+    "If truncated is true, read the full page at result_path, a .json file. Read the next page with after=next_after."
 )
 _WRITE_DESCRIPTION = (
     "Change a plan board. op=create takes data {phases: [{number, title, files, depends_on}]} and ignores "
     "expected_revision. op=state takes data {status, state}. op=phase takes data {number} plus the phase fields "
-    "to set. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each listed phase. "
-    "op=release takes data {phase}. Every other op needs expected_revision from board_read; a stale revision "
-    "returns invalid_state. Returns {board}."
+    "to set: title, status, files, depends_on, base_checkpoint, impl_checkpoint, impl_job, review_job, summary, "
+    "spec_status, and quality_status, which take PASS, PASS_WITH_DEBT, FAIL, or null. Complete a phase with op=phase, "
+    "status=done, and summary. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each "
+    "listed phase. op=release takes data {phase}. op=debt_add takes data {phase, item, owner} and op=debt_remove takes "
+    "data {id}; board_read lists the debt rows. op=state rejects the keys debt and completed_phases. Every other op "
+    "needs expected_revision from board_read; a stale revision returns invalid_state. Returns {board}."
 )
 _CHECKPOINT_DESCRIPTION = (
     "Capture, diff, or restore project files for a plan board. op=capture stores a snapshot with label and phase and "
     "returns {checkpoint}. op=diff compares checkpoint IDs base and target, writes a patch file, and returns "
     "{changed, unclaimed, patch_path, note}; each changed path names the phase whose claim covers it, or null. "
+    "A changed path that matches [checkpoint] patch_exclude has patch_excluded true and one line, no text, in the patch. "
     "op=restore makes the paths match checkpoint target, refuses unless they match checkpoint expected now or while "
     "a project job is queued or running, and returns {pre_restore, written}. paths limits diff and restore."
 )
 _POST_DESCRIPTION = (
-    "Append a Coordinator post to a plan board. kind is prompt, note, journal, review, message, or decision. "
-    "mentions lists phase:<N>, job:<id>, role:<name>, or all. body is at most 65536 UTF-8 bytes. Returns {post}."
+    "Append a Coordinator post to a plan board. kind is prompt, note, journal, review, message, decision, or result. "
+    "The server writes question and answer posts. mentions lists phase:<N>, job:<id>, role:<name>, or all. body is at most 65536 UTF-8 bytes. Returns {post}."
 )
+
+
+SERVER_POST_KINDS = frozenset({"question", "answer"})
 
 
 def _invalid(message: str, next_action: str) -> OrchestrationError:
@@ -96,7 +113,7 @@ def _fit(payload: dict[str, Any], items_keys: tuple[str, ...], spill_dir: Path, 
     if _fits(payload):
         return text
     name = f"{prefix}-{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
-    fitted = {**payload, "truncated": True, "result_path": str(materialize_result(spill_dir, name, text))}
+    fitted = {**payload, "truncated": True, "result_path": str(materialize_result(spill_dir, name, text, ".json"))}
     for items_key in items_keys:
         items = [
             {key: value for key, value in item.items() if key != "body"} if isinstance(item, dict) else item
@@ -152,6 +169,11 @@ async def board_read(
     phase: Annotated[int | None, Field(description="Phase number that limits the response to one phase.", ge=1)] = None,
     after: Annotated[int, Field(description="Return only posts with an ID above this value.", ge=0)] = 0,
     limit: Annotated[int, Field(description="Maximum number of posts, 1 to 200.", ge=1, le=MAX_READ_LIMIT)] = 50,
+    post_ids: Annotated[
+        tuple[Annotated[int, Field(ge=1)], ...],
+        Field(description="Post IDs to read in full, at most 20. Ignores phase, after, and limit."),
+    ] = (),
+    view: Annotated[ReadView, Field(description="Empty for the board, or journal with phase for the phase journal.")] = "",
 ) -> str:
     runtime = _runtime(ctx)
     project = await run_sync(runtime.resolve_project, path)
@@ -160,6 +182,29 @@ async def board_read(
         payload = {"boards": [_summary(board) for board in listed], "truncated": False, "result_path": None}
         return _fit(payload, ("boards",), _spill_dir(runtime), f"boards-{project.id}")
     board = await _board(runtime, project.id, slug)
+    if post_ids and view:
+        raise _invalid("Pass post_ids or view, not both.", "Read the posts with post_ids, or the journal with view.")
+    if len(post_ids) > MAX_POST_IDS:
+        raise _invalid(
+            f"post_ids lists {len(post_ids)} IDs; the limit is {MAX_POST_IDS}.",
+            f"Read at most {MAX_POST_IDS} posts for each call; split the IDs across calls.",
+        )
+    if view == "journal":
+        if phase is None:
+            raise _invalid("view=journal needs phase.", "Pass phase with a phase number from board_read.")
+        journal = await run_db(runtime.database.phase_journal, board.id, phase)
+        payload = {**journal, "truncated": False, "result_path": None}
+        return _fit(payload, ("posts", "jobs"), _spill_dir(runtime), f"journal-{board.id}-{phase}")
+    if post_ids:
+        found = await run_db(runtime.database.posts_by_id, board.id, post_ids)
+        missing = sorted(set(post_ids) - {item.id for item in found})
+        if missing:
+            raise _invalid(
+                f"Posts {', '.join(map(str, missing))} do not exist on board {slug!r}.",
+                "Pass post IDs from the post headers of board_read.",
+            )
+        payload = {"posts": [{**post_header(item), "body": item.body} for item in found], "truncated": False, "result_path": None}
+        return _fit(payload, ("posts",), _spill_dir(runtime), f"posts-{board.id}")
     phases = [dataclasses.asdict(item) for item in board.phases if phase is None or item.number == phase]
     if phase is not None and not phases:
         raise _invalid(f"Phase {phase} does not exist on board {slug!r}.", "Pass a phase number from board_read.")
@@ -169,10 +214,12 @@ async def board_read(
         for item in await run_db(runtime.database.checkpoints, board.id)
         if phase is None or item.phase == phase
     ]
-    posts = [
+    debt = [
         {key: value for key, value in dataclasses.asdict(item).items() if key != "board_id"}
-        for item in await run_db(runtime.database.posts, board.id, phase=phase, after=after, limit=limit)
+        for item in await run_db(runtime.database.debt, board.id)
+        if phase is None or item.phase == phase
     ]
+    posts = [post_header(item) for item in await run_db(runtime.database.posts, board.id, phase=phase, after=after, limit=limit)]
     payload = {
         "board": {
             "id": board.id, "slug": board.slug, "status": board.status, "revision": board.revision,
@@ -180,12 +227,13 @@ async def board_read(
             "created_at": board.created_at, "updated_at": board.updated_at,
         },
         "checkpoints": checkpoints,
+        "debt": debt,
         "posts": posts,
         "next_after": posts[-1]["id"] if posts else after,
         "truncated": False,
         "result_path": None,
     }
-    return _fit(payload, ("posts",), _spill_dir(runtime), f"board-{board.id}")
+    return _fit(payload, ("posts", "debt"), _spill_dir(runtime), f"board-{board.id}")
 
 
 @_tool(
@@ -198,13 +246,21 @@ async def board_read(
 async def board_write(
     path: Annotated[str, Field(description=_PATH_DESCRIPTION, min_length=1)],
     slug: Annotated[str, Field(description="Plan slug, lowercase kebab-case.", min_length=1)],
-    op: Annotated[WriteOp, Field(description="create, state, phase, claims, or release.")],
+    op: Annotated[WriteOp, Field(description="create, state, phase, claims, release, debt_add, or debt_remove.")],
     data: Annotated[dict[str, Any], Field(description="Operation data, as the tool description gives for each op.")],
     ctx: Context,
     expected_revision: Annotated[int, Field(description="Board revision from board_read; op=create ignores it.", ge=0)] = 0,
 ) -> str:
     runtime = _runtime(ctx)
     database = runtime.database
+    if op == "state":
+        state_data = data.get("state")
+        found = [key for key in _ROW_STATE_KEYS if key in data or (isinstance(state_data, dict) and key in state_data)]
+        if found:
+            raise _invalid(
+                f"op=state does not accept {', '.join(found)}; the board keeps them in rows.",
+                "Record debt with op=debt_add and op=debt_remove, and a completed phase with op=phase status=done and summary.",
+            )
     allowed = _WRITE_KEYS.get(op)
     if allowed is not None and set(data) - allowed:
         raise _invalid(
@@ -230,6 +286,18 @@ async def board_write(
             fields = {key: value for key, value in data.items() if key != "number"}
             number = _phase_number(data.get("number"), "data.number")
             board = await run_db(database.update_phase, current.id, expected_revision, number, fields)
+        elif op == "debt_add":
+            if not {"phase", "item", "owner"} <= set(data):
+                raise _invalid("op=debt_add needs data.phase, data.item, and data.owner.", "Pass data {phase, item, owner}.")
+            number = _phase_number(data["phase"], "data.phase")
+            board = await run_db(
+                database.add_debt, current.id, expected_revision, phase=number, item=data["item"], owner=data["owner"],
+            )
+        elif op == "debt_remove":
+            debt_id = data.get("id")
+            if not isinstance(debt_id, int) or isinstance(debt_id, bool) or debt_id < 1:
+                raise _invalid("op=debt_remove needs data.id as a debt ID from board_read.", "Pass data {id}.")
+            board = await run_db(database.remove_debt, current.id, expected_revision, debt_id)
         elif op == "claims":
             raw = data.get("claims")
             if not isinstance(raw, dict) or not all(isinstance(paths, list) for paths in raw.values()):
@@ -259,7 +327,7 @@ async def board_write(
 async def board_post(
     path: Annotated[str, Field(description=_PATH_DESCRIPTION, min_length=1)],
     slug: Annotated[str, Field(description="Plan slug.", min_length=1)],
-    kind: Annotated[PostKind, Field(description="prompt, note, journal, review, message, or decision.")],
+    kind: Annotated[PostKind, Field(description="prompt, note, journal, review, message, decision, or result.")],
     body: Annotated[str, Field(description="Post text, at most 65536 UTF-8 bytes.", min_length=1)],
     ctx: Context,
     phase: Annotated[int | None, Field(description="Phase number of the post; empty for the whole board.", ge=1)] = None,
@@ -268,6 +336,8 @@ async def board_post(
     ] = (),
 ) -> str:
     runtime = _runtime(ctx)
+    if kind in SERVER_POST_KINDS:
+        raise _invalid(f"The server writes {kind} posts.", "Answer with the answer tool; do not post question or answer.")
     size = len(body.encode("utf-8"))
     if size > MAX_POST_BYTES:
         raise _invalid(f"Post body is {size} bytes; the limit is {MAX_POST_BYTES}.", "Post a shorter summary.")
@@ -317,7 +387,7 @@ async def _policy(runtime: Runtime, root: Path) -> CheckpointPolicy:
     except ValueError as exc:
         raise plan_error(exc) from exc
     settings = catalog.checkpoint
-    return CheckpointPolicy(settings.max_bytes, settings.max_file_bytes, tuple(settings.exclude))
+    return CheckpointPolicy(settings.max_bytes, settings.max_file_bytes, tuple(settings.exclude), tuple(settings.patch_exclude))
 
 
 async def _checkpoint_row(runtime: Runtime, board: BoardView, checkpoint_id: str, label: str) -> CheckpointView:
@@ -335,16 +405,6 @@ def _claim_phase(path: str, claims: dict[int, tuple[str, ...]]) -> int | None:
             if key == claimed_key or key.startswith(claimed_key + "/"):
                 return phase
     return None
-
-
-def _write_patch(directory: Path, patch: str) -> Path:
-    """Write the patch to a new owner-only file in directory."""
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = directory / f"{uuid.uuid4()}.patch"
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(patch.encode("utf-8"))
-    return target
 
 
 @_tool(
@@ -393,17 +453,22 @@ async def checkpoint(
         if op == "diff":
             older = await _checkpoint_row(runtime, board, base, "base")
             newer = await _checkpoint_row(runtime, board, target, "target")
-            result = await run_sync(diff, store, older.manifest_sha, newer.manifest_sha, selected)
-            patch_path = await run_sync(_write_patch, _home(runtime) / "diffs", result.patch)
+            policy = await _policy(runtime, root)
+            result = await run_sync(diff, store, older.manifest_sha, newer.manifest_sha, selected, policy.patch_exclude)
+            patch_path = await run_sync(write_patch, _home(runtime) / "diffs", result.patch)
             changed = [
-                {"path": item.path, "status": item.status, "binary": item.binary, "phase": _claim_phase(item.path, board.claims)}
+                {
+                    "path": item.path, "status": item.status, "binary": item.binary,
+                    "phase": _claim_phase(item.path, board.claims), **({"patch_excluded": True} if item.patch_excluded else {}),
+                }
                 for item in result.changed
             ]
+            left_out = sum(item.patch_excluded for item in result.changed)
             payload = {
                 "changed": changed,
                 "unclaimed": [item["path"] for item in changed if item["phase"] is None],
                 "patch_path": str(patch_path),
-                "note": _DIFF_NOTE,
+                "note": f"{_DIFF_NOTE} {left_out} changed paths match [checkpoint] patch_exclude; the patch has one line and no text for each.",
                 "truncated": False,
                 "result_path": None,
             }

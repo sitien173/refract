@@ -35,7 +35,17 @@ board `BLOCKED` and ask the user to add `[checkpoint] exclude` patterns to
 `{changed, unclaimed, patch_path, note}`. Each `changed` row names the phase
 whose claim covers the path, or null. `unclaimed` lists the changed paths
 outside every claim. `patch_path` is a unified diff file for the reviewer.
-`note` says when excluded or secret paths were left out.
+`note` says when excluded or secret paths were left out, and counts the paths
+that `patch_exclude` left out of the patch text.
+
+A path that matches `[checkpoint] patch_exclude` stays in `changed` with
+`patch_excluded: true` and keeps its claim attribution. It stays in
+`unclaimed` when no claim covers it. The patch holds one line for it, `Generated
+file a/<path> and b/<path> differ`, and no text. Judge such a path by its
+declared check, such as `pnpm run check:bundle`, not by its text. The user sets
+`patch_exclude` by hand in `<repo>/.refract/config.toml`. A pattern that
+matches a hand-written source file hides its text from the reviewer: report that
+file to the user.
 
 | Range | Base | Target | `paths` |
 |---|---|---|---|

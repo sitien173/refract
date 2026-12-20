@@ -40,7 +40,9 @@ checkpoints, and the plan board. Workers edit files. You judge, record, and repo
   status rules.
 
 The Refract calls below describe Executor `external`. Other Executors run the
-same gates and checkpoint rules through `executors.md`.
+same gates and checkpoint rules through `executors.md`. Under `subagent` and
+`hybrid`, each sub-agent is a host job: open it with `open_host_job`, close it
+with `close_host_job`, and post no copy of its notes or reply.
 
 ## Refract Contract
 
@@ -89,14 +91,16 @@ commits, resets, or checks Git state.
    `list(path)`. Inside Git, Refract uses the Git root. Outside Git, it uses
    the directory itself. If unavailable, report it once: planning continues,
    and Execute and Review wait for the daemon. Tell the user "Start `refract serve`".
-2. Read the board with `board_read(path, slug)`. Without a board,
-   `writing-plans` creates it.
+2. Read the board with `board_read(path, slug)`. It returns post headers, not
+   bodies; read a body with `post_ids`. Without a board, `writing-plans`
+   creates it.
 3. Reconcile with `list(path)`, the board phase rows, and the checkpoints; act
    on the first match:
 
 | Board | Jobs | Action |
 |---|---|---|
 | Unreachable, because the daemon is down | Unknown | Stop. Report "Start `refract serve`", then resume from this table. |
+| Phase row names a host job | That job `running` | The session that launched it ended. Confirm the sub-agent stopped, call `close_host_job` with `state=failed`, capture a `candidate`, and continue from this table. |
 | Phase row names a job | That job active | Wait for it. No source edits. |
 | Phase row names a job | That job terminal, also `interrupted` after a daemon restart | Capture a `candidate` when none exists after that job. Read its result and resume at its gate. |
 | No pending job | None active | Continue from `next_action`. |
@@ -136,7 +140,12 @@ and the phase `base` capture.
    Under another Executor, run the same prompt per
    [executors.md](references/executors.md#running-jobs).
 2. Record the job ID on the phase row, then wait for the terminal result.
-   Answer each `pending_question` from the plan or the user.
+   Answer each `pending_question` from the plan or the user with
+   `answer(job_id, answer, question_id)`. **Claim rule:** before an answer
+   that grants a path outside the phase claims, add the path to the phase
+   `Files` in `PLAN.md`, set the claims with `board_write op=claims` (it
+   replaces the claims of the phase, so list the old paths too), and post a
+   `decision` that names the question and the path. Then answer.
 3. Capture a `candidate` and diff it against the phase `base`. Compare the
    changed paths with ERP `FILES MODIFIED` and the phase claims. A path in
    `unclaimed` or claimed by another phase is a specification failure for Gate 3.
@@ -196,7 +205,8 @@ Derive each status by the first matching rule:
 | Only non-blocking findings, each with a named owner | `PASS_WITH_DEBT` |
 | None | `PASS` |
 
-Record debt with its owner in a `review` post and in the board `debt`.
+Record debt with its owner in a `review` post and with `board_write op=debt_add`.
+Set `spec_status` and `quality_status` on the phase row with `op=phase`.
 
 ```text
 # CODE QUALITY REVIEW

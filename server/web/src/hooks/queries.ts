@@ -13,6 +13,7 @@ import {
   getBoards,
   getJob,
   getOverview,
+  getPhaseJournal,
   getQuotas,
   getSession,
   getSessionAsks,
@@ -23,6 +24,7 @@ import {
   login,
   logout,
   type Overview,
+  type PhaseJournal,
   type Quotas,
   type Session,
   type SessionAskAnswerBody,
@@ -184,6 +186,24 @@ export function useBoardDiff(
     },
     enabled: Boolean(id && range),
     staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+export function usePhaseJournal(
+  boardId: string | null,
+  phase: number | null,
+  options?: { load?: (boardId: string, phase: number, signal?: AbortSignal) => Promise<PhaseJournal> },
+) {
+  const load = options?.load ?? getPhaseJournal;
+
+  return useQuery({
+    queryKey: ["boards", boardId, "phases", phase, "journal"],
+    queryFn: ({ signal }) => {
+      if (!boardId || phase === null) throw new Error("Board and phase required");
+      return load(boardId, phase, signal);
+    },
+    enabled: Boolean(boardId) && phase !== null,
+    refetchInterval: (q) => (q.state.error ? ERROR_POLL_MS : FALLBACK_POLL_MS),
   });
 }
 

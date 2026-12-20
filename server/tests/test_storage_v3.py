@@ -16,14 +16,14 @@ from refract.store.database import Database
 
 V3_TABLES = {
     "projects", "jobs", "attempts", "questions", "session_routes", "backend_sessions", "target_health",
-    "boards", "phases", "posts", "mentions", "board_reads", "claims", "checkpoints",
+    "boards", "phases", "posts", "mentions", "board_reads", "claims", "checkpoints", "board_debt",
 }
 V3_COLUMNS = {
     "projects": {"id", "root", "created_at"},
     "jobs": {
         "id", "project_id", "agent", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
         "failure_kind", "error", "next_target", "result", "events_committed", "content_pruned", "pgid", "plan_json",
-        "created_at", "started_at", "finished_at", "updated_at", "dismissed", "board_id", "phase",
+        "created_at", "started_at", "finished_at", "updated_at", "dismissed", "board_id", "phase", "owner",
     },
     "attempts": {
         "id", "job_id", "seq", "reason", "target", "backend", "model", "state", "failure_kind", "replay_safe",
@@ -36,6 +36,12 @@ V3_COLUMNS = {
     "target_health": {
         "target_id", "consecutive_failures", "circuit_open_until", "last_success_at", "cooldown_s", "probe_job_id",
     },
+    "phases": {
+        "board_id", "number", "title", "status", "files_json", "depends_json", "base_checkpoint", "impl_checkpoint",
+        "impl_job", "review_job", "updated_at", "summary", "spec_status", "quality_status",
+    },
+    "posts": {"id", "board_id", "phase", "author_kind", "author_job_id", "kind", "body", "created_at"},
+    "board_debt": {"id", "board_id", "phase", "item", "owner", "created_at"},
 }
 TOKEN_COLUMNS = ("tok_context_used", "tok_context_window", "tok_input", "tok_output", "tok_cache_read", "tok_cache_write")
 
@@ -121,7 +127,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 8
+    assert _user_version(path) == 9
 
 
 def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
@@ -131,6 +137,9 @@ def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
     assert _tables(path) == V3_TABLES
     for table, columns in V3_COLUMNS.items():
         assert _columns(path, table) == columns, table
+    with closing(sqlite3.connect(path)) as connection:
+        indexes = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='posts'")}
+    assert indexes == {"posts_board_idx", "posts_result_job_idx"}
 
 
 def test_finish_stores_flat_tokens_and_leaves_unknown_counters_null(tmp_path: Path) -> None:
@@ -199,7 +208,7 @@ def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 8
+    assert _user_version(path) == 9
 
 
 def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:

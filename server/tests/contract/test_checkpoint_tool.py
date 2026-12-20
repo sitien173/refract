@@ -131,6 +131,50 @@ async def test_diff_assigns_each_changed_path_to_its_claim_phase(tmp_path, monke
 
 
 @pytest.mark.asyncio
+async def test_diff_patch_exclude_hides_text_but_not_the_path_or_its_claim(tmp_path, monkeypatch):
+    root = _plain(tmp_path)
+    (root / ".refract").mkdir()
+    (root / ".refract" / "config.toml").write_text('[checkpoint]\npatch_exclude = ["gen/"]\n', encoding="utf-8")
+    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+        base = await _board(client, root)
+        start = await _capture(client, base, "wave-base")
+        (root / "src" / "a.py").write_text("two\n", encoding="utf-8")
+        (root / "docs" / "gen").mkdir(parents=True)
+        (root / "docs" / "gen" / "out.js").write_text("generated claimed\n", encoding="utf-8")
+        (root / "gen").mkdir()
+        (root / "gen" / "other.js").write_text("generated stray\n", encoding="utf-8")
+        end = await _capture(client, base, "wave-end")
+        diffed = await _call(client, "checkpoint", {**base, "op": "diff", "base": start["id"], "target": end["id"]})
+        assert diffed["changed"] == [
+            {"path": "docs/gen/out.js", "status": "added", "binary": False, "phase": 2, "patch_excluded": True},
+            {"path": "gen/other.js", "status": "added", "binary": False, "phase": None, "patch_excluded": True},
+            {"path": "src/a.py", "status": "modified", "binary": False, "phase": 1},
+        ]
+        assert diffed["unclaimed"] == ["gen/other.js"]
+        assert "2 changed paths match [checkpoint] patch_exclude" in diffed["note"]
+        text = Path(diffed["patch_path"]).read_text(encoding="utf-8")
+        assert "Generated file a/docs/gen/out.js and b/docs/gen/out.js differ\n" in text
+        assert "Generated file a/gen/other.js and b/gen/other.js differ\n" in text
+        assert "generated" not in text
+        assert "-one" in text and "+two" in text
+
+
+@pytest.mark.asyncio
+async def test_diff_without_patch_exclude_reports_zero_and_keeps_the_text(tmp_path, monkeypatch):
+    root = _plain(tmp_path)
+    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+        base = await _board(client, root)
+        start = await _capture(client, base, "wave-base")
+        (root / "gen").mkdir()
+        (root / "gen" / "other.js").write_text("generated stray\n", encoding="utf-8")
+        end = await _capture(client, base, "wave-end")
+        diffed = await _call(client, "checkpoint", {**base, "op": "diff", "base": start["id"], "target": end["id"]})
+        assert "patch_excluded" not in diffed["changed"][0]
+        assert "0 changed paths match [checkpoint] patch_exclude" in diffed["note"]
+        assert "+generated stray" in Path(diffed["patch_path"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
 async def test_restore_is_refused_while_a_project_job_is_active(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):

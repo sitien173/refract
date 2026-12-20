@@ -91,7 +91,7 @@ _TERMINAL = tuple(sorted(TERMINAL_STATES))
 _ROWS = (
     "SELECT job_id, finished_at, profile, agent, state, failure_kind,"
     " target, model, duration_ms, tok_input, tok_output, tok_cache_read, tok_cache_write,"
-    " backend, attempt_count, fallback_count"
+    " backend, attempt_count, fallback_count, owner"
     " FROM ("
     " SELECT j.id AS job_id, COALESCE(j.finished_at, j.updated_at) AS finished_at,"
     " j.profile, j.agent, j.state, j.failure_kind,"
@@ -101,7 +101,7 @@ _ROWS = (
     " SUM(a.tok_cache_write) AS tok_cache_write,"
     " COALESCE(a.backend, '') AS backend, COUNT(a.id) AS attempt_count,"
     " SUM(CASE WHEN a.reason='fallback' THEN 1 ELSE 0 END) AS fallback_count,"
-    " MAX(a.seq) AS _max_seq"
+    " MAX(a.seq) AS _max_seq, j.owner AS owner"
     " FROM jobs j LEFT JOIN attempts a ON a.job_id=j.id"
     f" WHERE j.state IN ({','.join('?' for _ in _TERMINAL)})"
     " AND COALESCE(j.finished_at, j.updated_at) >= ?"
@@ -115,8 +115,9 @@ _ATTEMPT_ROWS = (
     " FROM attempts a"
     " LEFT JOIN jobs j ON j.id = a.job_id"
     " LEFT JOIN projects p ON p.id = j.project_id"
-    " WHERE (a.started_at >= ? AND a.started_at < ?)"
-    " OR (a.finished_at >= ? AND a.finished_at < ?)"
+    " WHERE ((a.started_at >= ? AND a.started_at < ?)"
+    " OR (a.finished_at >= ? AND a.finished_at < ?))"
+    " AND COALESCE(j.owner, 'daemon') != 'host'"
 )
 
 
@@ -333,6 +334,9 @@ def get_stats(
         if state in {"succeeded", "failed"}:
             daily.setdefault(day, {"succeeded": 0, "failed": 0})
             daily[day][state] += 1
+        if row["owner"] == "host":
+            # A host job counts as a job; it has no routing, failover, or token data.
+            continue
         if state == "succeeded":
             if row["attempt_count"] == 0:
                 unknown_skipped_targets += 1

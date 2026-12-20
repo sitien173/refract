@@ -54,8 +54,8 @@ This skill owns the folder-plan phase procedure. Load
    `implementer-prompt.md`, then Gate 3 with its bounded review-fix loop.
 9. **Finalize phase** per
     [review.md](../coordinating-work/references/review.md#finalize-phase). Set the board
-    `current_phase` and `next_action` to the next phase, emit the phase report,
-    and stop after the last phase of the wave.
+    `current_phase` and `next_action` to the next phase, emit the phase report
+    from the phase journal view, and stop after the last phase of the wave.
 10. **Finalize plan** after the final phase using the sole
     [consolidation procedure](../coordinating-work/references/checkpoints.md#consolidation).
 
@@ -63,8 +63,9 @@ This skill owns the folder-plan phase procedure. Load
 
 - A phase you implement yourself, for example after the user cancels its job,
   has no independent review. Record Quality as open debt, never as `PASS`.
-- A phase that routes no worker still gets its `prompt`, `note`, and `journal`
-  posts. Without them, closeout rebuilds follow-ups from memory.
+- A phase that routes no worker still gets its `prompt` and `note` posts, and
+  an ERP `result` post. Without them, closeout rebuilds follow-ups from memory.
+  A sub-agent phase gets them from its host job: post no copy.
 
 ## Output Format
 

@@ -13,16 +13,10 @@ from typing import Any
 
 from refract.logging_setup import get_logger
 from refract.models import JobResult, JobView, ProjectView
-from refract.store import attempts, boards, health, jobs, questions, schema, sessions
+from refract.store import attempts, health, jobs, questions, schema, sessions
 from refract.store.attempts import TOKEN_COLUMNS as _TOKEN_COLUMNS
-from refract.store.boards import (
-    AuthorKind,
-    BoardStatus,
-    BoardView,
-    CheckpointView,
-    PostKind,
-    PostView,
-)
+from refract.store.boards import AuthorKind
+from refract.store.database_boards import BoardMethods
 from refract.store.jobs import decode_cursor, encode_cursor
 from refract.store.pool import Pool
 from refract.store.transcripts import Transcripts
@@ -31,7 +25,7 @@ __all__ = ["Database", "decode_cursor", "encode_cursor"]
 log = get_logger("database")
 
 
-class Database:
+class Database(BoardMethods):
     def __init__(self, path: Path) -> None:
         schema.initialize(path)
         self._path = path
@@ -81,81 +75,6 @@ class Database:
     def projects(self) -> list[ProjectView]:
         return [ProjectView(**row) for row in jobs.list_projects(self._connection)]
 
-    # Boards
-
-    def create_board(self, project_id: str, slug: str, phases: list[dict[str, Any]]) -> BoardView:
-        return boards.create(self._connection, project_id, slug, phases)
-
-    def board(self, project_id: str, slug: str) -> BoardView | None:
-        return boards.get(self._connection, project_id, slug)
-
-    def board_by_id(self, board_id: str) -> BoardView | None:
-        return boards.get_by_id(self._connection, board_id)
-
-    def boards(self, project_id: str | None = None) -> list[BoardView]:
-        return boards.list_boards(self._connection, project_id)
-
-    def write_board_state(
-        self, board_id: str, expected_revision: int, *,
-        status: BoardStatus | None = None, state: dict[str, Any] | None = None,
-    ) -> BoardView:
-        return boards.write_state(self._connection, board_id, expected_revision, status=status, state=state)
-
-    def update_phase(self, board_id: str, expected_revision: int, number: int, fields: dict[str, Any]) -> BoardView:
-        return boards.update_phase(self._connection, board_id, expected_revision, number, fields)
-
-    def set_claims(
-        self, board_id: str, expected_revision: int, claims: dict[int, list[str]], *, casefold: bool,
-    ) -> BoardView:
-        return boards.set_claims(self._connection, board_id, expected_revision, claims, casefold=casefold)
-
-    def release_claims(self, board_id: str, expected_revision: int, phase: int) -> BoardView:
-        return boards.release_claims(self._connection, board_id, expected_revision, phase)
-
-    def add_post(
-        self, board_id: str, *, phase: int | None, author_kind: AuthorKind, author_job_id: str | None,
-        kind: PostKind, body: str, mentions: list[str],
-    ) -> PostView:
-        return boards.add_post(
-            self._connection, board_id, phase=phase, author_kind=author_kind, author_job_id=author_job_id,
-            kind=kind, body=body, mentions=mentions,
-        )
-
-    def posts(
-        self, board_id: str, *, phase: int | None = None, after: int = 0, limit: int = 50,
-        mention_targets: list[str] | None = None, kind: str | None = None,
-    ) -> list[PostView]:
-        return boards.list_posts(
-            self._connection, board_id, phase=phase, after=after, limit=limit, mention_targets=mention_targets, kind=kind,
-        )
-
-    def project_mentions(
-        self, project_id: str, target: str, after: int | None, limit: int = 50,
-    ) -> tuple[list[tuple[str, PostView]], int]:
-        return boards.project_mentions(self._connection, project_id, target, after, limit)
-
-    def last_post(self, board_id: str, *, phase: int | None, kind: str) -> PostView | None:
-        return boards.last_post(self._connection, board_id, phase=phase, kind=kind)
-
-    def mark_read(self, board_id: str, reader: str, last_post_id: int) -> None:
-        boards.mark_read(self._connection, board_id, reader, last_post_id)
-
-    def last_read(self, board_id: str, reader: str) -> int:
-        return boards.last_read(self._connection, board_id, reader)
-
-    def add_checkpoint(
-        self, board_id: str, *, phase: int | None, label: str, manifest_sha: str, files: int, bytes_: int,
-    ) -> CheckpointView:
-        return boards.add_checkpoint(
-            self._connection, board_id, phase=phase, label=label, manifest_sha=manifest_sha, files=files, bytes_=bytes_,
-        )
-
-    def checkpoint(self, checkpoint_id: str) -> CheckpointView | None:
-        return boards.get_checkpoint(self._connection, checkpoint_id)
-
-    def checkpoints(self, board_id: str) -> list[CheckpointView]:
-        return boards.list_checkpoints(self._connection, board_id)
-
     # Jobs
 
     def create_job(
@@ -168,6 +87,25 @@ class Database:
             prompt=prompt, plan_json=plan_json, session=session, fresh=fresh, from_job=from_job,
             board_id=board_id, phase=phase,
         )
+
+    def open_host_job(
+        self, *, job_id: str, project_id: str, agent: str, session: str, prompt: str, plan_json: str,
+        board_id: str, phase: int, model: str,
+    ) -> int:
+        """Write a running host job and its attempt 1 in one transaction; returns the attempt id."""
+        with self._pool.transaction() as conn:
+            jobs.create_host(
+                conn, job_id=job_id, project_id=project_id, agent=agent, profile="host", prompt=prompt,
+                plan_json=plan_json, session=session, board_id=board_id, phase=phase,
+            )
+            return attempts.begin_host(conn, job_id, model)
+
+    def finish_host_job(self, job_id: str, state: str, *, text: str = "", error: str = "") -> bool:
+        """Finish a running host job; false when it is not a running host job."""
+        changed = jobs.finish_host(self._connection, job_id, state, result=text, error=error)
+        if changed:
+            self._transcripts.write_result(job_id, text)
+        return changed
 
     def queued_jobs(self) -> list[tuple[str, str]]:
         return jobs.queued(self._connection)
@@ -285,8 +223,9 @@ class Database:
         rows = questions.open_for_job(self._connection, job_id)
         return rows[0] if rows else None
 
-    def answer_question(self, question_id: int, text: str) -> bool:
-        return questions.answer(self._connection, question_id, text)
+    def answer_question(self, question_id: int, text: str, author_kind: AuthorKind = "coordinator") -> bool:
+        """Answer an open question; a board job's `answer` post, written by `author_kind`, commits with it."""
+        return questions.answer(self._connection, question_id, text, author_kind)
 
     def expire_question(self, question_id: int) -> bool:
         return questions.expire(self._connection, question_id)

@@ -17,7 +17,6 @@ TARGETS = [
     "server/README.md",
     "server/CLI_ARGUMENTS.md",
     "plugin/shared/erp.md",
-    "plugin/shared/journal-template.md",
     "plugin/shared/notes-template.md",
     "plugin/shared/worker-contract.md",
     "CHANGELOG.md",
@@ -274,7 +273,6 @@ def _assert_all_hold(tree, new):
         "server/README.md": r"^Version (\S+) ·",
         "server/CLI_ARGUMENTS.md": r"^Refract (\S+) ·",
         "plugin/shared/erp.md": r"^<!-- refract-shared-version: (\S+) -->$",
-        "plugin/shared/journal-template.md": r"^<!-- refract-shared-version: (\S+) -->$",
         "plugin/shared/notes-template.md": r"^<!-- refract-shared-version: (\S+) -->$",
         "plugin/shared/worker-contract.md": r"^<!-- refract-shared-version: (\S+) -->$",
     }

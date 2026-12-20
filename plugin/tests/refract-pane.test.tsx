@@ -1437,6 +1437,38 @@ describe('plan board', () => {
     expect(lines.some((l) => l.includes('mention'))).toBe(false);
   });
 
+  test('counts new Coordinator mentions from board_read posts that are headers without a body', async ($, on) => {
+    const header = (p: Post) => ({ ...p, phase: 2, kind: 'note', created_at: '', size_bytes: 14, first_line: 'untrusted text' });
+    const posts = [post(1, 'job', ['role:coordinator'], 'aaaa1111bbbb')];
+    const { clock } = setupHarness(on, {
+      onMcpCall: (call) => {
+        if (call.tool !== 'board_read') return jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} });
+        const page = posts.filter((p) => p.id > Number(call.args.after)).map(header);
+        return jsonMcpResult({
+          board: { id: 'b1', slug: 'demo', status: 'ACTIVE', revision: 3, state: {}, phases: PHASES, claims: {} },
+          checkpoints: [],
+          posts: page,
+          next_after: page.length > 0 ? page[page.length - 1]!.id : Number(call.args.after),
+          truncated: false,
+          result_path: null,
+        });
+      },
+      toolResult: (tool) => (tool.endsWith('board_write') ? boardSummary : undefined),
+    });
+    await startSession($);
+    await $.tool.call({ tool: boardTool('board_write'), path: '/repo', slug: 'demo', op: 'phase', data: { number: 2, status: 'implementing' }, expected_revision: 2 } as never);
+    await flush();
+    expect(extractRenderedLines(await renderPane($))).toContain('▤ demo');
+
+    posts.push(post(2, 'job', ['role:coordinator'], 'cccc2222dddd'), post(3, 'user', ['all']));
+    await clock.advance(3_000);
+    await flush();
+
+    const lines = extractRenderedLines(await renderPane($));
+    expect(lines).toContain('  ! 2 mentions for the Coordinator');
+    expect(lines.join('\n')).not.toContain('untrusted text');
+  });
+
   test('ignores a failed board call and follows the board of a submit with a phase', async ($, on) => {
     const { mcpCalls } = setupHarness(on, {
       onMcpCall: (call) => (call.tool === 'board_read' ? boardRead([], Number(call.args.after), 50) : jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} })),

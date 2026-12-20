@@ -358,20 +358,22 @@ def _error_boundary(ctx: Any, call_next: Callable[[Any], Awaitable[Any]], schema
     return _dispatch_tool_request(ctx, call_next, schemas)
 
 
-def materialize_result(results_dir: Path, job_id: str, text: str) -> Path:
-    """Write `results/<job_id>.md` by temp-file write and rename; the path stays inside `results_dir`."""
+def materialize_result(results_dir: Path, job_id: str, text: str, suffix: str = ".md") -> Path:
+    """Write `results/<job_id><suffix>` by temp-file write and rename; the path stays inside `results_dir`."""
     if not job_id or Path(job_id).name != job_id or job_id in {".", ".."}:
         raise ValueError("job_id is not a plain file name")
+    if not (suffix.startswith(".") and suffix[1:].isascii() and suffix[1:].isalnum()):
+        raise ValueError("suffix is not one file extension")
     results_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor, temp = tempfile.mkstemp(dir=results_dir, prefix=".result.", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
-        os.replace(temp, results_dir / f"{job_id}.md")
+        os.replace(temp, results_dir / f"{job_id}{suffix}")
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
-    return results_dir / f"{job_id}.md"
+    return results_dir / f"{job_id}{suffix}"
 
 
 def _prefix(data: bytes, size: int) -> str:

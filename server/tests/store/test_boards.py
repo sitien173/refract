@@ -220,3 +220,120 @@ def test_checkpoints_keep_insert_order_when_timestamps_tie(db: Database, monkeyp
         for label in ("base", "candidate", "final")
     ]
     assert [item.id for item in db.checkpoints(board.id)] == [item.id for item in added]
+
+
+def test_debt_rows_list_in_id_order_and_each_write_bumps_the_revision(db: Database) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    assert db.debt(board.id) == []
+    board = db.add_debt(board.id, board.revision, phase=2, item="Second phase", owner="user")
+    assert board.revision == 2
+    board = db.add_debt(board.id, board.revision, phase=1, item="First phase", owner="coordinator")
+    assert board.revision == 3
+    debt = db.debt(board.id)
+    assert [(row.id, row.board_id, row.phase, row.item, row.owner) for row in debt] == [
+        (debt[0].id, board.id, 2, "Second phase", "user"),
+        (debt[1].id, board.id, 1, "First phase", "coordinator"),
+    ]
+    assert debt[0].id < debt[1].id
+    assert all(row.created_at for row in debt)
+    board = db.remove_debt(board.id, board.revision, debt[0].id)
+    assert board.revision == 4
+    assert db.debt(board.id) == [debt[1]]
+    assert db.board_by_id(board.id) == board
+
+
+def test_debt_rows_belong_to_their_board(db: Database) -> None:
+    first = db.create_board("p1", "plan", PHASES)
+    second = db.create_board("p1", "other", PHASES)
+    first = db.add_debt(first.id, first.revision, phase=1, item="One", owner="user")
+    second = db.add_debt(second.id, second.revision, phase=1, item="Two", owner="user")
+    assert [row.item for row in db.debt(first.id)] == ["One"]
+    assert [row.item for row in db.debt(second.id)] == ["Two"]
+    with pytest.raises(OrchestrationError) as raised:
+        db.remove_debt(first.id, first.revision, db.debt(second.id)[0].id)
+    assert raised.value.code == "invalid_request"
+    assert len(db.debt(second.id)) == 1
+
+
+def test_debt_writes_reject_a_stale_revision_and_change_nothing(db: Database) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    added = db.add_debt(board.id, board.revision, phase=1, item="Keep", owner="user")
+    for call in (
+        lambda: db.add_debt(board.id, board.revision, phase=1, item="Late", owner="user"),
+        lambda: db.remove_debt(board.id, board.revision, db.debt(board.id)[0].id),
+    ):
+        with pytest.raises(OrchestrationError) as raised:
+            call()
+        assert raised.value.code == "invalid_state"
+    assert [row.item for row in db.debt(board.id)] == ["Keep"]
+    assert db.board_by_id(board.id).revision == added.revision
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"phase": 9}, "Phase 9"),
+        ({"item": "  "}, "item"),
+        ({"owner": ""}, "owner"),
+    ],
+)
+def test_add_debt_rejects_invalid_input_without_a_revision_bump(db: Database, kwargs: dict, message: str) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    args = {"phase": 1, "item": "Debt", "owner": "user", **kwargs}
+    with pytest.raises(OrchestrationError) as raised:
+        db.add_debt(board.id, board.revision, **args)
+    assert raised.value.code == "invalid_request"
+    assert message in str(raised.value)
+    assert db.debt(board.id) == []
+    assert db.board_by_id(board.id).revision == board.revision
+
+
+def test_remove_debt_rejects_an_unknown_row_without_a_revision_bump(db: Database) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    with pytest.raises(OrchestrationError) as raised:
+        db.remove_debt(board.id, board.revision, 99)
+    assert raised.value.code == "invalid_request"
+    assert db.board_by_id(board.id).revision == board.revision
+
+
+def test_update_phase_sets_summary_and_review_statuses(db: Database) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    assert [(phase.summary, phase.spec_status, phase.quality_status) for phase in board.phases] == [(None, None, None)] * 3
+    board = db.update_phase(
+        board.id, board.revision, 1,
+        {"status": "done", "summary": "Store landed", "spec_status": "PASS", "quality_status": "PASS_WITH_DEBT"},
+    )
+    assert board.revision == 2
+    first, second, _ = board.phases
+    assert (first.status, first.summary, first.spec_status, first.quality_status) == ("done", "Store landed", "PASS", "PASS_WITH_DEBT")
+    assert (second.summary, second.spec_status, second.quality_status) == (None, None, None)
+    board = db.update_phase(board.id, board.revision, 1, {"quality_status": "FAIL", "spec_status": None})
+    first = board.phases[0]
+    assert (first.summary, first.spec_status, first.quality_status) == ("Store landed", None, "FAIL")
+    assert db.board_by_id(board.id) == board
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"spec_status": "pass"}, "spec_status 'pass' is invalid"),
+        ({"quality_status": "DONE"}, "quality_status 'DONE' is invalid"),
+        ({"spec_status": ""}, "spec_status '' is invalid"),
+        ({"summary": 5}, "summary must be a string"),
+        ({"summary": ["x"]}, "summary must be a string"),
+    ],
+)
+def test_update_phase_rejects_a_bad_summary_or_status(db: Database, fields: dict, message: str) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    with pytest.raises(OrchestrationError) as raised:
+        db.update_phase(board.id, board.revision, 1, fields)
+    assert raised.value.code == "invalid_request"
+    assert message in str(raised.value)
+    assert db.board_by_id(board.id) == board
+
+
+def test_the_store_accepts_the_result_question_and_answer_post_kinds(db: Database) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    for kind in ("result", "question", "answer"):
+        post = db.add_post(board.id, phase=1, author_kind="job", author_job_id=None, kind=kind, body="x", mentions=[])
+        assert post.kind == kind

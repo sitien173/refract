@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type BoardDetail, type BoardDiff, type BoardsResponse, DashboardApiError, type JobDetail, type Overview, type Quotas } from "../api";
+import { type BoardDetail, type BoardDiff, type BoardsResponse, DashboardApiError, type JobDetail, type Overview, type PhaseJournal, type Quotas } from "../api";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
 import {
   FALLBACK_POLL_MS,
@@ -14,6 +14,7 @@ import {
   useLoginRequired,
   useLogout,
   useOverview,
+  usePhaseJournal,
   useQuotas,
   useSession,
   useSessionAsks,
@@ -410,6 +411,30 @@ describe("board queries", () => {
     expect(loadBoards).not.toHaveBeenCalled();
     expect(loadBoard).not.toHaveBeenCalled();
     expect(loadDiff).not.toHaveBeenCalled();
+  });
+
+  it("loads a phase journal under a key that board events invalidate, and only when a phase is chosen", async () => {
+    const queryClient = createTestQueryClient();
+    const wrapper = createQueryWrapper(queryClient);
+    const journal = { phase: { number: 2 }, jobs: [], posts: [] } as unknown as PhaseJournal;
+    const load = vi.fn().mockResolvedValue(journal);
+
+    const none = renderHook(() => usePhaseJournal("b1", null, { load }), { wrapper });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(load).not.toHaveBeenCalled();
+    expect(none.result.current.data).toBeUndefined();
+
+    const chosen = renderHook(() => usePhaseJournal("b1", 2, { load }), { wrapper });
+    await waitFor(() => expect(chosen.result.current.data).toEqual(journal));
+    expect(load).toHaveBeenCalledWith("b1", 2, expect.any(AbortSignal));
+    expect(queryClient.getQueryData(["boards", "b1", "phases", 2, "journal"])).toEqual(journal);
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["boards"] });
+    });
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });
 

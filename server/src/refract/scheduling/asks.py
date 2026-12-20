@@ -19,6 +19,7 @@ from refract.models import (
 )
 from refract.scheduling.hub import Hub
 from refract.store.attempts import AttemptNotRunning
+from refract.store.boards import AuthorKind
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on
 from refract.store.questions import JobNotRunning
@@ -49,6 +50,8 @@ class _Token:
     value: str
     deadline: float | None
     attempt_id: int | None = None
+    # Above 0 for a host token: each use moves `deadline` to now plus `lease_s`.
+    lease_s: float = 0
 
 
 class AskRegistry:
@@ -73,15 +76,31 @@ class AskRegistry:
         agent_timeout_s: float = 0,
         started_at: float | None = None,
         attempt_id: int | None = None,
+        lease_s: float = 0,
     ) -> str:
-        """Issue a fresh token bound to job_id, its attempt_id, and its optional agent deadline."""
+        """Issue a fresh token bound to job_id, its attempt_id, and its optional agent deadline.
+
+        A positive `lease_s` makes a host token: its deadline is the start plus the lease, and each use renews it.
+        """
         token = secrets.token_urlsafe(32)
         deadline = None
-        if agent_timeout_s > 0:
-            deadline = (started_at if started_at is not None else self._clock()) + agent_timeout_s
+        base = started_at if started_at is not None else self._clock()
+        if lease_s > 0:
+            deadline = base + lease_s
+        elif agent_timeout_s > 0:
+            deadline = base + agent_timeout_s
         with self._token_lock:
-            self._tokens[job_id] = _Token(token, deadline, attempt_id)
+            self._tokens[job_id] = _Token(token, deadline, attempt_id, max(lease_s, 0))
         return token
+
+    def expired_jobs(self) -> list[str]:
+        """The jobs whose host token lease has run out and that the runtime has not closed yet."""
+        now = self._clock()
+        with self._token_lock:
+            return [
+                job_id for job_id, bound in self._tokens.items()
+                if bound.lease_s > 0 and bound.deadline is not None and now >= bound.deadline
+            ]
 
     def revoke_token(self, job_id: str) -> None:
         """Revoke any active token for job_id and wake its pending ask, which then expires its question."""
@@ -117,6 +136,12 @@ class AskRegistry:
             ):
                 raise AskAuthError(f"Token belongs to job {matched_job_id}, not {job_id}")
 
+        bound = self._tokens[matched_job_id]
+        if bound.lease_s > 0:
+            now = self._clock()
+            if bound.deadline is not None and now >= bound.deadline:
+                raise AskAuthError("Token lease expired")
+            bound.deadline = now + bound.lease_s
         return matched_job_id
 
     def validate_token(self, token: str, job_id: str | None = None) -> str:
@@ -159,6 +184,7 @@ class AskRegistry:
         with self._token_lock:
             resolved_job_id = self._validate_token_locked(token, job_id)
             bound = self._tokens[resolved_job_id]
+            cleaned_question = cleaned_question.replace(token, "[redacted]")
             now = self._clock()
             deadline = now + timeout_s
             if bound.deadline is not None:
@@ -222,6 +248,7 @@ class AskRegistry:
                 raise AskAuthError(f"Job {job_id} is not running") from None
             if question_id is None:
                 return None
+            self._publish_board(job_id)
             self._deadlines[question_id] = (deadline, bound)
             if not self._token_is(job_id, bound):
                 self._expire_locked(question_id)
@@ -277,8 +304,14 @@ class AskRegistry:
                 continue  # An answer won the race against the expiry; read it on the next pass.
             await subscription.wait(remaining)
 
+    def _publish_board(self, job_id: str) -> None:
+        """Publish `board` after a commit that added a post; a job without a board added none."""
+        record = self._database.job_record(job_id)
+        if record is not None and record["board_id"] is not None:
+            self._hub.publish("", "board")
+
     def deliver_answer(
-        self, job_id: str, answer: str, expected_question_id: str | None = None
+        self, job_id: str, answer: str, expected_question_id: str | None = None, author_kind: AuthorKind = "coordinator",
     ) -> bool:
         """Answer the job's open question by compare-and-set and publish `answer`.
 
@@ -288,7 +321,8 @@ class AskRegistry:
         always rejects the answer. That check is the linearization point: an answer whose check
         passed before `revoke_token` popped the token overlaps that revocation and may be ordered
         before it. `revoke_token` never waits for this lock or its DB write, and the question row
-        compare-and-set prevents a second outcome.
+        compare-and-set prevents a second outcome. The `answer` post of a board job commits with that
+        compare-and-set and carries `author_kind`.
         """
         with self._accept_lock:
             row = self._database.open_question(job_id)
@@ -303,10 +337,11 @@ class AskRegistry:
                 self._expire_locked(row["id"])
                 self._hub.wake(job_id)
                 return False
-            if not self._database.answer_question(row["id"], answer):
+            if not self._database.answer_question(row["id"], answer, author_kind):
                 return False
             self._deadlines.pop(row["id"], None)
         self._hub.publish(job_id, "answer")
+        self._publish_board(job_id)
         return True
 
 
@@ -324,9 +359,10 @@ MAX_ANSWER_LENGTH = 8192
 
 
 async def answer_job(
-    database: Database, asks: AskRegistry, job_id: str, answer: str, expected_question_id: str | None = None
+    database: Database, asks: AskRegistry, job_id: str, answer: str, expected_question_id: str | None = None,
+    author_kind: AuthorKind = "coordinator",
 ) -> ActionResult:
-    """Deliver a coordinator answer to the job's open question."""
+    """Deliver an answer to the job's open question; `author_kind` names who wrote it on the board."""
     job = await run_db(database.job, job_id)
     if job is None:
         raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
@@ -349,7 +385,10 @@ async def answer_job(
             code="invalid_request",
             next_action=f"Provide an answer up to {MAX_ANSWER_LENGTH} characters.",
         )
-    delivered = await run_on(database.executor, asks.deliver_answer, job_id, cleaned, expected_question_id=expected_question_id)
+    delivered = await run_on(
+        database.executor, asks.deliver_answer, job_id, cleaned, expected_question_id=expected_question_id,
+        author_kind=author_kind,
+    )
     if not delivered:
         raise OrchestrationError(
             f"No question is pending for job {job_id}, or it expired.",

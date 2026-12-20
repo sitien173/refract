@@ -15,6 +15,7 @@ quota_threshold_percent = 95
 quota_poll_interval_s = 300
 default_strategy = "quota-first"
 session_ask_timeout_s = 600
+host_job_lease_s = 3600
 
 [logging]
 level = "INFO"
@@ -29,6 +30,7 @@ enabled = true
 max_bytes = 1073741824
 max_file_bytes = 52428800
 exclude = ["example-cache/", "*.example"]
+patch_exclude = ["example-generated/"]
 
 [telegram]
 user_id = 123456789

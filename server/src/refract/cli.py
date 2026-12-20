@@ -39,19 +39,18 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("stop", "restart"):
         command = commands.add_parser(name, help=f"{name.capitalize()} the local daemon")
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
-    ask = commands.add_parser("ask", help="Ask the coordinator during a worker job")
+    job_option = argparse.ArgumentParser(add_help=False)
+    job_option.add_argument("--job", default=None, metavar="ID",
+                            help="Host job ID: read the daemon endpoint and the job token file instead of the environment")
+    ask = commands.add_parser("ask", parents=[job_option], help="Ask the coordinator during a worker job")
     ask.add_argument("question")
-    commands.add_parser("update-steps", help="Update progress steps for the current worker job")
+    commands.add_parser("update-steps", parents=[job_option], help="Update progress steps for the current worker job")
     board = commands.add_parser("board", help="Read and post on the plan board during a worker job")
     board_commands = board.add_subparsers(dest="board_command", required=True)
-    board_commands.add_parser("prompt", help="Print the prompt post of this job's phase")
-    board_read = board_commands.add_parser("read", help="Print board posts with their author and kind")
-    board_read.add_argument("--phase", type=int, default=None, help="Only posts of this phase")
-    board_read.add_argument("--after", type=int, default=0, help="Only posts with an ID above this value")
-    board_read.add_argument("--mentions", action="store_true",
-                            help="Only posts that mention this job, phase, role, or all since the last --mentions read")
-    board_post = board_commands.add_parser("post", help="Post standard input to the board")
-    board_post.add_argument("--kind", choices=("note", "journal", "message"), required=True)
+    board_commands.add_parser("prompt", parents=[job_option], help="Print the prompt post of this job's phase")
+    board_commands.add_parser("context", parents=[job_option], help="Print the new decision, result, and mention posts for this job")
+    board_post = board_commands.add_parser("post", parents=[job_option], help="Post standard input to the board")
+    board_post.add_argument("--kind", choices=("note", "message"), required=True)
     board_post.add_argument("--to", default="", help="Comma-separated mentions, such as phase:2,role:review")
     update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
     update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
@@ -71,12 +70,49 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _ask(question: str) -> int:
-    url = os.environ.get("REFRACT_ASK_URL")
-    token = os.environ.get("REFRACT_ASK_TOKEN")
-    if not url or not token:
-        sys.stderr.write("refract ask requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+def _worker_endpoint(command: str, job: str | None) -> tuple[str, str] | None:
+    """The ask URL and the token of this worker, or None after a message on standard error.
+
+    With a job ID, the host and port come from daemon.json and the token from the job's token file. Without one, both
+    come from the injected environment. No message holds a token.
+    """
+    if job is None:
+        ask_url = os.environ.get("REFRACT_ASK_URL")
+        token = os.environ.get("REFRACT_ASK_TOKEN")
+        if not ask_url or not token:
+            sys.stderr.write(f"refract {command} requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+            return None
+        return ask_url, token
+    from refract import daemon_control, host_tokens
+    from refract.config import refract_home
+
+    endpoint = daemon_control.read_daemon_endpoint()
+    if endpoint is None:
+        sys.stderr.write("The Refract daemon endpoint is unavailable.\n")
+        return None
+    host = daemon_control.connect_host(endpoint[0]).strip("[]")
+    if not _is_loopback_bind(host):
+        sys.stderr.write("The Refract daemon host is not loopback.\n")
+        return None
+    try:
+        token = host_tokens.read_token(refract_home(), job)
+    except ValueError:
+        sys.stderr.write("The job ID is invalid.\n")
+        return None
+    except OSError:
+        sys.stderr.write("The job token file is missing or unreadable.\n")
+        return None
+    if not token:
+        sys.stderr.write("The job token file is empty.\n")
+        return None
+    return f"http://{daemon_control.netloc(host, endpoint[1])}/ask", token
+
+
+def _ask(question: str, job: str | None = None) -> int:
+    credentials = _worker_endpoint("ask", job)
+    if credentials is None:
         return 1
+    url, token = credentials
     if not question.strip():
         sys.stderr.write("Question must not be empty.\n")
         return 1
@@ -121,12 +157,11 @@ def _steps_url(ask_url: str) -> str:
     return _worker_url(ask_url, "/steps")
 
 
-def _update_steps() -> int:
-    ask_url = os.environ.get("REFRACT_ASK_URL")
-    token = os.environ.get("REFRACT_ASK_TOKEN")
-    if not ask_url or not token:
-        sys.stderr.write("refract update-steps requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+def _update_steps(job: str | None = None) -> int:
+    credentials = _worker_endpoint("update-steps", job)
+    if credentials is None:
         return 1
+    ask_url, token = credentials
     try:
         url = _steps_url(ask_url)
     except ValueError:
@@ -167,6 +202,7 @@ def _update_steps() -> int:
 
 
 _BOARD_TIMEOUT_S = 10
+_MORE_POSTS = "more posts remain: run refract board context again\n"
 
 
 def _format_post(post: dict[str, object]) -> str:
@@ -179,20 +215,17 @@ def _format_post(post: dict[str, object]) -> str:
 
 
 def _board(args: argparse.Namespace) -> int:
-    ask_url = os.environ.get("REFRACT_ASK_URL")
-    token = os.environ.get("REFRACT_ASK_TOKEN")
-    if not ask_url or not token:
-        sys.stderr.write("refract board requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+    credentials = _worker_endpoint("board", args.job)
+    if credentials is None:
         return 1
+    ask_url, token = credentials
     try:
         url = _worker_url(ask_url, f"/board/{args.board_command}")
     except ValueError:
         sys.stderr.write("REFRACT_ASK_URL is invalid.\n")
         return 1
     payload: dict[str, object] = {"token": token}
-    if args.board_command == "read":
-        payload.update(phase=args.phase, after=args.after, mentions=args.mentions)
-    elif args.board_command == "post":
+    if args.board_command == "post":
         try:
             body = sys.stdin.buffer.read().decode("utf-8")
         except (OSError, UnicodeDecodeError):
@@ -210,8 +243,8 @@ def _board(args: argparse.Namespace) -> int:
             reply = json.load(response)
         if args.board_command == "prompt":
             output = str(reply["post"]["body"]).rstrip() + "\n"
-        elif args.board_command == "read":
-            output = "".join(_format_post(post) for post in reply["posts"])
+        elif args.board_command == "context":
+            output = "".join(_format_post(post) for post in reply["posts"]) + (_MORE_POSTS if reply.get("more") is True else "")
         else:
             output = f"post {reply['post']['id']}\n"
     except HTTPError as exc:
@@ -518,9 +551,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         raise SystemExit(watch(args.path))
     if args.command == "ask":
-        raise SystemExit(_ask(args.question))
+        raise SystemExit(_ask(args.question, args.job))
     if args.command == "update-steps":
-        raise SystemExit(_update_steps())
+        raise SystemExit(_update_steps(args.job))
     if args.command == "board":
         raise SystemExit(_board(args))
     if args.command == "doctor":

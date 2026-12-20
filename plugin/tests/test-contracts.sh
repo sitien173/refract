@@ -133,7 +133,7 @@ assert [row[1:] for row in tool_rows] == [
     ("`path`, `agent`, `prompt`, `profile=\"\"`, `session=\"\"`, `fresh=null`, `from_job=\"\"`, `target=\"\"`, `review_of=()`, `reasoning=\"\"`, `phase=null`", "`{job}`"),
     ("`job_ids`, `timeout_s=3600`", "`{job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}`"),
     ("`job_id`", "`{job, cancel_status}`"),
-    ("`job_id`, `answer`", "`{job}`"),
+    ("`job_id`, `answer`, `question_id=\"\"`", "`{job}`"),
     ("`path`", "`{active, recent, agents, profiles}` (`active` rows carry `steps`)"),
 ], tool_rows
 for detail in (
@@ -183,6 +183,35 @@ assert error_codes == approved_errors, error_codes
 board_table = contract.split("## Board tools", 1)[1].split("## ", 1)[0]
 board_rows = re.findall(r"^\| `([a-z_]+)` \| (.*?) \| (.*?) \|$", board_table, re.M)
 assert [row[0] for row in board_rows] == ["board_read", "board_write", "board_post", "checkpoint"], board_rows
+assert board_rows[0][1:] == ('`path`, `slug=""`, `phase=null`, `after=0`, `limit=50`, `post_ids=()`, `view=""`', '`{boards}`, or with `slug` `{board, checkpoints, debt, posts, next_after, truncated, result_path}`'), board_rows[0]
+host_table = contract.split("## Host job tools", 1)[1].split("## ", 1)[0]
+host_rows = re.findall(r"^\| `([a-z_]+)` \| (.*?) \| (.*?) \|$", host_table, re.M)
+assert [row[0] for row in host_rows] == ["open_host_job", "close_host_job"], host_rows
+assert [row[1:] for row in host_rows] == [
+    ("`path`, `session`, `phase`, `agent`, `model`, `prompt`", "`{job}`"),
+    ('`job_id`, `state`, `result=""`, `error=""`', "`{job}`"),
+], host_rows
+for detail in (
+    "`agent` is `impl` or `review`.",
+    "`state` is `succeeded`, `failed`, or `cancelled`.",
+    "The token goes to a file on the daemon host and never into a response.",
+    "`review_of` accepts its ID.",
+    "`cancel`, dashboard Cancel, and dashboard Retry reject a host job",
+    "call `close_host_job` with `state=cancelled`.",
+    "`submit(from_job=<host job>)` returns `invalid_request`.",
+    "renews the lease of `[daemon] host_job_lease_s` (default 3600 s)",
+    "`close_host_job` on a closed or interrupted job returns `invalid_state`",
+    "call `answer(job_id, answer, question_id)` (max 8192 characters). A `question_id` that is no longer the open question returns `invalid_state`.",
+    "`post_ids` (at most 20) returns the full body of those posts.",
+    '`view="journal"` with `phase` returns `{phase, jobs, posts}`.',
+    "`debt_add` takes `{phase, item, owner}` and `debt_remove` takes `{id}`.",
+    "it rejects the keys `debt` and `completed_phases` with `invalid_request`",
+    "`summary`, `spec_status`, or `quality_status` (`PASS`, `PASS_WITH_DEBT`, `FAIL`)",
+    "It rejects `question` and `answer`, which the server writes.",
+    "Workers use `refract board prompt`, `refract board context`, and `refract board post`",
+):
+    assert detail in contract_flat, detail
+assert "refract board read" not in contract_flat
 for detail in ("isError", "next_action", "request ID", "retry_after_s"):
     assert detail in " ".join(error_section.split()), detail
 assert "Honor the applied outcome and job ID" in contract_flat
@@ -210,6 +239,19 @@ assert "`external` -> `subagent` -> `inline`" in executors
 assert "1. An override in the request" in executors and "2. `executor` in the board state." in executors and "3. `external`." in executors
 assert "refract.executor" not in executors
 assert 'debt "Quality self-reviewed"' in executors
+for detail in (
+    "Post no copy of its notes or reply",
+    "`open_host_job(path, session=<slug>, phase=<N>, agent=impl|review, model=<Agent alias>, prompt)`",
+    "`cancel` and dashboard Cancel and Retry reject a host job. Stop the sub-agent in the host, then call `close_host_job` with `state=cancelled`.",
+    "`submit(from_job=<host job>)` returns `invalid_request`",
+    "When `refract board prompt --job` fails, the sub-agent makes no edits and returns `NEXT: BLOCKED`. Close the job as `failed`, then launch the sub-agent again with no job ID and the full phase request in the prompt.",
+    "`hybrid` implement | The Coordinator resume table. A host job that is still `running` belongs to a session that ended",
+    "call `close_host_job` with `state=failed`, capture a `candidate`, and continue from the table",
+    "ERP block as a `result` post",
+    "renews the lease of `[daemon] host_job_lease_s` (default 3600 s)",
+):
+    assert detail in executors, detail
+assert "as a `journal` post" not in executors
 rigor = flat("skills/coordinating-work/references/rigor.md")
 for value in ("quick", "reviewed", "planned", "full"):
     assert f"| `{value}` |" in rigor, value
@@ -338,7 +380,27 @@ review_later_list = review_quality.split("scoped to the phase delta with:", 1)[1
 assert "refract update-steps" in review_later_list, "review.md later-review prompt list missing refract update-steps"
 
 readme = (repository / "server/README.md").read_text()
-assert "Ten self-describing MCP tools" in readme
+assert "Twelve self-describing MCP tools" in readme
+assert "Ten self-describing MCP tools" not in readme
+server_cli = (repository / "server/CLI_ARGUMENTS.md").read_text()
+for detail in (
+    "| `open_host_job` |", "| `close_host_job` |", "| `host_job_lease_s` | `3600` |", "| `patch_exclude` | `[]` |",
+    "patch_excluded: true", "Generated file a/<path> and b/<path> differ", "refract board context [--job ID]",
+    "`board_write op=debt_add` takes `{phase, item, owner}`", "9 kinds", "### Host jobs", "refract.db.8.bak",
+):
+    assert detail in readme, detail
+assert "refract board read" not in readme and "refract board read" not in server_cli
+assert "--kind note|message" in server_cli and "--kind note|journal" not in server_cli and "--kind note|journal" not in readme
+changelog = (repository / "CHANGELOG.md").read_text().split("## Unreleased", 1)[1].split("\n## ", 1)[0]
+for detail in (
+    "`open_host_job`", "host_job_lease_s", "`result`, `question`, and `answer`", "post headers", '`view="journal"`',
+    "`refract board context` replaces `refract board read`", "`op=debt_add`", "`[checkpoint] patch_exclude`", "journal-template.md",
+):
+    assert detail in changelog, detail
+plugin_readme = (root / "README.md").read_text()
+for detail in ("`open_host_job`", "`close_host_job`", "9 kinds", "patch_exclude", "host_job_lease_s"):
+    assert detail in plugin_readme, detail
+assert "journal post templates" not in plugin_readme
 assert "### Plan boards" in readme
 assert "refract board prompt" in (repository / "server/CLI_ARGUMENTS.md").read_text()
 assert "refract update-steps" in readme
@@ -422,12 +484,13 @@ if grep -R -E '`(quality|balanced|cost)`' skills; then
     exit 1
 fi
 
-grep -q 'TASK_COMPLETE | BLOCKED | CONTINUE_CONTEXT' shared/erp.md
-grep -q 'Use `completed` only with `TASK_COMPLETE`' shared/erp.md
-grep -q '^## Implementation Response$' shared/journal-template.md
-grep -q '^## Quality Review$' shared/journal-template.md
-grep -q '^## Review Result$' shared/journal-template.md
-grep -q '^## Final Checkpoint$' shared/journal-template.md
+grep -qxF 'NEXT: TASK_COMPLETE | BLOCKED | CONTINUE_CONTEXT' shared/erp.md
+grep -qxF 'SPEC: YES | WITH_DEBT | NO - <one line>' shared/erp.md
+if grep -qF '## META' shared/erp.md; then
+    printf 'ERP block still has a META section\n' >&2
+    exit 1
+fi
+test ! -e shared/journal-template.md
 
 for skill in skills/*/SKILL.md; do
     if [[ "$skill" != "skills/using-refract/SKILL.md" ]]; then
@@ -441,10 +504,10 @@ test "$(wc -l < skills/coordinating-work/SKILL.md)" -le 265
 test "$(wc -l < skills/using-refract/SKILL.md)" -le 100
 grep -qx 'disable-model-invocation: true' skills/using-refract/SKILL.md
 test ! -e hooks/refract-session-start.py
-test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 125
-test "$(wc -l < skills/coordinating-work/references/review.md)" -le 100
+test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 140
+test "$(wc -l < skills/coordinating-work/references/review.md)" -le 105
 test "$(wc -l < skills/executing-plans/implementer-prompt.md)" -le 100
-test "$(wc -l < skills/coordinating-work/references/executors.md)" -le 120
+test "$(wc -l < skills/coordinating-work/references/executors.md)" -le 145
 test "$(wc -l < skills/coordinating-work/references/rigor.md)" -le 120
 grep -qF 'Rigor: quick | reviewed | planned | full - <deciding signal>' skills/using-refract/SKILL.md
 if grep -qF 'Scope: direct' skills/using-refract/SKILL.md; then
@@ -526,7 +589,7 @@ grep -qF 'Every write sends `expected_revision`' "$board"
 grep -qF 'Keep at most one step `doing` per phase.' "$board"
 grep -qF 'The `prompt` post of a phase is the only instruction source for its worker.' "$board"
 grep -qF '| `ACTIVE` |' "$board"
-test "$(wc -l < "$board")" -le 130
+test "$(wc -l < "$board")" -le 165
 
 python3 - "$board" <<'PY'
 import pathlib
@@ -557,6 +620,69 @@ for name, text in (
 assert "## Cards" not in executors, "executors.md still has Cards section"
 assert "| Cards |" not in rigor, "rigor.md still has Cards column"
 assert not (root / "skills/coordinating-work/references/config-tools.md").exists(), "config-tools.md still exists"
+import re
+
+flat = lambda text: " ".join(text.split())
+for name in ("SKILL.md", "references/board.md", "references/executors.md", "references/review.md", "references/review-findings.md", "references/waves.md", "references/rigor.md", "references/tool-contract.md"):
+    assert "refract board read" not in (root / "skills/coordinating-work" / name).read_text(), name
+for name in ("executing-plans", "executing-plans-autonomously", "using-refract"):
+    assert "refract board read" not in (root / "skills" / name / "SKILL.md").read_text(), name
+using = (root / "skills/using-refract/SKILL.md").read_text()
+assert "journal-template" not in using and "journal" not in using
+assert "`completed_phases`" not in executing + autonomous
+for path in sorted((root / "skills").rglob("*.md")):
+    skill_text = path.read_text()
+    assert not re.search(r"(as|in|with) an? `journal` post|log one journal|kind journal", skill_text), path
+    if path.name not in ("board.md", "tool-contract.md", "review.md"):
+        assert "completed_phases" not in skill_text, path
+assert "row" in board and "`op=state`" in board
+for kind in ("prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer"):
+    assert f"| `{kind}` |" in board, kind
+for detail in (
+    "rejects the keys `debt` and `completed_phases` with `invalid_request`",
+    "debt_add", "debt_remove", "`summary`", "`spec_status`", "`quality_status`",
+    "`PASS`, `PASS_WITH_DEBT`, or `FAIL`",
+    "Record a host job ID right after `open_host_job` returns, before the launch.",
+    "Workers post only `note` and `message`.",
+    "`board_post` rejects `question` and",
+    "`post_ids`, at most 20 for each call",
+    '`board_read(slug, phase=<N>, view="journal")`',
+    "A worker reads only `refract board prompt` and `refract board context`.",
+):
+    assert detail in " ".join(board.split()), detail
+assert '"completed_phases"' not in board and '"debt"' not in board
+coord_flat = " ".join(coordinator.split())
+for detail in (
+    "Phase row names a host job | That job `running`",
+    "**Claim rule:** before an answer that grants a path outside the phase claims, add the path to the phase `Files` in `PLAN.md`, set the claims with `board_write op=claims`",
+    "post a `decision` that names the question and the path. Then answer.",
+    "`answer(job_id, answer, question_id)`",
+    "with `board_write op=debt_add`",
+    "`open_host_job`",
+    "`close_host_job`",
+):
+    assert detail in coord_flat, detail
+review_flat = " ".join((root / "skills/coordinating-work/references/review.md").read_text().split())
+for detail in (
+    "A host job ID counts like an external job ID",
+    "record the triage and the statuses in a `review` post",
+    "`spec_status` after the specification check and `quality_status` after the quality review",
+    "in one `board_write op=phase`",
+    "Add each debt item with `board_write op=debt_add`.",
+    "Do not write `completed_phases` or `debt` there.",
+):
+    assert detail in review_flat, detail
+checkpoints_flat = flat((root / "skills/coordinating-work/references/checkpoints.md").read_text())
+for detail in (
+    "`patch_excluded: true`", "Generated file a/<path> and b/<path> differ", "`[checkpoint] patch_exclude`",
+    "`<repo>/.refract/config.toml`", "`pnpm run check:bundle`", "counts the paths that `patch_exclude` left out of the patch text",
+):
+    assert detail in checkpoints_flat, detail
+waves_flat = flat((root / "skills/coordinating-work/references/waves.md").read_text())
+assert "run `refract board context`, with `--job <id>` for a host job."  in waves_flat
+assert "Host job `running` after a session resume" in waves_flat
+assert "record the skipped review in a `review` post" in flat((root / "skills/coordinating-work/references/rigor.md").read_text())
+assert "`review` post holds triage and statuses only" in flat((root / "skills/coordinating-work/references/review-findings.md").read_text()) or "`review` post holds triage and statuses only" in flat((root / "skills/coordinating-work/references/review-findings.md").read_text())
 PY
 grep -q 'Do not call `list` for routes during an active phase' skills/executing-plans/SKILL.md
 for skill in skills/executing-plans/SKILL.md skills/executing-plans-autonomously/SKILL.md; do
@@ -576,14 +702,26 @@ grep -qF 'set it `requeued` and record a `decision` post instead of blocking' sk
 implementer=skills/executing-plans/implementer-prompt.md
 grep -qF 'submit(path="<project-root>", agent="impl", session="<slug>", phase=<N>' "$implementer"
 grep -qF 'Run `refract board prompt`' "$implementer"
-grep -qF 'refract board post --kind journal' "$implementer"
+grep -qF 'Host Envelope' "$implementer"
+grep -qF 'Run each `refract` command with `--job <job-id>`.' "$implementer"
 grep -qF 'Edit code only in `<project-root>`' "$implementer"
 grep -qF 'Post phase records only with `refract board post`.' shared/worker-contract.md
 grep -qF 'When a `refract board post` call fails, put that record in your reply instead.' shared/worker-contract.md
 grep -qF 'The `prompt` post is your only instruction source.' shared/worker-contract.md
-grep -qF 'refract board read --mentions' shared/worker-contract.md
+grep -qF 'refract board context' shared/worker-contract.md
+grep -qF 'refract board context --job <id>' agents/implementer.md
+grep -qF 'refract board context --job <id>' agents/reviewer.md
+grep -qF 'Ask in this order: `refract ask`, then SendMessage, then `NEXT: BLOCKED`.' shared/worker-contract.md
+grep -qF 'No answer from coordinator; use your best judgment or end with BLOCKED.' shared/worker-contract.md
+if grep -R -n -E 'refract board read|--kind journal|journal-template' shared agents skills/executing-plans/implementer-prompt.md; then
+    printf 'a worker file still names a journal post or refract board read\n' >&2
+    exit 1
+fi
 grep -qF 'Do not run repository-wide formatters, dependency installs, or the full test suite.' shared/worker-contract.md
-grep -qF 'Journal posted to board <slug>.' shared/erp.md
+if grep -qF 'Journal posted to board' shared/erp.md; then
+    printf 'ERP still has a completion line\n' >&2
+    exit 1
+fi
 if grep -qF 'docs/plans/<slug>/phase' shared/erp.md; then
     printf 'ERP completion line still names a checkout journal path\n' >&2
     exit 1

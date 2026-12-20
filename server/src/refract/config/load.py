@@ -342,6 +342,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
             max_bytes=parsed.checkpoint.max_bytes,
             max_file_bytes=parsed.checkpoint.max_file_bytes,
             exclude=tuple(parsed.checkpoint.exclude),
+            patch_exclude=tuple(parsed.checkpoint.patch_exclude),
         ),
         breaker_failure_threshold=daemon.breaker_failure_threshold,
         breaker_base_cooldown_s=daemon.breaker_base_cooldown_s,
@@ -353,6 +354,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         quota_poll_interval_s=daemon.quota_poll_interval_s,
         default_strategy=daemon.default_strategy,
         session_ask_timeout_s=daemon.session_ask_timeout_s,
+        host_job_lease_s=daemon.host_job_lease_s,
         telegram_user_id=parsed.telegram.user_id if parsed.telegram else None,
     )
 
@@ -419,7 +421,11 @@ def _load_project_config_values(
         declarations.update(project_declared)
     checkpoint = base.checkpoint
     if parsed.checkpoint is not None:
-        checkpoint = replace(checkpoint, exclude=(*checkpoint.exclude, *parsed.checkpoint.exclude))
+        checkpoint = replace(
+            checkpoint,
+            exclude=(*checkpoint.exclude, *parsed.checkpoint.exclude),
+            patch_exclude=(*checkpoint.patch_exclude, *parsed.checkpoint.patch_exclude),
+        )
     return replace(
         base,
         checkpoint=checkpoint,
