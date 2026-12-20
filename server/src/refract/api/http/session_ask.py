@@ -211,7 +211,7 @@ def session_ask_routes(state: DashboardState) -> list[Route]:
                 channel_asks[ask.id] = time.monotonic()
         else:
             return _invalid("kind must be question, reply or permission")
-        return api_json_response({"id": ask.id, "deadline_s": int(ask.deadline - ask.created_at)})
+        return api_json_response({"id": ask.id, "deadline_s": round(ask.deadline - ask.created_at)})
 
     async def channel(request: Request) -> Response:
         if not _authorized(state, request):

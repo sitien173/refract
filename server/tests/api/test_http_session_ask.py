@@ -89,6 +89,16 @@ async def test_create_reply_reports_the_reply_deadline() -> None:
 
 
 @pytest.mark.asyncio
+async def test_create_reply_rounds_the_deadline_on_an_inexact_clock() -> None:
+    # (12844.0061 + 3540.0) - 12844.0061 == 3539.999999999998 in binary floating point.
+    registry = SessionAskRegistry(Hub(), timeout_s=600, clock=lambda: 12844.0061)
+    state = DashboardState(runtime=SimpleNamespace(session_asks=registry), ask_token=TOKEN)
+    app = Starlette(routes=register_dashboard_routes(state))
+    status, body, _ = await _hook(app, "/session-ask", {"kind": "reply", "session_id": "s1", "cwd": "/w", "message": "Go on?"})
+    assert status == 200 and body["deadline_s"] == 3540
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/session-ask", "/session-ask/x/wait", "/session-ask/close"])
 @pytest.mark.parametrize(
     "headers",
