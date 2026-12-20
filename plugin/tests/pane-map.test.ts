@@ -8,7 +8,9 @@ import { drawMap } from '../hooks/pane/draw';
 import { baseOf, setupFrom } from '../hooks/pane/setup';
 import { STATIONS, stationsOf } from '../hooks/pane/stations';
 import { schemeFrom } from '../hooks/pane/terminal';
-import { applyFailure, applyPage, emptyTranscript, parsePage } from '../hooks/pane/transcript';
+import { foldRows, groupText, isIssue, lineText, toolSummary } from '../hooks/pane/pane';
+import { applyEvents, applyFailure, applyPage, emptyTranscript, parsePage } from '../hooks/pane/transcript';
+import type { Line } from '../hooks/pane/transcript';
 
 const NOW = 1_000_000;
 const EMPTY: Board = { entries: [], counts: {} };
@@ -124,4 +126,57 @@ test('transcript pages advance the cursor, and the end, a missing transcript, an
   failed = applyFailure(failed, undefined);
   expect(failed.done).toBe(false);
   expect(applyFailure(failed, 502)).toMatchObject({ done: true, note: 'Refract daemon not reachable' });
+});
+
+test('tool rows keep a short detail of their input and the transcript counts each tool', () => {
+  const started = (id: string, tool: string, input: unknown) => ({ kind: 'tool.started', entity_id: id, data: { tool, input } });
+  const t = applyEvents(emptyTranscript('j1'), [
+    started('t1', 'Read', { file_path: '/home/me/repo/plugin/hooks/pane/register.tsx' }),
+    started('t2', 'Read', { path: 'src/app.py' }),
+    started('t3', 'Bash', { command: 'uv run pytest -q', description: 'Run the server tests' }),
+    started('t4', 'Bash', { command: ['echo', 'hi'] }),
+  ]);
+  expect(t.lines.map((l) => l.detail)).toEqual(['…/hooks/pane/register.tsx', 'src/app.py', 'Run the server tests', undefined]);
+  expect(t.toolCounts).toEqual({ Read: 2, Bash: 2 });
+  expect(toolSummary(t.toolCounts)).toBe(' · 4 tools: 2 Read, 2 Bash');
+  expect(toolSummary({})).toBe('');
+  expect(lineText({ kind: 'tool', text: 'Read', attempt: 1, state: 'completed', detail: 'src/app.py' })).toBe('✓ Read src/app.py');
+});
+
+test('a run of finished rows of one tool folds into one group, and a running or failed row stays its own', () => {
+  const tool = (entity: string, text: string, state: string, detail?: string): Line => ({ kind: 'tool', text, attempt: 1, entity, state, ...(detail ? { detail } : {}) });
+  const rows = foldRows([
+    tool('a', 'Read', 'completed', 'a.ts'),
+    tool('b', 'Read', 'completed', 'b.ts'),
+    tool('c', 'Read', 'completed', 'c.ts'),
+    tool('d', 'Bash', 'completed'),
+    tool('e', 'Read', 'error'),
+    tool('f', 'Read', 'completed'),
+    tool('g', 'Read', 'completed'),
+    { kind: 'assistant', text: 'Done', attempt: 1 },
+    tool('h', 'Read', 'running'),
+  ]);
+  expect(rows.map((r) => ('line' in r ? lineText(r.line) : `[${r.key}] ${groupText(r.lines)}`))).toEqual([
+    '[1:a] ✓ Read ×3 · c.ts',
+    '✓ Bash',
+    '✕ Read',
+    '[1:f] ✓ Read ×2',
+    'Done',
+    '● Read',
+  ]);
+});
+
+test('runs of thinking rows fold, and the issues filter keeps failed tools, notices, and changed files', () => {
+  const think = (text: string): Line => ({ kind: 'thinking', text, attempt: 1 });
+  const rows = foldRows([think('a'), think('b'), { kind: 'assistant', text: 'x', attempt: 1 }, think('c')]);
+  expect(rows.map((r) => ('line' in r ? lineText(r.line) : `[${r.key}] ${groupText(r.lines)}`))).toEqual(['[1:thinking@0] … thinking ×2 · b', 'x', '… c']);
+  const lines: Line[] = [
+    { kind: 'tool', text: 'Bash', attempt: 1, state: 'error' },
+    { kind: 'tool', text: 'Read', attempt: 1, state: 'completed' },
+    { kind: 'tool', text: 'Read', attempt: 1, state: 'running' },
+    { kind: 'notice', text: 'n', attempt: 1 },
+    { kind: 'file', text: 'a.py', attempt: 1 },
+    { kind: 'assistant', text: 'x', attempt: 1 },
+  ];
+  expect(lines.filter(isIssue).map(lineText)).toEqual(['✕ Bash', '! n', '✎ a.py']);
 });

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Refract pane transcript shows each tool row with a short detail of its input, such as `✓ Read …/hooks/pane/register.tsx` or a Bash description. A run of 2 or more finished rows of one tool folds into one row, such as `✓ Read ×35 · src/app.py`, and its `▸` control opens the rows. The transcript heading counts the tools the job ran, such as `162 tools: 140 Read, 22 Bash`, and its `↓ end` control scrolls to the newest row.
+- The Refract pane folds a run of 2 or more thinking rows into one row with the newest thought. Its `□ issues` control shows only failed tools, notices, and changed files. A progress bar under the transcript heading shows the step count of the job, and a finished job shows its last assistant message as `Result:` above the transcript.
+
 ## 5.0.3 - 2026-12-20
 
 - Fix two Windows CI failures. The session ask hook reports `deadline_s` rounded, so a reply deadline is always `3540`, not `3539` after a floating-point error. Board checkpoints with the same `created_at` list in insert order, not in random ID order.

@@ -103,6 +103,9 @@ let publishGeneration = 0
 let transcript: Transcript | undefined
 let transcriptTimer: Timer | null = null
 let transcriptInFlight = false
+/** The tool groups the person opened in the transcript shown. */
+let expandedGroups = new Set<string>()
+let issuesOnly = false
 let questionsSeen: string[] = []
 let planSlug: string | null = null
 let plan: Plan | null = null
@@ -208,6 +211,8 @@ function resetModuleState(): void {
   pendingPublish = null
   publishGeneration += 1
   transcript = undefined
+  expandedGroups = new Set()
+  issuesOnly = false
   transcriptInFlight = false
   questionsSeen = []
   forgetBoard()
@@ -593,6 +598,7 @@ function followTranscript($: EngineInterface, job: string | undefined): void {
   if (transcript === undefined || transcript.job !== job) {
     stopTranscript()
     transcript = emptyTranscript(job)
+    expandedGroups = new Set()
   }
   if (transcript.done || transcriptTimer !== null) return
   try {
@@ -804,6 +810,16 @@ export const register: Register = (on, options) => {
         // Worker created_at is server wall time, so compare it with Date.now().
         wallNow: Date.now(),
         onSelect: id => void quietly(() => change($, b => ({ ...b, selected: id }))),
+        expanded: expandedGroups,
+        onToggle: key => {
+          if (!expandedGroups.delete(key)) expandedGroups.add(key)
+          safeInvalidate($)
+        },
+        issuesOnly,
+        onIssuesOnly: () => {
+          issuesOnly = !issuesOnly
+          safeInvalidate($)
+        },
       },
       board,
       now,
