@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { BoardCheckpoint, BoardDetail, BoardDiff, BoardPhase, BoardPost, BoardSummary } from "../api";
+import type { BoardCheckpoint, BoardDetail, BoardDiff, BoardPhase, BoardPost, BoardSummary, JournalJob, JournalPost } from "../api";
 import { Markdown } from "../components/Markdown";
+import { usePhaseJournal } from "../hooks/queries";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { boardPath } from "../router";
 
@@ -100,9 +101,16 @@ export function BoardList({
   );
 }
 
-function Phases({ phases, claims }: { phases: BoardPhase[]; claims: Record<string, string[]> }) {
+const NOT_SET = "Not set";
+
+function Phases({ phases, claims, selected, onSelect }: { phases: BoardPhase[]; claims: Record<string, string[]>; selected: number | null; onSelect: (phase: number) => void }) {
   const wide = useMediaQuery("(min-width: 40rem)");
   const claimed = (phase: BoardPhase) => (claims[String(phase.number)] ?? []).join(", ") || "None";
+  const journalButton = (phase: BoardPhase) => (
+    <Button variant="outline" size="sm" aria-label={`Journal for phase ${phase.number}`} aria-pressed={selected === phase.number} onClick={() => onSelect(phase.number)}>
+      Journal
+    </Button>
+  );
   return (
     <section aria-labelledby="board-phases-heading" className={SECTION}>
       <h2 id="board-phases-heading" className={HEADING}>
@@ -122,8 +130,11 @@ function Phases({ phases, claims }: { phases: BoardPhase[]; claims: Record<strin
               <th scope="col" className="py-1 pr-4 font-medium">
                 Status
               </th>
-              <th scope="col" className="py-1 font-medium">
+              <th scope="col" className="py-1 pr-4 font-medium">
                 Claims
+              </th>
+              <th scope="col" className="py-1 font-medium">
+                Journal
               </th>
             </tr>
           </thead>
@@ -135,7 +146,8 @@ function Phases({ phases, claims }: { phases: BoardPhase[]; claims: Record<strin
                 </th>
                 <td className="py-2 pr-4">{phase.title}</td>
                 <td className="py-2 pr-4">{phase.status}</td>
-                <td className="break-all py-2 font-mono text-xs">{claimed(phase)}</td>
+                <td className="break-all py-2 pr-4 font-mono text-xs">{claimed(phase)}</td>
+                <td className="py-2">{journalButton(phase)}</td>
               </tr>
             ))}
           </tbody>
@@ -149,11 +161,129 @@ function Phases({ phases, claims }: { phases: BoardPhase[]; claims: Record<strin
               </span>
               <span className="text-muted-foreground">{phase.status}</span>
               <span className="break-all font-mono text-xs">Claims: {claimed(phase)}</span>
+              <span>{journalButton(phase)}</span>
             </li>
           ))}
         </ul>
       )}
     </section>
+  );
+}
+
+function JournalJobs({ jobs }: { jobs: JournalJob[] }) {
+  const wide = useMediaQuery("(min-width: 40rem)");
+  if (jobs.length === 0) return <p className="text-sm text-muted-foreground">No jobs yet.</p>;
+  if (!wide) {
+    return (
+      <ul aria-label="Phase jobs" className="flex flex-col divide-y divide-border text-sm">
+        {jobs.map((job) => (
+          <li key={job.id} className="flex flex-col gap-1 py-2">
+            <span className="break-all font-medium">
+              {job.id} · {job.agent} · {job.state}
+            </span>
+            <span className="text-muted-foreground">Model {job.model ?? NOT_SET}</span>
+            <span className="text-muted-foreground">
+              Started {job.started_at ?? NOT_SET} · Finished {job.finished_at ?? NOT_SET}
+            </span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <table className="w-full text-left text-sm">
+      <caption className="sr-only">Phase jobs</caption>
+      <thead className="text-muted-foreground">
+        <tr>
+          {["Job", "Agent", "State", "Model", "Started", "Finished"].map((label) => (
+            <th key={label} scope="col" className="py-1 pr-4 font-medium">
+              {label}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {jobs.map((job) => (
+          <tr key={job.id} className="border-t border-border align-top">
+            <th scope="row" className="break-all py-2 pr-4 font-mono text-xs font-medium">
+              {job.id}
+            </th>
+            <td className="py-2 pr-4">{job.agent}</td>
+            <td className="py-2 pr-4">{job.state}</td>
+            <td className="py-2 pr-4">{job.model ?? NOT_SET}</td>
+            <td className="py-2 pr-4">{job.started_at ?? NOT_SET}</td>
+            <td className="py-2">{job.finished_at ?? NOT_SET}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function JournalPosts({ posts }: { posts: JournalPost[] }) {
+  if (posts.length === 0) return <p className="text-sm text-muted-foreground">No posts yet.</p>;
+  return (
+    <ol aria-label="Phase posts" className="flex flex-col divide-y divide-border text-sm">
+      {posts.map((post) => (
+        <li key={post.id} className="flex flex-col gap-1 py-2">
+          <span className="text-xs text-muted-foreground">
+            Post {post.id} · {post.kind} from {post.author_job_id ? `job ${post.author_job_id}` : post.author_kind} · {post.created_at} · {post.size_bytes.toLocaleString("en-US")}{" "}
+            bytes
+          </span>
+          {post.mentions.length > 0 ? <span className="text-xs text-muted-foreground">To {post.mentions.join(", ")}</span> : null}
+          <span className="break-words">{post.first_line}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function PhaseJournalSection({ boardId, phase }: { boardId: string; phase: number }) {
+  const query = usePhaseJournal(boardId, phase);
+  const journal = query.data;
+  const fields: [string, string | null][] = journal
+    ? [
+        ["Status", journal.phase.status],
+        ["Summary", journal.phase.summary],
+        ["Spec status", journal.phase.spec_status],
+        ["Quality status", journal.phase.quality_status],
+      ]
+    : [];
+  return (
+    <section aria-labelledby="board-journal-heading" className={SECTION}>
+      <h2 id="board-journal-heading" className={HEADING}>
+        Phase {phase} journal
+      </h2>
+      <Alert message={query.error ? query.error.message : null} />
+      {query.isLoading ? <p className="text-sm text-muted-foreground">Loading journal</p> : null}
+      {journal ? (
+        <>
+          <p className="text-sm text-muted-foreground">{journal.phase.title}</p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            {fields.map(([label, value]) => (
+              <Fragment key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="break-words">{value ?? NOT_SET}</dd>
+              </Fragment>
+            ))}
+          </dl>
+          <h3 className="text-sm font-semibold">Jobs</h3>
+          <JournalJobs jobs={journal.jobs} />
+          <h3 className="text-sm font-semibold">Post headers</h3>
+          <JournalPosts posts={journal.posts} />
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+function PhasesAndJournal({ board }: { board: BoardDetail["board"] }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  return (
+    <>
+      <Phases phases={board.phases} claims={board.claims} selected={selected} onSelect={setSelected} />
+      {selected !== null ? <PhaseJournalSection boardId={board.id} phase={selected} /> : null}
+    </>
   );
 }
 
@@ -321,7 +451,7 @@ function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diff
           ) : null}
         </dl>
       </section>
-      <Phases phases={board.phases} claims={board.claims} />
+      <PhasesAndJournal key={board.id} board={board} />
       <Posts posts={posts} />
       <Checkpoints boardId={board.id} checkpoints={checkpoints} diff={diff} diffLoading={diffLoading} diffError={diffError} onDiff={onDiff} />
     </>

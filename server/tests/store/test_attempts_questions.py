@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from refract.store import attempts, jobs, questions, schema
+from refract.store import attempts, boards, jobs, questions, schema
 from refract.store.database import Database
 from refract.store.pool import Pool
 
@@ -161,3 +161,91 @@ def test_finishing_an_attempt_keeps_its_answered_questions(tmp_path):
         assert database.question(question)["state"] == "answered"
     finally:
         database.close()
+
+
+@pytest.fixture
+def board(conn):
+    board = boards.create(conn, "p", "wave", [{"number": 1, "title": "One", "files": ["one"], "depends_on": []}])
+    jobs.create(conn, job_id="b", project_id="p", agent="impl", profile="prof", prompt="x", plan_json="{}",
+                session="wave", board_id=board.id, phase=1)
+    jobs.start(conn, "b")
+    return board
+
+
+def posts_of(conn, board, kind):
+    return boards.list_posts(conn, board.id, kind=kind)
+
+
+def test_question_of_a_board_job_adds_a_question_post_without_mentions(conn, board):
+    questions.ask_if_none_open(conn, "b", "which file?")
+    [post] = posts_of(conn, board, "question")
+    assert (post.author_kind, post.author_job_id, post.phase, post.body, post.mentions) == (
+        "job", "b", 1, "which file?", (),
+    )
+
+
+def test_question_and_its_post_commit_together(conn, board):
+    conn.execute("""CREATE TRIGGER reject_post BEFORE INSERT ON posts
+                    BEGIN SELECT RAISE(ABORT, 'post rejected'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="post rejected"):
+        questions.ask_if_none_open(conn, "b", "which file?")
+    assert conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 0
+
+
+def test_a_second_open_question_adds_no_second_post(conn, board):
+    assert questions.ask_if_none_open(conn, "b", "one") is not None
+    assert questions.ask_if_none_open(conn, "b", "two") is None
+    assert [post.body for post in posts_of(conn, board, "question")] == ["one"]
+
+
+def test_question_post_hides_secrets(conn, board):
+    questions.ask_if_none_open(conn, "b", "use api_key=abc123 now")
+    assert [post.body for post in posts_of(conn, board, "question")] == ["use api_key=[REDACTED] now"]
+
+
+@pytest.mark.parametrize("author", ["coordinator", "user"])
+def test_answer_of_a_board_job_adds_an_answer_post_that_mentions_the_job(conn, board, author):
+    question_id = questions.ask_if_none_open(conn, "b", "which file?")
+    assert questions.answer(conn, question_id, "a.py", author) is True
+    [post] = posts_of(conn, board, "answer")
+    assert (post.author_kind, post.author_job_id, post.phase, post.body, post.mentions) == (
+        author, None, 1, "a.py", ("job:b",),
+    )
+
+
+def test_answer_author_defaults_to_the_coordinator(conn, board):
+    question_id = questions.ask_if_none_open(conn, "b", "which file?")
+    questions.answer(conn, question_id, "a.py")
+    assert [post.author_kind for post in posts_of(conn, board, "answer")] == ["coordinator"]
+
+
+def test_a_lost_answer_race_adds_no_second_post(conn, board):
+    question_id = questions.ask_if_none_open(conn, "b", "which file?")
+    assert questions.answer(conn, question_id, "a.py") is True
+    assert questions.answer(conn, question_id, "b.py", "user") is False
+    assert [post.body for post in posts_of(conn, board, "answer")] == ["a.py"]
+
+
+def test_expired_question_gets_no_answer_post(conn, board):
+    question_id = questions.ask_if_none_open(conn, "b", "which file?")
+    assert questions.expire(conn, question_id) is True
+    assert questions.answer(conn, question_id, "late") is False
+    assert posts_of(conn, board, "answer") == []
+    assert len(posts_of(conn, board, "question")) == 1
+
+
+def test_answer_and_its_post_commit_together(conn, board):
+    question_id = questions.ask_if_none_open(conn, "b", "which file?")
+    conn.commit()
+    conn.execute("""CREATE TRIGGER reject_post BEFORE INSERT ON posts
+                    BEGIN SELECT RAISE(ABORT, 'post rejected'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="post rejected"):
+        questions.answer(conn, question_id, "a.py")
+    assert questions.get(conn, question_id)["state"] == "open"
+
+
+def test_job_without_a_board_adds_no_question_or_answer_post(conn):
+    jobs.start(conn, "j")
+    question_id = questions.ask_if_none_open(conn, "j", "which file?")
+    assert questions.answer(conn, question_id, "a.py") is True
+    assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 0

@@ -683,6 +683,66 @@ export async function getBoard(id: string, signal?: AbortSignal, fetcher: typeof
   return { ...page, posts };
 }
 
+export const JournalPhaseSchema = z.object({
+  number: z.number(),
+  title: z.string(),
+  status: z.string(),
+  summary: z.string().nullable(),
+  spec_status: z.string().nullable(),
+  quality_status: z.string().nullable(),
+  base_checkpoint: z.string().nullable(),
+  impl_checkpoint: z.string().nullable(),
+  impl_job: z.string().nullable(),
+  review_job: z.string().nullable(),
+  files: z.array(z.string()),
+  depends_on: z.array(z.number()),
+  claims: z.array(z.string()),
+  updated_at: z.string(),
+});
+
+export const JournalJobSchema = z.object({
+  id: z.string(),
+  agent: z.string(),
+  state: z.string(),
+  target: z.string().nullable(),
+  model: z.string().nullable(),
+  started_at: z.string().nullable(),
+  finished_at: z.string().nullable(),
+  tokens: z.object({
+    context_used: z.number().nullable(),
+    context_window: z.number().nullable(),
+    input: z.number().nullable(),
+    output: z.number().nullable(),
+    cache_read: z.number().nullable(),
+    cache_write: z.number().nullable(),
+  }),
+});
+export type JournalJob = z.infer<typeof JournalJobSchema>;
+
+export const JournalPostSchema = z.object({
+  id: z.number(),
+  phase: z.number().nullable(),
+  kind: z.string(),
+  author_kind: z.string(),
+  author_job_id: z.string().nullable(),
+  mentions: z.array(z.string()),
+  created_at: z.string(),
+  size_bytes: z.number(),
+  first_line: z.string(),
+});
+export type JournalPost = z.infer<typeof JournalPostSchema>;
+
+export const PhaseJournalSchema = z.object({
+  phase: JournalPhaseSchema,
+  jobs: z.array(JournalJobSchema),
+  posts: z.array(JournalPostSchema),
+});
+export type PhaseJournal = z.infer<typeof PhaseJournalSchema>;
+
+export function getPhaseJournal(boardId: string, phase: number, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<PhaseJournal> {
+  return request(PhaseJournalSchema, `${base}/boards/${encodeURIComponent(boardId)}/phases/${phase}/journal`, { signal }, fetcher);
+}
+
 export function getBoardDiff(id: string, baseId: string, targetId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<BoardDiff> {
   const query = new URLSearchParams({ base: baseId, target: targetId });
   return request(BoardDiffSchema, `${base}/boards/${encodeURIComponent(id)}/diff?${query}`, { signal }, fetcher);

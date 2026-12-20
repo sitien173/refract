@@ -23,6 +23,21 @@ def test_job_events_filter_and_format(tmp_path):
     assert _line("job-3", {**job, "state": "running", "pending_question": {"text": "secret"}}, tmp_path, seen) == 'refract job job-3 builder running: call wait(job_ids=["job-3"], timeout_s=0)'
 
 
+def test_running_job_reports_each_question_once(tmp_path):
+    seen = set()
+    job = {"project_root": str(tmp_path), "agent": "builder", "state": "running", "result": ""}
+    first = {**job, "pending_question": {"question_id": "1", "text": "secret"}}
+    second = {**job, "pending_question": {"question_id": "2", "text": "other"}}
+    expected = 'refract job job-1 builder running: call wait(job_ids=["job-1"], timeout_s=0)'
+    assert _line("job-1", first, tmp_path, seen) == expected
+    assert _line("job-1", first, tmp_path, seen) is None
+    assert _line("job-1", second, tmp_path, seen) == expected
+    assert _line("job-1", second, tmp_path, seen) is None
+    assert _line("job-1", {**job, "state": "failed", "pending_question": None}, tmp_path, seen) == (
+        'refract job job-1 builder failed: call wait(job_ids=["job-1"], timeout_s=0)'
+    )
+
+
 def test_watch_is_silent_when_disabled(monkeypatch, capsys):
     monkeypatch.setenv("REFRACT_DISABLE", "1")
     with pytest.raises(SystemExit) as exc:

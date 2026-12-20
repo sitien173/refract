@@ -90,14 +90,16 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
             "phase",
         },
         "wait": {"job_ids", "timeout_s"},
-        "answer": {"job_id", "answer"},
+        "answer": {"job_id", "answer", "question_id"},
         "cancel": {"job_id"},
         "list": {"path"},
         "publish_progress": {"path", "title", "steps"},
-        "board_read": {"path", "slug", "phase", "after", "limit"},
+        "board_read": {"path", "slug", "phase", "after", "limit", "post_ids", "view"},
         "board_write": {"path", "slug", "op", "data", "expected_revision"},
         "board_post": {"path", "slug", "kind", "body", "phase", "mentions"},
         "checkpoint": {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths"},
+        "open_host_job": {"path", "session", "phase", "agent", "model", "prompt"},
+        "close_host_job": {"job_id", "state", "result", "error"},
     }
     tools = {tool.name: tool for tool in await mcp.list_tools()}
 
@@ -322,12 +324,15 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     assert set(tools) == {
         "submit", "wait", "answer", "cancel", "list",
         "publish_progress", "board_read", "board_write", "board_post", "checkpoint",
+        "open_host_job", "close_host_job",
     }
+    assert len(tools) == 12
     assert "list" in tools["submit"].input_schema["properties"]["agent"]["description"]
     assert tools["wait"].input_schema["properties"]["timeout_s"]["minimum"] == 0
     assert tools["wait"].input_schema["properties"]["timeout_s"]["maximum"] == 3600
     assert tools["submit"].input_schema["properties"]["fresh"]["default"] is None
     assert tools["answer"].input_schema["properties"]["answer"]["maxLength"] == 8192
+    assert tools["answer"].input_schema["properties"]["question_id"]["default"] == ""
     assert tools["cancel"].annotations is not None
     assert tools["cancel"].annotations.idempotent_hint is True
     assert tools["wait"].annotations.read_only_hint is True
@@ -343,7 +348,17 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
         "board_write": (False, False, False, False),
         "board_post": (False, False, False, False),
         "checkpoint": (False, True, False, False),
+        "open_host_job": (False, False, False, False),
+        "close_host_job": (False, True, False, False),
     }
+    assert set(expected_annotations) == set(tools)
+    open_schema = tools["open_host_job"].input_schema
+    assert open_schema["properties"]["agent"]["enum"] == ["impl", "review"]
+    assert open_schema["properties"]["phase"]["minimum"] == 1
+    close_schema = tools["close_host_job"].input_schema
+    assert close_schema["properties"]["state"]["enum"] == ["succeeded", "failed", "cancelled"]
+    assert close_schema["properties"]["result"]["default"] == ""
+    assert close_schema["properties"]["error"]["default"] == ""
     for name, expected_hints in expected_annotations.items():
         annotations = tools[name].annotations
         assert annotations is not None
@@ -1878,7 +1893,7 @@ def test_v2026_http_discover_lists_protocol_version(v2026_http) -> None:
     assert _V2026_VERSION in _v2026_messages(response)[-1]["result"]["supportedVersions"]
 
 
-def test_v2026_http_tools_list_returns_the_ten_tools(v2026_http) -> None:
+def test_v2026_http_tools_list_returns_the_twelve_tools(v2026_http) -> None:
     client, _runtime = v2026_http
     response = _v2026_post(client, "tools/list")
     assert response.status_code == 200, response.text
@@ -1886,8 +1901,9 @@ def test_v2026_http_tools_list_returns_the_ten_tools(v2026_http) -> None:
     assert {tool["name"] for tool in tools} == {
         "submit", "wait", "answer", "cancel", "list",
         "publish_progress", "board_read", "board_write", "board_post", "checkpoint",
+        "open_host_job", "close_host_job",
     }
-    assert len(tools) == 10
+    assert len(tools) == 12
 
 
 def test_v2026_http_submit_wait_progress_and_cancel(v2026_http, tmp_path, monkeypatch) -> None:
@@ -1978,4 +1994,4 @@ def test_2025_http_session_round_trip(v2026_http) -> None:
 
     listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=session_headers)
     assert listed.status_code == 200, listed.text
-    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 10
+    assert len(_v2026_messages(listed)[-1]["result"]["tools"]) == 12

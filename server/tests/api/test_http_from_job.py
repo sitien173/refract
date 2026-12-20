@@ -200,3 +200,22 @@ async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_exclu
         assert stored_plan["excluded_targets"] == ["a"]
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_from_job_rejects_a_host_job_source_in_every_state(tmp_path) -> None:
+    runtime, project, _drivers = await _runtime(tmp_path)
+    try:
+        runtime.database.create_board(project.id, "s", [{"number": 1, "title": "One", "files": ["one"], "depends_on": []}])
+        host = await runtime.open_host_job(project.root, "s", 1, "impl", "sonnet", "go")
+        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
+
+        status, body, _ = await _post(app, {"from_job": host.id})
+        assert (status, body["code"]) == (400, "invalid_request")
+
+        await runtime.close_host_job(host.id, "failed", "", "stopped")
+        status, body, _ = await _post(app, {"from_job": host.id})
+        assert (status, body["code"]) == (400, "invalid_request")
+        assert [job.id for job in runtime.database.jobs(project.id)] == [host.id]
+    finally:
+        await runtime.close()

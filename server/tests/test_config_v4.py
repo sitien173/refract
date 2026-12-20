@@ -217,6 +217,27 @@ def test_checkpoint_defaults_and_project_exclude_append(tmp_path) -> None:
     assert resolved.checkpoint.max_bytes == 100
 
 
+def test_project_patch_exclude_appends_to_the_daemon_patterns(tmp_path) -> None:
+    base = _load_global(tmp_path, _global())
+    assert base.checkpoint.patch_exclude == ()
+    tuned = _load_global(tmp_path, _global() + '\n[checkpoint]\nexclude = ["*.log"]\npatch_exclude = ["dist-gen/"]\n')
+    assert tuned.checkpoint.patch_exclude == ("dist-gen/",)
+    resolved = _load_project(tmp_path, tuned, '[checkpoint]\nexclude = ["tmp/"]\npatch_exclude = ["*.min.js", "gen/"]\n')
+    assert resolved.checkpoint.patch_exclude == ("dist-gen/", "*.min.js", "gen/")
+    assert resolved.checkpoint.exclude == ("*.log", "tmp/")
+    only_patch = _load_project(tmp_path, tuned, '[checkpoint]\npatch_exclude = ["gen/"]\n')
+    assert (only_patch.checkpoint.exclude, only_patch.checkpoint.patch_exclude) == ((*tuned.checkpoint.exclude,), ("dist-gen/", "gen/"))
+
+
+@pytest.mark.parametrize("value", ['""', '" "', '"a\\u0000b"'])
+def test_patch_exclude_rejects_an_empty_or_nul_pattern_in_both_files(tmp_path, value) -> None:
+    base = _load_global(tmp_path, _global())
+    with pytest.raises(ValueError):
+        _load_global(tmp_path, _global() + f"\n[checkpoint]\npatch_exclude = [{value}]\n")
+    with pytest.raises(ValueError):
+        _load_project(tmp_path, base, f"[checkpoint]\npatch_exclude = [{value}]\n")
+
+
 def test_project_checkpoint_accepts_only_exclude(tmp_path) -> None:
     base = _load_global(tmp_path, _global())
     with pytest.raises(ValueError):
@@ -284,9 +305,10 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
         "host", "port", "max_jobs", "default_profile", "breaker_failure_threshold",
         "breaker_base_cooldown_s", "breaker_max_cooldown_s", "ask_timeout_s", "mcp_auth",
         "remote_access", "quota_threshold_percent", "quota_poll_interval_s", "default_strategy",
-        "session_ask_timeout_s",
+        "session_ask_timeout_s", "host_job_lease_s",
     }
     assert config.session_ask_timeout_s == 600
+    assert config.host_job_lease_s == 3600
     assert config.remote_access is False
     assert raw["telegram"] == {"user_id": 123456789}
     assert config.telegram_user_id == 123456789
@@ -295,7 +317,9 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert config.default_strategy == "quota-first"
     assert set(raw["logging"]) == {"level", "file", "max_bytes", "backup_count"}
     assert set(raw["notifications"]) == {"enabled"}
-    assert set(raw["checkpoint"]) == {"max_bytes", "max_file_bytes", "exclude"}
+    assert set(raw["checkpoint"]) == {"max_bytes", "max_file_bytes", "exclude", "patch_exclude"}
+    assert raw["checkpoint"]["patch_exclude"] == ["example-generated/"]
+    assert config.checkpoint.patch_exclude == ("example-generated/",)
     assert config.checkpoint.max_bytes == raw["checkpoint"]["max_bytes"]
     assert config.checkpoint.exclude == tuple(raw["checkpoint"]["exclude"])
     assert "telemetry" not in raw
@@ -350,6 +374,19 @@ def test_session_ask_timeout_defaults_to_600_and_telegram_is_off(tmp_path) -> No
     config = _load_global(tmp_path, _global())
     assert config.session_ask_timeout_s == 600
     assert config.telegram_user_id is None
+
+
+def test_host_job_lease_defaults_to_3600_and_loads_from_the_daemon_table(tmp_path) -> None:
+    assert _load_global(tmp_path, _global()).host_job_lease_s == 3600
+    text = _global().replace('default_profile = "balanced"', 'default_profile = "balanced"\nhost_job_lease_s = 90')
+    assert _load_global(tmp_path, text).host_job_lease_s == 90
+
+
+@pytest.mark.parametrize("value", [0, -1, '"60"'])
+def test_host_job_lease_rejects_non_positive_and_non_integer_values(tmp_path, value) -> None:
+    text = _global().replace('default_profile = "balanced"', f'default_profile = "balanced"\nhost_job_lease_s = {value}')
+    with pytest.raises(ConfigurationLoadError):
+        _load_global(tmp_path, text)
 
 
 def test_telegram_user_id_loads(tmp_path) -> None:

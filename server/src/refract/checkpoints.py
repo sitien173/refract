@@ -34,6 +34,7 @@ class CheckpointPolicy:
     max_bytes: int
     max_file_bytes: int
     exclude: tuple[str, ...]
+    patch_exclude: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class ChangedPath:
     path: str
     status: Literal["added", "modified", "deleted"]
     binary: bool
+    patch_excluded: bool = False
 
 
 @dataclass(frozen=True)
@@ -358,7 +360,10 @@ def _text(store: Path, entry: dict[str, Any] | None) -> list[str] | None:
         return None
 
 
-def diff(store: Path, base_sha: str, target_sha: str, paths: Sequence[str] | None = None) -> DiffResult:
+def diff(
+    store: Path, base_sha: str, target_sha: str, paths: Sequence[str] | None = None, patch_exclude: Sequence[str] = (),
+) -> DiffResult:
+    """Compare two manifests. A path that matches `patch_exclude` stays in `changed` and has one marker line in the patch."""
     base = load_manifest(store, base_sha)
     target = load_manifest(store, target_sha)
     changed: list[ChangedPath] = []
@@ -372,7 +377,11 @@ def diff(store: Path, base_sha: str, target_sha: str, paths: Sequence[str] | Non
         status: Literal["added", "modified", "deleted"] = "added" if old is None else "deleted" if new is None else "modified"
         before, after = _text(store, old), _text(store, new)
         binary = before is None or after is None
-        changed.append(ChangedPath(path=path, status=status, binary=binary))
+        excluded = _matches_exclude(path, patch_exclude)
+        changed.append(ChangedPath(path=path, status=status, binary=binary, patch_excluded=excluded))
+        if excluded:
+            chunks.append(f"Generated file a/{path} and b/{path} differ\n")
+            continue
         if binary:
             chunks.append(f"Binary files a/{path} and b/{path} differ\n")
             continue

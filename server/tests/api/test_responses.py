@@ -73,6 +73,19 @@ def test_result_file_write_is_atomic_and_stays_in_results_dir(tmp_path: Path, mo
     assert responses.materialize_result(results, "job-4", "two").read_text(encoding="utf-8") == "two"
 
 
+def test_result_file_suffix_names_the_file_and_defaults_to_md(tmp_path: Path) -> None:
+    results = tmp_path / "results"
+    assert responses.materialize_result(results, "board-1", "{}", ".json") == results / "board-1.json"
+    assert (results / "board-1.json").read_text(encoding="utf-8") == "{}"
+    assert responses.materialize_result(results, "job-5", "text") == results / "job-5.md"
+
+
+@pytest.mark.parametrize("suffix", ["json", "", ".", "/x", ".a/b", "..", ".j son"])
+def test_result_file_rejects_a_suffix_that_is_not_one_extension(tmp_path: Path, suffix: str) -> None:
+    with pytest.raises(ValueError):
+        responses.materialize_result(tmp_path / "results", "job-6", "x", suffix)
+
+
 @pytest.mark.parametrize("job_id", ["../escape", "a/b", "", ".."])
 def test_result_file_rejects_job_ids_outside_the_results_dir(tmp_path: Path, job_id: str) -> None:
     with pytest.raises(ValueError):

@@ -55,6 +55,7 @@ the review-fix loop for specification findings stay.
 | Combination | Handling |
 |---|---|
 | `quick` with any Executor | Only the implement part applies. `hybrid` becomes its implementer. |
-| `planned` with `hybrid` | No Refract review runs. Use the `hybrid` implementer and log one journal line. |
+| `planned` with `hybrid` | No Refract review runs. Use the `hybrid` implementer and record the skipped review in a `review` post. |
+| `reviewed` with `subagent` or `hybrid` | The board has no phase to bind, so open no host job. Launch the sub-agent with the full request in the prompt. It returns its notes and ERP block in its reply. |
 | `reviewed` or `full` with `inline` | Allowed. Quality is at most `PASS_WITH_DEBT` per [executors.md](executors.md#review-independence). |
 | `quick` or `reviewed` with `executing-plans` or `executing-plans-autonomously` | Reject. A plan needs `planned` or `full`. |

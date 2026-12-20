@@ -60,17 +60,19 @@ TOOL_SCHEMAS = {
         {"path"},
     ),
     "wait": ({"job_ids", "timeout_s"}, {"job_ids"}),
-    "answer": ({"job_id", "answer"}, {"job_id", "answer"}),
+    "answer": ({"job_id", "answer", "question_id"}, {"job_id", "answer"}),
     "cancel": ({"job_id"}, {"job_id"}),
     "list": ({"path"}, {"path"}),
     "publish_progress": ({"path", "title", "steps"}, {"path", "title", "steps"}),
-    "board_read": ({"path", "slug", "phase", "after", "limit"}, {"path"}),
+    "board_read": ({"path", "slug", "phase", "after", "limit", "post_ids", "view"}, {"path"}),
     "board_write": ({"path", "slug", "op", "data", "expected_revision"}, {"path", "slug", "op", "data"}),
     "board_post": ({"path", "slug", "kind", "body", "phase", "mentions"}, {"path", "slug", "kind", "body"}),
     "checkpoint": (
         {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths"},
         {"path", "slug", "op"},
     ),
+    "open_host_job": ({"path", "session", "phase", "agent", "model", "prompt"}, {"path", "session", "phase", "agent", "model", "prompt"}),
+    "close_host_job": ({"job_id", "state", "result", "error"}, {"job_id", "state"}),
 }
 JOB_KEYS = {
     "id", "project", "agent", "profile", "target_id", "session", "state", "from_job", "reasoning", "phase",
@@ -129,11 +131,11 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
-async def test_mcp_surface_is_exactly_ten_tools_with_exact_input_schemas():
+async def test_mcp_surface_is_exactly_twelve_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
     assert set(tools) == set(TOOL_SCHEMAS)
-    assert len(tools) == 10
+    assert len(tools) == 12
     assert "unknown_card" not in get_args(ERROR_CODES)
     assert len(INSTRUCTIONS) <= 2048
     for name, (properties, required) in TOOL_SCHEMAS.items():
@@ -148,18 +150,30 @@ async def test_mcp_surface_is_exactly_ten_tools_with_exact_input_schemas():
     assert tools["submit"].input_schema["properties"]["reasoning"]["default"] == ""
     assert tools["submit"].input_schema["properties"]["reasoning"]["description"]
     assert tools["submit"].input_schema["properties"]["phase"]["default"] is None
-    assert tools["board_write"].input_schema["properties"]["op"]["enum"] == ["create", "state", "phase", "claims", "release"]
+    assert tools["board_write"].input_schema["properties"]["op"]["enum"] == [
+        "create", "state", "phase", "claims", "release", "debt_add", "debt_remove",
+    ]
     assert tools["board_post"].input_schema["properties"]["kind"]["enum"] == [
-        "prompt", "note", "journal", "review", "message", "decision",
+        "prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer",
     ]
     assert tools["board_read"].input_schema["properties"]["limit"]["default"] == 50
+    assert tools["board_read"].input_schema["properties"]["post_ids"]["type"] == "array"
+    assert tools["board_read"].input_schema["properties"]["post_ids"]["default"] == []
+    assert tools["board_read"].input_schema["properties"]["view"]["enum"] == ["", "journal"]
+    assert tools["board_read"].input_schema["properties"]["view"]["default"] == ""
     assert tools["checkpoint"].input_schema["properties"]["op"]["enum"] == ["capture", "diff", "restore"]
     assert tools["checkpoint"].input_schema["properties"]["paths"]["default"] == []
+    assert tools["open_host_job"].input_schema["properties"]["agent"]["enum"] == ["impl", "review"]
+    assert tools["open_host_job"].input_schema["properties"]["phase"]["minimum"] == 1
+    assert tools["close_host_job"].input_schema["properties"]["state"]["enum"] == ["succeeded", "failed", "cancelled"]
+    assert tools["close_host_job"].input_schema["properties"]["result"]["default"] == ""
+    assert tools["close_host_job"].input_schema["properties"]["error"]["default"] == ""
     assert "reasoning" in tools["submit"].description
     assert "target, fresh, and reasoning" in tools["submit"].description
     assert tools["wait"].input_schema["properties"]["job_ids"]["type"] == "array"
     assert tools["wait"].input_schema["properties"]["timeout_s"]["default"] == 3600
     assert tools["answer"].input_schema["properties"]["answer"]["maxLength"] == 8192
+    assert tools["answer"].input_schema["properties"]["question_id"]["default"] == ""
     assert tools["publish_progress"].input_schema["properties"]["steps"]["type"] == "array"
     assert "publish_progress" in INSTRUCTIONS
 

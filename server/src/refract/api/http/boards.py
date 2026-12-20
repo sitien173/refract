@@ -1,4 +1,4 @@
-"""Dashboard board routes: the board list, one board, a checkpoint diff, and mentions for `refract watch`."""
+"""Dashboard board routes: the board list, one board, a phase journal, a checkpoint diff, and mentions for `refract watch`."""
 
 from __future__ import annotations
 
@@ -125,6 +125,24 @@ async def _diff(state: DashboardState, request: Request) -> Response:
     })
 
 
+async def _journal(state: DashboardState, request: Request) -> Response:
+    origin_error = check_same_origin_get(request)
+    if origin_error is not None:
+        return origin_error
+    runtime = api_runtime(state)
+    if isinstance(runtime, Response):
+        return runtime
+    raw_phase = request.path_params["phase"]
+    if not raw_phase.isdecimal() or int(raw_phase) < 1:
+        return _invalid("phase must be an integer from 1.")
+    board = await run_db(runtime.database.board_by_id, request.path_params["board_id"])
+    if board is None:
+        return _not_found("Board does not exist.")
+    if all(item.number != int(raw_phase) for item in board.phases):
+        return _not_found("Phase does not exist on this board.")
+    return api_json_response(await run_db(runtime.database.phase_journal, board.id, int(raw_phase)))
+
+
 def _head(body: str) -> str:
     return " ".join(body.split())[:MENTION_HEAD_CHARS]
 
@@ -170,6 +188,7 @@ def board_routes(state: DashboardState) -> list[Route]:
     return [
         dashboard_route("/dashboard/api/boards", bound(_boards), methods=["GET"]),
         dashboard_route("/dashboard/api/boards/{board_id}/diff", bound(_diff), methods=["GET"]),
+        dashboard_route("/dashboard/api/boards/{board_id}/phases/{phase}/journal", bound(_journal), methods=["GET"]),
         dashboard_route("/dashboard/api/boards/{board_id}", bound(_board), methods=["GET"]),
         dashboard_route("/dashboard/api/mentions", bound(_mentions), methods=["GET"]),
     ]

@@ -13,8 +13,11 @@ from typing import Any
 from refract.api.http.repos import repo_compare_key
 from refract.config import DaemonConfig, sanitize_config_error
 from refract.config.catalog import Catalog
+from refract.host_tokens import purge_tokens, remove_token, write_token
 from refract.logging_setup import get_logger
 from refract.models import (
+    LIST_JOB_ID_ACTION,
+    UNKNOWN_JOB_MESSAGE,
     ActionResult,
     ConfigHealth,
     DaemonStatusResult,
@@ -42,6 +45,7 @@ from refract.scheduling.scheduler import ProjectScheduler
 from refract.scheduling.session_asks import SessionAskRegistry
 from refract.scheduling.updates import UpdateNotifier
 from refract.scheduling.waiting import WaitResult, wait_jobs
+from refract.store.boards import AuthorKind
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on, run_sync
 from refract.telegram.bot import TelegramBotClient
@@ -49,6 +53,8 @@ from refract.telegram.relay import TelegramRelay
 
 log = get_logger("runtime")
 SESSION_ASK_SWEEP_INTERVAL_S = 1.0
+HOST_LEASE_SWEEP_INTERVAL_S = 1.0
+HOST_CLOSE_STATES = ("succeeded", "failed", "cancelled")
 # `refract serve` hands the bot token over here after it removes it from `os.environ`.
 _telegram_token: str | None = None
 
@@ -73,6 +79,7 @@ class Runtime:
         self.ask_registry = AskRegistry(self.database, self.hub)
         self.session_asks = SessionAskRegistry(self.hub, timeout_s=config.session_ask_timeout_s)
         self.session_asks_task: asyncio.Task[None] | None = None
+        self.host_lease_task: asyncio.Task[None] | None = None
         self.telegram_relay: TelegramRelay | None = None
         self._session_ask_notifications: set[asyncio.Task[None]] = set()
         self._closing = False
@@ -154,6 +161,8 @@ class Runtime:
         self._loop = asyncio.get_running_loop()
         self._closing = False
         await run_on(self.database.executor, self.prune_retained_transcripts)
+        # Host tokens live in memory only, so no token file survives a start.
+        await run_sync(purge_tokens, self.config.home)
         interrupted = await recover_interrupted(self.database, self.hub, self._notify_job)
         for target in self.catalog.targets:
             await self.drivers.supports_structured_streaming(target)
@@ -162,6 +171,7 @@ class Runtime:
         self.update_notifier.start()
         await self._start_telegram_relay()
         self.session_asks_task = asyncio.create_task(self._sweep_session_asks(), name="refract-session-ask-sweep")
+        self.host_lease_task = asyncio.create_task(self._sweep_host_leases(), name="refract-host-lease-sweep")
         for job_id, _project_id in await run_db(self.database.queued_jobs):
             await self._enqueue_record(job_id)
         log.info("Scheduler started", extra={"event": "scheduler.started", "workers": self.scheduler.workers, "interrupted_jobs": interrupted, "queued_jobs": self.scheduler.queued_jobs})
@@ -178,6 +188,10 @@ class Runtime:
         if sweep is not None:
             sweep.cancel()
             await asyncio.gather(sweep, return_exceptions=True)
+        lease_sweep, self.host_lease_task = self.host_lease_task, None
+        if lease_sweep is not None:
+            lease_sweep.cancel()
+            await asyncio.gather(lease_sweep, return_exceptions=True)
         relay, self.telegram_relay = self.telegram_relay, None
         if relay is not None:
             await relay.stop()
@@ -228,6 +242,24 @@ class Runtime:
                 self._session_ask_notifications.add(task)
                 task.add_done_callback(self._session_ask_notifications.discard)
 
+    async def _sweep_host_leases(self) -> None:
+        """Expire the host jobs past their lease once a second."""
+        while True:
+            await asyncio.sleep(HOST_LEASE_SWEEP_INTERVAL_S)
+            try:
+                await self.expire_host_leases()
+            except Exception:
+                log.warning("Host lease sweep failed", extra={"event": "host_job.sweep_failed"}, exc_info=True)
+
+    async def expire_host_leases(self) -> list[str]:
+        """Mark each host job past its lease `interrupted` and return the IDs this call moved."""
+        expired: list[str] = []
+        for job_id in self.ask_registry.expired_jobs():
+            if await self._finish_host(job_id, "interrupted", error="The host job lease expired."):
+                expired.append(job_id)
+                log.info("Host job lease expired", extra={"event": "host_job.expired", "job_id": job_id})
+        return expired
+
     async def _notify_session_ask(self, kind: str, project_name: str) -> None:
         """Send one desktop notification. A failure is logged without the ask text."""
         try:
@@ -247,9 +279,13 @@ class Runtime:
         self.scheduler.enqueue(job_id, (str(record["project_id"]), str(record["session"]), str(record["agent"])))
         self.hub.publish(job_id, "queued")
 
-    async def _job_terminal(self, job_id: str, _state: str, changed: bool = True) -> None:
+    async def _job_terminal(self, job_id: str, state: str, changed: bool = True) -> None:
         # The runner has committed and left its session lock; free the slot now. `terminal` is published
         # by `_publish_terminal` once the run callback returns, after the notification.
+        if changed and state == "succeeded":
+            record = await run_db(self.database.job_record, job_id)
+            if record is not None and record["board_id"] is not None:
+                self.hub.publish("", "board")
         self._terminal_jobs.add(job_id)
         self.scheduler.complete(job_id)
 
@@ -415,8 +451,10 @@ class Runtime:
     async def wait_jobs(self, job_ids: Sequence[str], timeout_s: float = 0) -> WaitResult:
         return await wait_jobs(self.database, self.hub, lambda: self._closing, job_ids, timeout_s)
 
-    async def job_answer(self, job_id: str, answer: str, expected_question_id: str | None = None) -> ActionResult:
-        return await answer_job(self.database, self.ask_registry, job_id, answer, expected_question_id)
+    async def job_answer(
+        self, job_id: str, answer: str, expected_question_id: str | None = None, author_kind: AuthorKind = "coordinator",
+    ) -> ActionResult:
+        return await answer_job(self.database, self.ask_registry, job_id, answer, expected_question_id, author_kind)
 
     async def cancel_job(self, job_id: str) -> CancelStatus:
         return await self.canceller.cancel_job(job_id)
@@ -428,6 +466,71 @@ class Runtime:
         if status == "already_terminal":
             return ActionResult(success=False, job_id=job_id, state=state, error=f"Job cannot be cancelled from {state}")
         return ActionResult(success=True, job_id=job_id, state=state)
+
+    async def open_host_job(
+        self, path: str, session: str, phase: int, agent: str, model: str, prompt: str
+    ) -> JobView:
+        """Open a running host job for a sub-agent and write its token file; no response or log holds the token."""
+        project = await run_sync(self.resolve_project, path)
+        job_id = str(uuid.uuid4())
+        attempt_id = await run_on(
+            self.database.executor, self.admission.open_host, job_id, project.id, session, phase, agent, model, prompt,
+        )
+        token = self.ask_registry.issue_token(job_id, attempt_id=attempt_id, lease_s=self.catalog.host_job_lease_s)
+        try:
+            await run_sync(write_token, self.config.home, job_id, token)
+        except Exception as exc:
+            await self._finish_host(job_id, "failed", error="The host token file could not be written.")
+            raise OrchestrationError("The host token file could not be written.", code="internal_error") from exc
+        self.hub.publish(job_id, "running")
+        job = await run_db(self.database.job, job_id)
+        if job is None:
+            raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
+        log.info("Host job opened", extra={"event": "host_job.opened", "project_id": project.id, "job_id": job_id, "agent": agent})
+        return job
+
+    async def close_host_job(self, job_id: str, state: str, result: str, error: str) -> JobView:
+        """Move a running host job to `state`, revoke its token, and delete its token file."""
+        if state not in HOST_CLOSE_STATES:
+            raise OrchestrationError(
+                f"Invalid state {state!r} for a host job.",
+                code="invalid_request",
+                next_action="Pass state succeeded, failed, or cancelled.",
+            )
+        record = await run_db(self.database.job_record, job_id)
+        if record is None:
+            raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
+        if record["owner"] != "host":
+            raise OrchestrationError(
+                f"Job {job_id} is not a host job.",
+                code="invalid_request",
+                next_action="Use cancel for a queued or running external job.",
+            )
+        if not await self._finish_host(job_id, state, result, error):
+            raise OrchestrationError(
+                f"Job {job_id} is in state '{await self._state_of(job_id)}'.",
+                code="invalid_state",
+                next_action="Use the reply that you hold; the job is already closed.",
+            )
+        job = await run_db(self.database.job, job_id)
+        if job is None:
+            raise OrchestrationError(UNKNOWN_JOB_MESSAGE, code="unknown_job", next_action=LIST_JOB_ID_ACTION)
+        return job
+
+    async def _state_of(self, job_id: str) -> str:
+        job = await run_db(self.database.job, job_id)
+        return "unknown" if job is None else job.state
+
+    async def _finish_host(self, job_id: str, state: str, result: str = "", error: str = "") -> bool:
+        """Revoke the token, apply the one compare-and-set, delete the token file, and publish `terminal` on a win."""
+        self.ask_registry.revoke_token(job_id)
+        changed = await run_db(self.database.finish_host_job, job_id, state, text=result, error=error)
+        await run_sync(remove_token, self.config.home, job_id)
+        if changed:
+            self.hub.publish(job_id, "terminal")
+            if state == "succeeded":
+                self.hub.publish("", "board")
+        return changed
 
     def status(self) -> DaemonStatusResult:
         return DaemonStatusResult(status="stopping" if self._closing else "running", workers=self.scheduler.workers, active_jobs=self.scheduler.active_jobs, queued_jobs=self.scheduler.queued_jobs)

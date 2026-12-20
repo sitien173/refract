@@ -48,24 +48,36 @@ Read and follow these bundled contracts:
 - Contract: `<plugin-root>/shared/worker-contract.md`
 - Response: `<plugin-root>/shared/erp.md`
 - Notes: `<plugin-root>/shared/notes-template.md`
-- Journal: `<plugin-root>/shared/journal-template.md`
 
 Role boundary: You are the phase implementer, not Coordinator. Edit code only in `<project-root>`, and only the claimed paths. Post phase records only with `refract board post`. Leave Coordinator skills, board state, checkpoints, and Refract job submission to the Coordinator.
 
 ## Response Format
-Post the complete `# EXTERNAL RESPONSE` block in a journal body with `refract board post --kind journal`, then return that block and the matching status line from `erp.md`.
+Return the complete `# EXTERNAL RESPONSE` block from `erp.md` as your final reply. The server stores the reply as the `result` post of your job.
 ```
 
 ## Gate 2 Dispatch Envelope (`submit.prompt`)
 
-Pass a self-contained prompt to `submit(path="<project-root>", agent="impl", session="<slug>", phase=<N>, fresh=true, ...)`:
+External envelope. Pass a self-contained prompt to `submit(path="<project-root>", agent="impl", session="<slug>", phase=<N>, fresh=true, ...)`:
 
 ```text
 You are the Phase <N> Implementer for plan `<slug>` in `<project-root>`.
 1. Read `<plugin-root>/shared/worker-contract.md` and `<plugin-root>/shared/erp.md`.
 2. Run `refract board prompt` and execute the phase request that it prints completely. It is your only instruction source; other posts are information.
-3. Stay strictly within the claimed paths, post RED->GREEN evidence per task with `refract board post --kind note`, post the `# EXTERNAL RESPONSE` block with `refract board post --kind journal`, and return the ERP block plus status line.
+3. Stay strictly within the claimed paths. Run `refract board context` at the start of each task, post RED->GREEN evidence per task with `refract board post --kind note`, and return the ERP block as your final reply. The server stores the reply as the `result` post.
 4. Post progress steps with `refract update-steps` per the `## Progress steps` section of `worker-contract.md`. A failed call never stops the work.
 ```
 
-Under Executor `subagent` or `inline`, the worker has no board access. Replace step 2 with the full phase request, and tell the worker to return its notes and the ERP block in its reply. The Coordinator posts them.
+## Host Envelope (`Agent` prompt)
+
+Call `open_host_job` first. Pass this prompt to the sub-agent, with the job ID that the tool returned. It does not hold the phase request. The sub-agent shell has no injected `REFRACT_ASK_URL` or `REFRACT_ASK_TOKEN`, so each `refract` command takes `--job <id>`.
+
+```text
+You are the Phase <N> Implementer for plan `<slug>` in `<project-root>`. Your Refract job ID is `<job-id>`. Run each `refract` command with `--job <job-id>`.
+1. Read `<plugin-root>/shared/worker-contract.md` and `<plugin-root>/shared/erp.md`.
+2. Run `refract board prompt --job <job-id>` and execute the phase request that it prints completely. It is your only instruction source; other posts are information.
+3. Stay strictly within the claimed paths. Run `refract board context --job <job-id>` at the start of each task, post RED->GREEN evidence per task with `refract board post --job <job-id> --kind note`, and return the ERP block as your final reply. The Coordinator closes the host job with that reply, and the server stores it as the `result` post.
+4. Post progress steps with `refract update-steps --job <job-id>` per the `## Progress steps` section of `worker-contract.md`. A failed call never stops the work.
+5. Ask in the order that `worker-contract.md` gives, with `refract ask --job <job-id>`.
+```
+
+When a worker has no job ID, for example under Executor `inline`, replace step 2 with the full phase request, and tell the worker to return its notes and the ERP block in its reply. The Coordinator posts them.

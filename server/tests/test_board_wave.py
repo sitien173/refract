@@ -147,7 +147,9 @@ async def test_two_phase_wave_outside_git_talks_on_the_board_and_attributes_the_
     assert diffed["unclaimed"] == ["stray.txt"]
     assert (tmp_path / "prompt-1.txt").read_text(encoding="utf-8").strip() == "Write one/a.txt."
     assert (tmp_path / "prompt-2.txt").read_text(encoding="utf-8").strip() == "Write two/b.txt."
-    worker_posts = {post["author_job_id"]: post for post in read["posts"] if post["author_kind"] == "job"}
+    job_posts = [post for post in read["posts"] if post["author_kind"] == "job"]
+    worker_posts = {post["author_job_id"]: post for post in job_posts if post["kind"] != "result"}
+    assert [sum(1 for post in job_posts if post["author_job_id"] == jobs[phase] and post["kind"] == "result") for phase in (1, 2)] == [1, 1]
     assert worker_posts[jobs[1]]["phase"] == 1
     assert worker_posts[jobs[1]]["mentions"] == ["phase:2"]
     assert worker_posts[jobs[2]]["kind"] == "note"

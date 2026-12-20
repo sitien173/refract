@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import json
-import posixpath
 import re
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from refract.models import OrchestrationError
-from refract.store.board_schema import PHASE_STATUSES
+from refract.store.board_claims import ClaimConflict, claim_key, keys_overlap, normalize_claim
+from refract.store.board_schema import PHASE_STATUSES, REVIEW_STATUSES
+from refract.store.board_views import BoardView, CheckpointView, DebtView, PhaseView, PostView
 from refract.store.pool import writes
 from refract.store.schema import utc_now
 
 BoardStatus = Literal["ACTIVE", "BLOCKED", "DONE"]
-PostKind = Literal["prompt", "note", "journal", "review", "message", "decision"]
+PostKind = Literal["prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer"]
 AuthorKind = Literal["coordinator", "job", "user"]
 BOARD_STATUS_VALUES: tuple[str, ...] = get_args(BoardStatus)
 POST_KIND_VALUES: tuple[str, ...] = get_args(PostKind)
@@ -25,74 +25,11 @@ SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 MAX_SLUG_LENGTH = 64
 MAX_POST_BYTES = 64 * 1024
 MENTION = re.compile(r"(?:phase:[1-9][0-9]{0,3}|job:[A-Za-z0-9-]{1,64}|role:[a-z0-9-]{1,32}|all)\Z")
-_PHASE_FIELDS = frozenset({"title", "status", "files", "depends_on", "base_checkpoint", "impl_checkpoint", "impl_job", "review_job"})
-
-
-@dataclass(frozen=True, slots=True)
-class PhaseView:
-    number: int
-    title: str
-    status: str
-    files: tuple[str, ...]
-    depends_on: tuple[int, ...]
-    base_checkpoint: str | None
-    impl_checkpoint: str | None
-    impl_job: str | None
-    review_job: str | None
-    updated_at: str
-
-
-@dataclass(frozen=True, slots=True)
-class BoardView:
-    id: str
-    project_id: str
-    slug: str
-    status: str
-    revision: int
-    state: dict[str, Any]
-    phases: tuple[PhaseView, ...]
-    claims: dict[int, tuple[str, ...]]
-    created_at: str
-    updated_at: str
-
-
-@dataclass(frozen=True, slots=True)
-class PostView:
-    id: int
-    board_id: str
-    phase: int | None
-    author_kind: str
-    author_job_id: str | None
-    kind: str
-    body: str
-    mentions: tuple[str, ...]
-    created_at: str
-
-
-@dataclass(frozen=True, slots=True)
-class CheckpointView:
-    id: str
-    board_id: str
-    phase: int | None
-    label: str
-    manifest_sha: str
-    files: int
-    bytes: int
-    created_at: str
-
-
-class ClaimConflict(OrchestrationError):
-    """A claimed path overlaps a path that another phase already claims."""
-
-    def __init__(self, path: str, phase: int, other_path: str) -> None:
-        super().__init__(
-            f"Claim {path!r} overlaps {other_path!r}, which phase {phase} claims.",
-            code="invalid_request",
-            next_action="Run the overlapping phases one after the other, or claim disjoint paths.",
-        )
-        self.path = path
-        self.phase = phase
-        self.other_path = other_path
+_PHASE_FIELDS = frozenset({
+    "title", "status", "files", "depends_on", "base_checkpoint", "impl_checkpoint", "impl_job", "review_job",
+    "summary", "spec_status", "quality_status",
+})
+_REVIEW_STATUS_FIELDS = ("spec_status", "quality_status")
 
 
 def _invalid(message: str, next_action: str) -> OrchestrationError:
@@ -107,33 +44,13 @@ def _stale(revision: int) -> OrchestrationError:
     )
 
 
-def normalize_claim(path: str) -> str:
-    """Return the POSIX relative form of a claimed path, or raise invalid_request."""
-    if not isinstance(path, str) or not path.strip() or "\x00" in path:
-        raise _invalid("A claimed path must be a non-empty string.", "Pass project-relative file or directory paths.")
-    raw = path.strip().replace("\\", "/")
-    if raw.startswith("/") or re.match(r"[A-Za-z]:", raw):
-        raise _invalid(f"Claimed path {path!r} is absolute.", "Pass project-relative file or directory paths.")
-    normalized = posixpath.normpath(raw)
-    if normalized in ("", ".") or normalized == ".." or normalized.startswith("../"):
-        raise _invalid(f"Claimed path {path!r} leaves the project.", "Pass project-relative file or directory paths.")
-    return normalized
-
-
-def claim_key(path: str, *, casefold: bool) -> str:
-    return path.casefold() if casefold else path
-
-
-def keys_overlap(left: str, right: str) -> bool:
-    return left == right or left.startswith(right + "/") or right.startswith(left + "/")
-
-
 def _phase_view(row: sqlite3.Row) -> PhaseView:
     return PhaseView(
         number=row["number"], title=row["title"], status=row["status"],
         files=tuple(json.loads(row["files_json"])), depends_on=tuple(json.loads(row["depends_json"])),
         base_checkpoint=row["base_checkpoint"], impl_checkpoint=row["impl_checkpoint"],
         impl_job=row["impl_job"], review_job=row["review_job"], updated_at=row["updated_at"],
+        summary=row["summary"], spec_status=row["spec_status"], quality_status=row["quality_status"],
     )
 
 
@@ -259,6 +176,11 @@ def update_phase(conn: sqlite3.Connection, board_id: str, expected_revision: int
         raise _invalid(f"Unknown phase fields: {', '.join(sorted(unknown))}.", f"Use only {', '.join(sorted(_PHASE_FIELDS))}.")
     if "status" in fields and fields["status"] not in PHASE_STATUSES:
         raise _invalid(f"Phase status {fields['status']!r} is invalid.", f"Use one of {', '.join(PHASE_STATUSES)}.")
+    for key in _REVIEW_STATUS_FIELDS:
+        if fields.get(key) is not None and fields[key] not in REVIEW_STATUSES:
+            raise _invalid(f"Phase {key} {fields[key]!r} is invalid.", f"Use one of {', '.join(REVIEW_STATUSES)}, or null.")
+    if fields.get("summary") is not None and not isinstance(fields["summary"], str):
+        raise _invalid("Phase summary must be a string or null.", "Pass the summary as text.")
     _bump(conn, board_id, expected_revision)
     if not conn.execute("SELECT 1 FROM phases WHERE board_id=? AND number=?", (board_id, number)).fetchone():
         raise _invalid(f"Phase {number} does not exist on this board.", "Pass a phase number from board_read.")
@@ -273,6 +195,44 @@ def update_phase(conn: sqlite3.Connection, board_id: str, expected_revision: int
     columns["updated_at"] = utc_now()
     assignments = ", ".join(f"{column}=?" for column in columns)
     conn.execute(f"UPDATE phases SET {assignments} WHERE board_id=? AND number=?", (*columns.values(), board_id, number))
+    found = get_by_id(conn, board_id)
+    assert found is not None
+    return found
+
+
+def list_debt(conn: sqlite3.Connection, board_id: str) -> list[DebtView]:
+    rows = conn.execute("SELECT * FROM board_debt WHERE board_id=? ORDER BY id", (board_id,)).fetchall()
+    return [
+        DebtView(
+            id=row["id"], board_id=row["board_id"], phase=row["phase"], item=row["item"], owner=row["owner"],
+            created_at=row["created_at"],
+        )
+        for row in rows
+    ]
+
+
+@writes
+def add_debt(conn: sqlite3.Connection, board_id: str, expected_revision: int, *, phase: int, item: str, owner: str) -> BoardView:
+    for name, value in (("item", item), ("owner", owner)):
+        if not isinstance(value, str) or not value.strip():
+            raise _invalid(f"Debt {name} must not be empty.", f"Pass a non-empty debt {name}.")
+    _bump(conn, board_id, expected_revision)
+    if type(phase) is not int or phase not in _phase_numbers(conn, board_id):
+        raise _invalid(f"Phase {phase} does not exist on this board.", "Pass a phase number from board_read.")
+    conn.execute(
+        "INSERT INTO board_debt(board_id, phase, item, owner, created_at) VALUES (?, ?, ?, ?, ?)",
+        (board_id, phase, item, owner, utc_now()),
+    )
+    found = get_by_id(conn, board_id)
+    assert found is not None
+    return found
+
+
+@writes
+def remove_debt(conn: sqlite3.Connection, board_id: str, expected_revision: int, debt_id: int) -> BoardView:
+    _bump(conn, board_id, expected_revision)
+    if conn.execute("DELETE FROM board_debt WHERE id=? AND board_id=?", (debt_id, board_id)).rowcount == 0:
+        raise _invalid(f"Debt row {debt_id!r} does not exist on this board.", "Pass a debt ID from board_read.")
     found = get_by_id(conn, board_id)
     assert found is not None
     return found
@@ -398,6 +358,35 @@ def list_posts(
         params.extend(mention_targets)
     params.append(max(1, min(limit, 500)))
     rows = conn.execute(f"SELECT p.* FROM posts p WHERE {' AND '.join(clauses)} ORDER BY p.id LIMIT ?", params).fetchall()
+    return [_post_view(conn, row) for row in rows]
+
+
+def context_posts(
+    conn: sqlite3.Connection, board_id: str, *, phase: int, depends_on: Sequence[int], targets: Sequence[str],
+    after: int, limit: int,
+) -> list[PostView]:
+    """The context pack of a worker in `phase`, oldest first, above post ID `after`.
+
+    A post belongs to the pack when it is a `decision` of `phase` or of no phase, when it is the newest `result`
+    of a phase in `depends_on`, or when it mentions one of `targets`.
+    """
+    clauses = ["(p.kind='decision' AND (p.phase IS NULL OR p.phase=?))"]
+    params: list[Any] = [board_id, after, phase]
+    if depends_on:
+        marks = ", ".join("?" for _ in depends_on)
+        clauses.append(
+            f"(p.kind='result' AND p.phase IN ({marks}) AND p.id=("
+            "SELECT MAX(r.id) FROM posts r WHERE r.board_id=p.board_id AND r.kind='result' AND r.phase=p.phase))"
+        )
+        params.extend(depends_on)
+    if targets:
+        marks = ", ".join("?" for _ in targets)
+        clauses.append(f"EXISTS (SELECT 1 FROM mentions m WHERE m.post_id=p.id AND m.target IN ({marks}))")
+        params.extend(targets)
+    params.append(max(1, min(limit, 500)))
+    rows = conn.execute(
+        f"SELECT p.* FROM posts p WHERE p.board_id=? AND p.id>? AND ({' OR '.join(clauses)}) ORDER BY p.id LIMIT ?", params
+    ).fetchall()
     return [_post_view(conn, row) for row in rows]
 
 

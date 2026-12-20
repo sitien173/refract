@@ -585,6 +585,60 @@ def test_cli_update_steps_errors_print_to_stderr_and_exit_one(
     assert "tok-secret" not in out.err
 
 
+def test_cli_update_steps_with_job_uses_daemon_json_and_the_token_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    import io
+    import sys
+
+    from refract import cli
+    from tests.test_board_cli import HOST_TOKEN, host_job
+
+    job = host_job(monkeypatch, tmp_path, port=9456)
+    steps = [{"title": "Read files", "status": "in_progress"}]
+    seen: dict[str, Any] = {}
+
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        seen.update(url=request.full_url, payload=json.loads(request.data.decode("utf-8")))
+        return io.BytesIO(b'{"ok":true}')
+
+    monkeypatch.setattr(cli, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sys, "stdin", _stdin_bytes(json.dumps({"steps": steps}).encode("utf-8")))
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["update-steps", "--job", job])
+    assert exc_info.value.code == 0
+    assert seen["url"] == "http://127.0.0.1:9456/steps"
+    assert seen["payload"] == {"token": HOST_TOKEN, "steps": steps}
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", "")
+
+
+@pytest.mark.parametrize("failure", ["bad_id", "missing_file", "non_loopback"])
+def test_cli_update_steps_with_job_errors_exit_one_without_a_request_or_the_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, failure: str
+) -> None:
+    import sys
+
+    from refract import cli
+    from tests.test_board_cli import HOST_TOKEN, host_job
+
+    job = host_job(
+        monkeypatch, tmp_path, host="192.0.2.10" if failure == "non_loopback" else "127.0.0.1", write=failure != "missing_file",
+    )
+    calls: list[object] = []
+    monkeypatch.setattr(cli, "urlopen", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(sys, "stdin", _stdin_bytes(b'{"steps":[{"title":"A","status":"done"}]}'))
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["update-steps", "--job", "a/" + job if failure == "bad_id" else job])
+    assert exc_info.value.code == 1
+    out = capsys.readouterr()
+    assert calls == []
+    assert out.out == ""
+    assert out.err.strip()
+    assert HOST_TOKEN not in out.err
+    assert "env-decoy-token" not in out.err
+
+
 @pytest.mark.asyncio
 async def test_fake_worker_cli_runs_refract_update_steps_during_job(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

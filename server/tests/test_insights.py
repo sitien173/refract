@@ -976,3 +976,36 @@ def test_stats_new_sessions_mixed_window_and_running_attempt() -> None:
         assert bucket["new_sessions_unknown"] == 1
     finally:
         db._connection.close()
+
+
+def test_stats_count_host_jobs_as_jobs_and_skip_token_failover_and_new_session_metrics() -> None:
+    db = _empty_db()
+    try:
+        conn = db._connection
+        _ns_job(conn, "daemon", "pa", "impl")
+        _ns_job(conn, "host", "pa", "impl")
+        conn.execute("UPDATE jobs SET owner='host' WHERE id='host'")
+        _insert_attempt_row(
+            conn, "daemon", 1, target="t-a", backend="claude", model="m1", started_at=_NS_B10, finished_at=_NS_B10,
+            duration_ms=1000, tok_input=10, tok_output=5, new_session=1,
+        )
+        _insert_attempt_row(
+            conn, "host", 1, target="host", backend="claude", model="sonnet", started_at=_NS_B10, finished_at=_NS_B10,
+            duration_ms=2000, tok_input=100, tok_output=50, new_session=1,
+        )
+        result = get_stats(db, 1, 0, now=_NS_NOW)
+        assert result["work_delegated"]["by_state"] == {"succeeded": 2}
+        assert result["work_delegated"]["by_agent"] == {"impl": {"succeeded": 2}}
+        assert result["tokens"]["total"]["jobs"] == 1
+        assert (result["tokens"]["total"]["input"], result["tokens"]["total"]["output"]) == (10, 5)
+        assert set(result["tokens"]["by_target"]) == {"t-a"}
+        assert result["failover_saves"]["attempts_by_reason"] == {"initial": 1}
+        assert result["new_sessions"]["total"] == 1
+        assert result["new_sessions"]["by_target"] == [{"target": "t-a", "backend": "claude", "sessions": 1}]
+        bucket = _ns_bucket(result, 10)
+        assert bucket["jobs_finished_by_state"] == {"succeeded": 2}
+        assert bucket["attempts_by_reason"] == {"initial": 1}
+        assert bucket["new_sessions_by_target"] == {"t-a": 1}
+        assert set(bucket["tokens_by_model"]) == {"m1"}
+    finally:
+        db._connection.close()

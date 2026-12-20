@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,10 +30,18 @@ def _setup(tmp_path: Path):
     db.upsert_project(project_id="proj", root=tmp_path.as_posix())
     board = db.create_board("proj", "wave", PHASES)
     other = db.create_board("proj", "other", PHASES[:1])
+    deps = db.create_board("proj", "deps", [
+        {"number": 1, "title": "One", "files": ["d1"], "depends_on": []},
+        {"number": 2, "title": "Two", "files": ["d2"], "depends_on": []},
+        {"number": 3, "title": "Three", "files": ["d3"], "depends_on": [1, 2]},
+        {"number": 4, "title": "Four", "files": ["d4"], "depends_on": []},
+    ])
     hub = Hub()
     registry = AskRegistry(db, hub)
     tokens = {}
-    for job_id, board_id, phase in (("job-1", board.id, 1), ("job-2", board.id, 2), ("job-free", None, None)):
+    for job_id, board_id, phase in (
+        ("job-1", board.id, 1), ("job-2", board.id, 2), ("job-3", deps.id, 3), ("job-free", None, None),
+    ):
         db.create_job(
             job_id=job_id, project_id="proj", agent="impl", profile="p", prompt="work", plan_json="{}",
             session="wave", fresh=True, board_id=board_id, phase=phase,
@@ -65,7 +74,7 @@ async def test_prompt_returns_the_latest_prompt_of_the_job_phase(tmp_path):
 @pytest.mark.asyncio
 async def test_routes_reject_bad_tokens_foreign_clients_and_unbound_jobs(tmp_path):
     app, _db, _hub, _board, _other, tokens = _setup(tmp_path)
-    for route in ("/board/prompt", "/board/read", "/board/post"):
+    for route in ("/board/prompt", "/board/context", "/board/post"):
         status, body, _ = await _post(app, route, {"token": "unknown"})
         assert (status, body["code"]) == (403, "forbidden")
         status, body, _ = await _post(app, route, {})
@@ -81,7 +90,7 @@ async def test_post_limits_kinds_size_and_token_and_redacts_the_body(tmp_path):
     app, db, hub, board, _other, tokens = _setup(tmp_path)
     token = tokens["job-1"]
     with hub.subscribe() as subscription:
-        for kind in ("prompt", "review", "decision", "status"):
+        for kind in ("prompt", "review", "decision", "status", "journal", "result", "question", "answer"):
             status, body, _ = await _post(app, "/board/post", {"token": token, "kind": kind, "body": "x"})
             assert (status, body["code"]) == (400, "invalid_request"), kind
         status, _body, _ = await _post(app, "/board/post", {"token": token, "kind": "note", "body": "x" * (MAX_POST_BYTES + 1)})
@@ -106,33 +115,94 @@ async def test_post_limits_kinds_size_and_token_and_redacts_the_body(tmp_path):
     ]
 
 
+def _add(db, board_id: str, phase: int | None, kind: str, body: str, mentions=(), job: str | None = None) -> int:
+    return db.add_post(
+        board_id, phase=phase, author_kind="coordinator" if job is None else "job", author_job_id=job, kind=kind,
+        body=body, mentions=list(mentions),
+    ).id
+
+
 @pytest.mark.asyncio
-async def test_read_shows_only_the_job_board_and_mentions_advance_a_cursor(tmp_path):
-    app, db, _hub, board, other, tokens = _setup(tmp_path)
-    db.add_post(other.id, phase=1, author_kind="coordinator", author_job_id=None, kind="note", body="other board", mentions=["all"])
-
-    def coordinator(body: str, mentions: list[str]) -> int:
-        return db.add_post(board.id, phase=None, author_kind="coordinator", author_job_id=None, kind="message", body=body, mentions=mentions).id
-
-    coordinator("to phase two", ["phase:2"])
-    coordinator("to impl", ["role:impl"])
-    coordinator("to job", ["job:job-2"])
-    coordinator("to all", ["all"])
-    coordinator("to review", ["role:review"])
-    db.add_post(board.id, phase=2, author_kind="job", author_job_id="job-2", kind="message", body="own", mentions=["all"])
-    status, body, _ = await _post(app, "/board/read", {"token": tokens["job-1"]})
+async def test_context_returns_the_pack_once_then_only_newer_posts(tmp_path):
+    app, db, _hub, _board, other, tokens = _setup(tmp_path)
+    deps = db.board("proj", "deps")
+    _add(db, other.id, None, "decision", "other board decision", ["all"])
+    _add(db, deps.id, None, "decision", "global decision")
+    _add(db, deps.id, 3, "decision", "own phase decision")
+    _add(db, deps.id, 1, "decision", "phase one decision")
+    _add(db, deps.id, 1, "result", "old result one")
+    _add(db, deps.id, 1, "result", "new result one")
+    _add(db, deps.id, 2, "result", "result two")
+    _add(db, deps.id, 3, "result", "own result")
+    _add(db, deps.id, 4, "result", "unrelated result")
+    _add(db, deps.id, 3, "note", "own note")
+    _add(db, deps.id, 1, "note", "mentions phase three", ["phase:3"])
+    _add(db, deps.id, 2, "message", "mentions impl role", ["role:impl"])
+    _add(db, deps.id, 4, "message", "mentions job and all", ["job:job-3", "all"])
+    _add(db, deps.id, 4, "message", "mentions review role", ["role:review"])
+    _add(db, deps.id, 3, "note", "own note to own phase", ["phase:3"])
+    own = _add(db, deps.id, 3, "note", "from the job itself", ["phase:3"], job="job-3")
+    status, body, _ = await _post(app, "/board/context", {"token": tokens["job-3"]})
     assert status == 200
-    assert "other board" not in [post["body"] for post in body["posts"]]
-    assert len(body["posts"]) == 6
-    status, body, _ = await _post(app, "/board/read", {"token": tokens["job-2"], "mentions": True})
-    assert [post["body"] for post in body["posts"]] == ["to phase two", "to impl", "to job", "to all"]
-    status, body, _ = await _post(app, "/board/read", {"token": tokens["job-2"], "mentions": True})
-    assert body["posts"] == []
-    coordinator("later", ["phase:2"])
-    status, body, _ = await _post(app, "/board/read", {"token": tokens["job-2"], "mentions": True})
-    assert [post["body"] for post in body["posts"]] == ["later"]
-    status, body, _ = await _post(app, "/board/read", {"token": tokens["job-1"], "after": -1})
-    assert status == 400
+    assert body["board"] == "deps"
+    assert body["more"] is False
+    assert [post["body"] for post in body["posts"]] == [
+        "global decision", "own phase decision", "new result one", "result two", "mentions phase three",
+        "mentions impl role", "mentions job and all", "own note to own phase",
+    ]
+    assert "board_id" not in body["posts"][0]
+    assert db.last_read(deps.id, "job:job-3") == own
+    status, body, _ = await _post(app, "/board/context", {"token": tokens["job-3"]})
+    assert (status, body["posts"], body["more"]) == (200, [], False)
+    _add(db, deps.id, 3, "note", "ignored later note")
+    _add(db, deps.id, 2, "result", "newer result two")
+    _add(db, deps.id, 1, "decision", "later phase one decision")
+    _add(db, deps.id, None, "decision", "later global decision")
+    status, body, _ = await _post(app, "/board/context", {"token": tokens["job-3"]})
+    assert [post["body"] for post in body["posts"]] == ["newer result two", "later global decision"]
+
+
+@pytest.mark.asyncio
+async def test_context_pages_at_50_posts_and_reports_more(tmp_path):
+    app, db, _hub, _board, _other, tokens = _setup(tmp_path)
+    deps = db.board("proj", "deps")
+    for index in range(55):
+        _add(db, deps.id, None, "decision", f"decision {index}")
+    status, body, _ = await _post(app, "/board/context", {"token": tokens["job-3"]})
+    assert status == 200
+    assert (len(body["posts"]), body["more"]) == (50, True)
+    assert body["posts"][0]["body"] == "decision 0"
+    status, body, _ = await _post(app, "/board/context", {"token": tokens["job-3"]})
+    assert (len(body["posts"]), body["more"]) == (5, False)
+    assert body["posts"][0]["body"] == "decision 50"
+    status, body, _ = await _post(app, "/board/context", {"token": tokens["job-3"]})
+    assert (body["posts"], body["more"]) == ([], False)
+
+
+@pytest.mark.asyncio
+async def test_board_read_route_is_removed(tmp_path):
+    app, _db, _hub, _board, _other, tokens = _setup(tmp_path)
+    status, _body, _ = await _post(app, "/board/read", {"token": tokens["job-1"]})
+    assert status == 404
+
+
+@pytest.mark.asyncio
+async def test_board_routes_renew_a_host_token_lease(tmp_path):
+    _app, db, hub, board, _other, _tokens = _setup(tmp_path)
+    now = [0.0]
+    registry = AskRegistry(db, hub, clock=lambda: now[0])
+    token = registry.issue_token("job-1", lease_s=100)
+    app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(
+        database=db, hub=hub, ask_registry=registry,
+    ))))
+    db.add_post(board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt", body="go", mentions=[])
+    for step, route in ((60.0, "/board/prompt"), (120.0, "/board/context"), (210.0, "/board/prompt")):
+        now[0] = step
+        status, _body, _ = await _post(app, route, {"token": token})
+        assert status == 200, route
+    now[0] = 400.0
+    status, body, _ = await _post(app, "/board/context", {"token": token})
+    assert (status, body["code"]) == (403, "forbidden")
 
 
 @pytest.mark.asyncio
@@ -155,3 +225,60 @@ async def test_mentions_route_starts_at_the_newest_post_and_returns_coordinator_
     missing = quote((tmp_path / "missing").as_posix(), safe="")
     status, body, _ = await api_request(app, f"/dashboard/api/mentions?root={missing}&after=0", method="GET")
     assert body == {"posts": [], "newest": 0}
+
+
+async def _eventually(check, timeout_s: float = 5.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while not check():
+        assert asyncio.get_running_loop().time() < deadline, "condition not reached"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_registry_writes_question_and_answer_posts_for_a_board_job_only(tmp_path):
+    _app, db, hub, board, _other, _tokens = _setup(tmp_path)
+    registry = AskRegistry(db, hub)
+    token = registry.issue_token("job-1")
+    free_token = registry.issue_token("job-free")
+    for job_id in ("job-1", "job-free"):
+        db.start_job(job_id)
+    with hub.subscribe() as subscription:
+        asking = asyncio.create_task(registry.ask(token, "Which file?", 5))
+        free_asking = asyncio.create_task(registry.ask(free_token, "Which free file?", 5))
+        await _eventually(lambda: db.open_question("job-1") is not None and db.open_question("job-free") is not None)
+        await asyncio.sleep(0.05)
+        assert ("", "board") in subscription.drain()
+        [question] = db.posts(board.id, kind="question")
+        assert (question.author_kind, question.author_job_id, question.phase, question.body, question.mentions) == (
+            "job", "job-1", 1, "Which file?", (),
+        )
+        assert registry.deliver_answer("job-1", "stale", expected_question_id="0") is False
+        assert db.posts(board.id, kind="answer") == []
+        assert registry.deliver_answer("job-1", "one.py", author_kind="user") is True
+        assert registry.deliver_answer("job-free", "free.py") is True
+        assert (await asking, await free_asking) == ("one.py", "free.py")
+        await asyncio.sleep(0.05)
+        assert ("", "board") in subscription.drain()
+    [answer] = db.posts(board.id, kind="answer")
+    assert (answer.author_kind, answer.author_job_id, answer.phase, answer.body, answer.mentions) == (
+        "user", None, 1, "one.py", ("job:job-1",),
+    )
+    assert [post.kind for post in db.posts(board.id)] == ["question", "answer"]
+
+
+@pytest.mark.asyncio
+async def test_registry_redacts_the_job_token_from_the_question_and_its_post(tmp_path):
+    _app, db, hub, board, _other, _tokens = _setup(tmp_path)
+    registry = AskRegistry(db, hub)
+    token = registry.issue_token("job-1")
+    db.start_job("job-1")
+    text = f"Is {token} the key? Again {token}."
+    asking = asyncio.create_task(registry.ask(token, text, 5))
+    await _eventually(lambda: db.open_question("job-1") is not None)
+    stored = db.open_question("job-1")["text"]
+    [question] = db.posts(board.id, kind="question")
+    for seen in (stored, question.body):
+        assert token not in seen
+        assert seen == "Is [redacted] the key? Again [redacted]."
+    assert registry.deliver_answer("job-1", "no") is True
+    assert await asking == "no"

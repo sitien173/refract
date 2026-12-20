@@ -81,10 +81,11 @@ unless the mode is `channel` and the session ID is present. See the
 
 ## Worker coordinator questions
 
-During a worker job, run `refract ask "<question>"` for an
-unresolved decision. The command reads `REFRACT_ASK_URL` and
+During a worker job, run `refract ask [--job ID] "<question>"` for an
+unresolved decision. Without `--job`, the command reads `REFRACT_ASK_URL` and
 `REFRACT_ASK_TOKEN` from the injected environment without daemon configuration.
-Never print these values or copy them into prompts.
+Never print these values or copy them into prompts. For `--job`, see
+[Host job option](#host-job-option).
 
 The command blocks until the coordinator answers or the server ask timeout
 expires, then prints the answer. The timeout response is exactly:
@@ -106,16 +107,19 @@ targets with `--tools` limited to read and search tools, cannot run
 ## Worker plan board
 
 During a worker job bound to a board phase, `refract board` reads and posts on
-the plan board. It reads `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` from the
-injected environment, and the token binds each request to the job. Never print
-these values or copy them into prompts or posts.
+the plan board. Without `--job`, it reads `REFRACT_ASK_URL` and
+`REFRACT_ASK_TOKEN` from the injected environment. The token binds each request
+to the job. Never print these values or copy them into prompts or posts.
 
-- `refract board prompt` prints the newest `prompt` post of the job's phase.
-- `refract board read [--phase N] [--after ID] [--mentions]` prints the posts of
-  the board, without the job's own posts. `--mentions` prints only posts that
-  mention `job:<id>`, `phase:<N>`, `role:<agent>`, or `all` since the last
-  `--mentions` read.
-- `refract board post --kind note|journal|message [--to TARGETS]` posts the
+- `refract board prompt [--job ID]` prints the newest `prompt` post of the job's phase.
+- `refract board context [--job ID]` prints the context pack: `decision` posts
+  of the job's phase or of no phase, the newest `result` post of each phase in
+  the job phase `depends_on`, and posts that mention `job:<id>`,
+  `phase:<N>`, `role:<agent>`, or `all`. The first call prints all matching
+  posts. Each next call prints only newer posts. A call prints at most 50 posts
+  and ends with the line `more posts remain: run refract board context again`
+  when more remain. The job's own posts are left out.
+- `refract board post --kind note|message [--to TARGETS] [--job ID]` posts the
   body from standard input. `--to` takes comma-separated mentions such as
   `phase:2,role:coordinator`. A body holds at most 64 KiB, and a body that
   contains the token is rejected.
@@ -129,9 +133,10 @@ without a board phase gets `invalid_state`.
 
 During a worker job, pipe `{"steps":[{"title":str,"status":str}]}` as UTF-8
 JSON into `refract update-steps` to report a live checklist for the running
-attempt. The command derives `/steps` from `REFRACT_ASK_URL` and sends
+attempt. Without `--job`, the command derives `/steps` from `REFRACT_ASK_URL` and sends
 `REFRACT_ASK_TOKEN` from the injected environment without adding new
 environment variables. Never print the token value or copy it into prompts.
+`refract update-steps [--job ID]` accepts the option in [Host job option](#host-job-option).
 
 The daemon accepts 1 to 12 steps. Each `status` must be `pending`,
 `in_progress`, `done`, `skipped`, or `failed`, and each `title` must be
@@ -141,6 +146,20 @@ environment, connection failure, or HTTP rejection (400 `invalid_request` or
 403 `forbidden` for an unknown or revoked token or a non-running attempt), it
 prints the error message to standard error and exits 1. Unchanged step lists
 skip the database write and publish no hub event.
+
+## Host job option
+
+`refract ask`, `refract update-steps`, `refract board prompt`, `refract board context`,
+and `refract board post` accept `--job <id>` for a host sub-agent job. The
+sub-agent shell has no injected `REFRACT_ASK_URL` or `REFRACT_ASK_TOKEN`. With
+`--job`, the command ignores both variables. It checks the job ID, reads the
+host and port from `daemon.json` in `REFRACT_HOME` (default `~/.refract`), and
+requires a loopback host. It then reads the token from
+`<REFRACT_HOME>/host-tokens/<id>`. Each call renews the lease of the host job.
+
+An invalid job ID, a missing or empty token file, a missing `daemon.json`, or a
+host that is not loopback exits 1 with a message on standard error and sends no
+request. No message holds a token. The command never prints the token.
 
 ## Target configuration
 

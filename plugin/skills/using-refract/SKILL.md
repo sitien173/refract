@@ -19,7 +19,7 @@ Rigor selection.
 2. **Agents.** Choose agents and profiles that `list(path)` returns.
 3. **Contracts.** Workers follow the [worker contract](../../shared/worker-contract.md),
    the [ERP](../../shared/erp.md), and the [notes](../../shared/notes-template.md)
-   and [journal](../../shared/journal-template.md) templates.
+   template.
 4. **Board.** Plan records other than `PLAN.md` and `DESIGN.md` live on the
    Refract board. Planning needs no daemon. Execute and Review need it.
 

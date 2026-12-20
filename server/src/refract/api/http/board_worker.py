@@ -1,4 +1,4 @@
-"""Worker-facing board routes: POST /board/prompt, /board/read, and /board/post.
+"""Worker-facing board routes: POST /board/prompt, /board/context, and /board/post.
 
 Each request carries the job's ask token. The server derives the board, phase, agent, and author from the job
 that the token belongs to, so a worker reads and posts only on its own board.
@@ -29,8 +29,8 @@ from refract.scheduling.asks import AskAuthError
 from refract.store.boards import MAX_POST_BYTES, BoardView, PostView
 from refract.store.pool import run_db
 
-WORKER_POST_KINDS = frozenset({"note", "journal", "message"})
-MAX_WORKER_READ = 100
+WORKER_POST_KINDS = frozenset({"note", "message"})
+CONTEXT_LIMIT = 50
 
 
 @dataclasses.dataclass(frozen=True)
@@ -48,19 +48,6 @@ def _post_payload(post: PostView) -> dict[str, Any]:
 
 def _invalid(message: str) -> Response:
     return error(message, 400, code="invalid_request")
-
-
-class _FieldError(ValueError):
-    pass
-
-
-def _int_field(body: dict[str, Any], key: str, default: int | None, minimum: int) -> int | None:
-    value = body.get(key, default)
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
-        raise _FieldError(f"{key} must be an integer of at least {minimum}")
-    return value
 
 
 async def _caller(state: DashboardState, request: Request) -> _Caller | Response:
@@ -98,34 +85,26 @@ def board_worker_routes(state: DashboardState) -> list[Route]:
             return error(f"Phase {caller.job.phase} has no prompt post yet.", 404, code="not_found")
         return json_response({"board": caller.board.slug, "phase": caller.job.phase, "post": _post_payload(post)})
 
-    async def read(request: Request) -> Response:
+    async def context(request: Request) -> Response:
         caller = await _caller(state, request)
         if isinstance(caller, Response):
             return caller
-        try:
-            phase = _int_field(caller.body, "phase", None, 1)
-            after = _int_field(caller.body, "after", 0, 0) or 0
-            count = min(_int_field(caller.body, "limit", 50, 1) or 50, MAX_WORKER_READ)
-        except _FieldError as exc:
-            return _invalid(str(exc))
-        mentions = caller.body.get("mentions", False)
-        if not isinstance(mentions, bool):
-            return _invalid("mentions must be a boolean")
         database = caller.runtime.database
         job = caller.job
-        if mentions:
-            reader = f"job:{job.id}"
-            start = max(after, await run_db(database.last_read, caller.board.id, reader))
-            targets = [f"job:{job.id}", f"phase:{job.phase}", f"role:{job.agent}", "all"]
-            posts = await run_db(database.posts, caller.board.id, after=start, limit=count, mention_targets=targets)
-            if posts:
-                await run_db(database.mark_read, caller.board.id, reader, posts[-1].id)
-            shown = [post for post in posts if post.author_job_id != job.id]
-            next_after = posts[-1].id if posts else start
-        else:
-            shown = await run_db(database.posts, caller.board.id, phase=phase, after=after, limit=count)
-            next_after = shown[-1].id if shown else after
-        return json_response({"board": caller.board.slug, "posts": [_post_payload(post) for post in shown], "next_after": next_after})
+        reader = f"job:{job.id}"
+        depends_on = next((item.depends_on for item in caller.board.phases if item.number == job.phase), ())
+        targets = [reader, f"phase:{job.phase}", f"role:{job.agent}", "all"]
+        after = await run_db(database.last_read, caller.board.id, reader)
+        posts = await run_db(
+            database.context_posts, caller.board.id, phase=job.phase, depends_on=depends_on, targets=targets,
+            after=after, limit=CONTEXT_LIMIT + 1,
+        )
+        more = len(posts) > CONTEXT_LIMIT
+        posts = posts[:CONTEXT_LIMIT]
+        if posts:
+            await run_db(database.mark_read, caller.board.id, reader, posts[-1].id)
+        shown = [post for post in posts if post.author_job_id != job.id]
+        return json_response({"board": caller.board.slug, "posts": [_post_payload(post) for post in shown], "more": more})
 
     async def post(request: Request) -> Response:
         caller = await _caller(state, request)
@@ -135,7 +114,7 @@ def board_worker_routes(state: DashboardState) -> list[Route]:
         text = caller.body.get("body")
         mentions = caller.body.get("mentions", [])
         if kind not in WORKER_POST_KINDS:
-            return _invalid("Workers can post only note, journal, or message.")
+            return _invalid("Workers can post only note or message.")
         if not isinstance(text, str) or not text.strip():
             return _invalid("body must be a non-empty string")
         if len(text.encode("utf-8")) > MAX_POST_BYTES:
@@ -156,6 +135,6 @@ def board_worker_routes(state: DashboardState) -> list[Route]:
 
     return [
         loopback_route("/board/prompt", prompt, methods=["POST"]),
-        loopback_route("/board/read", read, methods=["POST"]),
+        loopback_route("/board/context", context, methods=["POST"]),
         loopback_route("/board/post", post, methods=["POST"]),
     ]

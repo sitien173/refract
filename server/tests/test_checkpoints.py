@@ -140,6 +140,46 @@ def test_diff_reports_added_modified_deleted_binary_and_filters(plain: Path, tmp
     assert [item.path for item in only_src.changed] == ["src/app.py", "src/new.py"]
 
 
+def test_diff_patch_exclude_keeps_the_path_in_changed_and_writes_one_marker_line(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    _tree(plain, {"gen/old.js": b"old generated\n", "gen/gone.js": b"gone generated\n", "pkg/min.js": b"keep\n"})
+    base = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").write_bytes(b"print('b')\n")
+    (plain / "gen" / "old.js").write_bytes(b"new generated\n")
+    (plain / "gen" / "gone.js").unlink()
+    _tree(plain, {"gen/sub/new.js": b"added generated\n", "gen/blob.bin": b"\0\1", "pkg/min.js": b"changed\n"})
+    target = capture(plain, store, POLICY)
+    plain_result = diff(store, base.manifest_sha, target.manifest_sha)
+    result = diff(store, base.manifest_sha, target.manifest_sha, patch_exclude=("gen/", "min.js"))
+    assert [(item.path, item.status, item.binary) for item in result.changed] == [
+        (item.path, item.status, item.binary) for item in plain_result.changed
+    ]
+    assert {item.path: item.patch_excluded for item in result.changed} == {
+        "gen/blob.bin": True, "gen/gone.js": True, "gen/old.js": True, "gen/sub/new.js": True,
+        "pkg/min.js": True, "src/app.py": False,
+    }
+    assert not any(item.patch_excluded for item in plain_result.changed)
+    for path in ("gen/blob.bin", "gen/gone.js", "gen/old.js", "gen/sub/new.js", "pkg/min.js"):
+        assert f"Generated file a/{path} and b/{path} differ\n" in result.patch
+        assert f"--- a/{path}" not in result.patch and f"+++ b/{path}" not in result.patch
+    assert "Binary files" not in result.patch
+    for text in ("generated", "changed", "keep"):
+        assert text not in result.patch
+    assert "-print('a')\n+print('b')\n" in result.patch
+    assert result.patch.count("Generated file ") == 5
+    assert all(not item.patch_excluded for item in diff(store, base.manifest_sha, target.manifest_sha, patch_exclude=()).changed)
+
+
+def test_diff_patch_exclude_applies_after_the_path_filter(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    base = capture(plain, store, POLICY)
+    _tree(plain, {"gen/a.js": b"one\n", "src/new.py": b"x = 1\n"})
+    target = capture(plain, store, POLICY)
+    result = diff(store, base.manifest_sha, target.manifest_sha, ["gen"], ("gen/",))
+    assert [(item.path, item.patch_excluded) for item in result.changed] == [("gen/a.js", True)]
+    assert result.patch == "Generated file a/gen/a.js and b/gen/a.js differ\n"
+
+
 def test_restore_rewrites_and_deletes_selected_paths_and_records_pre_restore(plain: Path, tmp_path: Path) -> None:
     store = tmp_path / "store"
     base = capture(plain, store, POLICY)

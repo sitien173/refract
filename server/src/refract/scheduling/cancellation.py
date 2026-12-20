@@ -16,6 +16,7 @@ from refract.store.pool import run_db
 
 log = get_logger("runtime")
 CancelStatus = Literal["terminated", "requested", "already_terminal"]
+HOST_CANCEL_ACTION = "Stop the sub-agent in the host, then call close_host_job with state=cancelled."
 
 
 class Canceller:
@@ -36,6 +37,12 @@ class Canceller:
         self.tasks: set[asyncio.Task[CancelStatus]] = set()
 
     async def cancel_job(self, job_id: str) -> CancelStatus:
+        record = await run_db(self.database.job_record, job_id)
+        if record is not None and record["owner"] == "host" and record["state"] in ("queued", "running"):
+            # The daemon holds no process of a host job; only the host can stop it, so the token stays valid.
+            raise OrchestrationError(
+                f"Job {job_id} is a host job.", code="invalid_state", next_action=HOST_CANCEL_ACTION,
+            )
         self.asks.revoke_token(job_id)
         job = await run_db(self.database.job, job_id)
         if job is None:

@@ -16,6 +16,7 @@ class AttemptNotRunning(Exception):
     """The attempt is missing or no longer running, so its steps cannot be updated."""
 
 
+HOST_TARGET = "host"
 TOKEN_COLUMNS = (
     ("context_used", "tok_context_used"),
     ("context_window", "tok_context_window"),
@@ -73,19 +74,22 @@ def for_job(conn: sqlite3.Connection, job_id: str) -> list[dict[str, Any]]:
 
 
 def counts_by_reason(conn: sqlite3.Connection, since: str) -> dict[str, int]:
-    """Attempts started at or after `since`, counted by reason."""
+    """Attempts of daemon jobs started at or after `since`, counted by reason."""
     rows = conn.execute(
-        "SELECT reason, COUNT(*) FROM attempts WHERE started_at >= ? GROUP BY reason ORDER BY reason", (since,)
+        "SELECT a.reason, COUNT(*) FROM attempts a LEFT JOIN jobs j ON j.id = a.job_id"
+        " WHERE a.started_at >= ? AND COALESCE(j.owner, 'daemon') != 'host' GROUP BY a.reason ORDER BY a.reason",
+        (since,),
     ).fetchall()
     return {row[0]: row[1] for row in rows}
 
 
 def new_session_rows(conn: sqlite3.Connection, since: str, until: str) -> list[sqlite3.Row]:
-    """Attempts started in `[since, until)` whose `new_session` is 1 or NULL, with job agent and project root."""
+    """Daemon job attempts started in `[since, until)` whose `new_session` is 1 or NULL, with job agent and project root."""
     return conn.execute(
         "SELECT a.target, a.backend, a.new_session, j.agent, COALESCE(p.root, '') AS project_root"
         " FROM attempts a LEFT JOIN jobs j ON j.id = a.job_id LEFT JOIN projects p ON p.id = j.project_id"
-        " WHERE a.started_at >= ? AND a.started_at < ? AND (a.new_session IS NULL OR a.new_session = 1)",
+        " WHERE a.started_at >= ? AND a.started_at < ? AND (a.new_session IS NULL OR a.new_session = 1)"
+        " AND COALESCE(j.owner, 'daemon') != 'host'",
         (since, until),
     ).fetchall()
 
@@ -111,6 +115,12 @@ def begin_with_reason(
     """Open a `running` attempt on `target` with the reason the runner chose. Returns the attempt id."""
     seq = conn.execute("SELECT COUNT(*) FROM attempts WHERE job_id=?", (job_id,)).fetchone()[0] + 1
     return _insert(conn, job_id, seq, reason, target, "running", None, reasoning, new_session)
+
+
+@writes
+def begin_host(conn: sqlite3.Connection, job_id: str, model: str) -> int:
+    """Open attempt 1 of a host job: target `host`, reason `initial`, and the model alias. Returns the attempt id."""
+    return _insert(conn, job_id, 1, "initial", HOST_TARGET, "running", model)
 
 
 @writes

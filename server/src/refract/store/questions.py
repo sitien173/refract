@@ -5,6 +5,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from refract.logging_setup import redact_text
+from refract.store import boards
+from refract.store.boards import AuthorKind
 from refract.store.pool import writes
 from refract.store.schema import utc_now
 
@@ -13,14 +16,39 @@ class JobNotRunning(Exception):
     """The job is missing or no longer running, so it cannot register a question."""
 
 
+def board_binding(conn: sqlite3.Connection, job_id: str) -> tuple[str, int] | None:
+    """The board and phase a job posts to; None for a job without a board."""
+    row = conn.execute(
+        "SELECT j.board_id, j.phase FROM jobs j JOIN boards b ON b.id=j.board_id WHERE j.id=? AND j.phase IS NOT NULL",
+        (job_id,),
+    ).fetchone()
+    return None if row is None else (row["board_id"], row["phase"])
+
+
+def post_body(text: str, tail: str = "") -> str:
+    """Redact `text`; above the post limit keep its first part and end with `tail`, so that the whole fits."""
+    redacted = redact_text(text)
+    data = redacted.encode("utf-8")
+    if len(data) <= boards.MAX_POST_BYTES:
+        return redacted
+    return data[: boards.MAX_POST_BYTES - len(tail.encode("utf-8"))].decode("utf-8", errors="ignore") + tail
+
+
 @writes
 def ask(conn: sqlite3.Connection, job_id: str, text: str, attempt_id: int | None = None) -> int:
+    """Insert an open question; a board job also gets its `question` post in the same transaction."""
     rowid = conn.execute(
         "INSERT INTO questions(job_id, attempt_id, text, state, asked_at) VALUES (?, ?, ?, 'open', ?)",
         (job_id, attempt_id, text, utc_now()),
     ).lastrowid
     if rowid is None:
         raise RuntimeError("INSERT INTO questions did not return a rowid")
+    binding = board_binding(conn, job_id)
+    if binding is not None:
+        boards.add_post(
+            conn, binding[0], phase=binding[1], author_kind="job", author_job_id=job_id, kind="question",
+            body=post_body(text), mentions=(),
+        )
     return rowid
 
 
@@ -56,12 +84,24 @@ def get(conn: sqlite3.Connection, question_id: int) -> dict[str, Any] | None:
 
 
 @writes
-def answer(conn: sqlite3.Connection, question_id: int, text: str) -> bool:
-    """Record the answer; false when the question is not open any more."""
-    return conn.execute(
+def answer(conn: sqlite3.Connection, question_id: int, text: str, author_kind: AuthorKind = "coordinator") -> bool:
+    """Record the answer; false when the question is not open any more.
+
+    The compare-and-set and the `answer` post of a board job commit together, so a lost race adds no post.
+    """
+    if conn.execute(
         "UPDATE questions SET state='answered', answer=?, answered_at=? WHERE id=? AND state='open'",
         (text, utc_now(), question_id),
-    ).rowcount == 1
+    ).rowcount != 1:
+        return False
+    job_id = conn.execute("SELECT job_id FROM questions WHERE id=?", (question_id,)).fetchone()["job_id"]
+    binding = board_binding(conn, job_id)
+    if binding is not None:
+        boards.add_post(
+            conn, binding[0], phase=binding[1], author_kind=author_kind, author_job_id=None, kind="answer",
+            body=post_body(text), mentions=(f"job:{job_id}",),
+        )
+    return True
 
 
 @writes

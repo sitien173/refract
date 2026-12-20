@@ -36,6 +36,7 @@ def _setup(tmp_path: Path):
     for kind, body in (("prompt", "Do **phase one**."), ("note", "Done.")):
         db.add_post(board.id, phase=1, author_kind="coordinator", author_job_id=None, kind=kind, body=body, mentions=["phase:1"])
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
+    app.state.database = db
     return app, board, base, target, root
 
 
@@ -86,6 +87,48 @@ async def test_board_diff_returns_the_patch_and_cuts_it_at_the_limit(tmp_path, m
     assert len(body["patch"].encode("utf-8")) <= 10
     status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}/diff?base=missing&target={target.id}", method="GET")
     assert (status, body["code"]) == (404, "not_found")
+
+
+@pytest.mark.asyncio
+async def test_journal_route_returns_the_phase_journal_of_the_database(tmp_path):
+    app, board, _base, _target, _root = _setup(tmp_path)
+    app.state.database.open_host_job(
+        job_id="job-host", project_id="proj", agent="impl", session="s", prompt="x", plan_json="{}",
+        board_id=board.id, phase=1, model="sonnet",
+    )
+    status, body, headers = await api_request(app, f"/dashboard/api/boards/{board.id}/phases/1/journal", method="GET")
+    assert status == 200
+    assert headers["cache-control"] == "no-store"
+    assert set(body) == {"phase", "jobs", "posts"}
+    assert body["phase"]["number"] == 1
+    assert (body["phase"]["base_checkpoint"], body["phase"]["impl_checkpoint"]) == (None, None)
+    assert body["phase"]["claims"] == ["a.txt"]
+    assert [(job["id"], job["agent"], job["state"], job["target"], job["model"]) for job in body["jobs"]] == [
+        ("job-host", "impl", "running", "host", "sonnet"),
+    ]
+    assert [(post["kind"], post["first_line"], post["mentions"]) for post in body["posts"]] == [
+        ("prompt", "Do **phase one**.", ["phase:1"]),
+        ("note", "Done.", ["phase:1"]),
+    ]
+    assert all("body" not in post for post in body["posts"])
+    assert body == app.state.database.phase_journal(board.id, 1)
+
+
+@pytest.mark.asyncio
+async def test_journal_route_rejects_an_unknown_board_phase_or_a_bad_number(tmp_path):
+    app, board, _base, _target, _root = _setup(tmp_path)
+    status, body, _ = await api_request(app, "/dashboard/api/boards/missing/phases/1/journal", method="GET")
+    assert (status, body["code"]) == (404, "not_found")
+    status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}/phases/9/journal", method="GET")
+    assert (status, body["code"]) == (404, "not_found")
+    for number in ("0", "abc", "-1"):
+        status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}/phases/{number}/journal", method="GET")
+        assert (status, body["code"]) == (400, "invalid_request"), number
+    status, _body, _ = await api_request(
+        app, f"/dashboard/api/boards/{board.id}/phases/1/journal", method="GET",
+        headers=(("Origin", "https://example.invalid"),),
+    )
+    assert status == 403
 
 
 @pytest.mark.asyncio

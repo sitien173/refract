@@ -509,7 +509,7 @@ _NEVER_REMOTE_PATHS = {
     "/ask",
     "/steps",
     "/board/prompt",
-    "/board/read",
+    "/board/context",
     "/board/post",
     "/session-ask",
     "/session-ask/close",

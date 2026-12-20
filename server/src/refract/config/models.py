@@ -27,6 +27,7 @@ from refract.logging_setup import is_log_file_disabled
 DEFAULT_PORT = 8765
 DEFAULT_ASK_TIMEOUT_S = 300
 DEFAULT_SESSION_ASK_TIMEOUT_S = 600
+DEFAULT_HOST_JOB_LEASE_S = 3600
 DEFAULT_QUOTA_THRESHOLD_PERCENT = 95
 DEFAULT_QUOTA_POLL_INTERVAL_S = 300
 REFRACT_DIR = ".refract"
@@ -111,11 +112,12 @@ DEFAULT_CHECKPOINT_MAX_FILE_BYTES = 52428800
 
 @dataclass(slots=True, frozen=True)
 class CheckpointConfig:
-    """Checkpoint capture limits and extra exclude globs."""
+    """Checkpoint capture limits, extra exclude globs, and globs whose diff text a review patch leaves out."""
 
     max_bytes: int = DEFAULT_CHECKPOINT_MAX_BYTES
     max_file_bytes: int = DEFAULT_CHECKPOINT_MAX_FILE_BYTES
     exclude: tuple[str, ...] = ()
+    patch_exclude: tuple[str, ...] = ()
 
 
 @dataclass(slots=True, frozen=True)
@@ -147,6 +149,7 @@ class DaemonConfig:
     quota_poll_interval_s: int = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: str = DEFAULT_STRATEGY
     session_ask_timeout_s: int = DEFAULT_SESSION_ASK_TIMEOUT_S
+    host_job_lease_s: int = DEFAULT_HOST_JOB_LEASE_S
     telegram_user_id: int | None = None
 
     @property
@@ -367,6 +370,7 @@ class DaemonFile(_Model):
     quota_poll_interval_s: PositiveInt = DEFAULT_QUOTA_POLL_INTERVAL_S
     default_strategy: Strategy = DEFAULT_STRATEGY
     session_ask_timeout_s: Annotated[int, Field(ge=30, le=3540)] = DEFAULT_SESSION_ASK_TIMEOUT_S
+    host_job_lease_s: PositiveInt = DEFAULT_HOST_JOB_LEASE_S
 
     @field_validator("host", "default_profile")
     @classmethod
@@ -422,8 +426,9 @@ class CheckpointFile(_Model):
     max_bytes: PositiveInt = DEFAULT_CHECKPOINT_MAX_BYTES
     max_file_bytes: PositiveInt = DEFAULT_CHECKPOINT_MAX_FILE_BYTES
     exclude: list[str] = []
+    patch_exclude: list[str] = []
 
-    @field_validator("exclude", mode="before")
+    @field_validator("exclude", "patch_exclude", mode="before")
     @classmethod
     def _exclude(cls, value: Any) -> Any:
         return _check_globs(value)
@@ -431,8 +436,9 @@ class CheckpointFile(_Model):
 
 class ProjectCheckpointFile(_Model):
     exclude: list[str] = []
+    patch_exclude: list[str] = []
 
-    @field_validator("exclude", mode="before")
+    @field_validator("exclude", "patch_exclude", mode="before")
     @classmethod
     def _exclude(cls, value: Any) -> Any:
         return _check_globs(value)

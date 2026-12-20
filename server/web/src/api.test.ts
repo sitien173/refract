@@ -14,6 +14,7 @@ import {
   getJobs,
   getLive,
   getOverview,
+  getPhaseJournal,
   getQuotas,
   getSession,
   getSessionAsks,
@@ -25,6 +26,7 @@ import {
   logout,
   OverviewActiveJobSchema,
   OverviewSchema,
+  PhaseJournalSchema,
   ProviderQuotaSchema,
   postJobAction,
   QuotasSchema,
@@ -1091,6 +1093,71 @@ describe("board API", () => {
   it("rejects a board payload without its posts", async () => {
     const fetcher = vi.fn().mockResolvedValue(response(200, { ...detail, posts: undefined }));
     await expect(getBoard("b1", undefined, fetcher as typeof fetch)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  const journal = {
+    phase: {
+      number: 2,
+      title: "Tools",
+      status: "running",
+      summary: null,
+      spec_status: "pass",
+      quality_status: null,
+      base_checkpoint: null,
+      impl_checkpoint: null,
+      impl_job: "host-1",
+      review_job: null,
+      files: ["src/tools.py"],
+      depends_on: [1],
+      claims: ["src/tools.py"],
+      updated_at: "2026-12-19T10:00:00Z",
+    },
+    jobs: [
+      {
+        id: "host-1",
+        agent: "impl",
+        state: "running",
+        target: "host",
+        model: "sonnet",
+        started_at: "2026-12-19T10:00:00Z",
+        finished_at: null,
+        tokens: { context_used: null, context_window: null, input: 5, output: 7, cache_read: null, cache_write: null },
+      },
+    ],
+    posts: [
+      {
+        id: 3,
+        phase: 2,
+        kind: "result",
+        author_kind: "coordinator",
+        author_job_id: "host-1",
+        mentions: [],
+        created_at: "2026-12-19T10:05:00Z",
+        size_bytes: 42,
+        first_line: "Done",
+      },
+    ],
+  };
+
+  it("parses a phase journal and keeps null summary, statuses, target, model, and times", () => {
+    const parsed = PhaseJournalSchema.parse(journal);
+    expect(parsed.phase).toMatchObject({ number: 2, summary: null, spec_status: "pass", quality_status: null, impl_job: "host-1" });
+    expect(parsed.jobs[0]).toMatchObject({ agent: "impl", finished_at: null, tokens: { input: 5, cache_read: null } });
+    expect(parsed.posts[0]).toMatchObject({ kind: "result", size_bytes: 42, first_line: "Done" });
+    expect(PhaseJournalSchema.safeParse({ ...journal, jobs: undefined }).success).toBe(false);
+    expect(PhaseJournalSchema.safeParse({ ...journal, phase: { ...journal.phase, status: undefined } }).success).toBe(false);
+  });
+
+  it("reads a phase journal from the encoded route", async () => {
+    const fetcher = vi.fn().mockResolvedValue(response(200, journal));
+    const controller = new AbortController();
+    const result = await getPhaseJournal("a/b", 2, controller.signal, fetcher as typeof fetch);
+    expect(fetcher).toHaveBeenCalledWith("/dashboard/api/boards/a%2Fb/phases/2/journal", expect.objectContaining({ cache: "no-store", signal: controller.signal }));
+    expect(result.jobs).toHaveLength(1);
+    fetcher.mockResolvedValue(response(404, { error: "Phase does not exist on this board.", code: "not_found" }));
+    await expect(getPhaseJournal("b1", 9, undefined, fetcher as typeof fetch)).rejects.toMatchObject({ status: 404, code: "not_found" });
+    fetcher.mockResolvedValue(response(200, { ...journal, posts: undefined }));
+    await expect(getPhaseJournal("b1", 2, undefined, fetcher as typeof fetch)).rejects.toMatchObject({ code: "invalid_response" });
   });
 });
 
