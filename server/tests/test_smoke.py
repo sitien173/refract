@@ -54,7 +54,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 """,
         encoding="utf-8",
     )
@@ -90,7 +90,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 """,
         encoding="utf-8",
     )

@@ -12,7 +12,7 @@ from refract.api.mcp.tools import _annotations, _job_payload, _logged_request, _
 
 _OPEN_DESCRIPTION = (
     "Open a running job record for a host sub-agent in the project that contains path. session is the slug of the "
-    "plan board and phase is a phase of that board. agent is impl or review. model is the Agent tool alias, such as "
+    "plan board and phase is a phase of that board. agent is worker or review. model is the Agent tool alias, such as "
     "sonnet. prompt is the launch prompt. Returns {job}. Launch the sub-agent with the job ID, and call close_host_job "
     "when it ends."
 )
@@ -34,7 +34,7 @@ async def open_host_job(
     path: Annotated[str, Field(description="Absolute or home-relative project directory; inside Git, Refract uses the Git root.", min_length=1)],
     session: Annotated[str, Field(description="Slug of the plan board.", min_length=1)],
     phase: Annotated[int, Field(description="Phase number of the board.", ge=1)],
-    agent: Annotated[Literal["impl", "review"], Field(description="impl or review.")],
+    agent: Annotated[Literal["worker", "review"], Field(description="worker or review.")],
     model: Annotated[str, Field(description="Agent tool model alias, such as sonnet.", min_length=1)],
     prompt: Annotated[str, Field(description="Launch prompt of the sub-agent.", min_length=1)],
     ctx: Context,

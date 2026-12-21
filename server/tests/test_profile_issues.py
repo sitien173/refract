@@ -23,7 +23,7 @@ id = "t2"
 backend = "pi"
 
 [profiles.b]
-impl = "t1"
+worker = "t1"
 advise = "t2"
 """
 
@@ -106,7 +106,7 @@ def test_entry_issue_removes_only_that_entry(tmp_path, entry, agent, code, loc) 
     assert (issue.code, issue.loc) == (code, loc)
     assert list(config.profile_issues) == [("a", agent)]
     assert config.profiles["a"] == {"advise": TargetSelection(("t1",), 0)}
-    assert set(config.profiles["b"]) == {"impl", "advise"}
+    assert set(config.profiles["b"]) == {"worker", "advise"}
 
 
 @pytest.mark.parametrize(
@@ -153,7 +153,7 @@ def test_invalid_weights_drop_only_that_entry(
     assert issue.loc == ("profiles", "a", "x", "weights")
     assert (issue.msg, issue.hint) == (message, hint)
     assert config.profiles["a"] == {"advise": TargetSelection(("t1",))}
-    assert set(config.profiles["b"]) == {"impl", "advise"}
+    assert set(config.profiles["b"]) == {"worker", "advise"}
 
 
 @pytest.mark.parametrize(
@@ -293,8 +293,8 @@ def test_child_that_maps_the_agent_again_uses_its_own_entry(tmp_path) -> None:
 def test_child_entry_issue_hides_the_parent_route(tmp_path) -> None:
     config = _load(tmp_path, '[profiles.c]\nextends = "b"\nadvise = "zzz"\n\n[profiles.d]\nextends = "c"\n')
 
-    assert set(config.profiles["c"]) == {"impl"}
-    assert set(config.profiles["d"]) == {"impl"}
+    assert set(config.profiles["c"]) == {"worker"}
+    assert set(config.profiles["d"]) == {"worker"}
     assert set(config.profile_issues) == {("c", "advise"), ("d", "advise")}
 
 

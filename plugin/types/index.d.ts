@@ -1,5 +1,5 @@
 // The state contract of the Refract pane. Adapted from lot-map (MIT, see hooks/pane/LICENSE-lot-map).
-export type StationId = 'you' | 'plan' | 'advise' | 'execute' | 'impl' | 'verify' | 'review' | 'general'
+export type StationId = 'you' | 'plan' | 'advise' | 'execute' | 'worker' | 'verify' | 'review' | 'general'
 
 export type Status = 'run' | 'ok' | 'err' | 'block'
 

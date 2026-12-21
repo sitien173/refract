@@ -186,14 +186,14 @@ A profile maps agent names to targets. See [Agents](#agents). A value can be one
 
 ```toml
 [profiles.base]
-impl = "codex-high-code"
+worker = "codex-high-code"
 review = ["pi-high-review", "claude-opus-code"]
 advise = { targets = ["agy-gemini-consult"], timeout_s = 1800, reasoning = "high" }
 general = { targets = ["codex-high-code", "claude-opus-code"], strategy = "round-robin" }
 
 [profiles.claude_impl]
 extends = "base"
-impl = "claude-opus-code"
+worker = "claude-opus-code"
 ```
 
 `extends` inherits one parent profile. An agent that no profile in the chain maps fails with `agent_unrouted`.
@@ -250,7 +250,7 @@ A repository can add `.refract/config.toml` with its own `[profiles.*]`. Its `[[
 
 ### Agents
 
-An agent is a name that a profile maps to targets. `submit` takes the agent name and a prompt. Names use lowercase letters, digits, and hyphens. The Refract plugin uses `impl`, `review`, `advise`, and `general`. A profile can map any other name too. An agent that the profile does not map returns `agent_unrouted`. `list` returns each agent name that a profile maps.
+An agent is a name that a profile maps to targets. `submit` takes the agent name and a prompt. Names use lowercase letters, digits, and hyphens. The Refract plugin uses `worker`, `review`, `advise`, and `general`. A profile can map any other name too. An agent that the profile does not map returns `agent_unrouted`. `list` returns each agent name that a profile maps.
 
 The prompt carries all worker instructions. Refract adds one instruction of its own to the worker system prompt. It tells the worker how to report progress steps with `refract update-steps`. Refract adds it only when the worker gets the question channel `REFRACT_ASK_URL`. It uses this channel for each backend:
 
@@ -266,7 +266,7 @@ The files for one attempt live in `<state>/runs/<job>/<seq>` and are removed whe
 ### Upgrading from 3.x
 
 1. Set `schema_version = 4` in `~/.refract/config.toml` and in each `<repo>/.refract/config.toml`.
-2. Rename the profile keys: `implement` to `impl`, `consult` to `advise`, and `other` to `general`. `review` keeps its name. A config with `schema_version = 1` fails with `config_invalid`.
+2. Rename the profile keys: `implement` to `worker`, `consult` to `advise`, and `other` to `general`. `review` keeps its name. A config with `schema_version = 1` fails with `config_invalid`.
 3. Delete `~/.refract/task_guide.json` and any `<repo>/.refract/task_guide.json`. Refract 4 ignores these files.
 4. Update the plugin and the server together. A 3.x plugin calls `submit` with `workflow`, and Refract 4 rejects that call with `invalid_request`.
 
@@ -283,7 +283,7 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Twelve self-describing MCP
 | `cancel` | Stop a queued or running job; returns `cancel_status`. A host job rejects it: stop the sub-agent, then call `close_host_job` with `state=cancelled`. |
 | `answer` | Reply to a worker's pending question. Pass `question_id` from `pending_question`; a question ID that is no longer open returns `invalid_state`. |
 | `list` | Active and recent jobs, agents, and profiles for a project |
-| `open_host_job` | Open a `running` job record for a host sub-agent: `path`, `session` (the board slug), `phase`, `agent` (`impl` or `review`), `model` (the Agent tool alias, such as `sonnet`), and the launch `prompt`. Returns `{job}`. The token goes to `<REFRACT_HOME>/host-tokens/<job-id>` and never into a response. |
+| `open_host_job` | Open a `running` job record for a host sub-agent: `path`, `session` (the board slug), `phase`, `agent` (`worker` or `review`), `model` (the Agent tool alias, such as `sonnet`), and the launch `prompt`. Returns `{job}`. The token goes to `<REFRACT_HOME>/host-tokens/<job-id>` and never into a response. |
 | `close_host_job` | Close a host job as `succeeded`, `failed`, or `cancelled` with `result` and `error`. It revokes the token and deletes its file. A closed or expired job returns `invalid_state`. |
 | `board_read` | List the boards of a project, or read one board: state, phases, claims, checkpoints, debt rows, and a page of post headers after a post ID. `post_ids` (at most 20) returns full bodies. `view="journal"` with `phase` returns `{phase, jobs, posts}`. |
 | `board_write` | Create a board, or change its state, a phase, the claims, or the debt rows. `op` is `create`, `state`, `phase`, `claims`, `release`, `debt_add`, or `debt_remove`. Every change except `op=create` needs `expected_revision`. |

@@ -202,7 +202,7 @@ async def test_list_returns_the_agent_names_that_profiles_map(daemon: ContractDa
     async with daemon.mcp_session() as session:
         listed = await call_tool_json(session, "list", {"path": str(daemon.repo)})
         assert set(listed) == {"active", "recent", "agents", "profiles"}
-        assert listed["agents"] == ["advise", "general", "impl", "review"]
+        assert listed["agents"] == ["advise", "general", "review", "worker"]
 
 
 @pytest.mark.asyncio
@@ -215,7 +215,7 @@ async def test_submit_review_of_validation_errors(daemon: ContractDaemon) -> Non
         conflict = await call_tool_json(
             session,
             "submit",
-            {"path": str(daemon.repo), "from_job": "some-job", "review_of": ["impl-1"]},
+            {"path": str(daemon.repo), "from_job": "some-job", "review_of": ["worker-1"]},
         )
         assert conflict["code"] == "invalid_request"
         assert "review_of" in conflict["message"]
@@ -246,17 +246,17 @@ async def test_submit_review_of_validation_errors(daemon: ContractDaemon) -> Non
 async def test_submit_review_of_excludes_author_model_and_empty_keeps_default(daemon: ContractDaemon) -> None:
     """submit with review_of runs on an independent target; empty review_of keeps normal routing."""
     async with daemon.mcp_session() as session:
-        impl = await call_tool_json(
+        worker = await call_tool_json(
             session,
             "submit",
             {
                 "path": str(daemon.repo),
-                "agent": "impl",
+                "agent": "worker",
                 "profile": "contract",
                 "prompt": "Implement feature",
             },
         )
-        impl_id = impl["job"]["id"]
+        impl_id = worker["job"]["id"]
         impl_done = await wait_for_job(session, impl_id, timeout_s=15)
         assert impl_done["job"]["target_id"] == "claude-primary"
 
@@ -672,12 +672,12 @@ advise = { targets = ["agy-plain"], timeout_s = 30 }
             assert "--effort" not in json.loads(agy_record.read_text(encoding="utf-8"))["argv"]
 
             # Validation applies only to targets left after review_of exclusion.
-            impl = await call_tool_json(
+            worker = await call_tool_json(
                 session,
                 "submit",
-                {"path": str(daemon.repo), "agent": "impl", "profile": "contract", "prompt": "Impl"},
+                {"path": str(daemon.repo), "agent": "worker", "profile": "contract", "prompt": "Impl"},
             )
-            await wait_for_job(session, impl["job"]["id"], timeout_s=15)
+            await wait_for_job(session, worker["job"]["id"], timeout_s=15)
             review = await call_tool_json(
                 session,
                 "submit",
@@ -686,7 +686,7 @@ advise = { targets = ["agy-plain"], timeout_s = 30 }
                     "agent": "review",
                     "profile": "mixed-review",
                     "prompt": "E2E_MODE=codex",
-                    "review_of": [impl["job"]["id"]],
+                    "review_of": [worker["job"]["id"]],
                     "reasoning": "ultra",
                 },
             )
@@ -880,7 +880,7 @@ model = "Gemini 4 Carbon"
 reasoning = "high"
 
 [profiles.argon]
-impl = { targets = ["agy-argon-high"], timeout_s = 30 }
+worker = { targets = ["agy-argon-high"], timeout_s = 30 }
 review = { targets = ["agy-argon-medium", "agy-carbon-id"], timeout_s = 30 }
 
 [profiles.carbon-id]
@@ -899,7 +899,7 @@ advise = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "impl",
+                    "agent": "worker",
                     "profile": "argon",
                     "prompt": "Argon medium",
                     "reasoning": "medium",
@@ -985,7 +985,7 @@ advise = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "impl",
+                    "agent": "worker",
                     "profile": "argon",
                     "prompt": "Impl argon high",
                 },
@@ -1022,7 +1022,7 @@ advise = { targets = ["agy-carbon-base"], timeout_s = 30 }
                 "submit",
                 {
                     "path": str(daemon.repo),
-                    "agent": "impl",
+                    "agent": "worker",
                     "profile": "argon",
                     "prompt": "Trigger stale catalog",
                     "reasoning": "medium",

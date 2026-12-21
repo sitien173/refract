@@ -48,7 +48,7 @@ not map the agent.
 
 ```toml
 [profiles.base]
-impl = "codex-audit"
+worker = "codex-audit"
 
 [profiles.advise-only]
 extends = "base"

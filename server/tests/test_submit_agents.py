@@ -89,7 +89,7 @@ def _finish_job_with_attempts(
     project,
     attempts: list[tuple[str, str, str]],
     *,
-    agent: str = "impl",
+    agent: str = "worker",
     final_state: str = "succeeded",
 ) -> str:
     """Admit a job and record attempts as (target_id, state, attempt_model_column)."""
@@ -119,7 +119,7 @@ def test_review_of_excludes_matching_backend_and_model_across_reasoning_and_keep
     from refract.config import TargetConfig
 
     targets = (
-        TargetConfig(id="impl-codex-low", backend="codex", model="gpt-5", reasoning="low"),
+        TargetConfig(id="worker-codex-low", backend="codex", model="gpt-5", reasoning="low"),
         TargetConfig(id="rev-codex-high", backend="codex", model="gpt-5", reasoning="high", env={"A": "1"}),
         TargetConfig(id="rev-codex-empty", backend="codex", model=""),
         TargetConfig(id="rev-pi-same-model", backend="pi", model="gpt-5"),
@@ -127,7 +127,7 @@ def test_review_of_excludes_matching_backend_and_model_across_reasoning_and_keep
     )
     runtime, project = _make_review_runtime(tmp_path, targets)
     try:
-        impl_id = _finish_job_with_attempts(runtime, project, [("impl-codex-low", "succeeded", "")])
+        impl_id = _finish_job_with_attempts(runtime, project, [("worker-codex-low", "succeeded", "")])
         review_id = str(uuid.uuid4())
         runtime.admission.prepare(review_id, project.id, "review", "Review changes.", review_of=[impl_id])
 
@@ -136,7 +136,7 @@ def test_review_of_excludes_matching_backend_and_model_across_reasoning_and_keep
         assert [item["id"] for item in plan["targets"]] == ["rev-codex-empty", "rev-pi-same-model", "rev-claude"]
         assert plan["environment_targets"] == ["rev-claude"]
         assert plan["review_of"] == [impl_id]
-        assert plan["excluded_targets"] == ["impl-codex-low", "rev-codex-high"]
+        assert plan["excluded_targets"] == ["worker-codex-low", "rev-codex-high"]
     finally:
         asyncio.run(runtime.close())
 
@@ -299,7 +299,7 @@ def test_review_of_non_terminal_job_returns_invalid_state(tmp_path: Path, state:
     )
     runtime, project = _make_review_runtime(tmp_path, targets)
     try:
-        active_id = _admit_job(runtime, project, "impl")
+        active_id = _admit_job(runtime, project, "worker")
         if state == "running":
             assert runtime.database.start_job(active_id)
 

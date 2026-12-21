@@ -60,7 +60,7 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
     selection = TargetSelection((first.id, second.id))
     catalog = replace(
         config(tmp_path / "home"), targets=(first, second),
-        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection}},
+        profiles={"balanced": {"worker": selection, "review": selection, "advise": selection}},
     )
     runtime = Runtime(catalog)
 
@@ -71,14 +71,14 @@ async def test_full_first_target_records_no_fallback_attempt(tmp_path):
 
     runtime.drivers = SelectedTargetDrivers()
     runtime.target_executor._target_active[first.id] = 1
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     selected, rejected = runtime.target_executor._select_target(selection.targets, plan)
     assert selected is second
     assert rejected == 0
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submission = await runtime.submit(project.id, "impl", "capacity metrics")
+        submission = await runtime.submit(project.id, "worker", "capacity metrics")
         job = await runtime.wait(submission.job_id, 10)
         assert job.state == "succeeded"
         row = runtime.database._connection.execute(
@@ -106,7 +106,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     concurrent_admitted = []
@@ -124,7 +124,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
         async def execute(self, *, target, **kwargs):
             self.attempt += 1
             if self.attempt == 1:
-                plan = resolve_execution_plan("impl", catalog, "balanced")
+                plan = resolve_execution_plan("worker", catalog, "balanced")
                 admitted = self.runtime.target_executor._select_target(
                     ("primary",),
                     plan,
@@ -147,7 +147,7 @@ async def test_concurrent_probe_ownership_during_retries_blocks_other_probe(tmp_
                 "INSERT INTO target_health(target_id, consecutive_failures, circuit_open_until, cooldown_s, probe_job_id) VALUES (?, 1, '2000-01-01T00:00:00+00:00', 60, '')",
                 (target_key,),
             )
-        sub = await runtime.submit(project.id, "impl", "probe concurrency test")
+        sub = await runtime.submit(project.id, "worker", "probe concurrency test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "succeeded"
         assert concurrent_admitted == [(None, 1)]

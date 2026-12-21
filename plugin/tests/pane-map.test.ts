@@ -29,7 +29,7 @@ const running = (station: Entry['station'], startedAt: number): Entry => entry(s
 
 test('agents map to their station and gate, and other agents go to general', () => {
   expect(stationsOf('advise')).toEqual({ agent: 'advise', gate: 'plan' });
-  expect(stationsOf('impl')).toEqual({ agent: 'impl', gate: 'execute' });
+  expect(stationsOf('worker')).toEqual({ agent: 'worker', gate: 'execute' });
   expect(stationsOf('review')).toEqual({ agent: 'review', gate: 'verify' });
   expect(stationsOf('docs')).toEqual({ agent: 'general', gate: undefined });
 });
@@ -42,7 +42,7 @@ test('the SVG map shows every station and the REFRACT core', () => {
 });
 
 test('with motion reduced the SVG map has no pulse, beat, or breath, and keeps only the slow clock hands and fades', () => {
-  const board: Board = { entries: [running('impl', NOW - 100)], counts: { impl: 1 } };
+  const board: Board = { entries: [running('worker', NOW - 100)], counts: { worker: 1 } };
   const full = drawMap(board, NOW, setupFrom({}));
   const still = drawMap(board, NOW, setupFrom({ motion: 'reduced' }));
   expect(full).toContain('dur="1.4s"');
@@ -54,12 +54,12 @@ test('with motion reduced the SVG map has no pulse, beat, or breath, and keeps o
 });
 
 test('with motion reduced the braille map keeps one picture until a color changes', () => {
-  const board: Board = { entries: [running('impl', NOW - 60_000), entry('advise', NOW - 100)], counts: { impl: 1, advise: 1 } };
+  const board: Board = { entries: [running('worker', NOW - 60_000), entry('advise', NOW - 100)], counts: { worker: 1, advise: 1 } };
   const at = (now: number, options: Record<string, unknown>): string => packCells(paintBraille(board, now, setupFrom(options), 60, 21));
   expect(at(NOW, {})).not.toBe(at(NOW + 200, {}));
   expect(at(NOW, { motion: 'reduced' })).toBe(at(NOW + 200, { motion: 'reduced' }));
-  expect(nextFrameIn({ entries: [entry('impl', NOW - 100)], counts: {} }, NOW, setupFrom({}))).toBe(FRAME_MS);
-  expect(nextFrameIn({ entries: [running('impl', NOW - 60_000)], counts: {} }, NOW, setupFrom({ motion: 'reduced' }))).toBeUndefined();
+  expect(nextFrameIn({ entries: [entry('worker', NOW - 100)], counts: {} }, NOW, setupFrom({}))).toBe(FRAME_MS);
+  expect(nextFrameIn({ entries: [running('worker', NOW - 60_000)], counts: {} }, NOW, setupFrom({ motion: 'reduced' }))).toBeUndefined();
   expect(nextFrameIn(EMPTY, NOW, setupFrom({}))).toBeUndefined();
 });
 

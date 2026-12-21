@@ -1121,8 +1121,8 @@ describe('publish root without session.start', () => {
 
 
 describe('refract pane', () => {
-  const JOB = { id: 'j1', agent: 'impl', target_id: 'codex', state: 'running', steps: null };
-  const submitPayload = JSON.stringify({ job: { id: 'j1', agent: 'impl', state: 'queued' } });
+  const JOB = { id: 'j1', agent: 'worker', target_id: 'codex', state: 'running', steps: null };
+  const submitPayload = JSON.stringify({ job: { id: 'j1', agent: 'worker', state: 'queued' } });
   const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 
@@ -1232,18 +1232,18 @@ describe('refract pane', () => {
             },
     });
     await startSession($);
-    await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: '/repo', agent: 'impl' } as never);
+    await $.tool.call({ tool: REFRACT_SUBMIT_TOOL, path: '/repo', agent: 'worker' } as never);
     await clock.advance(3_000);
     await renderPane($);
     await flush();
 
     const lines = extractRenderedLines(await renderPane($));
-    expect(paneRows(await renderPane($))).toEqual(['● impl    codex  running']);
+    expect(paneRows(await renderPane($))).toEqual(['● worker  codex  running']);
     expect(fetched).toEqual([
       'http://127.0.0.1:8765/dashboard/api/jobs/j1/output?after=0',
       'http://127.0.0.1:8765/dashboard/api/jobs/j1/output?after=2',
     ]);
-    expect(lines).toContain('Transcript · impl j1 · 1 tool: 1 Bash');
+    expect(lines).toContain('Transcript · worker j1 · 1 tool: 1 Bash');
     expect(lines).toContain('✓ Bash uv run pytest -q');
     expect(lines).toContain('Hello');
     // The job is terminal and its last page is read, so the reads stop.
@@ -1251,7 +1251,7 @@ describe('refract pane', () => {
     expect(fetched).toHaveLength(2);
 
     const written = stateSets.map((set) => JSON.stringify(set));
-    expect(written.some((set) => set.includes('"j1"') && set.includes('"impl"'))).toBe(true);
+    expect(written.some((set) => set.includes('"j1"') && set.includes('"worker"'))).toBe(true);
     expect(written.join('\n')).not.toContain('Hello');
   });
 
@@ -1437,7 +1437,7 @@ describe('plan board', () => {
       onMcpCall: (call) =>
         call.tool === 'board_read'
           ? boardRead(posts, Number(call.args.after), Number(call.args.limit))
-          : jsonMcpResult({ active: [{ id: 'j2', agent: 'impl', target_id: 'codex', state: 'running', steps: null, phase: 2 }], recent: [], agents: [], profiles: {} }),
+          : jsonMcpResult({ active: [{ id: 'j2', agent: 'worker', target_id: 'codex', state: 'running', steps: null, phase: 2 }], recent: [], agents: [], profiles: {} }),
       toolResult: (tool) => (tool.endsWith('board_write') || tool.endsWith('board_read') ? boardSummary : undefined),
     });
     await startSession($);
@@ -1461,7 +1461,7 @@ describe('plan board', () => {
     lines = extractRenderedLines(await renderPane($));
     expect(lines).toContain('  ! 2 mentions for the Coordinator');
     expect(lines.join('\n')).not.toContain('untrusted text');
-    expect(paneRows(await renderPane($))).toContain('    └ impl · codex · running');
+    expect(paneRows(await renderPane($))).toContain('    └ worker · codex · running');
     const written = stateSets.map((set) => JSON.stringify(set)).join('\n');
     expect(written).toContain('board phase P2');
     expect(written).toContain('mention from job cccc2222');
@@ -1512,7 +1512,7 @@ describe('plan board', () => {
       onMcpCall: (call) => (call.tool === 'board_read' ? boardRead([], Number(call.args.after), 50) : jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} })),
       toolResult: (tool) =>
         tool.endsWith('submit')
-          ? JSON.stringify({ job: { id: 'j1', agent: 'impl', state: 'queued' } })
+          ? JSON.stringify({ job: { id: 'j1', agent: 'worker', state: 'queued' } })
           : JSON.stringify({ error: { code: 'invalid_state', message: 'stale revision' } }),
     });
     await startSession($);
@@ -1520,7 +1520,7 @@ describe('plan board', () => {
     await flush();
     expect(mcpCalls.filter((c) => c.tool === 'board_read')).toEqual([]);
 
-    await $.tool.call({ tool: boardTool('submit'), path: '/repo', agent: 'impl', prompt: 'p', session: 'demo', phase: 1 } as never);
+    await $.tool.call({ tool: boardTool('submit'), path: '/repo', agent: 'worker', prompt: 'p', session: 'demo', phase: 1 } as never);
     await flush();
     expect(mcpCalls.filter((c) => c.tool === 'board_read').map((c) => c.args.slug)).toEqual(['demo']);
     expect(extractRenderedLines(await renderPane($))).toContain('▤ demo');
@@ -1571,7 +1571,7 @@ describe('merged checklist', () => {
             })
           : jsonMcpResult({
               active: [
-                { id: 'j1', agent: 'impl', target_id: 'agy/gemini', state: 'running', steps: { done: 2, total: 5, current: 'Path policy' }, phase: 1 },
+                { id: 'j1', agent: 'worker', target_id: 'agy/gemini', state: 'running', steps: { done: 2, total: 5, current: 'Path policy' }, phase: 1 },
                 { id: 'j2', agent: 'review', target_id: 'codex', state: 'running', steps: null, phase: null },
               ],
               recent: [],
@@ -1589,7 +1589,7 @@ describe('merged checklist', () => {
     const at = (text: string) => lines.indexOf(text);
     expect(lines.filter((l) => l.startsWith('▤'))).toEqual([]);
     expect(at('◆ demo plan')).toBeGreaterThanOrEqual(0);
-    expect(at('    └ impl · agy/gemini · step 2/5 Path policy')).toBe(at('  ● 1 Store') + 1);
+    expect(at('    └ worker · agy/gemini · step 2/5 Path policy')).toBe(at('  ● 1 Store') + 1);
     expect(at('  ○ 3 Docs')).toBeLessThan(at('  ○ Final audit'));
     expect(at('● review  codex  running')).toBeGreaterThan(at('  ○ Final audit'));
   });

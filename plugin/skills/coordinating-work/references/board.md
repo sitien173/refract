@@ -25,7 +25,7 @@ debt, and claim write. Workers only read the board and add posts.
   "next_action": "Execute Phase 1",
   "executor": "external | subagent | inline | hybrid",
   "rigor": "planned | full",
-  "routes": {"implement": {"agent": "impl", "profile": null}, "review": {"agent": "review", "profile": null}},
+  "routes": {"implement": {"agent": "worker", "profile": null}, "review": {"agent": "review", "profile": null}},
   "fix_jobs": [],
   "wave": [],
   "base_dirty": [],
@@ -71,7 +71,7 @@ started. It sets `executor` per [executors.md](executors.md#selection), and
 Phase rows use `todo`, `implementing`, `implemented`, `reviewing`,
 `done`, `blocked`, and `requeued`. Set `implementing` when the implement
 job starts, `implemented` after phase validation passes, `reviewing` when
-Gate 3 starts, and `done` when the phase has its `impl` checkpoint.
+Gate 3 starts, and `done` when the phase has its `accepted` checkpoint.
 
 Each phase row has 3 more fields, set with `op=phase`:
 

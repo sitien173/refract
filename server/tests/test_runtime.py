@@ -114,7 +114,7 @@ def test_runtime_resolves_current_project_environment_by_stored_target_id(tmp_pa
     project_config.write_text(f'[[targets]]\nid = "{target.id}"\nenv = {{ ENDPOINT = "project-one" }}\n', encoding="utf-8")
     try:
         first, first_revision = runtime.catalogs.resolve_target_environment(project, target.id)
-        stored_plan = resolve_execution_plan("impl", catalog, "balanced")
+        stored_plan = resolve_execution_plan("worker", catalog, "balanced")
         project_config.write_text(f'[[targets]]\nid = "{target.id}"\nenv = {{ ENDPOINT = "project-two" }}\n', encoding="utf-8")
         second, second_revision = runtime.catalogs.resolve_target_environment(project, target.id)
         assert first == {"ENDPOINT": "project-one"}
@@ -456,7 +456,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 ''', encoding="utf-8")
@@ -908,11 +908,11 @@ def test_retry_only_configuration_changes_preserve_existing_sessions(tmp_path) -
         runtime.database.store_session(
             project_id=project.id,
             session="ctx_1",
-            agent="impl",
+            agent="worker",
             target_key=key_initial,
             backend_session_id="sess_historical_123",
         )
-        assert runtime.database.session(project.id, "ctx_1", "impl", key_initial) == "sess_historical_123"
+        assert runtime.database.session(project.id, "ctx_1", "worker", key_initial) == "sess_historical_123"
 
         # Reconfigure target with an inline retry policy
         config_path.write_text(
@@ -927,7 +927,7 @@ backend = "codex"
 retry = { attempts = 2, codes = ["service_error"] }
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 """,
@@ -937,7 +937,7 @@ advise = "primary"
         target_reconfigured = runtime.catalog.targets[0]
         key_reconfigured = target_execution_key(target_reconfigured)
         assert key_reconfigured == key_initial
-        assert runtime.database.session(project.id, "ctx_1", "impl", key_reconfigured) == "sess_historical_123"
+        assert runtime.database.session(project.id, "ctx_1", "worker", key_reconfigured) == "sess_historical_123"
     finally:
         runtime.database.close()
 
@@ -957,7 +957,7 @@ async def test_manual_retry_receives_fresh_policy_budget_on_new_job(tmp_path) ->
     catalog = replace(
         base,
         targets=(TargetConfig(id="primary", backend="codex", retry=policy),),
-        profiles={"balanced": {"impl": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
+        profiles={"balanced": {"worker": TargetSelection(("primary",)), "review": TargetSelection(("primary",)), "advise": TargetSelection(("primary",))}},
     )
 
     class ManualRetrySequenceDrivers(FakeDrivers):
@@ -981,7 +981,7 @@ async def test_manual_retry_receives_fresh_policy_budget_on_new_job(tmp_path) ->
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        sub = await runtime.submit(project.id, "impl", "manual retry budget test")
+        sub = await runtime.submit(project.id, "worker", "manual retry budget test")
         job = await runtime.wait(sub.job_id, 10)
         assert job.state == "failed"
         assert len(drivers.invocations) == 2
@@ -1106,7 +1106,7 @@ async def test_missing_agy_model_admission(tmp_path, case) -> None:
         if case in {"only", "level", "pinned"}:
             with pytest.raises(OrchestrationError) as caught:
                 runtime.admission.admit(
-                    "job", project.id, "impl", "prompt",
+                    "job", project.id, "worker", "prompt",
                     reasoning="xhigh" if case == "level" else "",
                     from_job="old" if case == "pinned" else "",
                     target="agy-neon" if case == "pinned" else "",
@@ -1119,7 +1119,7 @@ async def test_missing_agy_model_admission(tmp_path, case) -> None:
             else:
                 assert "catalog levels: high" in str(error)
         else:
-            runtime.admission.admit("job", project.id, "impl", "prompt")
+            runtime.admission.admit("job", project.id, "worker", "prompt")
             plan = json.loads(runtime.database.job_record("job")["plan_json"])
             assert [target["id"] for target in plan["targets"]] == (
                 ["agy-neon", "codex"] if case == "stale" else ["codex"]
@@ -1142,8 +1142,8 @@ def _admission_runtime(tmp_path):
 @pytest.mark.parametrize(
     ("closing", "known_project", "workflow", "message", "code", "next_action"),
     [
-        pytest.param(True, False, "impl", "The daemon is stopping.", "daemon_stopping", "Wait, then call submit again.", id="closing-wins-over-unknown-project"),
-        pytest.param(False, False, "impl", "Project is not registered.", "unknown_project", "Call submit with a path inside a Git repository.", id="unknown-project"),
+        pytest.param(True, False, "worker", "The daemon is stopping.", "daemon_stopping", "Wait, then call submit again.", id="closing-wins-over-unknown-project"),
+        pytest.param(False, False, "worker", "Project is not registered.", "unknown_project", "Call submit with a path inside a Git repository.", id="unknown-project"),
         pytest.param(False, False, "no-such-workflow", "Project is not registered.", "unknown_project", "Call submit with a path inside a Git repository.", id="unknown-project-wins-over-invalid-workflow"),
         pytest.param(False, True, "Invalid!", "Invalid agent name .Invalid!.", "invalid_request", "Correct the agent or prompt and call submit again.", id="invalid-agent"),
     ],
@@ -1164,10 +1164,10 @@ def test_admit_submission_rejects_before_planning(tmp_path, closing, known_proje
 def test_admit_submission_creates_job_with_defaults(tmp_path) -> None:
     runtime, project = _admission_runtime(tmp_path)
     try:
-        admitted = runtime.admission.admit("job-1", project.id, "impl", "do it", profile="  ")
-        assert admitted == (project, "impl", "balanced")
+        admitted = runtime.admission.admit("job-1", project.id, "worker", "do it", profile="  ")
+        assert admitted == (project, "worker", "balanced")
         job = runtime.database.job("job-1")
-        assert (job.agent, job.profile, job.session) == ("impl", "balanced", "impl")
+        assert (job.agent, job.profile, job.session) == ("worker", "balanced", "worker")
     finally:
         import asyncio
         asyncio.run(runtime.close())
@@ -1183,7 +1183,7 @@ def test_admit_submission_maps_plan_errors(tmp_path, profile, code, next_action)
     runtime, project = _admission_runtime(tmp_path)
     try:
         with pytest.raises(OrchestrationError) as raised:
-            runtime.admission.admit("job-1", project.id, "impl", "do it", profile=profile)
+            runtime.admission.admit("job-1", project.id, "worker", "do it", profile=profile)
         assert (raised.value.code, raised.value.next_action) == (code, next_action)
     finally:
         import asyncio
@@ -1194,10 +1194,10 @@ def test_admit_submission_retry_rejects_unlisted_target_and_exhausted_order(tmp_
     runtime, project = _admission_runtime(tmp_path)
     try:
         with pytest.raises(OrchestrationError, match="Target 'other' is not in profile balanced; profile targets: primary.") as pinned:
-            runtime.admission.admit("job-1", project.id, "impl", "do it", from_job="old", target="other")
+            runtime.admission.admit("job-1", project.id, "worker", "do it", from_job="old", target="other")
         assert (pinned.value.code, pinned.value.next_action) == ("invalid_request", "Call submit with from_job and target set to one of: primary.")
         with pytest.raises(OrchestrationError, match="No target follows the job's target in profile order.") as exhausted:
-            runtime.admission.admit("job-2", project.id, "impl", "do it", from_job="old", after="primary")
+            runtime.admission.admit("job-2", project.id, "worker", "do it", from_job="old", after="primary")
         assert (exhausted.value.code, exhausted.value.next_action) == ("targets_unavailable", "Call submit with from_job and target set to one of: primary.")
     finally:
         import asyncio

@@ -27,7 +27,7 @@ This skill owns the folder-plan phase procedure. Load
    With zero or several candidates, list them and ask. An `--executor <value>`
    argument overrides the Executor per
    [executors.md](../coordinating-work/references/executors.md#selection). Then select the next
-   wave from `Depends on:` lines and phase `impl` checkpoints per [waves.md](../coordinating-work/references/waves.md).
+   wave from `Depends on:` lines and phase `accepted` checkpoints per [waves.md](../coordinating-work/references/waves.md).
    A single-phase wave runs steps 2 to 10 unchanged. A multi-phase wave runs
    through `waves.md`, emits one phase report per phase, and
    sets `BLOCKED` for a failed wave phase after the other phases close.
@@ -43,7 +43,7 @@ This skill owns the folder-plan phase procedure. Load
    once.
 6. **Prepare.** Require the plan `base` checkpoint. When it is missing, set the
    board `BLOCKED` and stop. Post the phase request as a `prompt` post built
-   from `implementer-prompt.md`, and set the phase claims from its `Files` with
+   from `worker-prompt.md`, and set the phase claims from its `Files` with
    `board_write op=claims`. Write the phase `checklist` per
    [board.md](../coordinating-work/references/board.md#checklist) and keep it
    current through steps 8 and 9. Track plan progress per
@@ -51,7 +51,7 @@ This skill owns the folder-plan phase procedure. Load
 7. **Capture.** Capture the phase `base` checkpoint and record it on the phase
    row. See [checkpoints.md](../coordinating-work/references/checkpoints.md).
 8. **Execute and review.** Emit the Gate 1 route, run Gate 2 with
-   `implementer-prompt.md`, then Gate 3 with its bounded review-fix loop.
+   `worker-prompt.md`, then Gate 3 with its bounded review-fix loop.
 9. **Finalize phase** per
     [review.md](../coordinating-work/references/review.md#finalize-phase). Set the board
     `current_phase` and `next_action` to the next phase, emit the phase report
@@ -73,7 +73,7 @@ This skill owns the folder-plan phase procedure. Load
 # PHASE REPORT
 - Plan: docs/plans/<slug>
 - Phase: <N> <outcome> - DONE | BLOCKED | FAILED
-- Checkpoint: <phase impl checkpoint ID> | none
+- Checkpoint: <phase accepted checkpoint ID> | none
 - Checks: <command> -> <result>
 - Review: Spec <status>, Quality <status>
 - Debt: <item and owner> | none

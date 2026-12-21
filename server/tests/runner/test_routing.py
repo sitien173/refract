@@ -22,7 +22,7 @@ Demotion = routing.Demotion
 
 def _plan(
     *backends: tuple[str, str], strategy: str = "quota-first", environment: tuple[str, ...] = (),
-    profile: str = "balanced", agent: str = "impl",
+    profile: str = "balanced", agent: str = "worker",
     weights: tuple[tuple[str, int], ...] = (),
 ) -> ExecutionPlan:
     targets = tuple(TargetConfig(id=target_id, backend=backend) for target_id, backend in backends)

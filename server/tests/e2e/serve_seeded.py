@@ -102,7 +102,7 @@ def seed(home: Path) -> None:
 
 
 SEEDED_BOARD_SLUG = "e2e-board"
-SEEDED_HOST_JOB_ID = "e2e-host-impl"
+SEEDED_HOST_JOB_ID = "e2e-host-worker"
 
 
 def seed_board(database: Database, home: Path) -> None:
@@ -127,9 +127,9 @@ def seed_board(database: Database, home: Path) -> None:
     )
     (root / "src" / "app.py").write_text("print('two')\n", encoding="utf-8")
     (root / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
-    impl = capture(root, store, policy)
+    worker = capture(root, store, policy)
     database.add_checkpoint(
-        board.id, phase=1, label="impl", manifest_sha=impl.manifest_sha, files=impl.files, bytes_=impl.bytes
+        board.id, phase=1, label="accepted", manifest_sha=worker.manifest_sha, files=worker.files, bytes_=worker.bytes
     )
     board = database.set_claims(board.id, board.revision, {1: ["src/app.py"], 2: ["NOTES.md"]}, casefold=False)
     board = database.update_phase(
@@ -146,7 +146,7 @@ def seed_board(database: Database, home: Path) -> None:
     )
     # A host job of phase 1: its `result` post comes from the server when the job succeeds.
     database.open_host_job(
-        job_id=SEEDED_HOST_JOB_ID, project_id=project.id, agent="impl", session=SEEDED_HOST_JOB_ID,
+        job_id=SEEDED_HOST_JOB_ID, project_id=project.id, agent="worker", session=SEEDED_HOST_JOB_ID,
         prompt="Seeded host job", plan_json=_PLAN, board_id=board.id, phase=1, model="sonnet",
     )
     database.finish_host_job(SEEDED_HOST_JOB_ID, "succeeded", text="Phase 1 is implemented.")

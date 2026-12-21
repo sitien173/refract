@@ -1,5 +1,5 @@
 ---
-name: implementer
+name: worker
 description: Implements a Refract phase within its declared scope and returns its evidence.
 ---
 

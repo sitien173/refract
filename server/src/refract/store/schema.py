@@ -225,7 +225,7 @@ def _retire(path: Path, version: int) -> None:
     )
 
 
-_LEGACY_AGENT_NAMES = {"implement": "impl", "consult": "advise", "other": "general"}
+_LEGACY_AGENT_NAMES = {"implement": "worker", "consult": "advise", "other": "general"}
 
 
 def _map_legacy_agent_names(connection: sqlite3.Connection, table: str) -> None:

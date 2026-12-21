@@ -163,7 +163,7 @@ async def test_mcp_surface_is_exactly_twelve_tools_with_exact_input_schemas():
     assert tools["board_read"].input_schema["properties"]["view"]["default"] == ""
     assert tools["checkpoint"].input_schema["properties"]["op"]["enum"] == ["capture", "diff", "restore"]
     assert tools["checkpoint"].input_schema["properties"]["paths"]["default"] == []
-    assert tools["open_host_job"].input_schema["properties"]["agent"]["enum"] == ["impl", "review"]
+    assert tools["open_host_job"].input_schema["properties"]["agent"]["enum"] == ["worker", "review"]
     assert tools["open_host_job"].input_schema["properties"]["phase"]["minimum"] == 1
     assert tools["close_host_job"].input_schema["properties"]["state"]["enum"] == ["succeeded", "failed", "cancelled"]
     assert tools["close_host_job"].input_schema["properties"]["result"]["default"] == ""

@@ -83,7 +83,7 @@ model = "sonnet"
 args = ["--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 
 [profiles.base]
-impl = "codex-code"
+worker = "codex-code"
 review = "claude-review"
 advise = ["claude-review", "codex-code"]
 ```
@@ -151,7 +151,7 @@ Each job runs one agent. An agent is a name that a profile maps to targets. The 
 
 | Agent | Use |
 | --- | --- |
-| `impl` | Repository changes |
+| `worker` | Repository changes |
 | `review` | Independent verification of a change |
 | `advise` | Read-only analysis and second opinions |
 | `general` | Anything else |

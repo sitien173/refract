@@ -39,7 +39,7 @@ id = "primary"
 backend = "claude"
 
 [profiles.wave]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 general = "primary"
@@ -123,7 +123,7 @@ async def test_two_phase_wave_outside_git_talks_on_the_board_and_attributes_the_
                     jobs = {}
                     for phase, marker in ((1, "PHASE-ONE"), (2, "PHASE-TWO")):
                         submitted = await _call(client, "submit", {
-                            "path": str(root), "agent": "impl", "session": "wave", "phase": phase, "fresh": True,
+                            "path": str(root), "agent": "worker", "session": "wave", "phase": phase, "fresh": True,
                             "prompt": f"{marker}: run refract board prompt and do the phase.",
                         })
                         jobs[phase] = submitted["job"]["id"]

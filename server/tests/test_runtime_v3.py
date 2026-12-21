@@ -32,7 +32,7 @@ backend = "claude"
 [profiles.balanced]
 advise = ["a", "b"]
 review = ["a", "b"]
-impl = ["a", "b"]
+worker = ["a", "b"]
 '''
 
 
@@ -415,13 +415,13 @@ async def test_a_raising_started_callback_does_not_fail_the_job(tmp_path) -> Non
 async def test_review_of_ignores_excluded_sticky_target_and_runs_on_next_independent_target(tmp_path) -> None:
     runtime, project, drivers = await _runtime(tmp_path)
     try:
-        impl_sub = await runtime.submit(project.id, "impl", "write code", session="impl")
-        impl = await runtime.wait(impl_sub.job_id, 5)
-        assert impl.target_id == "a"
+        impl_sub = await runtime.submit(project.id, "worker", "write code", session="worker")
+        worker = await runtime.wait(impl_sub.job_id, 5)
+        assert worker.target_id == "a"
 
         _set_sticky(runtime, project, "a", session="rev", agent="review")
         review_sub = await runtime.submit(
-            project.id, "review", "review code", session="rev", review_of=[impl.id]
+            project.id, "review", "review code", session="rev", review_of=[worker.id]
         )
         review = await runtime.wait(review_sub.job_id, 5)
 
@@ -456,7 +456,7 @@ backend = "pi"
 
 [profiles.balanced]
 review = ["a", "b", "c"]
-impl = ["a", "b", "c"]
+worker = ["a", "b", "c"]
 '''
     config_path = tmp_path / "config.toml"
     config_path.write_text(three_target_config, encoding="utf-8")
@@ -468,11 +468,11 @@ impl = ["a", "b", "c"]
     runtime.drivers = drivers
     await runtime.start()
     try:
-        impl_sub = await runtime.submit(project.id, "impl", "build")
-        impl = await runtime.wait(impl_sub.job_id, 5)
-        assert impl.target_id == "a"
+        impl_sub = await runtime.submit(project.id, "worker", "build")
+        worker = await runtime.wait(impl_sub.job_id, 5)
+        assert worker.target_id == "a"
 
-        review_sub = await runtime.submit(project.id, "review", "review", review_of=[impl.id])
+        review_sub = await runtime.submit(project.id, "review", "review", review_of=[worker.id])
         review = await runtime.wait(review_sub.job_id, 5)
         assert review.target_id == "b"
 
@@ -482,7 +482,7 @@ impl = ["a", "b", "c"]
         assert next_job.state == "succeeded"
         assert next_job.target_id == "c"
         next_plan = json.loads(runtime.database.job_record(next_job.id)["plan_json"])
-        assert next_plan["review_of"] == [impl.id]
+        assert next_plan["review_of"] == [worker.id]
         assert next_plan["excluded_targets"] == ["a"]
 
         # Pinning the excluded target fails with invalid_request.
@@ -511,7 +511,7 @@ backend = "pi"
 
 [profiles.balanced]
 review = ["d", "b", "c"]
-impl = ["d", "b", "c"]
+worker = ["d", "b", "c"]
 '''
         config_path.write_text(updated_config, encoding="utf-8")
         runtime.publish_configuration()
@@ -520,7 +520,7 @@ impl = ["d", "b", "c"]
         assert restarted.state == "succeeded"
         assert restarted.target_id == "d"
         restarted_plan = json.loads(runtime.database.job_record(restarted.id)["plan_json"])
-        assert restarted_plan["review_of"] == [impl.id]
+        assert restarted_plan["review_of"] == [worker.id]
         assert restarted_plan["excluded_targets"] == ["b"]
     finally:
         await runtime.close()

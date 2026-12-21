@@ -166,7 +166,7 @@ def test_finishing_an_attempt_keeps_its_answered_questions(tmp_path):
 @pytest.fixture
 def board(conn):
     board = boards.create(conn, "p", "wave", [{"number": 1, "title": "One", "files": ["one"], "depends_on": []}])
-    jobs.create(conn, job_id="b", project_id="p", agent="impl", profile="prof", prompt="x", plan_json="{}",
+    jobs.create(conn, job_id="b", project_id="p", agent="worker", profile="prof", prompt="x", plan_json="{}",
                 session="wave", board_id=board.id, phase=1)
     jobs.start(conn, "b")
     return board

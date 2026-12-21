@@ -26,7 +26,7 @@ id = "other"
 backend = "claude"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 """
 
 DOCTOR = """\

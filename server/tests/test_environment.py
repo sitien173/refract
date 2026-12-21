@@ -12,7 +12,7 @@ from refract.config import (
 
 _PROFILES = """
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 """

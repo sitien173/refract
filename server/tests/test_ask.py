@@ -24,7 +24,7 @@ def _make(tmp_path: Path, *job_ids: str) -> tuple[AskRegistry, Database, Hub]:
             job_id=job_id,
             project_id="proj",
             session=job_id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -335,7 +335,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
         job_id=job_id,
         project_id="proj-1",
         session="main",
-        agent="impl",
+        agent="worker",
         profile="balanced",
         prompt="do work",
         plan_json="{}",
@@ -348,7 +348,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     from refract.runner.planning import ExecutionPlan
     plan = ExecutionPlan(
         profile="balanced",
-        agent="impl",
+        agent="worker",
         selection=TargetSelection(targets=("primary",)),
         targets=(target,),
     )
@@ -358,7 +358,7 @@ async def test_execution_attempt_injects_and_revokes_token_and_keeps_secret(tmp_
     result = await executor.execute(
         job_id=job_id,
         project=project,
-        agent="impl",
+        agent="worker",
         session="main",
         plan=plan,
         prompt="do work",
@@ -401,7 +401,7 @@ async def test_runtime_cancel_releases_pending_ask(tmp_path) -> None:
         runtime.database.create_job(
             job_id="job-cancel-test",
             project_id="proj-c",
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -453,7 +453,7 @@ async def test_runtime_job_answer_with_expected_question_id(tmp_path) -> None:
         runtime.database.create_job(
             job_id=job_id,
             project_id="proj-qid",
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work",
             plan_json="{}",
@@ -539,7 +539,7 @@ async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None
             job_id="job-bind-attempt",
             project_id="proj-bind",
             session="main",
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="do work",
             plan_json="{}",
@@ -549,14 +549,14 @@ async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None
         target = TargetConfig(id="primary", backend="codex")
         plan = ExecutionPlan(
             profile="balanced",
-            agent="impl",
+            agent="worker",
             selection=TargetSelection(targets=("primary",)),
             targets=(target,),
         )
         result = await executor.execute(
             job_id="job-bind-attempt",
             project=project,
-            agent="impl",
+            agent="worker",
             session="main",
             plan=plan,
             prompt="do work",

@@ -36,7 +36,7 @@ def db(tmp_path: Path):
 
 def _external(db: Database, board_id: str, job_id: str, phase: int, *, finish: bool = True) -> None:
     db.create_job(
-        job_id=job_id, project_id="p1", agent="impl", profile="p", prompt="x", plan_json="{}", session="s",
+        job_id=job_id, project_id="p1", agent="worker", profile="p", prompt="x", plan_json="{}", session="s",
         board_id=board_id, phase=phase,
     )
     assert db.start_job(job_id)
@@ -51,10 +51,10 @@ def _external(db: Database, board_id: str, job_id: str, phase: int, *, finish: b
 def test_phase_journal_returns_the_stored_phase_row_with_claims_and_checkpoint_ids(db: Database) -> None:
     board = db.create_board("p1", "wave", PHASES)
     base = db.add_checkpoint(board.id, phase=1, label="base", manifest_sha="a" * 64, files=1, bytes_=1)
-    impl = db.add_checkpoint(board.id, phase=1, label="candidate", manifest_sha="b" * 64, files=1, bytes_=1)
+    worker = db.add_checkpoint(board.id, phase=1, label="candidate", manifest_sha="b" * 64, files=1, bytes_=1)
     db.update_phase(board.id, 1, 1, {
         "status": "done", "summary": "Store landed", "spec_status": "PASS", "quality_status": "PASS_WITH_DEBT",
-        "base_checkpoint": base.id, "impl_checkpoint": impl.id, "impl_job": "job-i", "review_job": "job-r",
+        "base_checkpoint": base.id, "impl_checkpoint": worker.id, "impl_job": "job-i", "review_job": "job-r",
     })
     db.set_claims(board.id, 2, {1: ["src/store.py", "src/db/"], 2: ["docs"]}, casefold=False)
     journal = db.phase_journal(board.id, 1)
@@ -63,7 +63,7 @@ def test_phase_journal_returns_the_stored_phase_row_with_claims_and_checkpoint_i
     assert set(phase) == PHASE_KEYS
     assert (phase["number"], phase["title"], phase["status"], phase["summary"]) == (1, "Store", "done", "Store landed")
     assert (phase["spec_status"], phase["quality_status"]) == ("PASS", "PASS_WITH_DEBT")
-    assert (phase["base_checkpoint"], phase["impl_checkpoint"]) == (base.id, impl.id)
+    assert (phase["base_checkpoint"], phase["impl_checkpoint"]) == (base.id, worker.id)
     assert (phase["impl_job"], phase["review_job"]) == ("job-i", "job-r")
     assert (phase["files"], phase["depends_on"], phase["claims"]) == (["src/store.py"], [], ["src/db", "src/store.py"])
     assert db.phase_journal(board.id, 2)["phase"]["claims"] == ["docs"]
@@ -83,7 +83,7 @@ def test_phase_journal_lists_jobs_with_the_same_created_at_in_insert_order(db: D
     board = db.create_board("p1", "wave", PHASES)
     for job_id in ("job-b", "job-a", "job-c"):
         db.create_job(
-            job_id=job_id, project_id="p1", agent="impl", profile="p", prompt="x", plan_json="{}", session="s",
+            job_id=job_id, project_id="p1", agent="worker", profile="p", prompt="x", plan_json="{}", session="s",
             board_id=board.id, phase=1,
         )
     # A coarse clock gives every job the same created_at, and the IDs do not sort in insert order.
@@ -101,18 +101,18 @@ def test_phase_journal_lists_each_job_of_the_phase_with_its_last_attempt(db: Dat
         board_id=board.id, phase=1,
     )
     db.open_host_job(
-        job_id="job-host", project_id="p1", agent="impl", session="s", prompt="x", plan_json="{}",
+        job_id="job-host", project_id="p1", agent="worker", session="s", prompt="x", plan_json="{}",
         board_id=board.id, phase=1, model="sonnet",
     )
     db.finish_host_job("job-host", "failed", error="stopped")
     _external(db, board.id, "job-phase-two", 2)
     _external(db, other.id, "job-other-board", 1)
-    db.create_job(job_id="job-no-board", project_id="p1", agent="impl", profile="p", prompt="x", plan_json="{}", session="s")
+    db.create_job(job_id="job-no-board", project_id="p1", agent="worker", profile="p", prompt="x", plan_json="{}", session="s")
     jobs = db.phase_journal(board.id, 1)["jobs"]
     assert [job["id"] for job in jobs] == ["job-ext", "job-queued", "job-host"]
     assert all(set(job) == JOB_KEYS and set(job["tokens"]) == TOKEN_KEYS for job in jobs)
     external, queued, host = jobs
-    assert (external["agent"], external["state"], external["target"], external["model"]) == ("impl", "succeeded", "cc/sonnet", "sonnet-4")
+    assert (external["agent"], external["state"], external["target"], external["model"]) == ("worker", "succeeded", "cc/sonnet", "sonnet-4")
     assert external["started_at"] and external["finished_at"]
     assert external["tokens"] == {
         "context_used": 30, "context_window": 200, "input": 10, "output": 20, "cache_read": 3, "cache_write": 4,
@@ -130,7 +130,7 @@ def test_phase_journal_lists_the_phase_post_headers_in_id_order(db: Database) ->
     board = db.create_board("p1", "wave", PHASES)
     first = db.add_post(
         board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt", body="# Phase 1\nDo it.",
-        mentions=["role:implementer"],
+        mentions=["role:worker"],
     )
     db.add_post(board.id, phase=2, author_kind="coordinator", author_job_id=None, kind="prompt", body="other phase", mentions=[])
     db.add_post(board.id, phase=None, author_kind="coordinator", author_job_id=None, kind="decision", body="whole board", mentions=[])
@@ -141,7 +141,7 @@ def test_phase_journal_lists_the_phase_post_headers_in_id_order(db: Database) ->
     assert [post["id"] for post in posts] == [first.id, note.id, result.id]
     assert all(set(post) == HEADER_KEYS for post in posts)
     assert posts[0] == post_header(first)
-    assert (posts[0]["first_line"], posts[0]["size_bytes"], posts[0]["mentions"]) == ("# Phase 1", 16, ["role:implementer"])
+    assert (posts[0]["first_line"], posts[0]["size_bytes"], posts[0]["mentions"]) == ("# Phase 1", 16, ["role:worker"])
     assert (posts[1]["author_kind"], posts[1]["author_job_id"], posts[1]["size_bytes"]) == ("job", "job-ext", 200)
     assert (posts[2]["kind"], posts[2]["author_job_id"], posts[2]["first_line"]) == ("result", "job-ext", "reply")
 

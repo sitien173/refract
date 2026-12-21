@@ -43,7 +43,7 @@ def _setup(tmp_path: Path):
         ("job-1", board.id, 1), ("job-2", board.id, 2), ("job-3", deps.id, 3), ("job-free", None, None),
     ):
         db.create_job(
-            job_id=job_id, project_id="proj", agent="impl", profile="p", prompt="work", plan_json="{}",
+            job_id=job_id, project_id="proj", agent="worker", profile="p", prompt="work", plan_json="{}",
             session="wave", fresh=True, board_id=board_id, phase=phase,
         )
         tokens[job_id] = registry.issue_token(job_id)
@@ -137,7 +137,7 @@ async def test_context_returns_the_pack_once_then_only_newer_posts(tmp_path):
     _add(db, deps.id, 4, "result", "unrelated result")
     _add(db, deps.id, 3, "note", "own note")
     _add(db, deps.id, 1, "note", "mentions phase three", ["phase:3"])
-    _add(db, deps.id, 2, "message", "mentions impl role", ["role:impl"])
+    _add(db, deps.id, 2, "message", "mentions worker role", ["role:worker"])
     _add(db, deps.id, 4, "message", "mentions job and all", ["job:job-3", "all"])
     _add(db, deps.id, 4, "message", "mentions review role", ["role:review"])
     _add(db, deps.id, 3, "note", "own note to own phase", ["phase:3"])
@@ -148,7 +148,7 @@ async def test_context_returns_the_pack_once_then_only_newer_posts(tmp_path):
     assert body["more"] is False
     assert [post["body"] for post in body["posts"]] == [
         "global decision", "own phase decision", "new result one", "result two", "mentions phase three",
-        "mentions impl role", "mentions job and all", "own note to own phase",
+        "mentions worker role", "mentions job and all", "own note to own phase",
     ]
     assert "board_id" not in body["posts"][0]
     assert db.last_read(deps.id, "job:job-3") == own

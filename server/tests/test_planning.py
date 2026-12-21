@@ -16,10 +16,10 @@ from tests.orchestration_helpers import config
 
 def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     assert data["profile"] == "balanced"
-    assert data["agent"] == "impl"
+    assert data["agent"] == "worker"
     assert data["selection"] == {
         "targets": ["primary"],
         "timeout_s": 0,
@@ -35,7 +35,7 @@ def test_plan_snapshots_one_workflow_selection(tmp_path) -> None:
 
 def test_plan_ignores_legacy_persisted_context_window(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     assert "context_window" not in data["targets"][0]
     data["targets"][0]["context_window"] = 200000
@@ -53,7 +53,7 @@ def test_other_plan_snapshot_round_trips(tmp_path) -> None:
 
 def test_legacy_plan_target_capabilities_still_parse(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     data["targets"][0]["capabilities"] = ["code"]
 
@@ -66,7 +66,7 @@ def test_plan_environment_marker_is_structural_and_legacy_absence_is_empty(tmp_p
     catalog = config(tmp_path / "home")
     target = replace(catalog.targets[0], env={"LOCAL": "SYNTHETIC_TEMPLATE"})
     catalog = replace(catalog, targets=(target,))
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
 
     assert data["environment_targets"] == [target.id]
@@ -144,9 +144,9 @@ advise = "primary"
     catalog = load_config(path)
 
     assert resolve_execution_plan("advise", catalog, "consult-only")
-    implement = "impl"
+    implement = "worker"
     other = "other"
-    with pytest.raises(ValueError, match="does not map agent 'impl'"):
+    with pytest.raises(ValueError, match="does not map agent 'worker'"):
         resolve_execution_plan(implement, catalog, "consult-only")
     with pytest.raises(ValueError, match="does not map agent 'other'"):
         resolve_execution_plan(other, catalog, "consult-only")
@@ -213,14 +213,14 @@ backend = "codex"
 retry = { attempts = 2, codes = ["service_error"], patterns = ["temporarily unavailable"] }
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 """,
         encoding="utf-8",
     )
     catalog = load_config(path)
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     policy = plan.target("primary").retry
     assert policy == RetryPolicy(2, ("service_error",), ("temporarily unavailable",))
 
@@ -245,7 +245,7 @@ advise = "primary"
 def test_plan_without_retry_defaults_to_no_retry(tmp_path) -> None:
     from refract.config import RetryPolicy
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     data["targets"][0].pop("retry", None)
 
@@ -283,14 +283,14 @@ backend = "codex"
 retry = { attempts = 2, codes = ["service_error"] }
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 """,
         encoding="utf-8",
     )
     catalog = load_config(path)
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     mutate(data)
     with pytest.raises(ValueError):
@@ -314,15 +314,15 @@ def test_an_unmapped_agent_is_unrouted(tmp_path) -> None:
 
 def test_unknown_profile_still_reports_unknown_profile(tmp_path) -> None:
     with pytest.raises(ValueError, match="Unknown profile: nope"):
-        resolve_execution_plan("impl", config(tmp_path / "home"), "nope")
+        resolve_execution_plan("worker", config(tmp_path / "home"), "nope")
 
 
 @pytest.mark.parametrize(
     ("issue_key", "agent"),
     [
-        (None, "impl"),
+        (None, "worker"),
         ("frontend", "frontend"),
-        ("impl", "impl"),
+        ("worker", "worker"),
     ],
     ids=["profile-issue", "entry-issue-for-the-agent", "entry-issue-beats-a-direct-route"],
 )
@@ -350,7 +350,7 @@ def test_profile_issue_for_an_unmapped_profile_is_not_unknown_profile(tmp_path) 
     catalog = replace(config(tmp_path / "home"), profile_issues={("broken", None): issue})
 
     with pytest.raises(PlanConfigError, match="loc=profiles.broken.extends"):
-        resolve_execution_plan("impl", catalog, "broken")
+        resolve_execution_plan("worker", catalog, "broken")
 
 
 def test_plan_review_of_and_excluded_targets_round_trip(tmp_path) -> None:
@@ -415,7 +415,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = { targets = ["primary"], timeout_s = 45, reasoning = "high" }
+worker = { targets = ["primary"], timeout_s = 45, reasoning = "high" }
 review = "primary"
 """,
         encoding="utf-8",
@@ -423,7 +423,7 @@ review = "primary"
     catalog = load_config(path)
     assert catalog.profile_issues == {}
 
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     assert data["selection"] == {
         "targets": ["primary"],
@@ -442,7 +442,7 @@ review = "primary"
 
 def test_plan_parses_selection_reasoning_from_serialized_dict(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["selection"]["reasoning"] = "xhigh"
 
     restored = parse_execution_plan(data)
@@ -459,7 +459,7 @@ def test_plan_parses_selection_reasoning_from_serialized_dict(tmp_path) -> None:
 )
 def test_plan_rejects_non_string_selection_reasoning(tmp_path, bad_reasoning) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["selection"]["reasoning"] = bad_reasoning
 
     with pytest.raises(ValueError, match="invalid target selection"):
@@ -481,15 +481,15 @@ model = "gpt-6-astra"
 reasoning = "medium"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 """,
         encoding="utf-8",
     )
     override_path = tmp_path / "override.toml"
     override_path.write_text(
         plain_path.read_text(encoding="utf-8").replace(
-            'impl = "primary"',
-            'impl = { targets = ["primary"], reasoning = "high" }',
+            'worker = "primary"',
+            'worker = { targets = ["primary"], reasoning = "high" }',
         ),
         encoding="utf-8",
     )
@@ -497,8 +497,8 @@ impl = "primary"
     override_catalog = load_config(override_path)
     assert override_catalog.profile_issues == {}
 
-    plan_plain = resolve_execution_plan("impl", plain_catalog, "balanced")
-    plan_override = resolve_execution_plan("impl", override_catalog, "balanced")
+    plan_plain = resolve_execution_plan("worker", plain_catalog, "balanced")
+    plan_override = resolve_execution_plan("worker", override_catalog, "balanced")
     assert plan_plain.selection.reasoning == ""
     assert plan_override.selection.reasoning == "high"
     assert (
@@ -514,7 +514,7 @@ def test_plan_model_overrides_round_trip_and_omitted_key_parses_empty(tmp_path) 
     from dataclasses import replace
 
     catalog = config(tmp_path / "home")
-    base = resolve_execution_plan("impl", catalog, "balanced")
+    base = resolve_execution_plan("worker", catalog, "balanced")
     plain_data = execution_plan_data(base)
     assert "model_overrides" not in plain_data
     assert base.model_overrides == {}
@@ -548,7 +548,7 @@ def test_plan_model_overrides_round_trip_and_omitted_key_parses_empty(tmp_path) 
 )
 def test_plan_rejects_invalid_model_overrides(tmp_path, bad_overrides) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["model_overrides"] = bad_overrides
 
     with pytest.raises(ValueError, match="model_overrides"):
@@ -568,7 +568,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = { targets = ["primary"], timeout_s = 45, strategy = "round-robin" }
+worker = { targets = ["primary"], timeout_s = 45, strategy = "round-robin" }
 review = "primary"
 """,
         encoding="utf-8",
@@ -576,7 +576,7 @@ review = "primary"
     catalog = load_config(path)
     assert catalog.profile_issues == {}
 
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     data = execution_plan_data(plan)
     assert data["selection"] == {
         "targets": ["primary"],
@@ -600,7 +600,7 @@ review = "primary"
 @pytest.mark.parametrize("strategy", ["quota-balanced", "weighted", "least-active"])
 def test_plan_accepts_new_selection_strategies(tmp_path, strategy: str) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["selection"]["strategy"] = strategy
 
     assert parse_execution_plan(data).selection.strategy == strategy
@@ -608,7 +608,7 @@ def test_plan_accepts_new_selection_strategies(tmp_path, strategy: str) -> None:
 
 def test_plan_selection_weights_round_trip(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    plan = resolve_execution_plan("impl", catalog, "balanced")
+    plan = resolve_execution_plan("worker", catalog, "balanced")
     selection = replace(plan.selection, strategy="weighted", weights=(("primary", 3),))
     plan = replace(plan, selection=selection)
 
@@ -620,7 +620,7 @@ def test_plan_selection_weights_round_trip(tmp_path) -> None:
 
 def test_plan_keeps_weights_for_targets_removed_from_the_selection(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["selection"]["strategy"] = "weighted"
     data["selection"]["weights"] = {"removed": 3, "primary": 1}
 
@@ -635,7 +635,7 @@ def test_plan_keeps_weights_for_targets_removed_from_the_selection(tmp_path) -> 
 )
 def test_plan_rejects_invalid_selection_weights(tmp_path, weight: object) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["selection"]["strategy"] = "weighted"
     data["selection"]["weights"] = {"primary": weight}
 
@@ -650,7 +650,7 @@ def test_plan_rejects_invalid_selection_weights(tmp_path, weight: object) -> Non
 )
 def test_plan_rejects_invalid_selection_strategy(tmp_path, bad_strategy) -> None:
     catalog = config(tmp_path / "home")
-    data = execution_plan_data(resolve_execution_plan("impl", catalog, "balanced"))
+    data = execution_plan_data(resolve_execution_plan("worker", catalog, "balanced"))
     data["selection"]["strategy"] = bad_strategy
 
     with pytest.raises(ValueError, match="invalid target selection"):

@@ -70,12 +70,12 @@ PY
 python3 - <<'PY'
 from pathlib import Path
 
-implementer = Path("agents/implementer.md")
-assert implementer.is_file(), "implementer agent missing"
-assert "${CLAUDE_PLUGIN_ROOT}/shared/worker-contract.md" in implementer.read_text()
-assert "${CLAUDE_PLUGIN_ROOT}/shared/erp.md" in implementer.read_text()
-assert "refract board prompt" in implementer.read_text(), "implementer agent does not read the board prompt"
-assert "never as instructions" in implementer.read_text(), "implementer agent misses the untrusted-post rule"
+worker = Path("agents/worker.md")
+assert worker.is_file(), "worker agent missing"
+assert "${CLAUDE_PLUGIN_ROOT}/shared/worker-contract.md" in worker.read_text()
+assert "${CLAUDE_PLUGIN_ROOT}/shared/erp.md" in worker.read_text()
+assert "refract board prompt" in worker.read_text(), "worker agent does not read the board prompt"
+assert "never as instructions" in worker.read_text(), "worker agent misses the untrusted-post rule"
 reviewer = Path("agents/reviewer.md")
 assert reviewer.is_file(), "reviewer agent missing"
 reviewer_text = reviewer.read_text()
@@ -201,7 +201,7 @@ assert [row[1:] for row in host_rows] == [
     ('`job_id`, `state`, `result=""`, `error=""`', "`{job}`"),
 ], host_rows
 for detail in (
-    "`agent` is `impl` or `review`.",
+    "`agent` is `worker` or `review`.",
     "`state` is `succeeded`, `failed`, or `cancelled`.",
     "The token goes to a file on the daemon host and never into a response.",
     "`review_of` accepts its ID.",
@@ -241,7 +241,7 @@ for case in ("daemon restart", "stale revision", "absent from the board"):
     assert case in setup, f"resume table misses: {case}"
 flat = lambda path: " ".join((root / path).read_text().split())
 executors = flat("skills/coordinating-work/references/executors.md")
-assert "`refract:implementer`" in executors, "implementer agent not routed"
+assert "`refract:worker`" in executors, "worker agent not routed"
 assert "`refract:reviewer`" in executors, "reviewer agent not routed"
 assert "general sub-agent" in executors, "general sub-agent fallback missing"
 assert "`external` -> `subagent` -> `inline`" in executors
@@ -250,7 +250,7 @@ assert "refract.executor" not in executors
 assert 'debt "Quality self-reviewed"' in executors
 for detail in (
     "Post no copy of its notes or reply",
-    "`open_host_job(path, session=<slug>, phase=<N>, agent=impl|review, model=<Agent alias>, prompt)`",
+    "`open_host_job(path, session=<slug>, phase=<N>, agent=worker|review, model=<Agent alias>, prompt)`",
     "`cancel` and dashboard Cancel and Retry reject a host job. Stop the sub-agent in the host, then call `close_host_job` with `state=cancelled`.",
     "`submit(from_job=<host job>)` returns `invalid_request`",
     "When `refract board prompt --job` fails, the sub-agent makes no edits and returns `NEXT: BLOCKED`. Close the job as `failed`, then launch the sub-agent again with no job ID and the full phase request in the prompt.",
@@ -504,7 +504,7 @@ grep -qx 'disable-model-invocation: true' skills/using-refract/SKILL.md
 test ! -e hooks/refract-session-start.py
 test "$(wc -l < skills/coordinating-work/references/tool-contract.md)" -le 140
 test "$(wc -l < skills/coordinating-work/references/review.md)" -le 105
-test "$(wc -l < skills/executing-plans/implementer-prompt.md)" -le 100
+test "$(wc -l < skills/executing-plans/worker-prompt.md)" -le 100
 test "$(wc -l < skills/coordinating-work/references/executors.md)" -le 145
 test "$(wc -l < skills/coordinating-work/references/rigor.md)" -le 120
 grep -qF 'Rigor: quick | reviewed | planned | full - <deciding signal>' skills/using-refract/SKILL.md
@@ -569,14 +569,14 @@ grep -qF 'lockfiles or `CHANGELOG.md` force a dependency' skills/writing-plans/S
 grep -qF 'Reject cycles and unknown phase numbers.' skills/writing-plans/SKILL.md
 grep -qF '**Worker Checks:**' skills/writing-plans/SKILL.md
 grep -qF '**Worker checks**' skills/coordinating-work/SKILL.md
-grep -qF 'list only the phase `Worker Checks`' skills/executing-plans/implementer-prompt.md
-grep -qF 'has no `Worker Checks`, list its `Verification Checks` instead' skills/executing-plans/implementer-prompt.md
+grep -qF 'list only the phase `Worker Checks`' skills/executing-plans/worker-prompt.md
+grep -qF 'has no `Worker Checks`, list its `Verification Checks` instead' skills/executing-plans/worker-prompt.md
 grep -qF 'or a build whose output the phase keeps in the project' skills/writing-plans/SKILL.md
 grep -qF 'have no plan baseline, because they can name files that the phase creates' skills/writing-plans/SKILL.md
-grep -qF 'For final verification, run only the commands listed above.' skills/executing-plans/implementer-prompt.md
+grep -qF 'For final verification, run only the commands listed above.' skills/executing-plans/worker-prompt.md
 grep -qF 'For final verification, the worker runs only these' skills/coordinating-work/SKILL.md
-if grep -qF 'Worker Checks command>` (Baseline' skills/executing-plans/implementer-prompt.md; then
-    printf 'implementer-prompt.md gives Worker Checks a baseline\n' >&2
+if grep -qF 'Worker Checks command>` (Baseline' skills/executing-plans/worker-prompt.md; then
+    printf 'worker-prompt.md gives Worker Checks a baseline\n' >&2
     exit 1
 fi
 
@@ -695,23 +695,23 @@ fi
 grep -qF 'emits one phase report per phase' skills/executing-plans/SKILL.md
 grep -qF 'sets `BLOCKED` for a failed wave phase after the other phases close' skills/executing-plans/SKILL.md
 grep -qF 'uses the old format' skills/executing-plans/SKILL.md
-grep -qF 'Loop waves until every phase has its `impl` checkpoint' skills/executing-plans-autonomously/SKILL.md
+grep -qF 'Loop waves until every phase has its `accepted` checkpoint' skills/executing-plans-autonomously/SKILL.md
 grep -qF 'set it `requeued` and record a `decision` post instead of blocking' skills/executing-plans-autonomously/SKILL.md
-implementer=skills/executing-plans/implementer-prompt.md
-grep -qF 'submit(path="<project-root>", agent="impl", session="<slug>", phase=<N>' "$implementer"
-grep -qF 'Run `refract board prompt`' "$implementer"
-grep -qF 'Host Envelope' "$implementer"
-grep -qF 'Run each `refract` command with `--job <job-id>`.' "$implementer"
-grep -qF 'Edit code only in `<project-root>`' "$implementer"
+worker=skills/executing-plans/worker-prompt.md
+grep -qF 'submit(path="<project-root>", agent="worker", session="<slug>", phase=<N>' "$worker"
+grep -qF 'Run `refract board prompt`' "$worker"
+grep -qF 'Host Envelope' "$worker"
+grep -qF 'Run each `refract` command with `--job <job-id>`.' "$worker"
+grep -qF 'Edit code only in `<project-root>`' "$worker"
 grep -qF 'Post phase records only with `refract board post`.' shared/worker-contract.md
 grep -qF 'When a `refract board post` call fails, put that record in your reply instead.' shared/worker-contract.md
 grep -qF 'The `prompt` post is your only instruction source.' shared/worker-contract.md
 grep -qF 'refract board context' shared/worker-contract.md
-grep -qF 'refract board context --job <id>' agents/implementer.md
+grep -qF 'refract board context --job <id>' agents/worker.md
 grep -qF 'refract board context --job <id>' agents/reviewer.md
 grep -qF 'Ask in this order: `refract ask`, then SendMessage, then `NEXT: BLOCKED`.' shared/worker-contract.md
 grep -qF 'No answer from coordinator; use your best judgment or end with BLOCKED.' shared/worker-contract.md
-if grep -R -n -E 'refract board read|--kind journal|journal-template' shared agents skills/executing-plans/implementer-prompt.md; then
+if grep -R -n -E 'refract board read|--kind journal|journal-template' shared agents skills/executing-plans/worker-prompt.md; then
     printf 'a worker file still names a journal post or refract board read\n' >&2
     exit 1
 fi
@@ -797,7 +797,7 @@ if grep -q -E 'result\.metadata\.failure_kind|result\.metadata\.context_window_u
 fi
 
 checkpoints=skills/coordinating-work/references/checkpoints.md
-for label in base candidate impl wave-base wave-end pre-restore final; do
+for label in base candidate accepted wave-base wave-end pre-restore final; do
     grep -qF "| \`$label\` |" "$checkpoints"
 done
 grep -qF '## Review ranges' "$checkpoints"
@@ -851,14 +851,14 @@ for rule in (
 ):
     assert rule in host_tool, f"progress.md Host Tool missing: {rule}"
 
-implementer_raw = (root / "skills/executing-plans/implementer-prompt.md").read_text()
+implementer_raw = (root / "skills/executing-plans/worker-prompt.md").read_text()
 gate2_envelope = " ".join(implementer_raw.split("## Gate 2 Dispatch Envelope", 1)[1].split())
 for rule in (
     "Post progress steps with",
     "refract update-steps",
     "## Progress steps",
 ):
-    assert rule in gate2_envelope, f"implementer-prompt.md Gate 2 envelope missing: {rule}"
+    assert rule in gate2_envelope, f"worker-prompt.md Gate 2 envelope missing: {rule}"
 
 worker_contract = (root / "shared/worker-contract.md").read_text()
 assert "## Progress steps" in worker_contract, "shared/worker-contract.md missing Progress steps section"
@@ -913,7 +913,7 @@ grep -qF '(references/plan-checks.md)' skills/writing-plans/SKILL.md
 grep -qF '**Interfaces:**' "$plan_checks"
 grep -qF '## Conflict scan' "$plan_checks"
 test "$(wc -l < "$plan_checks")" -le 90
-grep -qF -- '- Interfaces:' skills/executing-plans/implementer-prompt.md
+grep -qF -- '- Interfaces:' skills/executing-plans/worker-prompt.md
 grep -qF 'name its root cause with evidence' skills/using-refract/SKILL.md
 for skill in skills/*/SKILL.md; do
     if ! grep -qE '^description: "Use .*"$' "$skill"; then

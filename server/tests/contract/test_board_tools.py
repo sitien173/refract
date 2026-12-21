@@ -380,7 +380,7 @@ async def test_board_read_journal_view_needs_a_phase_and_returns_the_phase_journ
         await _call(client, "board_post", {**base, "kind": "prompt", "body": "# Phase 1\nDo it.", "phase": 1})
         await _call(client, "board_post", {**base, "kind": "note", "body": "other phase", "phase": 2})
         runtime.database.open_host_job(
-            job_id="job-host", project_id=runtime.resolve_project(str(root)).id, agent="impl", session="s", prompt="x",
+            job_id="job-host", project_id=runtime.resolve_project(str(root)).id, agent="worker", session="s", prompt="x",
             plan_json="{}", board_id=created["id"], phase=1, model="sonnet",
         )
         missing = await _call(client, "board_read", {**base, "view": "journal"})

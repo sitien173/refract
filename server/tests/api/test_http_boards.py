@@ -32,7 +32,7 @@ def _setup(tmp_path: Path):
     (root / "a.txt").write_text("two\n", encoding="utf-8")
     second = capture(root, store, POLICY)
     base = db.add_checkpoint(board.id, phase=1, label="base", manifest_sha=first.manifest_sha, files=first.files, bytes_=first.bytes)
-    target = db.add_checkpoint(board.id, phase=1, label="impl", manifest_sha=second.manifest_sha, files=second.files, bytes_=second.bytes)
+    target = db.add_checkpoint(board.id, phase=1, label="accepted", manifest_sha=second.manifest_sha, files=second.files, bytes_=second.bytes)
     for kind, body in (("prompt", "Do **phase one**."), ("note", "Done.")):
         db.add_post(board.id, phase=1, author_kind="coordinator", author_job_id=None, kind=kind, body=body, mentions=["phase:1"])
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(database=db))))
@@ -93,7 +93,7 @@ async def test_board_diff_returns_the_patch_and_cuts_it_at_the_limit(tmp_path, m
 async def test_journal_route_returns_the_phase_journal_of_the_database(tmp_path):
     app, board, _base, _target, _root = _setup(tmp_path)
     app.state.database.open_host_job(
-        job_id="job-host", project_id="proj", agent="impl", session="s", prompt="x", plan_json="{}",
+        job_id="job-host", project_id="proj", agent="worker", session="s", prompt="x", plan_json="{}",
         board_id=board.id, phase=1, model="sonnet",
     )
     status, body, headers = await api_request(app, f"/dashboard/api/boards/{board.id}/phases/1/journal", method="GET")
@@ -104,7 +104,7 @@ async def test_journal_route_returns_the_phase_journal_of_the_database(tmp_path)
     assert (body["phase"]["base_checkpoint"], body["phase"]["impl_checkpoint"]) == (None, None)
     assert body["phase"]["claims"] == ["a.txt"]
     assert [(job["id"], job["agent"], job["state"], job["target"], job["model"]) for job in body["jobs"]] == [
-        ("job-host", "impl", "running", "host", "sonnet"),
+        ("job-host", "worker", "running", "host", "sonnet"),
     ]
     assert [(post["kind"], post["first_line"], post["mentions"]) for post in body["posts"]] == [
         ("prompt", "Do **phase one**.", ["phase:1"]),

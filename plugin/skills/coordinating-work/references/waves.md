@@ -8,10 +8,10 @@ per [executors.md](executors.md#waves).
 
 ## Wave selection
 
-A wave is every phase whose dependencies all have an `impl` checkpoint.
+A wave is every phase whose dependencies all have an `accepted` checkpoint.
 `writing-plans` owns the `Depends on:` syntax; a missing line means the previous
 phase. Write the wave phase numbers into the board `wave` when the wave starts.
-Dependents of a `requeued` phase wait until it has its `impl` checkpoint.
+Dependents of a `requeued` phase wait until it has its `accepted` checkpoint.
 
 A single-phase wave runs as a sequential phase through the Coordinator gates.
 The board `wave` stays `[]`, so a plan without `Depends on:` lines takes no new step.
@@ -26,7 +26,7 @@ the full tree, then review serially in plan order. Claims keep the phases apart.
    overlap out of the wave. They run sequentially after it.
 2. **Capture.** Capture `wave-base` once. Record its ID as the `base_checkpoint`
    of every wave phase.
-3. **Implement in parallel.** Submit one `impl` job for each phase with
+3. **Implement in parallel.** Submit one `worker` job for each phase with
    `phase=<N>` and the same `path`. Right after each `submit` returns, record
    its `impl_job` and set the phase `implementing`. Under `subagent`, open one
    host job for each phase instead. Add the wave worker rules.
@@ -45,7 +45,7 @@ the full tree, then review serially in plan order. Claims keep the phases apart.
 8. **Review serially, in plan order.** For each phase, run Gate 3 on the diff
    from `wave-base` to the latest capture, limited by `paths` to the claims of
    that phase. Run `FIX:` jobs one at a time, each with a capture before and
-   after it. Record the phase `impl` checkpoint, release its claims, and set
+   after it. Record the phase `accepted` checkpoint, release its claims, and set
    it `done`.
 
 After the last phase is `done` or `requeued`, set the board `wave` to `[]`.

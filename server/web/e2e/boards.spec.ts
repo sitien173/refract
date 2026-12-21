@@ -45,12 +45,12 @@ test("selecting a phase on the board page shows its journal from the server", as
   await expect(journal.getByText("Summary", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("The app prints two.");
   await expect(journal.getByText("Spec status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("PASS");
   await expect(journal.getByText("Quality status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("Not set");
-  await expect(journal.getByRole("row", { name: /e2e-host-impl impl succeeded sonnet/ })).toBeVisible();
+  await expect(journal.getByRole("row", { name: /e2e-host-worker worker succeeded sonnet/ })).toBeVisible();
   const posts = journal.getByRole("list", { name: "Phase posts" });
   await expect(posts.getByRole("listitem")).toHaveCount(3);
   await expect(posts.getByRole("listitem").nth(1)).toContainText("note from job e2e-seed-000");
   await expect(posts.getByRole("listitem").nth(1)).toContainText("Done. The patch touches");
-  await expect(posts.getByRole("listitem").nth(2)).toContainText("result from job e2e-host-impl");
+  await expect(posts.getByRole("listitem").nth(2)).toContainText("result from job e2e-host-worker");
   await expect(posts.getByRole("listitem").nth(2)).toContainText("Phase 1 is implemented.");
   await expect(journal.getByText(/pending/i)).toHaveCount(0);
 

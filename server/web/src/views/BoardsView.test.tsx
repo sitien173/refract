@@ -48,7 +48,7 @@ const detail: BoardDetail = {
     claims: { "1": ["src/store.py"], "2": ["src/tools", "tests"] },
     created_at: AT,
   },
-  checkpoints: [checkpoint("c1", "base", null), checkpoint("c2", "impl", 1)],
+  checkpoints: [checkpoint("c1", "base", null), checkpoint("c2", "worker", 1)],
   posts: [
     { id: 1, phase: 1, author_kind: "job", author_job_id: "job-7", kind: "note", body: "Use **bold** text", mentions: ["role:coordinator"], created_at: AT },
     { id: 2, phase: null, author_kind: "coordinator", author_job_id: null, kind: "prompt", body: "Plan text", mentions: [], created_at: AT },
@@ -85,7 +85,7 @@ const journal = (overrides: Partial<PhaseJournal["phase"]> = {}): PhaseJournal =
   jobs: [
     {
       id: "host-1",
-      agent: "impl",
+      agent: "worker",
       state: "succeeded",
       target: "host",
       model: "sonnet",
@@ -244,7 +244,7 @@ describe("BoardsView board page", () => {
     expect(field(region, "Quality status")).toHaveTextContent("Not set");
 
     const jobs = within(region).getByRole("table", { name: "Phase jobs" });
-    expect(within(jobs).getByRole("row", { name: /host-1 impl succeeded sonnet 2026-12-19T10:01:00Z 2026-12-19T10:09:00Z/ })).toBeInTheDocument();
+    expect(within(jobs).getByRole("row", { name: /host-1 worker succeeded sonnet 2026-12-19T10:01:00Z 2026-12-19T10:09:00Z/ })).toBeInTheDocument();
 
     const posts = within(region).getByRole("list", { name: "Phase posts" });
     expect(within(posts).getAllByRole("listitem")).toHaveLength(2);
@@ -273,7 +273,7 @@ describe("BoardsView board page", () => {
     const region = await screen.findByRole("region", { name: "Phase 2 journal" });
     expect(within(region).queryByRole("table")).toBeNull();
     const jobs = within(region).getByRole("list", { name: "Phase jobs" });
-    expect(jobs).toHaveTextContent("host-1 · impl · succeeded");
+    expect(jobs).toHaveTextContent("host-1 · worker · succeeded");
     expect(jobs).toHaveTextContent("Model sonnet");
   });
 

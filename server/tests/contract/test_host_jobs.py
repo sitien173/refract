@@ -44,7 +44,7 @@ model = "gpt-x"
 [profiles.balanced]
 advise = ["a", "b"]
 review = ["a", "b"]
-impl = ["a", "b"]
+worker = ["a", "b"]
 general = ["a", "b"]
 """
 PHASES = [
@@ -84,7 +84,7 @@ async def _call(env, name: str, arguments: dict) -> tuple[bool, dict]:
 
 async def _open(env, **overrides) -> dict:
     arguments = {
-        "path": str(env.root), "session": "wave", "phase": 1, "agent": "impl", "model": "sonnet",
+        "path": str(env.root), "session": "wave", "phase": 1, "agent": "worker", "model": "sonnet",
         "prompt": "Do phase 1.", **overrides,
     }
     is_error, payload = await _call(env, "open_host_job", arguments)
@@ -111,7 +111,7 @@ async def _eventually(check, timeout_s: float = 5.0) -> None:
 async def test_open_creates_running_job_attempt_plan_entry_and_private_token_file(tmp_path, monkeypatch):
     async with _env(tmp_path, monkeypatch) as env:
         job = await _open(env)
-        assert (job["state"], job["agent"], job["session"], job["phase"]) == ("running", "impl", "wave", 1)
+        assert (job["state"], job["agent"], job["session"], job["phase"]) == ("running", "worker", "wave", 1)
         record = env.runtime.database.job_record(job["id"])
         assert (record["owner"], record["board_id"], record["phase"], record["pgid"], record["state"]) == (
             "host", env.board.id, 1, None, "running",
@@ -138,7 +138,7 @@ async def test_open_rejects_unknown_board_and_phase_without_writing_a_job(tmp_pa
     async with _env(tmp_path, monkeypatch) as env:
         for overrides in ({"session": "nope"}, {"phase": 9}, {"model": " "}, {"prompt": " "}):
             is_error, payload = await _call(env, "open_host_job", {
-                "path": str(env.root), "session": "wave", "phase": 1, "agent": "impl", "model": "sonnet",
+                "path": str(env.root), "session": "wave", "phase": 1, "agent": "worker", "model": "sonnet",
                 "prompt": "p", **overrides,
             })
             assert is_error and payload["code"] == "invalid_request", overrides
@@ -330,7 +330,7 @@ async def test_daemon_start_interrupts_host_jobs_without_a_kill_and_purges_token
     await first.start()
     project = first.resolve_project(str(root))
     first.database.create_board(project.id, "wave", PHASES)
-    job = await first.open_host_job(str(root), "wave", 1, "impl", "sonnet", "go")
+    job = await first.open_host_job(str(root), "wave", 1, "worker", "sonnet", "go")
     token_file = first.config.home / "host-tokens" / job.id
     assert token_file.exists()
     await first.close()
@@ -383,7 +383,7 @@ async def test_host_job_uses_no_scheduler_capacity_and_blocks_no_external_job(tm
     async with _env(tmp_path, monkeypatch) as env:
         job = await _open(env)
         assert env.runtime.scheduler.active_jobs == 0
-        _is_error, submitted = await _call(env, "submit", {"path": str(env.root), "agent": "impl", "prompt": "x", "session": "wave"})
+        _is_error, submitted = await _call(env, "submit", {"path": str(env.root), "agent": "worker", "prompt": "x", "session": "wave"})
         done = await env.runtime.wait(submitted["job"]["id"], 5)
         assert done.state == "succeeded"
         assert env.runtime.database.job(job["id"]).state == "running"
@@ -532,7 +532,7 @@ async def test_succeeded_external_board_job_gets_one_result_post_and_a_board_eve
         )
         with env.runtime.hub.subscribe() as subscription:
             is_error, submitted = await _call(env, "submit", {
-                "path": str(env.root), "agent": "impl", "prompt": "x", "session": "wave", "phase": 1,
+                "path": str(env.root), "agent": "worker", "prompt": "x", "session": "wave", "phase": 1,
             })
             assert not is_error, submitted
             job_id = submitted["job"]["id"]

@@ -202,11 +202,11 @@ def test_read_cursor_only_moves_forward(db: Database) -> None:
 def test_checkpoint_rows(db: Database) -> None:
     board = db.create_board("p1", "plan", PHASES)
     base = db.add_checkpoint(board.id, phase=None, label="base", manifest_sha="a" * 64, files=3, bytes_=10)
-    phase = db.add_checkpoint(board.id, phase=1, label="impl", manifest_sha="b" * 64, files=4, bytes_=12)
+    phase = db.add_checkpoint(board.id, phase=1, label="accepted", manifest_sha="b" * 64, files=4, bytes_=12)
     assert db.checkpoint(base.id) == base
     assert db.checkpoint("missing") is None
     assert [item.id for item in db.checkpoints(board.id)] == [base.id, phase.id]
-    assert (phase.phase, phase.label, phase.files, phase.bytes) == (1, "impl", 4, 12)
+    assert (phase.phase, phase.label, phase.files, phase.bytes) == (1, "accepted", 4, 12)
 
 
 def test_checkpoints_keep_insert_order_when_timestamps_tie(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:

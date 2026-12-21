@@ -49,7 +49,7 @@ Read and follow these bundled contracts:
 - Response: `<plugin-root>/shared/erp.md`
 - Notes: `<plugin-root>/shared/notes-template.md`
 
-Role boundary: You are the phase implementer, not Coordinator. Edit code only in `<project-root>`, and only the claimed paths. Post phase records only with `refract board post`. Leave Coordinator skills, board state, checkpoints, and Refract job submission to the Coordinator.
+Role boundary: You are the phase worker, not Coordinator. Edit code only in `<project-root>`, and only the claimed paths. Post phase records only with `refract board post`. Leave Coordinator skills, board state, checkpoints, and Refract job submission to the Coordinator.
 
 ## Response Format
 Return the complete `# EXTERNAL RESPONSE` block from `erp.md` as your final reply. The server stores the reply as the `result` post of your job.
@@ -57,7 +57,7 @@ Return the complete `# EXTERNAL RESPONSE` block from `erp.md` as your final repl
 
 ## Gate 2 Dispatch Envelope (`submit.prompt`)
 
-External envelope. Pass a self-contained prompt to `submit(path="<project-root>", agent="impl", session="<slug>", phase=<N>, fresh=true, ...)`:
+External envelope. Pass a self-contained prompt to `submit(path="<project-root>", agent="worker", session="<slug>", phase=<N>, fresh=true, ...)`:
 
 ```text
 You are the Phase <N> Implementer for plan `<slug>` in `<project-root>`.
