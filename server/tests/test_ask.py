@@ -569,3 +569,18 @@ async def test_execution_attempt_binds_attempt_id_to_ask_token(tmp_path) -> None
         assert observed == [attempts[0]["id"]]
     finally:
         db.close()
+
+
+
+@pytest.mark.asyncio
+async def test_pending_question_reports_seconds_until_it_expires(tmp_path) -> None:
+    registry, db, _ = _make(tmp_path, "job-exp")
+    token = registry.issue_token("job-exp")
+    asking = asyncio.create_task(registry.ask(token, "Which path?", 120))
+    pending = await _wait_open(registry, "job-exp")
+    assert pending.expires_in_s is not None
+    assert 0 < pending.expires_in_s <= 120
+    assert registry.deliver_answer("job-exp", "left")
+    assert await asyncio.wait_for(asking, 5) == "left"
+    assert registry.get_pending("job-exp") is None
+    db.close()

@@ -2526,7 +2526,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "timeout_s": 300,
             "deadline_at": "2026-12-08T08:14:00+00:00",
             "steps": {"done": 1, "total": 3, "current": "Run tests"},
-            "pending_question": {"question_id": "q-9", "text": "Keep going?"},
+            "pending_question": {"question_id": "q-9", "text": "Keep going?", "expires_at": None},
         }
         assert by_id["job-c-zero-timeout"]["timeout_s"] == 0
         assert by_id["job-c-zero-timeout"]["deadline_at"] is None
@@ -2634,7 +2634,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
         assert len(failures["jobs"]) == 10
         assert [item["id"] for item in failures["jobs"]] == [f"fail-in-{idx:02d}" for idx in range(10)]
         for item in failures["jobs"]:
-            assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at"}
+            assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at", "project_root", "repo_root"}
         assert failures["jobs"][0]["agent"] == "worker"
         assert failures["jobs"][0]["target"] == "tgt-00"
         assert failures["jobs"][0]["failure_kind"] == "transient"
@@ -3879,3 +3879,18 @@ def test_overview_maps_active_jobs_and_progress_to_repositories_with_one_signal(
     assert all(job["repo_root"] is None and job["branch"] is None for job in no_repos["active"])
     assert all(item["main_repo_root"] is None for item in no_repos["coordinator_progress"])
     assert signals == 0
+
+
+
+def test_overview_pending_question_expires_at_is_now_plus_the_registry_deadline() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from refract.api.http.overview import _pending_question
+
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    with_deadline = SimpleNamespace(get_pending=lambda _job: SimpleNamespace(question_id="q-1", text="Go?", expires_in_s=90.0))
+    without = SimpleNamespace(get_pending=lambda _job: SimpleNamespace(question_id="q-2", text="Stop?", expires_in_s=None))
+    assert _pending_question(with_deadline, "j", now) == {"question_id": "q-1", "text": "Go?", "expires_at": "2026-01-02T03:05:35+00:00"}
+    assert _pending_question(without, "j", now) == {"question_id": "q-2", "text": "Stop?", "expires_at": None}
+    assert _pending_question(None, "j", now) is None

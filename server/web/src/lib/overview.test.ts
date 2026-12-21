@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "./overview";
+import { closesInText, elapsedMs, formatDurationCompact, formatRelativeFromServer, groupAttention, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "./overview";
 
 describe("overview clock and timeout helpers", () => {
   it("computes server clock offset as server now minus client time at fetch", () => {
@@ -71,5 +71,52 @@ describe("overview clock and timeout helpers", () => {
 
     expect(formatRelativeFromServer("2026-12-08T09:55:00Z", client5MinAhead, offset)).toBe("5 minutes ago");
     expect(formatRelativeFromServer("2026-12-08T08:00:00Z", client5MinAhead, offset)).toBe("2 hours ago");
+  });
+});
+
+describe("closesInText", () => {
+  it("formats the time left, says closing at 0, and returns null without a deadline", () => {
+    expect(closesInText(492_000)).toBe("closes in 8m 12s");
+    expect(closesInText(0)).toBe("closing");
+    expect(closesInText(null)).toBeNull();
+  });
+});
+
+describe("groupAttention", () => {
+  type Item = { id: string; path?: string | null; nest?: boolean };
+  const group = (items: Item[]) => groupAttention(items, (item) => ({ path: item.path, nest: item.nest })).map((g) => ({ root: g.root, ids: g.items.map((item) => item.id) }));
+
+  it("groups by path in the order of the first item and puts items without a path last", () => {
+    expect(group([{ id: "a", path: "/work/api" }, { id: "none" }, { id: "b", path: "/work/web" }, { id: "c", path: "/work/api/" }])).toEqual([
+      { root: "/work/api", ids: ["a", "c"] },
+      { root: "/work/web", ids: ["b"] },
+      { root: null, ids: ["none"] },
+    ]);
+  });
+
+  it("treats backslash and slash paths as one project", () => {
+    expect(
+      group([
+        { id: "a", path: "C:\\work\\api" },
+        { id: "b", path: "C:/work/api" },
+      ]),
+    ).toEqual([{ root: "C:\\work\\api", ids: ["a", "b"] }]);
+  });
+
+  it("puts a nested item in the deepest project that holds its path, and in its own group otherwise", () => {
+    expect(
+      group([
+        { id: "session-sub", path: "/work/api/pkg/core", nest: true },
+        { id: "session-alone", path: "/work/docs", nest: true },
+        { id: "session-sibling", path: "/work/api-old", nest: true },
+        { id: "job", path: "/work/api" },
+        { id: "job-pkg", path: "/work/api/pkg" },
+      ]),
+    ).toEqual([
+      { root: "/work/api/pkg", ids: ["session-sub", "job-pkg"] },
+      { root: "/work/docs", ids: ["session-alone"] },
+      { root: "/work/api-old", ids: ["session-sibling"] },
+      { root: "/work/api", ids: ["job"] },
+    ]);
   });
 });

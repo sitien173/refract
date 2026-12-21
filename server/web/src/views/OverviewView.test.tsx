@@ -306,6 +306,82 @@ describe("OverviewView", () => {
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs?state=failed");
   });
 
+  it("groups Needs attention items by project and shows when each question closes", async () => {
+    renderOverview({
+      loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk({ cwd: "/repo/app/server", deadline_at: "2026-12-08T10:08:12Z" })] }),
+      overview: makeOverview({
+        counts: { running: 2, queued: 0 },
+        active: [
+          makeActiveJob({
+            id: "job-ask",
+            project_root: "/repo/app-wt",
+            repo_root: "/repo/app",
+            pending_question: { question_id: "q-1", text: "Deploy to staging?", expires_at: "2026-12-08T10:02:30Z" },
+            timeout_s: 3600,
+            deadline_at: "2026-12-08T10:50:00Z",
+          }),
+          makeActiveJob({
+            id: "job-other",
+            project_root: "/repo/site",
+            repo_root: "/repo/site",
+            pending_question: { question_id: "q-2", text: "Pick a color?", expires_at: null },
+            timeout_s: 3600,
+            deadline_at: "2026-12-08T10:50:00Z",
+          }),
+        ],
+        recent_failures: {
+          since: "2026-12-07T10:00:00Z",
+          count: 2,
+          jobs: [
+            {
+              id: "job-fail-app",
+              agent: "worker",
+              target: "codex",
+              failure_kind: "timeout",
+              finished_at: "2026-12-08T09:45:00Z",
+              project_root: "/repo/app",
+              repo_root: "/repo/app",
+            },
+            { id: "job-fail-gone", agent: "worker", target: "codex", failure_kind: "error", finished_at: "2026-12-08T09:40:00Z", project_root: null, repo_root: null },
+          ],
+        },
+      }),
+    });
+
+    const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+    await within(needsAttention).findByRole("group", { name: /Which environment\?/ });
+    expect(
+      within(needsAttention)
+        .getAllByRole("heading", { level: 3 })
+        .map((h) => h.textContent),
+    ).toEqual(["app3 items", "site1 items", "Other1 items"]);
+
+    const app = within(needsAttention).getByRole("list", { name: "app items" });
+    expect(within(app).getByRole("article")).toHaveTextContent("closes in 8m 12s");
+    expect(within(app).getByRole("link", { name: /Deploy to staging\?/ })).toHaveTextContent("closes in 2m 30s");
+    expect(within(app).getByRole("link", { name: /job-fail-app/ })).toBeInTheDocument();
+
+    const site = within(needsAttention).getByRole("list", { name: "site items" });
+    expect(within(site).getByRole("link", { name: /Pick a color\?/ })).not.toHaveTextContent("closes in");
+    expect(within(within(needsAttention).getByRole("list", { name: "Other items" })).getByRole("link", { name: /job-fail-gone/ })).toBeInTheDocument();
+  });
+
+  it("shows closing when a question deadline has passed", () => {
+    renderOverview({
+      overview: makeOverview({
+        active: [
+          makeActiveJob({
+            id: "job-ask",
+            pending_question: { question_id: "q-1", text: "Late?", expires_at: "2026-12-08T09:59:00Z" },
+            timeout_s: 3600,
+            deadline_at: "2026-12-08T10:50:00Z",
+          }),
+        ],
+      }),
+    });
+    expect(screen.getByRole("link", { name: /Late\?/ })).toHaveTextContent("closing");
+  });
+
   it("renders plain-text empty states when idle and no boards exist", () => {
     renderOverview({
       overview: makeOverview({

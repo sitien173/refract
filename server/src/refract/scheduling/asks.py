@@ -43,6 +43,8 @@ class AskConflictError(AskError):
 class PendingQuestion:
     question_id: str
     text: str
+    # Seconds until the question expires, or None when this registry holds no deadline for it.
+    expires_in_s: float | None = None
 
 
 @dataclass(slots=True)
@@ -160,7 +162,11 @@ class AskRegistry:
     def get_pending(self, job_id: str) -> PendingQuestion | None:
         """Return the job's open question, read from the DB."""
         row = self._database.open_question(job_id)
-        return None if row is None else PendingQuestion(str(row["id"]), row["text"])
+        if row is None:
+            return None
+        entry = self._deadlines.get(row["id"])
+        expires_in_s = None if entry is None else max(0.0, entry[0] - self._clock())
+        return PendingQuestion(str(row["id"]), row["text"], expires_in_s)
 
     async def pending(self, job_id: str) -> PendingQuestion | None:
         """`get_pending` on the store executor, for callers on the event loop."""

@@ -64,6 +64,8 @@ export type JobResult = z.infer<typeof JobResultSchema>;
 export const PendingQuestionSchema = z.object({
   question_id: z.string(),
   text: z.string(),
+  /** When the question times out, on the server clock, or null when it has no deadline. */
+  expires_at: z.string().nullish(),
 });
 export type PendingQuestion = z.infer<typeof PendingQuestionSchema>;
 
@@ -178,6 +180,8 @@ export const OverviewFailureJobSchema = z.object({
   target: z.string().nullable(),
   failure_kind: z.string().nullable(),
   finished_at: z.string(),
+  project_root: z.string().nullish(),
+  repo_root: z.string().nullish(),
 });
 export type OverviewFailureJob = z.infer<typeof OverviewFailureJobSchema>;
 

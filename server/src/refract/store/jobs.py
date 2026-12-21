@@ -74,8 +74,10 @@ _RECENT_FAILURES_COUNT_SQL = (
 )
 _RECENT_FAILURES_SQL = (
     f"SELECT j.id, j.agent, {_TARGET} AS target, j.failure_kind,"
-    " COALESCE(j.finished_at, j.updated_at) AS finished_at"
+    " COALESCE(j.finished_at, j.updated_at) AS finished_at,"
+    " COALESCE(p.root, '') AS project_root"
     " FROM jobs j"
+    " LEFT JOIN projects p ON j.project_id = p.id"
     " WHERE j.state = 'failed' AND j.dismissed = 0 AND COALESCE(j.finished_at, j.updated_at) >= ?"
     " ORDER BY COALESCE(j.finished_at, j.updated_at) DESC, j.id DESC"
     " LIMIT ?"

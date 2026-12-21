@@ -1,13 +1,33 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import type { answerSessionAsk as AnswerSessionAsk, BoardSummary, CoordinatorProgress, Overview, OverviewActiveJob, SessionAsk, SessionAsks, Step } from "../api";
+import type {
+  answerSessionAsk as AnswerSessionAsk,
+  BoardSummary,
+  CoordinatorProgress,
+  Overview,
+  OverviewActiveJob,
+  OverviewFailureJob,
+  SessionAsk,
+  SessionAsks,
+  Step,
+} from "../api";
 import { DashboardApiError } from "../api";
 import { CoordinatorProgressCard } from "../components/CoordinatorProgressCard";
 import { SessionAskCard } from "../components/SessionAskCard";
 import { useAnswerSessionAsk, useSessionAsks } from "../hooks/queries";
-import { formatReasoning, type JobStateTone, jobStateTone, normalizePathCompare } from "../lib/jobs";
-import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "../lib/overview";
+import { formatReasoning, type JobStateTone, jobStateTone, normalizePathCompare, pathFolderName } from "../lib/jobs";
+import {
+  type AttentionPath,
+  closesInText,
+  elapsedMs,
+  formatDurationCompact,
+  formatRelativeFromServer,
+  groupAttention,
+  isNearTimeout,
+  serverClockOffsetMs,
+  timeLeftMs,
+} from "../lib/overview";
 import { jobPath } from "../router";
 import { BoardList } from "./BoardsView";
 
@@ -31,7 +51,7 @@ export type OverviewViewProps = {
 const TICK_MS = 1000;
 const count = (value: number) => value.toLocaleString();
 
-/** Current client time, ticking once per second only while active jobs or unfinished Coordinator runs exist and the tab is visible. */
+/** Current client time, ticking once per second only while active jobs, open session questions, or unfinished Coordinator runs exist and the tab is visible. */
 function useNow(active: boolean, overrideNowMs?: number): number {
   const [now, setNow] = useState(() => overrideNowMs ?? Date.now());
   useEffect(() => {
@@ -382,6 +402,20 @@ function NowRunningCard({
   );
 }
 
+type AttentionItem =
+  | { kind: "session"; ask: SessionAsk }
+  | { kind: "question"; job: OverviewActiveJob }
+  | { kind: "timeout"; job: OverviewActiveJob }
+  | { kind: "failure"; job: OverviewFailureJob };
+
+const WORKER_CLOSE_HINT = "The question times out at this time if nobody answers it.";
+
+/** A job groups under its main repository, so worktrees join it. A session joins the project that holds its folder. */
+function attentionPath(item: AttentionItem): AttentionPath {
+  if (item.kind === "session") return { path: item.ask.cwd, nest: true };
+  return { path: item.job.repo_root || item.job.project_root };
+}
+
 function NeedsAttentionCard({
   overview,
   loading,
@@ -411,6 +445,114 @@ function NeedsAttentionCard({
   const failuresCount = overview?.recent_failures.count ?? 0;
   const failureJobs = overview?.recent_failures.jobs ?? [];
   const isEmpty = hasData && questionJobs.length === 0 && sessionAsks.length === 0 && missingAnsweredAsks.length === 0 && nearTimeoutJobs.length === 0 && failuresCount === 0;
+  const items: AttentionItem[] = [
+    ...sessionAsks.map((ask) => ({ kind: "session" as const, ask })),
+    ...questionJobs.map((job) => ({ kind: "question" as const, job })),
+    ...nearTimeoutJobs.map((job) => ({ kind: "timeout" as const, job })),
+    ...failureJobs.map((job) => ({ kind: "failure" as const, job })),
+  ];
+  const groups = groupAttention(items, attentionPath);
+  const closesIn = (deadlineAt: string | null | undefined) => closesInText(timeLeftMs(deadlineAt, nowMs, offsetMs));
+
+  const renderItem = (item: AttentionItem) => {
+    if (item.kind === "session") {
+      const { ask } = item;
+      return (
+        <li key={`session-ask-${ask.id}`}>
+          <SessionAskCard
+            ask={ask}
+            closesIn={closesIn(ask.deadline_at)}
+            onSubmit={async (body) => {
+              try {
+                return await onAnswerSessionAsk(ask.id, body);
+              } catch (error) {
+                if (error instanceof DashboardApiError && error.status === 409) setAnsweredElsewhere((ids) => [...new Set([...ids, ask.id])]);
+                throw error;
+              }
+            }}
+          />
+        </li>
+      );
+    }
+    const { job } = item;
+    const href = jobPath(job.id);
+    if (item.kind === "question") {
+      const closes = closesIn(item.job.pending_question?.expires_at);
+      return (
+        <li key={`question-${job.id}`}>
+          <a
+            href={href}
+            onClick={(e) => handleLinkClick(e, href, onNavigate)}
+            className="flex flex-col gap-1 rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide">Pending question</span>{" "}
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-mono text-xs opacity-85">{job.agent || job.id}</span>
+                {closes && (
+                  <>
+                    {" "}
+                    <span title={WORKER_CLOSE_HINT} className="shrink-0 text-xs font-medium tabular-nums">
+                      {closes}
+                    </span>
+                  </>
+                )}
+              </span>
+            </div>
+            <p className="line-clamp-2 font-medium text-foreground">{item.job.pending_question?.text}</p>
+          </a>
+        </li>
+      );
+    }
+    if (item.kind === "timeout") {
+      const left = formatDurationCompact(timeLeftMs(item.job.deadline_at, nowMs, offsetMs));
+      return (
+        <li key={`timeout-${job.id}`}>
+          <a
+            href={href}
+            onClick={(e) => handleLinkClick(e, href, onNavigate)}
+            className="flex items-center justify-between gap-2 rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
+          >
+            <div className="min-w-0">
+              <span className="text-xs font-semibold uppercase tracking-wide">Near timeout</span>
+              <div className="truncate text-foreground">
+                <span className="font-medium">{job.agent || "job"}</span> · <span className="font-mono text-xs text-muted-foreground">{job.id}</span>
+              </div>
+            </div>
+            <span className="shrink-0 font-semibold tabular-nums">{left} left</span>
+          </a>
+        </li>
+      );
+    }
+    const failure = item.job;
+    const rel = formatRelativeFromServer(failure.finished_at, nowMs, offsetMs);
+    return (
+      <li key={`failure-${failure.id}`}>
+        <a
+          href={href}
+          onClick={(e) => handleLinkClick(e, href, onNavigate)}
+          className="flex items-center justify-between gap-2 rounded-md bg-error-surface p-3 text-sm text-error-foreground ring-1 ring-destructive/20 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
+        >
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-foreground">{failure.agent || "job"}</span>
+              {failure.failure_kind && (
+                <>
+                  {" "}
+                  <span className="rounded bg-destructive/12 px-1.5 py-0.5 text-xs font-medium">{failure.failure_kind}</span>
+                </>
+              )}
+            </div>
+            <div className="truncate text-xs text-muted-foreground">
+              <span className="font-mono">{failure.id}</span>
+              {failure.target ? ` · ${failure.target}` : ""}
+            </div>
+          </div>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{rel}</span>
+        </a>
+      </li>
+    );
+  };
 
   return (
     <section aria-labelledby="needs-attention-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
@@ -436,97 +578,36 @@ function NeedsAttentionCard({
       )}
       {isEmpty && <p className="text-sm text-muted-foreground">Nothing needs you.</p>}
       {((hasData && !isEmpty) || sessionAsks.length > 0 || missingAnsweredAsks.length > 0) && (
-        <ul className="flex flex-col gap-2">
-          {missingAnsweredAsks.map((id) => (
-            <li key={`answered-session-ask-${id}`} role="status" className="rounded-md bg-warning-surface p-3 text-sm font-medium text-foreground ring-1 ring-warning/25">
-              Answered elsewhere
-            </li>
-          ))}
-          {sessionAsks.map((ask) => (
-            <li key={`session-ask-${ask.id}`}>
-              <SessionAskCard
-                ask={ask}
-                onSubmit={async (body) => {
-                  try {
-                    return await onAnswerSessionAsk(ask.id, body);
-                  } catch (error) {
-                    if (error instanceof DashboardApiError && error.status === 409) setAnsweredElsewhere((ids) => [...new Set([...ids, ask.id])]);
-                    throw error;
-                  }
-                }}
-              />
-            </li>
-          ))}
-          {questionJobs.map((job) => {
-            const href = jobPath(job.id);
+        <div className="flex flex-col gap-4">
+          {missingAnsweredAsks.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {missingAnsweredAsks.map((id) => (
+                <li key={`answered-session-ask-${id}`} role="status" className="rounded-md bg-warning-surface p-3 text-sm font-medium text-foreground ring-1 ring-warning/25">
+                  Answered elsewhere
+                </li>
+              ))}
+            </ul>
+          )}
+          {groups.map((group) => {
+            const label = group.root ? pathFolderName(group.root) : "Other";
             return (
-              <li key={`question-${job.id}`}>
-                <a
-                  href={href}
-                  onClick={(e) => handleLinkClick(e, href, onNavigate)}
-                  className="flex flex-col gap-1 rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold uppercase tracking-wide">Pending question</span>{" "}
-                    <span className="truncate font-mono text-xs opacity-85">{job.agent || job.id}</span>
-                  </div>
-                  <p className="line-clamp-2 font-medium text-foreground">{job.pending_question?.text}</p>
-                </a>
-              </li>
+              <div key={group.root === null ? "other" : `project-${normalizePathCompare(group.root)}`} className="flex flex-col gap-2">
+                <h3 className="flex items-center justify-between gap-2 text-xs font-semibold text-muted-foreground">
+                  <span title={group.root ?? "Items without a project path"} className="truncate font-mono">
+                    {label}
+                  </span>
+                  <span className="shrink-0 tabular-nums">
+                    {count(group.items.length)}
+                    <span className="sr-only"> items</span>
+                  </span>
+                </h3>
+                <ul aria-label={`${label} items`} className="flex flex-col gap-2">
+                  {group.items.map((item) => renderItem(item))}
+                </ul>
+              </div>
             );
           })}
-          {nearTimeoutJobs.map((job) => {
-            const href = jobPath(job.id);
-            const left = formatDurationCompact(timeLeftMs(job.deadline_at, nowMs, offsetMs));
-            return (
-              <li key={`timeout-${job.id}`}>
-                <a
-                  href={href}
-                  onClick={(e) => handleLinkClick(e, href, onNavigate)}
-                  className="flex items-center justify-between gap-2 rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
-                >
-                  <div className="min-w-0">
-                    <span className="text-xs font-semibold uppercase tracking-wide">Near timeout</span>
-                    <div className="truncate text-foreground">
-                      <span className="font-medium">{job.agent || "job"}</span> · <span className="font-mono text-xs text-muted-foreground">{job.id}</span>
-                    </div>
-                  </div>
-                  <span className="shrink-0 font-semibold tabular-nums">{left} left</span>
-                </a>
-              </li>
-            );
-          })}
-          {failureJobs.map((job) => {
-            const href = jobPath(job.id);
-            const rel = formatRelativeFromServer(job.finished_at, nowMs, offsetMs);
-            return (
-              <li key={`failure-${job.id}`}>
-                <a
-                  href={href}
-                  onClick={(e) => handleLinkClick(e, href, onNavigate)}
-                  className="flex items-center justify-between gap-2 rounded-md bg-error-surface p-3 text-sm text-error-foreground ring-1 ring-destructive/20 hover:brightness-[0.985] active:scale-[0.97] motion-reduce:active:scale-100"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-foreground">{job.agent || "job"}</span>
-                      {job.failure_kind && (
-                        <>
-                          {" "}
-                          <span className="rounded bg-destructive/12 px-1.5 py-0.5 text-xs font-medium">{job.failure_kind}</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      <span className="font-mono">{job.id}</span>
-                      {job.target ? ` · ${job.target}` : ""}
-                    </div>
-                  </div>
-                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{rel}</span>
-                </a>
-              </li>
-            );
-          })}
-        </ul>
+        </div>
       )}
     </section>
   );
@@ -550,7 +631,7 @@ export function OverviewView({
   const { mutateAsync: answerAsk } = useAnswerSessionAsk({ answer: answerSessionAsk });
   const hasActive = (overview?.active.length ?? 0) > 0;
   const hasLiveRun = overview?.coordinator_progress?.some((snapshot) => snapshot.finished_at === null) ?? false;
-  const nowMs = useNow(hasActive || hasLiveRun, overrideNowMs);
+  const nowMs = useNow(hasActive || hasLiveRun || sessionAsks.length > 0, overrideNowMs);
   const offsetMs = overview ? serverClockOffsetMs(overview.now, overviewFetchedAt ?? nowMs) : 0;
 
   const active = overview?.active ?? [];
