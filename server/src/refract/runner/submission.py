@@ -198,7 +198,7 @@ class Admission:
                 override = reasoning if from_job else (reasoning or plan.selection.reasoning)
                 model_overrides, missing = _validate_reasoning(plan, override, agy_catalog)
                 if missing:
-                    plan = drop_missing_targets(plan, missing)
+                    plan = drop_missing_targets(plan, missing, agy_catalog)
                 if override != plan.selection.reasoning or model_overrides:
                     plan = replace(
                         plan,

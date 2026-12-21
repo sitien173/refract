@@ -366,15 +366,33 @@ def resolve_target_variants(
     return MappingProxyType(overrides), frozenset(missing)
 
 
-def drop_missing_targets(plan: ExecutionPlan, missing: frozenset[str]) -> ExecutionPlan:
+MAX_LISTED_MODELS = 12
+
+
+def catalog_models(catalog: AgyCatalog) -> tuple[str, ...]:
+    """The catalog's models without level suffixes, as `<id base> (<display base>)`, in catalog order."""
+    models: list[str] = []
+    for model_id, display in catalog.entries:
+        name = f"{base_model_name(model_id)} ({base_model_name(display)})"
+        if name not in models:
+            models.append(name)
+    return tuple(models)
+
+
+def drop_missing_targets(
+    plan: ExecutionPlan, missing: frozenset[str], catalog: AgyCatalog | None = None,
+) -> ExecutionPlan:
     remaining = tuple(candidate for candidate in plan.targets if candidate.id not in missing)
     if not remaining:
         names = ", ".join(f"{candidate.id!r} model {candidate.model!r}" for candidate in plan.targets)
+        listed = catalog_models(catalog) if catalog is not None else ()
+        shown = ", ".join(listed[:MAX_LISTED_MODELS]) + (", ..." if len(listed) > MAX_LISTED_MODELS else "")
+        catalog_note = f" Catalog models: {shown}." if listed else ""
         raise OrchestrationError(
-            f"The agy model catalog has no entry for these models: {names}.",
+            f"The agy model catalog has no entry for these models: {names}.{catalog_note}",
             code="targets_unavailable", retry_after_s=60,
-            next_action="Check that `agy models` lists the model, then retry after "
-            "retry_after_s, or choose another profile.",
+            next_action="Set the target model to a catalog model ID or name, or check that `agy models` "
+            "lists the model, then retry after retry_after_s, or choose another profile.",
         )
     return replace(
         plan,
@@ -408,6 +426,7 @@ __all__ = [
     "NeedsAgyCatalog",
     "VariantResolution",
     "base_model_name",
+    "catalog_models",
     "clear_cache",
     "clear_cache_on_error",
     "get_cached_catalog",
