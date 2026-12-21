@@ -39,6 +39,14 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("stop", "restart"):
         command = commands.add_parser(name, help=f"{name.capitalize()} the local daemon")
         command.add_argument("--force", action="store_true", help="Stop even when jobs are running")
+    service = commands.add_parser("service", help="Run the daemon as a per-user service that starts at login")
+    service_commands = service.add_subparsers(dest="service_command", required=True)
+    service_install = service_commands.add_parser("install", help="Install the service and start the daemon")
+    service_install.add_argument("--dry-run", action="store_true", help="Print the service definition and commands")
+    service_uninstall = service_commands.add_parser("uninstall", help="Stop the daemon and remove the service")
+    service_uninstall.add_argument("--force", action="store_true", help="Stop even when jobs are running")
+    service_uninstall.add_argument("--dry-run", action="store_true", help="Print the commands without running them")
+    service_commands.add_parser("status", help="Report whether the service is installed")
     job_option = argparse.ArgumentParser(add_help=False)
     job_option.add_argument("--job", default=None, metavar="ID",
                             help="Host job ID: read the daemon endpoint and the job token file instead of the environment")
@@ -382,11 +390,23 @@ def _restart(args: argparse.Namespace) -> int:
 
 
 def start_daemon(out: Callable[[str], object]) -> bool:
-    """Start the daemon in the background and wait until it answers."""
-    from refract import daemon_control
+    """Start the daemon through its installed service, or else in the background.
+
+    Waits until the daemon answers.
+    """
+    from refract import daemon_control, service
 
     try:
-        daemon_control.spawn_serve()
+        started_by_service = service.start_installed()
+    except service.ServiceError as exc:
+        log.warning(
+            "Service start failed; starting the daemon directly: %s", exc,
+            extra={"event": "cli.service_start_failed"},
+        )
+        started_by_service = False
+    try:
+        if not started_by_service:
+            daemon_control.spawn_serve()
     except OSError:
         out("Failed: could not start the Refract daemon.")
         return False
@@ -402,6 +422,20 @@ def start_daemon(out: Callable[[str], object]) -> bool:
 
 def restart_daemon(force: bool, out: Callable[[str], object]) -> bool:
     return _stop_daemon(force, out, quiet_missing=True) and start_daemon(out)
+
+
+def _service(args: argparse.Namespace) -> int:
+    from refract import daemon_control, service
+
+    return service.run(
+        args.service_command,
+        out=print,
+        dry_run=getattr(args, "dry_run", False),
+        force=getattr(args, "force", False),
+        daemon_running=lambda: daemon_control.daemon_answers(*daemon_control.configured_endpoint()),
+        start=lambda: start_daemon(print),
+        stop=lambda force: _stop_daemon(force, print, quiet_missing=True),
+    )
 
 
 def _status() -> int:
@@ -564,6 +598,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_stop(args))
     if args.command == "restart":
         raise SystemExit(_restart(args))
+    if args.command == "service":
+        raise SystemExit(_service(args))
     if args.command == "update":
         raise SystemExit(_update(args))
     if args.command in {"install", "uninstall"}:

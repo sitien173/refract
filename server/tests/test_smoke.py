@@ -316,7 +316,7 @@ def test_stop_uses_force_specific_wait_timeout(monkeypatch, force, expected_wait
 def test_restart_cli_cases(
     monkeypatch, tmp_path, capsys, case, running_daemon, force, answers, exit_code, spawn_count, message
 ) -> None:
-    from refract import daemon_control
+    from refract import daemon_control, service
     from refract.cli import main
 
     home = tmp_path / "refract"
@@ -353,6 +353,7 @@ def test_restart_cli_cases(
     )
     spawned = []
     monkeypatch.setattr(daemon_control, "spawn_serve", lambda: spawned.append(True))
+    monkeypatch.setattr(service, "start_installed", lambda: False)
     start_wait_args = []
     monkeypatch.setattr(
         daemon_control, "wait_until_answers",
