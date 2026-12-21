@@ -391,7 +391,8 @@ for detail in (
     assert detail in readme, detail
 assert "refract board read" not in readme and "refract board read" not in server_cli
 assert "--kind note|message" in server_cli and "--kind note|journal" not in server_cli and "--kind note|journal" not in readme
-changelog = (repository / "CHANGELOG.md").read_text().split("## Unreleased", 1)[1].split("\n## ", 1)[0]
+# Read the whole changelog: the release bump renames "## Unreleased" before these tests run.
+changelog = (repository / "CHANGELOG.md").read_text()
 for detail in (
     "`open_host_job`", "host_job_lease_s", "`result`, `question`, and `answer`", "post headers", '`view="journal"`',
     "`refract board context` replaces `refract board read`", "`op=debt_add`", "`[checkpoint] patch_exclude`", "journal-template.md",

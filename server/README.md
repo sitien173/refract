@@ -29,6 +29,9 @@ uv run refract --help
 | `refract status` | Report whether the configured daemon answers and its PID when available. Exit 0 when running, 1 otherwise. |
 | `refract stop [--force]` | Stop the daemon when idle. `--force` interrupts running jobs and keeps queued jobs for the next start. |
 | `refract restart [--force]` | Stop and start the daemon. `--force` interrupts running jobs; queued jobs remain queued for the restarted daemon. |
+| `refract service install [--dry-run]` | Install a per-user service that starts the daemon at login, then start the daemon. `--dry-run` prints the service definition and the commands. See [Start at login](#start-at-login). |
+| `refract service uninstall [--force] [--dry-run]` | Stop the daemon as `refract stop` does, then remove the service. |
+| `refract service status` | Print the service manager, the definition location, and whether the service is installed. Exit 0 when installed, 1 otherwise. |
 | `refract ask [--job ID] "<question>"` | Ask the Coordinator a question from inside a worker job. |
 | `refract watch [--path DIR]` | Print current-project job endings, pending questions, and board posts that mention `role:coordinator` for the Claude Code monitor. Defaults to the current directory. |
 | `refract board prompt [--job ID]` | Print the newest `prompt` post of the worker job's phase. Without `--job`, uses `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. |
@@ -48,6 +51,22 @@ monitors do not run with `-p`; use `wait` to read job details in either mode.
 
 > [!WARNING]
 > MCP authentication is off by default (`[daemon] mcp_auth = false`). Set `mcp_auth = true` to require a bearer token on `/mcp`. `refract serve` binds a host that is not loopback only when `[daemon] remote_access = true`; see [Remote access](#remote-access). Without it, `refract serve` refuses such a host and `/mcp` rejects a request with a non-loopback Host or Origin.
+
+### Start at login
+
+`refract service install` installs the daemon as a service of the current user. The service runs `python -m refract serve` with the Python of the installed `refract`.
+
+| Platform | Service | Restart after a crash | Output |
+| --- | --- | --- | --- |
+| Linux | systemd user unit `~/.config/systemd/user/refract.service` (`$XDG_CONFIG_HOME` when set) | `Restart=on-failure` after 5 seconds, at most 3 starts in 60 seconds | `journalctl --user -u refract` |
+| macOS | launchd agent `~/Library/LaunchAgents/dev.refract.daemon.plist` | `KeepAlive` with `SuccessfulExit = false`, at most once in 30 seconds | `~/.refract/service.log` |
+| Windows | Value `Refract` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which runs `pythonw.exe` without a console window | No | `~/.refract/service.log` |
+
+- The systemd unit and the launchd agent keep `PATH` and `REFRACT_HOME` from the shell that runs `refract service install`, so the daemon finds the same worker CLIs. They get no other shell variable, such as `REFRACT_TELEGRAM_BOT_TOKEN`. Run `refract service install` again after a change to `PATH` or to the Refract install.
+- On Windows, the daemon reads the user environment variables, not the install shell. Set `REFRACT_HOME` there with `setx` when you use it.
+- A systemd user unit starts at login. To start it at boot, run `loginctl enable-linger "$USER"`.
+- `refract stop` exits with status 0, so no service manager starts the daemon again. `refract restart`, and `refract service install` when the daemon is stopped, start the daemon through the service manager. If the daemon already runs outside the service, `refract service install` leaves it running and asks for `refract restart`.
+- `refract service uninstall` refuses to remove the service while jobs run, as `refract stop` does. `--force` interrupts them.
 
 ## Configuration
 

@@ -65,7 +65,8 @@ def _jobs(conn: sqlite3.Connection, board_id: str, phase: int) -> list[dict[str,
     rows = conn.execute(
         f"SELECT j.id, j.agent, j.state, j.started_at, j.finished_at, a.target, a.model, {token_columns} "
         f"FROM jobs j LEFT JOIN attempts a ON a.id = ({_LAST_ATTEMPT}) "
-        "WHERE j.board_id=? AND j.phase=? ORDER BY j.created_at, j.id",
+        # rowid keeps insert order when a coarse clock gives two jobs the same created_at.
+        "WHERE j.board_id=? AND j.phase=? ORDER BY j.created_at, j.rowid",
         (board_id, phase),
     ).fetchall()
     return [

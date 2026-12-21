@@ -79,6 +79,19 @@ def test_phase_journal_invents_no_status_for_a_phase_that_has_not_started(db: Da
     assert (journal["jobs"], journal["posts"]) == ([], [])
 
 
+def test_phase_journal_lists_jobs_with_the_same_created_at_in_insert_order(db: Database) -> None:
+    board = db.create_board("p1", "wave", PHASES)
+    for job_id in ("job-b", "job-a", "job-c"):
+        db.create_job(
+            job_id=job_id, project_id="p1", agent="impl", profile="p", prompt="x", plan_json="{}", session="s",
+            board_id=board.id, phase=1,
+        )
+    # A coarse clock gives every job the same created_at, and the IDs do not sort in insert order.
+    with db._connection:
+        db._connection.execute("UPDATE jobs SET created_at='2026-12-21T00:00:00.000000Z'")
+    assert [job["id"] for job in db.phase_journal(board.id, 1)["jobs"]] == ["job-b", "job-a", "job-c"]
+
+
 def test_phase_journal_lists_each_job_of_the_phase_with_its_last_attempt(db: Database) -> None:
     board = db.create_board("p1", "wave", PHASES)
     other = db.create_board("p1", "other", PHASES)
