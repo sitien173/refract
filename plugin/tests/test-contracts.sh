@@ -306,18 +306,6 @@ def expected_claude_hook_cmd_for(script):
     )
 assert documents[root / "hooks/hooks.json"] == {
     "hooks": {
-        "PreToolUse": [
-            {
-                "matcher": "AskUserQuestion",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": expected_claude_hook_cmd_for("refract-ask-question.py"),
-                        "timeout": 3600,
-                    }
-                ],
-            }
-        ],
         "Stop": [
             {
                 "hooks": [

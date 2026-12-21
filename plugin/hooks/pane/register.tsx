@@ -3,6 +3,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Status } from '../../types'
+import { ASK_TOOL, askEverywhere } from './ask'
 import { begin, change, finishJob, quietly, readBoard, runningJobs, stationOfJob } from './board'
 import { drawPane } from './pane'
 import type { Coordinator, Plan, PlanPhase, StepStatus, Worker } from './pane'
@@ -771,6 +772,10 @@ export const register: Register = (on, options) => {
     void quietly(() => noteCall($, input, result))
     return result
   })
+
+  on('tool.call', { tool: ASK_TOOL }, async ($, e, next) =>
+    inWorker ? next(e) : askEverywhere($, e as unknown as Record<string, unknown>, next as never, sessionCwd),
+  )
 
   on('command.run', { command: COMMAND }, async $ => {
     await quietly(() => change($, b => ({ ...b, closed: false })))

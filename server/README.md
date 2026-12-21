@@ -417,7 +417,7 @@ Each worker gets `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN` in its environment. A
 
 Claude Code sessions can send questions to the dashboard and, when configured, Telegram. The first complete answer wins. The hooks are disabled for Refract worker jobs and when `REFRACT_DISABLE` is set to `1`, `true`, or `yes`.
 
-- The `PreToolUse` hook for `AskUserQuestion` relays tool questions and returns the answer to Claude Code. If the daemon is unavailable or `[daemon] session_ask_timeout_s` expires, the normal terminal prompt appears.
+- The Refract pane module relays each `AskUserQuestion` call. The question appears in the terminal, on the dashboard, and in Telegram at the same time, and the first answer wins. A terminal answer closes the question on the dashboard and in Telegram. If the daemon is unavailable or `[daemon] session_ask_timeout_s` expires, only the terminal dialog stays open.
 - The `Stop` hook uses `asyncRewake` to send the last assistant message as a reply request. A dashboard or Telegram reply wakes the session. It waits up to 3540 seconds in the background. The dashboard shows it immediately; Telegram notification is delayed 120 seconds.
 - The `UserPromptSubmit` hook closes open requests when the user types in the terminal.
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Claude Code `AskUserQuestion` call now shows in the terminal, on the dashboard, and in Telegram at the same time. The first answer wins, and a terminal answer closes the remote question. Before, the terminal dialog appeared only after the dashboard and Telegram wait ended. The Refract pane module now runs the relay, and `hooks.json` has no `PreToolUse` hook.
+
 ## 5.0.4 - 2026-12-21
 
 - Fix a Windows CI failure. The phase journal lists jobs with the same `created_at` in insert order, not in ID order.
