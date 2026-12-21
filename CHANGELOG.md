@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix a Windows CI failure. The phase journal lists jobs with the same `created_at` in insert order, not in ID order.
 - Add `refract service install|uninstall|status`. The command installs the daemon as a per-user service that starts at login: a systemd user unit on Linux, a launchd agent on macOS, and an `HKCU` Run registry value on Windows. The systemd unit and the launchd agent start the daemon again after a crash, and keep `PATH` and `REFRACT_HOME` from the install shell. `refract restart` starts the daemon through the installed service. `python -m refract` now runs the CLI.
 - The Refract pane transcript shows each tool row with a short detail of its input, such as `✓ Read …/hooks/pane/register.tsx` or a Bash description. A run of 2 or more finished rows of one tool folds into one row, such as `✓ Read ×35 · src/app.py`, and its `▸` control opens the rows. The transcript heading counts the tools the job ran, such as `162 tools: 140 Read, 22 Bash`, and its `↓ end` control scrolls to the newest row.
 - The Refract pane folds a run of 2 or more thinking rows into one row with the newest thought. Its `□ issues` control shows only failed tools, notices, and changed files. A progress bar under the transcript heading shows the step count of the job, and a finished job shows its last assistant message as `Result:` above the transcript.
