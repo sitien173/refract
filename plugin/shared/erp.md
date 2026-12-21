@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 5.0.3 -->
+<!-- refract-shared-version: 5.0.4 -->
 # External Response Protocol (ERP)
 
 Response format for the phase implementer. Your final reply is this block. The
