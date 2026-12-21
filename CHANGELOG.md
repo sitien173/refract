@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the `refract:scout` sub-agent. It runs on Haiku, gathers information from the code, docs, config, logs, Git history, and the web without changing files, and reports facts with their sources to the Coordinator. `coordinating-work` tells the Coordinator to use it before a decision. A scout launch opens no host job and is no submission.
 - A `targets_unavailable` error for an agy model that the catalog does not list now names the catalog models, such as `Catalog models: gemini-4-neon (Gemini Neon), ...`. The error lists at most 12 models.
 - The Refract pane shows one checklist when the Coordinator steps name the plan board phases, such as `Phase 1: Store`. Each job row sits under its phase row as `└ impl · codex · step 2/5 Write tests`. Steps that name no phase, such as `Final audit`, stay in the list. The plan board heading shows `rev 6` in place of `r6`, and job rows show `step 2/5` in place of `2/5`.
 - The Refract pane reads job transcripts from the daemon address in `~/.refract/daemon.json` when `refract_url` is not a loopback address. A new helper script, `hooks/refract-daemon-base.py`, reads only `host` and `port` and prints no token. When no local address is found, the pane shows `Transcript off: no local daemon address in refract_url or ~/.refract/daemon.json` for the selected job.

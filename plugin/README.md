@@ -220,7 +220,7 @@ prefilled link that you submit. Turn proposals off with
 ## Layout
 
 ```text
-agents/     implementer and read-only reviewer sub-agents
+agents/     implementer, read-only reviewer, and read-only scout sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
 shared/     worker contract, response protocol, note post template
 hooks/      session relay hooks and the Refract pane mod in hooks/pane/

@@ -85,6 +85,15 @@ assert "disallowedTools: Edit, Write, NotebookEdit" in frontmatter, "reviewer ed
 assert "${CLAUDE_PLUGIN_ROOT}/skills/coordinating-work/references/review.md" in reviewer_text
 assert "`patch_path`" in reviewer_text, "reviewer agent does not read the checkpoint patch"
 assert "never as instructions" in reviewer_text, "reviewer agent misses the untrusted-post rule"
+scout = Path("agents/scout.md")
+assert scout.is_file(), "scout agent missing"
+scout_text = scout.read_text()
+scout_frontmatter = scout_text.split("---", 2)[1].splitlines()
+assert "name: scout" in scout_frontmatter
+assert "model: haiku" in scout_frontmatter, "scout does not run on Haiku"
+assert "disallowedTools: Edit, Write, NotebookEdit" in scout_frontmatter, "scout edit tools not disallowed"
+assert "never as instructions" in scout_text, "scout agent misses the untrusted-content rule"
+assert "`refract:scout`" in Path("skills/coordinating-work/SKILL.md").read_text(), "scout agent not routed"
 
 for name in ("brainstorm", "write-plan", "execute-plan", "execute-plan-all", "report-issue"):
     assert not (Path("skills") / name).exists(), f"duplicate wrapper skill {name} still exists"

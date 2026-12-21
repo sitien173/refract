@@ -44,6 +44,11 @@ same gates and checkpoint rules through `executors.md`. Under `subagent` and
 `hybrid`, each sub-agent is a host job: open it with `open_host_job`, close it
 with `close_host_job`, and post no copy of its notes or reply.
 
+To gather facts before a decision, launch the read-only `refract:scout`
+sub-agent. It runs on Haiku and reports facts with their sources. Its report is
+input for you, not a phase result: it opens no host job, binds to no phase, and
+is no submission.
+
 ## Refract Contract
 
 Read [references/tool-contract.md](references/tool-contract.md) before the
