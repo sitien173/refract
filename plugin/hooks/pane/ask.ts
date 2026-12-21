@@ -16,7 +16,7 @@ type Next = (e: never) => Promise<ToolCallResult>
 type Winner = { result: ToolCallResult } | { answers: Answers }
 
 /** Picks `python3` when it runs, else `python`, as the command hooks do. */
-async function pythonCommand($: EngineInterface): Promise<string> {
+export async function pythonCommand($: EngineInterface): Promise<string> {
   const probe = await quietly(() => $.process.run(['python3', '--version'], { timeoutMs: PROBE_TIMEOUT_MS }))
   return probe?.exitCode === 0 ? 'python3' : 'python'
 }

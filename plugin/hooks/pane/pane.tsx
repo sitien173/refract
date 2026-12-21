@@ -48,6 +48,8 @@ export type View = {
 
 type PaneInput = { [P in RenderSurface]: RenderInputOf<'Pane', P> }[RenderSurface]
 
+/** Why no transcript shows: the pane reads it only from a daemon on this machine. */
+const NO_TRANSCRIPT = 'Transcript off: no local daemon address in refract_url or ~/.refract/daemon.json'
 /** The most transcript rows a drawing holds; the newest stay. */
 const SHOWN_LINES = 200
 /** The longest a message row gets before it is cut. */
@@ -76,15 +78,60 @@ const oneLine = (text: string): string => {
   return flat.length > LONG_TEXT ? `${flat.slice(0, LONG_TEXT)}…` : flat
 }
 
+/** A job's step count and current step, such as "step 2/5 Write tests", or its state when it has no steps. */
+const stepText = (w: Worker): string =>
+  w.steps !== null ? `step ${w.steps.done}/${w.steps.total}${w.steps.current ? ` ${w.steps.current}` : ''}` : w.state
+
 /** A worker row's text: mark, agent, board phase, target, then its step count and current step, or its state. */
 export function workerText(w: Worker): string {
-  const step = w.steps !== null ? `${w.steps.done}/${w.steps.total}${w.steps.current ? ` ${w.steps.current}` : ''}` : w.state
   const phase = w.phase !== null ? `P${w.phase} ` : ''
-  return `${w.state === 'running' ? '●' : '○'} ${w.agent.padEnd(7)} ${phase}${w.targetId}  ${step}`.trimEnd()
+  return `${w.state === 'running' ? '●' : '○'} ${w.agent.padEnd(7)} ${phase}${w.targetId}  ${stepText(w)}`.trimEnd()
 }
 
 /** A plan phase row's text: mark, number, and title. */
 export const phaseText = (p: PlanPhase): string => `  ${PHASE_MARK[p.status] ?? '○'} ${p.number} ${p.title}`
+
+/** A job row's text under its phase row: agent, target, and its step count and current step, or its state. */
+export const nestedJobText = (w: Worker): string => `    └ ${w.agent} · ${w.targetId} · ${stepText(w)}`
+
+/** A checklist row: a Coordinator step, a plan phase, or one row for both when the step names the phase. */
+export type Item = { key: string; text: string; status: 'done' | 'active' | 'failed' | 'warning' | 'idle'; phase: number | null }
+
+const ITEM_COLOR: Record<Item['status'], 'ide' | 'error' | 'warning' | undefined> = { done: undefined, active: 'ide', failed: 'error', warning: 'warning', idle: undefined }
+const PHASE_STATE: Record<string, Item['status']> = { done: 'done', implementing: 'active', reviewing: 'active', blocked: 'failed', requeued: 'warning' }
+const STEP_STATE: Record<StepStatus, Item['status']> = { done: 'done', skipped: 'done', in_progress: 'active', failed: 'failed', pending: 'idle' }
+/** A Coordinator step title that names a plan phase, such as "Phase 2: Tools". */
+const PHASE_STEP = /^phase\s+(\d+)\b/i
+
+export const phaseItem = (p: PlanPhase): Item => ({ key: `phase-${p.number}`, text: phaseText(p), status: PHASE_STATE[p.status] ?? 'idle', phase: p.number })
+export const stepItem = (s: Coordinator['steps'][number], i: number): Item => ({
+  key: `step-${i}`,
+  text: `  ${STEP_MARK[s.status]} ${s.title}`,
+  status: STEP_STATE[s.status],
+  phase: null,
+})
+
+/**
+ * One checklist from the Coordinator steps and the plan phases, or null when no step names a phase of the plan.
+ * A step that names a phase becomes that phase's row, with the board status. The other steps stay as they are,
+ * and the phases no step names follow the last phase row.
+ */
+export function mergeChecklist(c: Coordinator, plan: Plan): Item[] | null {
+  const phases = new Map(plan.phases.map(p => [p.number, p]))
+  const used = new Set<number>()
+  const items = c.steps.map((s, i) => {
+    const named = PHASE_STEP.exec(s.title)
+    const p = named === null ? undefined : phases.get(Number(named[1]))
+    if (p === undefined || used.has(p.number)) return stepItem(s, i)
+    used.add(p.number)
+    return phaseItem(p)
+  })
+  if (used.size === 0) return null
+  const rest = plan.phases.filter(p => !used.has(p.number)).map(phaseItem)
+  const last = items.reduce((at, item, i) => (item.phase !== null ? i : at), -1)
+  items.splice(last + 1, 0, ...rest)
+  return items
+}
 
 /** A transcript row's text. */
 export function lineText(l: Line): string {
@@ -171,74 +218,84 @@ export async function drawPane($: EngineInterface, e: PaneInput, view: View, boa
     parts.push(<Svg key="map" source={drawMap(board, now, view.setup)} alt="Refract map" />)
   }
 
-  const c = view.coordinator
-  if (c !== null) {
-    const done = c.steps.filter(s => s.status === 'done').length
-    parts.push(
-      <Box key="coordinator" flexDirection="row" gap={1} alignItems="flex-start">
-        <Box flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text color="claude" wrap="truncate-end">{`◆ ${c.title}`}</Text>
-        </Box>
-        <Box flexShrink={0}>
-          <Text mono dimColor>{`${done}/${c.steps.length} ${formatElapsed(c.elapsedMs)}`.trimEnd()}</Text>
-        </Box>
-      </Box>,
-    )
-    c.steps.forEach((s, i) => {
-      const color = s.status === 'in_progress' ? 'ide' : s.status === 'failed' ? 'error' : undefined
-      parts.push(
-        <Text key={`step-${i}`} color={color} dimColor={s.status === 'done' || s.status === 'skipped'} wrap="truncate-end">
-          {`  ${STEP_MARK[s.status]} ${s.title}`}
-        </Text>,
-      )
-    })
-  }
-
-  const plan = view.plan
-  if (plan !== null) {
-    const done = plan.phases.filter(p => p.status === 'done').length
-    parts.push(
-      <Box key="plan" flexDirection="row" gap={1} alignItems="flex-start">
-        <Box flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text color={plan.status === 'BLOCKED' ? 'error' : 'claude'} wrap="truncate-end">{`▤ ${plan.slug}${plan.status === 'ACTIVE' ? '' : ` ${plan.status}`}`}</Text>
-        </Box>
-        <Box flexShrink={0}>
-          <Text mono dimColor>{`${done}/${plan.phases.length} r${plan.revision}`}</Text>
-        </Box>
-      </Box>,
-    )
-    if (plan.mentions > 0) {
-      parts.push(<Text key="mentions" color="warning">{`  ! ${plan.mentions} ${plan.mentions === 1 ? 'mention' : 'mentions'} for the Coordinator`}</Text>)
-    }
-    for (const p of plan.phases) {
-      parts.push(
-        <Text key={`phase-${p.number}`} color={PHASE_COLOR[p.status]} dimColor={p.status === 'done'} wrap="truncate-end">
-          {phaseText(p)}
-        </Text>,
-      )
-    }
-  }
-
-  if (view.daemonDown) parts.push(<Text key="down" color="error">Refract daemon not reachable</Text>)
-  for (const w of view.workers) {
+  /** A job row: flat with its phase tag, or nested under its phase row. */
+  const jobRow = (w: Worker, isNested: boolean): RenderElement => {
     const isSelected = w.id === view.selectedId
-    parts.push(
+    return (
       <Box key={`job-${w.id}`} flexDirection="row" gap={1} alignItems="flex-start">
         <Box flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text mono color={w.state === 'running' ? 'ide' : undefined} wrap="truncate-end">{workerText(w)}</Text>
+          <Text mono color={!isNested && w.state === 'running' ? 'ide' : undefined} wrap="truncate-end">
+            {isNested ? nestedJobText(w) : workerText(w)}
+          </Text>
         </Box>
         <Box flexShrink={0}>
           <Text mono dimColor>{formatElapsed(w.createdAtMs === null ? null : view.wallNow - w.createdAtMs)}</Text>
         </Box>
         <Button key={`select-${w.id}`} plain dimColor={!isSelected} label={isSelected ? '▾' : '▸'} onPress={() => view.onSelect(w.id)} />
-      </Box>,
+      </Box>
     )
   }
+  const header = (key: string, title: string, color: 'claude' | 'error', right: string): RenderElement => (
+    <Box key={key} flexDirection="row" gap={1} alignItems="flex-start">
+      <Box flexGrow={1} flexShrink={1} minWidth={0}>
+        <Text color={color} wrap="truncate-end">{title}</Text>
+      </Box>
+      <Box flexShrink={0}>
+        <Text mono dimColor>{right.trimEnd()}</Text>
+      </Box>
+    </Box>
+  )
+  /** The phases whose rows are drawn: their jobs sit under them, not in the flat job list. */
+  const shownPhases = new Set<number>()
+  const drawItems = (items: readonly Item[]): void => {
+    for (const item of items) {
+      parts.push(
+        <Text key={item.key} color={ITEM_COLOR[item.status]} dimColor={item.status === 'done'} wrap="truncate-end">
+          {item.text}
+        </Text>,
+      )
+      if (item.phase === null) continue
+      shownPhases.add(item.phase)
+      for (const w of view.workers) if (w.phase === item.phase) parts.push(jobRow(w, true))
+    }
+  }
+
+  const c = view.coordinator
+  const plan = view.plan
+  const mentions = (): void => {
+    if (plan !== null && plan.mentions > 0) {
+      parts.push(<Text key="mentions" color="warning">{`  ! ${plan.mentions} ${plan.mentions === 1 ? 'mention' : 'mentions'} for the Coordinator`}</Text>)
+    }
+  }
+  const merged = c !== null && plan !== null ? mergeChecklist(c, plan) : null
+  if (c !== null && plan !== null && merged !== null) {
+    const done = merged.filter(i => i.status === 'done').length
+    const status = plan.status === 'ACTIVE' ? '' : ` ${plan.status}`
+    parts.push(header('coordinator', `◆ ${c.title}${status}`, plan.status === 'BLOCKED' ? 'error' : 'claude', `${done}/${merged.length} ${formatElapsed(c.elapsedMs)}`))
+    mentions()
+    drawItems(merged)
+  } else {
+    if (c !== null) {
+      const done = c.steps.filter(s => s.status === 'done').length
+      parts.push(header('coordinator', `◆ ${c.title}`, 'claude', `${done}/${c.steps.length} ${formatElapsed(c.elapsedMs)}`))
+      drawItems(c.steps.map(stepItem))
+    }
+    if (plan !== null) {
+      const done = plan.phases.filter(p => p.status === 'done').length
+      const status = plan.status === 'ACTIVE' ? '' : ` ${plan.status}`
+      parts.push(header('plan', `▤ ${plan.slug}${status}`, plan.status === 'BLOCKED' ? 'error' : 'claude', `${done}/${plan.phases.length} rev ${plan.revision}`))
+      mentions()
+      drawItems(plan.phases.map(phaseItem))
+    }
+  }
+
+  if (view.daemonDown) parts.push(<Text key="down" color="error">Refract daemon not reachable</Text>)
+  for (const w of view.workers) if (w.phase === null || !shownPhases.has(w.phase)) parts.push(jobRow(w, false))
 
   let tail: RenderElement | undefined
   const t = view.transcript
   if (view.setup.base === undefined) {
-    parts.push(<Text key="no-local" dimColor>Transcript needs a local daemon</Text>)
+    if (view.selectedId !== undefined) parts.push(<Text key="no-local" dimColor>{NO_TRANSCRIPT}</Text>)
   } else if (t !== undefined) {
     const worker = view.workers.find(w => w.id === t.job)
     const agent = worker?.agent

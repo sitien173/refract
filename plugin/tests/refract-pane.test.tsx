@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing';
+import { mergeChecklist } from '../hooks/pane/pane';
 import { getCoordinatorState, register } from '../hooks/pane/register';
 
 declare function setTimeout(fn: (value?: unknown) => void, ms?: number): unknown;
@@ -37,6 +38,8 @@ type HarnessOptions = {
   env?: Record<string, string>;
   toolResult?: (tool: string) => string | undefined;
   fetch?: (url: string) => { status: number; text: string } | Promise<{ status: number; text: string }>;
+  /** Answers a process.run call other than git, such as the daemon base helper. */
+  processRun?: (argv: readonly string[]) => { exitCode: number; stdout: string } | undefined;
 };
 
 const EMPTY_CORE_NODE = { type: 'Box' as const, props: {}, children: [] };
@@ -68,6 +71,10 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
   });
   on('process.run', (_$, e) => {
     processCalls.push({ argv: e.argv, init: e.init as Record<string, unknown> | undefined });
+    const answered = options.processRun?.(e.argv);
+    if (answered !== undefined) {
+      return { value: { ...answered, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } };
+    }
     if (options.gitReject) {
       return { deny: 'git unavailable' };
     }
@@ -109,6 +116,7 @@ function setupHarness(on: TestOn, options: HarnessOptions = {}) {
     return { value: { status: res.status, ok: res.status < 400, headers: {}, text: res.text } } as never;
   });
   on('command.register', () => ({ value: undefined }) as never);
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/plugin' } }) as never);
   on('tool.call', (_$, e) => ({ result: options.toolResult?.(e.tool) ?? `passthrough:${e.tool}` }));
 
   return { registered, mcpCalls, processCalls, invalidations, clock, opened, fetched };
@@ -1352,9 +1360,39 @@ describe('refract pane', () => {
     await clock.advance(3_000);
     const lines = extractRenderedLines(await renderPane($));
     await flush();
-    expect(lines).toContain('Transcript needs a local daemon');
+    expect(lines).toContain('Transcript off: no local daemon address in refract_url or ~/.refract/daemon.json');
     expect(fetched).toEqual([]);
   });
+
+  test('reads the transcript from the daemon.json address when refract_url is remote', { options: { refract_url: 'https://example.com/mcp' } }, async ($, on) => {
+    const helper = '/plugin/hooks/refract-daemon-base.py';
+    const { clock, fetched, processCalls } = setupHarness(on, {
+      onMcpCall: () => jsonMcpResult({ active: [JOB], recent: [], agents: [], profiles: {} }),
+      processRun: (argv) => (argv[1] === helper ? { exitCode: 0, stdout: 'http://127.0.0.1:9000\n' } : undefined),
+    });
+    await startSession($);
+    expect(processCalls.some((c) => c.argv[1] === helper)).toBe(true);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    await renderPane($);
+    await flush();
+    expect(fetched[0]).toBe('http://127.0.0.1:9000/dashboard/api/jobs/j1/output?after=0');
+  });
+
+  for (const [name, stdout] of [['prints nothing', ''], ['prints a remote address', 'http://example.com:8765\n']] as const) {
+    test(`takes no transcript base from a helper that ${name}`, { options: { refract_url: 'https://example.com/mcp' } }, async ($, on) => {
+      const { clock, fetched } = setupHarness(on, {
+        onMcpCall: () => jsonMcpResult({ active: [JOB], recent: [], agents: [], profiles: {} }),
+        processRun: (argv) => (argv[1] === '/plugin/hooks/refract-daemon-base.py' ? { exitCode: 0, stdout } : undefined),
+      });
+      await startSession($);
+      await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+      await clock.advance(3_000);
+      await renderPane($);
+      await flush();
+      expect(fetched).toEqual([]);
+    });
+  }
 
   test('draws the map as an Svg outside the terminal and says when there is no work', async ($, on) => {
     setupHarness(on);
@@ -1409,7 +1447,7 @@ describe('plan board', () => {
     expect(mcpCalls.filter((c) => c.tool === 'board_read')[0]?.args).toEqual({ path: '/repo', slug: 'demo', after: 0, limit: 50 });
     let lines = extractRenderedLines(await renderPane($));
     expect(lines).toContain('▤ demo');
-    expect(lines).toContain('1/3 r3');
+    expect(lines).toContain('1/3 rev 3');
     expect(lines).toContain('  ✓ 1 Store');
     expect(lines).toContain('  ● 2 Tools');
     expect(lines).toContain('  ○ 3 Docs');
@@ -1423,7 +1461,7 @@ describe('plan board', () => {
     lines = extractRenderedLines(await renderPane($));
     expect(lines).toContain('  ! 2 mentions for the Coordinator');
     expect(lines.join('\n')).not.toContain('untrusted text');
-    expect(paneRows(await renderPane($))).toContain('● impl    P2 codex  running');
+    expect(paneRows(await renderPane($))).toContain('    └ impl · codex · running');
     const written = stateSets.map((set) => JSON.stringify(set)).join('\n');
     expect(written).toContain('board phase P2');
     expect(written).toContain('mention from job cccc2222');
@@ -1486,5 +1524,73 @@ describe('plan board', () => {
     await flush();
     expect(mcpCalls.filter((c) => c.tool === 'board_read').map((c) => c.args.slug)).toEqual(['demo']);
     expect(extractRenderedLines(await renderPane($))).toContain('▤ demo');
+  });
+});
+
+describe('merged checklist', () => {
+  const PLAN = {
+    slug: 'demo',
+    status: 'ACTIVE',
+    revision: 6,
+    mentions: 0,
+    phases: [
+      { number: 1, title: 'Store', status: 'implementing' },
+      { number: 2, title: 'Tools', status: 'todo' },
+      { number: 3, title: 'Docs', status: 'todo' },
+    ],
+  };
+  const coordinator = (titles: string[]) => ({
+    title: 'demo plan',
+    elapsedMs: 0,
+    steps: titles.map((title, i) => ({ title, status: (i === 0 ? 'in_progress' : 'pending') as 'in_progress' | 'pending' })),
+  });
+
+  test('draws one row for a step that names a phase, keeps other steps, and adds unnamed phases after the last phase row', () => {
+    const items = mergeChecklist(coordinator(['Phase 1: Store', 'Phase 2: Tools', 'Final audit']), PLAN);
+    expect(items?.map((i) => i.text)).toEqual(['  ● 1 Store', '  ○ 2 Tools', '  ○ 3 Docs', '  ○ Final audit']);
+    expect(items?.map((i) => i.phase)).toEqual([1, 2, 3, null]);
+    expect(items?.[0]?.status).toBe('active');
+  });
+
+  test('returns null when no step names a phase of the plan', () => {
+    expect(mergeChecklist(coordinator(['Build', 'Phase 9: Missing']), PLAN)).toBeNull();
+  });
+
+  test('nests a job under its phase row and keeps a job without a shown phase in the flat list', async ($, on) => {
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+    const { clock } = setupHarness(on, {
+      onMcpCall: (call) =>
+        call.tool === 'board_read'
+          ? jsonMcpResult({
+              board: { id: 'b1', slug: 'demo', status: 'ACTIVE', revision: 6, state: {}, phases: PLAN.phases, claims: {} },
+              checkpoints: [],
+              posts: [],
+              next_after: 0,
+              truncated: false,
+              result_path: null,
+            })
+          : jsonMcpResult({
+              active: [
+                { id: 'j1', agent: 'impl', target_id: 'agy/gemini', state: 'running', steps: { done: 2, total: 5, current: 'Path policy' }, phase: 1 },
+                { id: 'j2', agent: 'review', target_id: 'codex', state: 'running', steps: null, phase: null },
+              ],
+              recent: [],
+              agents: [],
+              profiles: {},
+            }),
+      toolResult: (tool) => (tool.endsWith('board_write') ? JSON.stringify({ board: { id: 'b1', slug: 'demo', status: 'ACTIVE', revision: 6 } }) : undefined),
+    });
+    await startSession($);
+    await callProgress($, { title: 'demo plan', steps: [{ title: 'Phase 1: Store', status: 'in_progress' }, { title: 'Phase 2: Tools', status: 'pending' }, { title: 'Final audit', status: 'pending' }] });
+    await $.tool.call({ tool: 'mcp__plugin_refract_refract__board_write', path: '/repo', slug: 'demo', op: 'phase', data: { number: 1, status: 'implementing' }, expected_revision: 5 } as never);
+    await clock.advance(3_000);
+    await flush();
+    const lines = extractRenderedLines(await renderPane($));
+    const at = (text: string) => lines.indexOf(text);
+    expect(lines.filter((l) => l.startsWith('▤'))).toEqual([]);
+    expect(at('◆ demo plan')).toBeGreaterThanOrEqual(0);
+    expect(at('    └ impl · agy/gemini · step 2/5 Path policy')).toBe(at('  ● 1 Store') + 1);
+    expect(at('  ○ 3 Docs')).toBeLessThan(at('  ○ Final audit'));
+    expect(at('● review  codex  running')).toBeGreaterThan(at('  ○ Final audit'));
   });
 });

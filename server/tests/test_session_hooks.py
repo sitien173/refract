@@ -361,7 +361,7 @@ def test_hook_scripts_are_stdlib_only_with_main_guard() -> None:
     import ast
 
     stdlib = set(sys.stdlib_module_names)
-    for name in ("refract-ask-question.py", "refract-session-reply.py", "refract-session-input.py"):
+    for name in ("refract-ask-question.py", "refract-session-reply.py", "refract-session-input.py", "refract-daemon-base.py"):
         source = (HOOKS / name).read_text(encoding="utf-8")
         assert 'if __name__ == "__main__":' in source, name
         for node in ast.walk(ast.parse(source)):
@@ -371,3 +371,35 @@ def test_hook_scripts_are_stdlib_only_with_main_guard() -> None:
                 else []
             )
             assert set(roots) <= stdlib, (name, roots)
+
+
+# daemon-base
+
+
+def run_base(home: Path) -> subprocess.CompletedProcess[bytes]:
+    full = {k: v for k, v in os.environ.items() if not k.startswith("REFRACT_")}
+    full["REFRACT_HOME"] = str(home)
+    return subprocess.run(
+        [sys.executable, str(HOOKS / "refract-daemon-base.py")], capture_output=True, env=full, timeout=30, check=False,
+    )
+
+
+@pytest.mark.parametrize(("host", "expected"), [("127.0.0.1", b"http://127.0.0.1:8765\n"), ("::1", b"http://[::1]:8765\n"), ("localhost", b"http://localhost:8765\n")])
+def test_daemon_base_prints_loopback_address_and_no_token(home: Path, host: str, expected: bytes) -> None:
+    (home / "daemon.json").write_text(json.dumps({"host": host, "port": 8765, "ask_token": TOKEN, "mcp_token": TOKEN}), encoding="utf-8")
+    result = run_base(home)
+    assert result.returncode == 0
+    assert result.stdout.replace(b"\r\n", b"\n") == expected
+    assert TOKEN.encode() not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("data", [{"host": "0.0.0.0", "port": 8765}, {"host": "example.com", "port": 8765}, {"host": "127.0.0.1", "port": True}, {"host": "127.0.0.1"}, "not json"])
+def test_daemon_base_prints_nothing_for_a_remote_or_malformed_daemon_json(home: Path, data: object) -> None:
+    (home / "daemon.json").write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+    result = run_base(home)
+    assert (result.returncode, result.stdout) == (0, b"")
+
+
+def test_daemon_base_prints_nothing_without_daemon_json(home: Path) -> None:
+    result = run_base(home)
+    assert (result.returncode, result.stdout) == (0, b"")

@@ -3,11 +3,11 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Status } from '../../types'
-import { ASK_TOOL, askEverywhere } from './ask'
+import { ASK_TOOL, askEverywhere, pythonCommand } from './ask'
 import { begin, change, finishJob, quietly, readBoard, runningJobs, stationOfJob } from './board'
 import { drawPane } from './pane'
 import type { Coordinator, Plan, PlanPhase, StepStatus, Worker } from './pane'
-import { setupFrom } from './setup'
+import { baseOf, setupFrom } from './setup'
 import type { Setup } from './setup'
 import { stationsOf } from './stations'
 import { terminalBraille } from './terminal'
@@ -590,6 +590,18 @@ async function transcriptTick($: EngineInterface, activeTimer: Timer | null): Pr
   }
 }
 
+/** The transcript base from ~/.refract/daemon.json, read by a helper script that prints no token. */
+async function localDaemonBase($: EngineInterface): Promise<string | undefined> {
+  const env = await $.process.hookEnv()
+  const root = env.CLAUDE_PLUGIN_ROOT
+  if (!root) return undefined
+  const python = await pythonCommand($)
+  const ran = await $.process.run([python, `${root}/hooks/refract-daemon-base.py`], { env, timeoutMs: 5_000 })
+  const printed = ran.stdout.trim()
+  // baseOf reads an empty value as the default URL, so an empty output is no base.
+  return ran.exitCode === 0 && printed !== '' ? baseOf(printed) : undefined
+}
+
 /** Follows a job's transcript: a new job starts a new transcript, a finished one stops the reads. */
 function followTranscript($: EngineInterface, job: string | undefined): void {
   if (setup.base === undefined || job === undefined) {
@@ -732,6 +744,11 @@ export const register: Register = (on, options) => {
     await quietly(() => $.command.register({ name: COMMAND, description: 'Open the Refract pane' }))
     const jobId = await quietly(() => $.env.get('REFRACT_JOB_ID'))
     inWorker = typeof jobId === 'string' && jobId.length > 0
+    // A remote refract_url gives no transcript base: read the local daemon address instead.
+    if (setup.base === undefined && !inWorker) {
+      const base = await quietly(() => localDaemonBase($))
+      if (base !== undefined) setup = { ...setup, base }
+    }
     publishRoot = await resolveGitRoot($, sessionCwd)
     if (prevRoot !== null && gitRoot !== prevRoot) {
       workerRows = []

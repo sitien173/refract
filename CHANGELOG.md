@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Refract pane shows one checklist when the Coordinator steps name the plan board phases, such as `Phase 1: Store`. Each job row sits under its phase row as `└ impl · codex · step 2/5 Write tests`. Steps that name no phase, such as `Final audit`, stay in the list. The plan board heading shows `rev 6` in place of `r6`, and job rows show `step 2/5` in place of `2/5`.
+- The Refract pane reads job transcripts from the daemon address in `~/.refract/daemon.json` when `refract_url` is not a loopback address. A new helper script, `hooks/refract-daemon-base.py`, reads only `host` and `port` and prints no token. When no local address is found, the pane shows `Transcript off: no local daemon address in refract_url or ~/.refract/daemon.json` for the selected job.
 - A Claude Code `AskUserQuestion` call now shows in the terminal, on the dashboard, and in Telegram at the same time. The first answer wins, and a terminal answer closes the remote question. Before, the terminal dialog appeared only after the dashboard and Telegram wait ended. The Refract pane module now runs the relay, and `hooks.json` has no `PreToolUse` hook.
 
 ## 5.0.4 - 2026-12-21
