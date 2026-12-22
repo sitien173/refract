@@ -22,8 +22,8 @@ def windows_pythonw(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[li
     monkeypatch.setattr(entry.sys, "platform", "win32")
     monkeypatch.setattr(entry.sys, "executable", str(scripts / "pythonw.exe"))
     monkeypatch.setattr(entry.sys, "argv", ["C:\\refract\\__main__.py", "serve"])
-    monkeypatch.setattr(processes.os, "name", "nt")
-    monkeypatch.setattr(processes.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    # Patch the flags, not os.name: os.name "nt" makes pathlib build WindowsPath on Linux and macOS.
+    monkeypatch.setattr(processes, "detached_kwargs", lambda: {"creationflags": 0x200 | processes.CREATE_NO_WINDOW})
     seen: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(entry.subprocess, "Popen", lambda *args, **kwargs: seen.append((args, kwargs)))
     return seen, home

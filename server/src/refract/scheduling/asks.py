@@ -165,7 +165,8 @@ class AskRegistry:
         if row is None:
             return None
         entry = self._deadlines.get(row["id"])
-        expires_in_s = None if entry is None else max(0.0, entry[0] - self._clock())
+        # Rounded to milliseconds: float noise must not report more time than the timeout gave.
+        expires_in_s = None if entry is None else round(max(0.0, entry[0] - self._clock()), 3)
         return PendingQuestion(str(row["id"]), row["text"], expires_in_s)
 
     async def pending(self, job_id: str) -> PendingQuestion | None:
