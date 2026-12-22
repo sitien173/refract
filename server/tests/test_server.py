@@ -97,7 +97,10 @@ async def test_tool_surface_lists_exact_v3_contract() -> None:
         "board_read": {"path", "slug", "phase", "after", "limit", "post_ids", "view"},
         "board_write": {"path", "slug", "op", "data", "expected_revision"},
         "board_post": {"path", "slug", "kind", "body", "phase", "mentions"},
-        "checkpoint": {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths"},
+        "checkpoint": {
+            "path", "slug", "op", "phase", "label", "base", "target", "expected", "paths",
+            "source", "from_phase",
+        },
         "open_host_job": {"path", "session", "phase", "agent", "model", "prompt"},
         "close_host_job": {"job_id", "state", "result", "error"},
     }

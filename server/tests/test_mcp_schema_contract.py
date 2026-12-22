@@ -68,7 +68,7 @@ TOOL_SCHEMAS = {
     "board_write": ({"path", "slug", "op", "data", "expected_revision"}, {"path", "slug", "op", "data"}),
     "board_post": ({"path", "slug", "kind", "body", "phase", "mentions"}, {"path", "slug", "kind", "body"}),
     "checkpoint": (
-        {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths"},
+        {"path", "slug", "op", "phase", "label", "base", "target", "expected", "paths", "source", "from_phase"},
         {"path", "slug", "op"},
     ),
     "open_host_job": ({"path", "session", "phase", "agent", "model", "prompt"}, {"path", "session", "phase", "agent", "model", "prompt"}),
@@ -161,7 +161,11 @@ async def test_mcp_surface_is_exactly_twelve_tools_with_exact_input_schemas():
     assert tools["board_read"].input_schema["properties"]["post_ids"]["default"] == []
     assert tools["board_read"].input_schema["properties"]["view"]["enum"] == ["", "journal"]
     assert tools["board_read"].input_schema["properties"]["view"]["default"] == ""
-    assert tools["checkpoint"].input_schema["properties"]["op"]["enum"] == ["capture", "diff", "restore"]
+    assert tools["checkpoint"].input_schema["properties"]["op"]["enum"] == ["capture", "diff", "restore", "pull"]
+    assert tools["checkpoint"].input_schema["properties"]["source"]["enum"] == ["checkout", "workspace"]
+    assert tools["checkpoint"].input_schema["properties"]["source"]["default"] == "checkout"
+    assert tools["checkpoint"].input_schema["properties"]["from_phase"]["default"] is None
+    assert {"type": "integer", "minimum": 1} in tools["checkpoint"].input_schema["properties"]["from_phase"]["anyOf"]
     assert tools["checkpoint"].input_schema["properties"]["paths"]["default"] == []
     assert tools["open_host_job"].input_schema["properties"]["agent"]["enum"] == ["worker", "review"]
     assert tools["open_host_job"].input_schema["properties"]["phase"]["minimum"] == 1

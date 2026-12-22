@@ -31,6 +31,9 @@ This skill owns the folder-plan phase procedure. Load
    A single-phase wave runs steps 2 to 10 unchanged. A multi-phase wave runs
    through `waves.md`, emits one phase report per phase, and
    sets `BLOCKED` for a failed wave phase after the other phases close.
+   When the board `parallel` key is `workspaces`, skip wave selection: one invocation
+   runs every phase through [workspaces.md](../coordinating-work/references/workspaces.md),
+   emits one phase report per phase, and sets `BLOCKED` for a failed phase after the other phases close.
 2. **Check status.** Act on the board `status` per the Coordinator's Board
    table. A requested phase other than `current_phase` needs user
    confirmation.

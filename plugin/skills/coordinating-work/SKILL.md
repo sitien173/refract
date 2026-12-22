@@ -15,7 +15,9 @@ checkpoints, and the plan board. Workers edit files. You judge, record, and repo
 
 - **Slug**: the plan identity in `docs/plans/<slug>/`. Lowercase kebab-case,
   confirmed with the user when the first plan artifact is written, fixed once
-  the board exists. The slug is also the board slug and the `session`.
+  the board exists. The slug is also the board slug and the `session`. Refract
+  runs each board phase job under the session `<slug>:phase:<N>`, so pass the
+  plain slug: `submit` rejects a `session` that contains `:phase:`.
 - **`<N>`**: the phase number.
 - **Plan files**: `PLAN.md` and `DESIGN.md` in `docs/plans/<slug>/`. These are
   the only project files you edit during a plan.
@@ -38,6 +40,10 @@ checkpoints, and the plan board. Workers edit files. You judge, record, and repo
 - **Rigor** decides which gates run: `quick`, `reviewed`, `planned`, or `full`.
   Read [references/rigor.md](references/rigor.md) for the gate matrix and the
   status rules.
+- **Parallel** decides how the phases of a plan run: `wave` by default, or
+  `workspaces` when the `PLAN.md` header says `**Parallel:** workspaces` and the
+  board key `parallel` is `workspaces`. Executor `external` only. Read
+  [references/workspaces.md](references/workspaces.md).
 
 The Refract calls below describe Executor `external`. Other Executors run the
 same gates and checkpoint rules through `executors.md`. Under `subagent` and
@@ -85,7 +91,8 @@ commits, resets, or checks Git state.
   secret-bearing files as out of scope in the phase prompt.
 - Submit sequential jobs one at a time. Verify each result before the next.
   Jobs of a multi-phase wave are the sole exception; see
-  [references/waves.md](references/waves.md).
+  [references/waves.md](references/waves.md). Phases of a `workspaces` plan run in
+  their own workspaces per [references/workspaces.md](references/workspaces.md).
 - Make no commit, branch, ref, or history rewrite during a plan. The only Git
   write is the optional end commit in
   [checkpoints.md](references/checkpoints.md#consolidation).
@@ -109,6 +116,7 @@ commits, resets, or checks Git state.
 | Phase row names a job | That job active | Wait for it. No source edits. |
 | Phase row names a job | That job terminal, also `interrupted` after a daemon restart | Capture a `candidate` when none exists after that job. Read its result and resume at its gate. |
 | No pending job | None active | Continue from `next_action`. |
+| Board `parallel` is `workspaces` | Any | Resume per [workspaces.md](references/workspaces.md#wait-and-resume). |
 | Any | Active job of this session absent from the board | Stop. Report the job ID and ask. |
 | `board_write` returned `invalid_state` for a stale revision | Any | Read the board again, apply your change to the new state, and write again. |
 | Any other combination | | Stop. Report the board, job, and checkpoint states and ask. |
@@ -160,6 +168,7 @@ and the phase `base` capture.
 |---|---|
 | `TASK_COMPLETE` | Run phase validation. The candidate counts for review only after phase validation passes. |
 | `BLOCKED` | The candidate does not count. Answer each `CLARIFICATIONS NEEDED` item from the plan or the user, then submit one resumed job carrying only the answers. For an escalation item, apply a remedy below instead. |
+| `WAITING phase:<M>` | Valid only in workspace mode. Set the phase `waiting` and resume it per [workspaces.md](references/workspaces.md#procedure). |
 | `CONTINUE_CONTEXT` | Validate what exists. Submit one resumed job saying "Continue Phase <N>". |
 | ERP block or `NEXT` missing | Submit one resumed job asking for the ERP response of the current state. |
 | Job failed, cancelled, or interrupted | Partial changes remain on disk, and the candidate diff shows them. Report them, then read `failure_kind` and apply [Recovery](references/tool-contract.md#recovery): `submit(from_job=<job id>)` once onto `next_target` if the prompt and file set still hold; otherwise submit a new job. The server already retries, opens a fresh session, and falls back on its own when `replay_safe`, and it resumes once after an eligible transient provider error, as the tool contract describes. |

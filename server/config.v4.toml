@@ -35,6 +35,15 @@ patch_exclude = ["example-generated/"]
 [telegram]
 user_id = 123456789
 
+[[workspace_setup]]
+root = "/path/to/example-project"
+copy = [".env.example"]
+timeout_s = 900
+
+[[workspace_setup.commands]]
+cwd = "."
+argv = ["replace-me", "install"]
+
 # ------------------------------- Claude_Code ------------------------------------------
 
 [[targets]]

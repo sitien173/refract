@@ -128,6 +128,10 @@ class Database(BoardMethods):
     def set_pgid(self, job_id: str, pgid: int) -> None:
         jobs.set_pgid(self._connection, job_id, pgid)
 
+    def set_job_workspace_root(self, job_id: str, root: str) -> None:
+        """Record the workspace directory that the job runs in; a job without one runs in the checkout."""
+        jobs.set_workspace_root(self._connection, job_id, root)
+
     def set_job_dismissed(self, job_id: str, dismissed: bool) -> str:
         return jobs.set_dismissed(self._connection, job_id, dismissed)
 
@@ -258,6 +262,10 @@ class Database(BoardMethods):
         """Return active job records, the newest terminal records, and the count of older terminal jobs."""
         active, recent, older = jobs.overview(self._connection, project_id, recent_limit)
         return active, recent, older
+
+    def checkout_job_active(self, project_id: str) -> bool:
+        """True when a queued or running job of the project runs in the checkout, not in a workspace."""
+        return jobs.checkout_active(self._connection, project_id)
 
     def _result_text(self, row: dict[str, Any] | sqlite3.Row) -> str:
         if row["content_pruned"]:

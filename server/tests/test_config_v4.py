@@ -292,7 +292,12 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     import tomllib
     from pathlib import Path
 
-    from refract.config.models import SelectionFile, TargetFile
+    from refract.config.models import (
+        SelectionFile,
+        SetupCommandFile,
+        TargetFile,
+        WorkspaceSetupFile,
+    )
 
     monkeypatch.setenv("REFRACT_HOME", str(tmp_path))
     path = Path(__file__).resolve().parents[1] / "config.v4.toml"
@@ -312,6 +317,26 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
     assert config.remote_access is False
     assert raw["telegram"] == {"user_id": 123456789}
     assert config.telegram_user_id == 123456789
+    assert len(raw["workspace_setup"]) == 1
+    assert set().union(*(set(item) for item in raw["workspace_setup"])) == set(
+        WorkspaceSetupFile.model_fields
+    )
+    assert set().union(
+        *(set(cmd) for item in raw["workspace_setup"] for cmd in item["commands"])
+    ) == set(SetupCommandFile.model_fields)
+    (setup,) = config.workspace_setup
+    assert setup.root == raw["workspace_setup"][0]["root"]
+    assert setup.copy == tuple(raw["workspace_setup"][0]["copy"])
+    assert setup.timeout_s == raw["workspace_setup"][0]["timeout_s"]
+    assert [(cmd.cwd, cmd.argv) for cmd in setup.commands] == [
+        (cmd["cwd"], tuple(cmd["argv"])) for cmd in raw["workspace_setup"][0]["commands"]
+    ]
+    assert "example" in setup.root
+    assert all("example" in item or "replace-me" in item for item in setup.copy)
+    assert all(
+        any("example" in arg or "replace-me" in arg for arg in cmd.argv)
+        for cmd in setup.commands
+    )
     assert config.quota_threshold_percent == 95
     assert config.quota_poll_interval_s == 300
     assert config.default_strategy == "quota-first"
@@ -1167,3 +1192,18 @@ def test_example_v4_config_has_base_name_agy_target_with_reasoning(tmp_path, mon
     assert len(matches) == 1
     assert matches[0].args == ("--print-timeout", "60m")
     assert matches[0].env == {"REFRACT_DISABLE": "1"}
+
+
+def test_workspace_setup_models_keep_the_models_import_path() -> None:
+    from refract.config import models, workspace_setup
+
+    for name in (
+        "DEFAULT_WORKSPACE_SETUP_TIMEOUT_S",
+        "SetupCommand",
+        "SetupCommandFile",
+        "WorkspaceSetup",
+        "WorkspaceSetupFile",
+    ):
+        assert getattr(models, name) is getattr(workspace_setup, name)
+    # workspace_setup.py repeats the base model because models.py imports it.
+    assert workspace_setup._Model.model_config == models._Model.model_config

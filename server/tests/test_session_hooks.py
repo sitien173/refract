@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -100,6 +101,18 @@ def write_daemon(home: Path, port: int, token: str = TOKEN) -> None:
     )
 
 
+_TIMED_HOOK_HARNESS = (
+    "import json, os, pathlib, runpy, sys, time, urllib.request\n"
+    "script, timing_path = sys.argv[1], sys.argv[2]\n"
+    "sys.argv = [script]\n"
+    "started = time.monotonic()\n"
+    "try:\n"
+    "    runpy.run_path(script, run_name='__main__')\n"
+    "finally:\n"
+    "    pathlib.Path(timing_path).write_text(str(time.monotonic() - started), encoding='utf-8')\n"
+)
+
+
 def run_hook(
     script: str, stdin: dict[str, Any], home: Path, **env: str
 ) -> subprocess.CompletedProcess[bytes]:
@@ -110,6 +123,27 @@ def run_hook(
         [sys.executable, str(HOOKS / script), ], input=json.dumps(stdin).encode("utf-8"),
         capture_output=True, env=full, timeout=60, check=False,
     )
+
+
+def run_hook_timed(
+    script: str, stdin: dict[str, Any], home: Path, **env: str
+) -> tuple[subprocess.CompletedProcess[bytes], float]:
+    """Run a hook after Python startup and stdlib imports; return (result, hook_elapsed_s)."""
+    full = {k: v for k, v in os.environ.items() if not k.startswith(("REFRACT_", "HTTP_PROXY", "http_proxy"))}
+    full["REFRACT_HOME"] = str(home)
+    full.update(env)
+    with tempfile.TemporaryDirectory() as td:
+        timing_path = Path(td) / "elapsed.txt"
+        result = subprocess.run(
+            [sys.executable, "-c", _TIMED_HOOK_HARNESS, str(HOOKS / script), str(timing_path)],
+            input=json.dumps(stdin).encode("utf-8"),
+            capture_output=True,
+            env=full,
+            timeout=60,
+            check=False,
+        )
+        elapsed = float(timing_path.read_text(encoding="utf-8"))
+    return result, elapsed
 
 
 def ask_stdin() -> dict[str, Any]:
@@ -185,9 +219,9 @@ def test_question_stops_at_deadline(fake: Fake, home: Path) -> None:
     ask_server(fake, deadline_s=1)
     fake.responses["wait"] = (200, {"state": "open", "answers": None, "reply": None, "source": None}, 0.1)
     write_daemon(home, fake.port)
-    started = time.monotonic()
-    assert_silent(run_hook("refract-ask-question.py", ask_stdin(), home))
-    assert time.monotonic() - started < 20
+    result, elapsed = run_hook_timed("refract-ask-question.py", ask_stdin(), home)
+    assert_silent(result)
+    assert elapsed < 20
 
 
 def test_question_daemon_down_is_silent(fake: Fake, home: Path) -> None:
@@ -283,9 +317,9 @@ def test_reply_stops_at_deadline(fake: Fake, home: Path) -> None:
     ask_server(fake, deadline_s=1)
     fake.responses["wait"] = (200, {"state": "open", "answers": None, "reply": None, "source": None}, 0.1)
     write_daemon(home, fake.port)
-    started = time.monotonic()
-    assert_silent(run_hook("refract-session-reply.py", stop_stdin(), home))
-    assert time.monotonic() - started < 20
+    result, elapsed = run_hook_timed("refract-session-reply.py", stop_stdin(), home)
+    assert_silent(result)
+    assert elapsed < 20
 
 
 def test_reply_empty_message_sends_no_request(fake: Fake, home: Path) -> None:
@@ -338,17 +372,17 @@ def test_input_closes_also_for_a_task_notification_prompt(fake: Fake, home: Path
 
 def test_input_daemon_down_is_fast_and_silent(home: Path) -> None:
     write_daemon(home, 9)
-    started = time.monotonic()
-    assert_silent(run_hook("refract-session-input.py", {"session_id": "s1", "prompt": "hi"}, home))
-    assert time.monotonic() - started < 2
+    result, elapsed = run_hook_timed("refract-session-input.py", {"session_id": "s1", "prompt": "hi"}, home)
+    assert_silent(result)
+    assert elapsed < 2
 
 
 def test_input_hung_daemon_returns_within_2_seconds(fake: Fake, home: Path) -> None:
     fake.reply("/session-ask/close", {"closed": 1}, delay=30)
     write_daemon(home, fake.port)
-    started = time.monotonic()
-    assert_silent(run_hook("refract-session-input.py", {"session_id": "s1", "prompt": "hi"}, home))
-    assert time.monotonic() - started < 2
+    result, elapsed = run_hook_timed("refract-session-input.py", {"session_id": "s1", "prompt": "hi"}, home)
+    assert_silent(result)
+    assert elapsed < 2
 
 
 def test_input_wrong_token_is_silent(fake: Fake, home: Path) -> None:

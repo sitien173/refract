@@ -46,6 +46,8 @@ from refract.store.database import Database
 COPYABLE_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 HOST_AGENTS = ("worker", "review")
 HOST_BACKEND = "claude"
+# `store.sessions.phase_session` builds `<session>:phase:<N>`; a caller session with this marker would share that key.
+PHASE_SESSION_MARKER = ":phase:"
 
 
 def validate_agent_request(agent_name: str, prompt: str) -> tuple[str, str]:
@@ -64,6 +66,18 @@ def validate_agent_request(agent_name: str, prompt: str) -> tuple[str, str]:
             next_action="Correct the agent or prompt and call submit again.",
         )
     return agent, resolved_prompt
+
+
+def validate_session(session: str) -> str:
+    """Return the stripped session; reject one that holds the marker `phase_session` adds to board phase jobs."""
+    name = session.strip()
+    if PHASE_SESSION_MARKER in name:
+        raise OrchestrationError(
+            f"Session {name!r} contains {PHASE_SESSION_MARKER!r}, which Refract reserves for board phase jobs.",
+            code="invalid_request",
+            next_action=f"Pass a session name that does not contain {PHASE_SESSION_MARKER!r}, then call submit again.",
+        )
+    return name
 
 
 def validate_review_of(review_of: Sequence[str]) -> tuple[str, ...]:
@@ -185,7 +199,8 @@ class Admission:
         project = self._open_project(project_id)
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
-        board_id = None if phase is None else self._board_phase(project.id, session.strip() or agent, phase)
+        session = validate_session(session)
+        board_id = None if phase is None else self._board_phase(project.id, session or agent, phase, host=False)
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
@@ -217,7 +232,7 @@ class Admission:
             profile=selected_profile,
             prompt=resolved_prompt,
             plan_json=json.dumps(execution_plan_data(plan), ensure_ascii=False),
-            session=session.strip() or plan.agent,
+            session=session or plan.agent,
             fresh=fresh,
             from_job=from_job,
             board_id=board_id,
@@ -271,14 +286,17 @@ class Admission:
         with self.lock:
             project = self._open_project(project_id)
             slug = session.strip()
-            board_id = self._board_phase(project.id, slug, phase)
+            board_id = self._board_phase(project.id, slug, phase, host=True)
             return self.database.open_host_job(
                 job_id=job_id, project_id=project.id, agent=agent, session=slug, prompt=prompt.strip(),
                 plan_json=json.dumps(plan, ensure_ascii=False), board_id=board_id, phase=phase, model=model,
             )
 
-    def _board_phase(self, project_id: str, slug: str, phase: int) -> str:
-        """Return the ID of the board named by the session slug; raise invalid_request without that board or phase."""
+    def _board_phase(self, project_id: str, slug: str, phase: int, *, host: bool) -> str:
+        """Return the ID of the board named by the session slug; raise invalid_request without that board or phase.
+
+        A `workspaces` board has no host jobs, and each of its phases needs a `base_checkpoint` to build its workspace.
+        """
         board = self.database.board(project_id, slug)
         if board is None:
             raise OrchestrationError(
@@ -286,12 +304,26 @@ class Admission:
                 code="invalid_request",
                 next_action="Create the board with board_write op=create, then pass its slug as session.",
             )
-        if all(item.number != phase for item in board.phases):
+        view = next((item for item in board.phases if item.number == phase), None)
+        if view is None:
             raise OrchestrationError(
                 f"Phase {phase} does not exist on board {slug!r}.",
                 code="invalid_request",
                 next_action="Pass a phase number from board_read.",
             )
+        if board.state.get("parallel") == "workspaces":
+            if host:
+                raise OrchestrationError(
+                    f"Board {slug!r} runs its phases in workspaces, which have no host jobs.",
+                    code="invalid_request",
+                    next_action="Call submit with phase for a job that the server runs in the phase workspace.",
+                )
+            if not view.base_checkpoint:
+                raise OrchestrationError(
+                    f"Phase {phase} of board {slug!r} has no base_checkpoint, so it has no workspace.",
+                    code="invalid_request",
+                    next_action="Capture a checkpoint and set base_checkpoint of the phase with board_write op=phase, then call submit again.",
+                )
         return board.id
 
     def prepare_from_job(

@@ -13,11 +13,15 @@ import {
   formatAgo,
   hasBlockers,
   indexBoardJobs,
+  isActivePhase,
   latestCoordinatorPost,
   nextActionOf,
+  PHASE_STATUSES,
   phaseProgress,
+  phaseStatusInfo,
   postFilterOptions,
   postJob,
+  postKindTone,
   postPreview,
   sortBoardJobs,
 } from "./board";
@@ -109,6 +113,28 @@ describe("board status and phases", () => {
     });
   });
 
+  it("describes the waiting and accepted phase statuses and keeps the other descriptions", () => {
+    expect(phaseStatusInfo("waiting")).toEqual({ meaning: "Waiting for a handoff of a dependency", tone: "warning" });
+    expect(phaseStatusInfo("accepted")).toEqual({ meaning: "Reviewed; waiting for integration", tone: "primary" });
+    expect(phaseStatusInfo("done")).toEqual({ meaning: "Accepted", tone: "success" });
+    expect(phaseStatusInfo("requeued")).toEqual({ meaning: "Queued to run again", tone: "warning" });
+    expect(phaseStatusInfo("weird")).toEqual({ meaning: null, tone: "muted" });
+    for (const status of PHASE_STATUSES) expect(phaseStatusInfo(status).meaning).not.toBeNull();
+  });
+
+  it("counts waiting and accepted phases as active and leaves todo and done phases out", () => {
+    for (const status of ["waiting", "accepted"]) expect(isActivePhase(phase(1, status))).toBe(true);
+    for (const status of ["todo", "done", "blocked"]) expect(isActivePhase(phase(1, status))).toBe(false);
+    const open = defaultOpenPhases(board({ current_phase: 0, phases: [phase(1, "todo"), phase(2, "waiting"), phase(3, "accepted"), phase(4, "done")] }));
+    expect([...open].sort()).toEqual([2, 3]);
+  });
+
+  it("counts the new statuses in workflow order between the statuses that surround them", () => {
+    const progress = phaseProgress([phase(1, "done"), phase(2, "accepted"), phase(3, "reviewing"), phase(4, "waiting"), phase(5, "implementing"), phase(6, "todo")]);
+    expect(progress.counts.map((item) => item.status)).toEqual(["todo", "implementing", "waiting", "reviewing", "accepted", "done"]);
+    expect(progress.done).toBe(1);
+  });
+
   it("reports blockers only from a BLOCKED status or blocked phases", () => {
     const clear = blockersOf(board({ state: { next_action: "Execute Phase 2" } }));
     expect(clear).toEqual({ boardBlocked: false, needed: null, phases: [] });
@@ -168,6 +194,22 @@ describe("board jobs and posts", () => {
       ],
       kinds: ["decision", "note"],
     });
+  });
+
+  it("offers the handoff kind as a filter and keeps only handoff posts when it is chosen", () => {
+    const posts = [post(1, { phase: 1, kind: "handoff" }), post(2, { phase: 2, kind: "note" }), post(3, { phase: 1, kind: "handoff" })];
+    const all = { phase: "all", author: "all", kind: "all" };
+    expect(postFilterOptions(posts).kinds).toEqual(["handoff", "note"]);
+    expect(filterPosts(posts, { ...all, kind: "handoff" }, "oldest").map((item) => item.id)).toEqual([1, 3]);
+  });
+
+  it("tones a handoff post like a decision and keeps the tones of the other kinds", () => {
+    expect(postKindTone("handoff")).toBe("primary");
+    expect(postKindTone("decision")).toBe("primary");
+    expect(postKindTone("question")).toBe("warning");
+    expect(postKindTone("result")).toBe("success");
+    expect(postKindTone("note")).toBe("muted");
+    expect(postKindTone("unknown-kind")).toBe("muted");
   });
 
   it("labels a post by a board job with the worker agent and job title, and keeps the job ID for other jobs", () => {

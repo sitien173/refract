@@ -652,6 +652,219 @@ async def test_driver_threading_cancel_reaches_worker_child(tmp_path, monkeypatc
     assert _process_gone(pid)
 
 
+def _child_pids(parent_pid: int) -> list[int]:
+    """Return direct child PIDs of ``parent_pid`` on Windows (empty list on POSIX)."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    class _ProcessEntry32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry32W)]
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if snap == ctypes.c_void_p(-1).value:
+        return []
+    try:
+        entry = _ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(_ProcessEntry32W)
+        found: list[int] = []
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                if entry.th32ParentProcessID == parent_pid:
+                    found.append(int(entry.th32ProcessID))
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+        return found
+    finally:
+        kernel32.CloseHandle(snap)
+
+
+def _process_tree_pids(root_pid: int) -> set[int]:
+    seen = {root_pid}
+    stack = [root_pid]
+    while stack:
+        current = stack.pop()
+        for child in _child_pids(current):
+            if child not in seen:
+                seen.add(child)
+                stack.append(child)
+    return seen
+
+
+def _wait_pids_gone(pids: set[int], timeout_s: float = 5.0) -> set[int]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        alive = {pid for pid in pids if not _process_gone(pid)}
+        if not alive:
+            return set()
+        time.sleep(0.05)
+    return {pid for pid in pids if not _process_gone(pid)}
+
+
+def test_contract_daemon_ends_process_tree_on_start_timeout_and_stop(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    from refract.runner.processes import kill_process_tree, process_group_kwargs
+    from tests.contract.conftest import ContractDaemon
+
+    # 1. Start timeout: the real ContractDaemon tree (launcher + child interpreter) must end.
+    timeout_dir = tmp_path / "timeout"
+    timeout_dir.mkdir()
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+    timeout_pids: set[int] = set()
+
+    def tracking_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", tracking_popen)
+    timeout_daemon = ContractDaemon(timeout_dir)
+    real_http = timeout_daemon.http_request
+
+    def spying_http(*args, **kwargs):
+        if spawned:
+            timeout_pids.update(_process_tree_pids(spawned[-1].pid))
+        return real_http(*args, **kwargs)
+
+    timeout_daemon.http_request = spying_http  # type: ignore[method-assign]
+    try:
+        with pytest.raises(TimeoutError):
+            timeout_daemon.start(timeout_s=0.3)
+        assert spawned
+        timeout_pids.update(_process_tree_pids(spawned[-1].pid))
+        alive = _wait_pids_gone(timeout_pids)
+        assert not alive, f"Daemon tree leaked after start timeout: {sorted(alive)}"
+    finally:
+        for pid in timeout_pids | {p.pid for p in spawned}:
+            kill_process_tree(pid)
+        timeout_daemon.stop(kill=True)
+
+    # 2. Stop: a running real ContractDaemon tree (launcher + child interpreter) must end.
+    stop_dir = tmp_path / "stop"
+    stop_dir.mkdir()
+    stop_daemon = ContractDaemon(stop_dir)
+    stop_pids: set[int] = set()
+    try:
+        stop_daemon.start()
+        assert stop_daemon.process is not None
+        stop_pids = _process_tree_pids(stop_daemon.process.pid)
+        stop_daemon.stop()
+        alive = _wait_pids_gone(stop_pids)
+        assert not alive, f"Daemon tree leaked after stop: {sorted(alive)}"
+    finally:
+        for pid in stop_pids:
+            kill_process_tree(pid)
+        stop_daemon.stop(kill=True)
+
+    # 3. Stop with grandchild: even if a parent spawns a child process, stop() ends the whole tree.
+    grandchild_dir = tmp_path / "grandchild"
+    grandchild_dir.mkdir()
+    pid_file = grandchild_dir / "child.pid"
+    parent_script = grandchild_dir / "parent.py"
+    parent_script.write_text(
+        "import subprocess, sys, time\n"
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(child.pid))\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    tree_daemon = ContractDaemon(grandchild_dir)
+    tree_pids: set[int] = set()
+    try:
+        tree_daemon.process = real_popen(
+            [sys.executable, str(parent_script)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **process_group_kwargs(),
+        )
+        tree_pids.add(tree_daemon.process.pid)
+        deadline = time.monotonic() + 10.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pid_file.exists()
+        child_pid = int(pid_file.read_text(encoding="utf-8"))
+        tree_pids.add(child_pid)
+        tree_daemon.stop()
+        alive = _wait_pids_gone(tree_pids)
+        assert not alive, f"Daemon grandchild leaked after stop: {sorted(alive)}"
+    finally:
+        for pid in tree_pids:
+            kill_process_tree(pid)
+        tree_daemon.stop(kill=True)
+
+
+@pytest.mark.asyncio
+async def test_driver_cancel_tree_cleanup_platform_contract(tmp_path, monkeypatch) -> None:
+    import coding_agent_cli
+    from coding_agent_cli import Diagnostic, ErrorCode, Outcome, Result
+
+    import refract.runner.drivers as drivers_module
+    from refract.config import TargetConfig
+
+    events: list[str] = []
+    monkeypatch.setattr(drivers_module, "kill_process_tree", lambda pid: events.append(f"kill:{pid}"))
+    cancel_event = CancelEvent()
+
+    async def fake_run(request, *, on_event=None, cancel=None, on_spawn=None):
+        assert on_spawn is not None
+        assert cancel is not None
+        spawned = on_spawn(4242)
+        if spawned is not None:
+            await spawned
+        cancel_event.set()
+        await cancel.wait()
+        events.append("cancel_seen")
+        return Result(
+            outcome=Outcome.RETRYABLE,
+            error=Diagnostic(code=ErrorCode.EXECUTION_ERROR, message="killed"),
+        )
+
+    async def fake_on_spawn(pid: int) -> None:
+        events.append(f"spawn:{pid}")
+
+    monkeypatch.setattr(coding_agent_cli, "run", fake_run)
+    result = await drivers_module.DriverRegistry().execute(
+        target=TargetConfig(id="claude", backend="claude"),
+        prompt="p",
+        cwd=tmp_path,
+        session_id="",
+        timeout_s=0,
+        cancel_event=cancel_event,
+        on_spawn=fake_on_spawn,
+    )
+
+    if sys.platform == "win32":
+        assert events == ["spawn:4242", "kill:4242", "cancel_seen"]
+        assert result.outcome == "CANCELLED"
+        assert result.error_code == "cancelled"
+        assert result.error == "run cancelled"
+    else:
+        assert events == ["spawn:4242", "cancel_seen"]
+        assert result.outcome == "RETRYABLE"
+
+
 @pytest.mark.asyncio
 async def test_driver_rejects_unrecognized_backend_without_fallthrough(tmp_path) -> None:
     import refract.runner.drivers as drivers_module

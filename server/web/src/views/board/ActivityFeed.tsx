@@ -15,8 +15,8 @@ import {
   phaseLabel,
   postFilterOptions,
   postJob,
+  postKindTone,
   postPreview,
-  type Tone,
   UNKNOWN,
   WHOLE_BOARD,
 } from "../../lib/board";
@@ -34,9 +34,6 @@ export type ActivityFeedProps = {
   onSelect: (id: number) => void;
   onNavigate: (path: string) => void;
 };
-
-const KIND_TONE: Record<string, Tone> = { decision: "primary", question: "warning", answer: "primary", result: "success", review: "primary" };
-const kindTone = (kind: string): Tone => KIND_TONE[kind] ?? "muted";
 
 const NO_FILTER: PostFilter = { phase: ALL, author: ALL, kind: ALL };
 const ORDERS: [PostOrder, string][] = [
@@ -222,7 +219,7 @@ export function ActivityFeed({ board, posts, jobs, now, selectedId, onSelect, on
                         className={`flex w-full min-w-0 flex-col gap-1 rounded-md border p-3 text-left text-sm hover:bg-accent ${active ? "border-primary bg-primary/5" : "border-border"}`}
                       >
                         <span className="flex flex-wrap items-center gap-2">
-                          <StatusBadge tone={kindTone(post.kind)}>{post.kind}</StatusBadge>
+                          <StatusBadge tone={postKindTone(post.kind)}>{post.kind}</StatusBadge>
                           <span className="min-w-0 font-semibold break-words">{authorLabel(post, jobIndex, board.phases)}</span>
                         </span>
                         <span className="break-words">{postPreview(post.body)}</span>

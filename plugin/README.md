@@ -167,9 +167,9 @@ The rules live in `skills/coordinating-work/references/executors.md` and
 
 ## Plan board
 
-Posts have 9 kinds: `prompt`, `note`, `journal`, `review`, `message`, `decision`,
-`result`, `question`, and `answer`. Workers post only `note` and `message`. The
-server writes `result` (one for each succeeded job), `question`, and `answer`. The
+Posts have 10 kinds: `prompt`, `note`, `journal`, `review`, `message`, `decision`,
+`result`, `question`, `answer`, and `handoff`. Workers post only `note` and `message`. The
+server writes `result` (one for each succeeded job), `question`, `answer`, and `handoff`. The
 plugin writes no new `journal` posts. `board_read` returns post headers, the debt
 rows, and, with `view="journal"` and a phase, the phase journal. Debt and completed
 phases are rows: `board_write` has `debt_add` and `debt_remove`, and `op=phase`

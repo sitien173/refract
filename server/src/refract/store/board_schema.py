@@ -1,4 +1,4 @@
-"""Board tables: the v9 DDL for boards, phases, posts, mentions, reads, claims, checkpoints, and debt, and the frozen v8 DDL."""
+"""Board tables: the v11 DDL for boards, phases, posts, mentions, reads, claims, checkpoints, debt, workspaces, and pulls, plus frozen v8/v10 DDL."""
 
 from __future__ import annotations
 
@@ -7,20 +7,38 @@ def _in(values: tuple[str, ...]) -> str:
     return ", ".join(f"'{value}'" for value in values)
 
 
+# Frozen: the schema 8-10 phase statuses and schema 9-10 post kinds that older migrations create. Never edit them.
+_PHASE_STATUSES_V10 = ("todo", "implementing", "implemented", "reviewing", "done", "blocked", "requeued")
+_POST_KINDS_V10 = ("prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer")
 BOARD_STATUSES = ("ACTIVE", "BLOCKED", "DONE")
-PHASE_STATUSES = ("todo", "implementing", "implemented", "reviewing", "done", "blocked", "requeued")
-POST_KINDS = ("prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer")
+PHASE_STATUSES = (*_PHASE_STATUSES_V10, "waiting", "accepted")
+POST_KINDS = (*_POST_KINDS_V10, "handoff")
+CHECKPOINT_SOURCES = ("checkout", "workspace")
+WORKSPACE_STATES = ("creating", "ready", "failed", "removing", "removed")
 REVIEW_STATUSES = ("PASS", "PASS_WITH_DEBT", "FAIL")
 JOB_OWNERS = ("daemon", "host")
 AUTHOR_KINDS = ("coordinator", "job", "user")
 JOB_BOARD_COLUMNS = ("board_id TEXT", "phase INTEGER")
 JOB_OWNER_COLUMN = f"owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ({_in(JOB_OWNERS)}))"
+JOB_WORKSPACE_ROOT_COLUMN = "workspace_root TEXT"
+CHECKPOINT_SOURCE_COLUMN = f"source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ({_in(CHECKPOINT_SOURCES)}))"
 PHASE_V9_COLUMNS = (
     "summary TEXT",
     f"spec_status TEXT CHECK (spec_status IS NULL OR spec_status IN ({_in(REVIEW_STATUSES)}))",
     f"quality_status TEXT CHECK (quality_status IS NULL OR quality_status IN ({_in(REVIEW_STATUSES)}))",
 )
+# Frozen: schema 9-10 posts DDL imported by `schema_v9.py`. Never edit it; change `POSTS_DDL_V11` for v11+.
 POSTS_DDL = f"""CREATE TABLE posts (
+    id INTEGER PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    phase INTEGER,
+    author_kind TEXT NOT NULL CHECK (author_kind IN ({_in(AUTHOR_KINDS)})),
+    author_job_id TEXT,
+    kind TEXT NOT NULL CHECK (kind IN ({_in(_POST_KINDS_V10)})),
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)"""
+POSTS_DDL_V11 = f"""CREATE TABLE posts (
     id INTEGER PRIMARY KEY,
     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     phase INTEGER,
@@ -64,7 +82,7 @@ BOARD_DDL_V8 = (
     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number >= 1),
     title TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ({_in(PHASE_STATUSES)})),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ({_in(_PHASE_STATUSES_V10)})),
     files_json TEXT NOT NULL DEFAULT '[]',
     depends_json TEXT NOT NULL DEFAULT '[]',
     base_checkpoint TEXT,
@@ -135,7 +153,40 @@ PHASES_DDL = f"""CREATE TABLE phases (
     {_PHASE_V9_COLUMNS_SQL},
     PRIMARY KEY (board_id, number)
 )"""
+CHECKPOINTS_DDL = f"""CREATE TABLE checkpoints (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    phase INTEGER,
+    label TEXT NOT NULL,
+    manifest_sha TEXT NOT NULL,
+    files INTEGER NOT NULL CHECK (files >= 0),
+    bytes INTEGER NOT NULL CHECK (bytes >= 0),
+    created_at TEXT NOT NULL,
+    {CHECKPOINT_SOURCE_COLUMN}
+)"""
+WORKSPACES_DDL = f"""CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY,
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    phase INTEGER NOT NULL,
+    root TEXT NOT NULL,
+    base_checkpoint TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ({_in(WORKSPACE_STATES)})),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (board_id, phase),
+    FOREIGN KEY (board_id, phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
+)"""
+PULLS_DDL = """CREATE TABLE pulls (
+    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    consumer_phase INTEGER NOT NULL,
+    producer_phase INTEGER NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (board_id, consumer_phase, producer_phase),
+    FOREIGN KEY (board_id, consumer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE,
+    FOREIGN KEY (board_id, producer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
+)"""
 BOARD_DDL = (
-    _BOARDS, PHASES_DDL, POSTS_DDL, _MENTIONS, _READS, _CLAIMS, _CHECKPOINTS, BOARD_DEBT_DDL[0],
-    *POSTS_INDEX_DDL, _MENTIONS_INDEX, _CLAIMS_INDEX, _CHECKPOINTS_INDEX, BOARD_DEBT_DDL[1],
+    _BOARDS, PHASES_DDL, POSTS_DDL_V11, _MENTIONS, _READS, _CLAIMS, CHECKPOINTS_DDL, BOARD_DEBT_DDL[0],
+    WORKSPACES_DDL, PULLS_DDL, *POSTS_INDEX_DDL, _MENTIONS_INDEX, _CLAIMS_INDEX, _CHECKPOINTS_INDEX, BOARD_DEBT_DDL[1],
 )

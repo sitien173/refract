@@ -2554,6 +2554,22 @@ async def test_capability_check_before_submission_with_final_only_fallback(tmp_p
         await runtime.close()
 
 
+def _widen_capability_probe_timeout(monkeypatch: pytest.MonkeyPatch, probe_timeout_s: float = 16.0) -> None:
+    """Widen CliDriver.check's hardcoded 5 s probe timeout to its outer asyncio.timeout(16) cap.
+
+    Under Windows load, pwsh.exe + venv Python startup can exceed 5 s. Keeping the
+    cap at 16 s matches the outer asyncio.timeout(16) in coding_agent_cli.driver.CliDriver.check.
+    """
+    import coding_agent_cli.driver as cli_driver
+
+    real_run_transport = cli_driver.run_transport
+
+    async def widened_run_transport(*args: Any, timeout_s: float | None = None, **kwargs: Any) -> Any:
+        return await real_run_transport(*args, timeout_s=max(timeout_s or 0.0, probe_timeout_s), **kwargs)
+
+    monkeypatch.setattr(cli_driver, "run_transport", widened_run_transport)
+
+
 def test_structured_streaming_invokes_help_probe_and_detects_support(tmp_path, monkeypatch) -> None:
     """Default capability probe invokes configured --help command and detects supported structured mode."""
     from refract.runner.drivers import DriverRegistry
@@ -2580,6 +2596,8 @@ def test_structured_streaming_invokes_help_probe_and_detects_support(tmp_path, m
         "shutil.which",
         lambda name, *args, **kwargs: str(fake_cli) if name == "claude" else previous(name, *args, **kwargs),
     )
+
+    _widen_capability_probe_timeout(monkeypatch)
 
     assert asyncio.run(registry.supports_structured_streaming(target)) is True
     assert marker.read_text(encoding="utf-8").strip() == "called"
@@ -2608,6 +2626,8 @@ def test_structured_streaming_probe_launches_windows_shim_through_prepare_comman
         lambda name, *args, **kwargs: str(fake_cli) if name == "claude" else previous(name, *args, **kwargs),
     )
 
+    _widen_capability_probe_timeout(monkeypatch)
+
     assert asyncio.run(DriverRegistry().supports_structured_streaming(TargetConfig(id="t", backend="claude"))) is True
 
 
@@ -2634,6 +2654,8 @@ def test_codex_capability_probes_top_level_flags(tmp_path, monkeypatch) -> None:
         "shutil.which",
         lambda name, *args, **kwargs: str(fake_codex) if name == "codex" else previous(name, *args, **kwargs),
     )
+
+    _widen_capability_probe_timeout(monkeypatch)
 
     assert asyncio.run(DriverRegistry().supports_structured_streaming(TargetConfig(id="target-codex", backend="codex"))) is True
     assert log.read_text(encoding="utf-8").splitlines() == ["--version", "--help"]
@@ -2845,7 +2867,8 @@ async def test_execution_all_provider_fixtures_persistence_and_authoritative_res
         try:
             project = register_project(runtime, str(root))
             sub = await runtime.submit(project.id, "worker", f"run {backend_name}")
-            job = await runtime.wait(sub.job_id, 5)
+            # Solo run takes ~3.05s across 4 backends; 5s can expire under 8-worker xdist load.
+            job = await runtime.wait(sub.job_id, 30)
             assert job.state == "succeeded"
             assert "verified clean." in job.result.text
 
@@ -5626,6 +5649,9 @@ async def test_alternating_text_and_reasoning_keep_order_without_flushing_on_tel
 
     clock = _Clock()
     monkeypatch.setattr(invocation, "_monotonic", clock)
+    # text_deadline() sleeps on real time (_TEXT_FLUSH_S = 0.15s); disable it here so a slow
+    # telemetry SQLite write under load cannot flush "t1a" before "t1b".
+    monkeypatch.setattr(invocation, "_TEXT_FLUSH_S", 60.0)
 
     class Interleaved(FakeDrivers):
         async def execute(self, *, on_event, **kwargs):

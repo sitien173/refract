@@ -252,19 +252,29 @@ def _candidates(root: Path, store: Path) -> tuple[list[str], int]:
     return result, excluded[0]
 
 
-def _load_stat_cache(store: Path) -> dict[str, list[Any]]:
+def _cache_file(store: Path, cache_name: str) -> Path:
+    if cache_name in ("", ".", "..") or "/" in cache_name or "\\" in cache_name:
+        raise ValueError(f"unsafe stat cache name {cache_name!r}")
+    return store / cache_name
+
+
+def _load_stat_cache(cache_file: Path) -> dict[str, list[Any]]:
     try:
-        data = json.loads((store / "stat-cache.json").read_text(encoding="utf-8"))
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _save_stat_cache(store: Path, cache: dict[str, list[Any]]) -> None:
-    fd, temp = tempfile.mkstemp(dir=store, prefix=".stat-")
+def _save_stat_cache(cache_file: Path, cache: dict[str, list[Any]]) -> None:
+    fd, temp = tempfile.mkstemp(dir=cache_file.parent, prefix=".stat-")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(cache, handle)
-    os.replace(temp, store / "stat-cache.json")
+    os.replace(temp, cache_file)
+
+
+def _file_mode(info: os.stat_result) -> int:
+    return 0o755 if os.name != "nt" and info.st_mode & 0o111 else 0o644
 
 
 def _largest(sizes: dict[str, int]) -> list[tuple[str, int]]:
@@ -276,12 +286,16 @@ def _largest(sizes: dict[str, int]) -> list[tuple[str, int]]:
     return sorted(totals.items(), key=lambda item: (-item[1], item[0]))[:5]
 
 
-def capture(root: Path, store: Path, policy: CheckpointPolicy, *, use_cache: bool = True) -> Capture:
+def capture(
+    root: Path, store: Path, policy: CheckpointPolicy, *, use_cache: bool = True, cache_name: str = "stat-cache.json",
+) -> Capture:
     """Store every included file of root and a manifest; return the manifest hash.
 
     A path under a symlinked or junction parent is skipped, so capture never reads outside root.
-    Without use_cache, every file is hashed again.
+    Without use_cache, every file is hashed again. The stat cache is keyed by path only, so each root
+    that shares one store needs its own cache_name.
     """
+    cache_file = _cache_file(store, cache_name)
     root = root.resolve()
     _ensure_store(store)
     paths, excluded = _candidates(root, store)
@@ -304,7 +318,7 @@ def capture(root: Path, store: Path, policy: CheckpointPolicy, *, use_cache: boo
     total = sum(sizes.values())
     if total > policy.max_bytes:
         raise CheckpointTooLarge(total, policy.max_bytes, _largest(sizes))
-    cache = _load_stat_cache(store) if use_cache else {}
+    cache = _load_stat_cache(cache_file) if use_cache else {}
     fresh_cache: dict[str, list[Any]] = {}
     entries = []
     for path, info in selected:
@@ -322,15 +336,14 @@ def capture(root: Path, store: Path, policy: CheckpointPolicy, *, use_cache: boo
         if sha is None:
             sha = _hash_file(root / path, store if stored else None)
         fresh_cache[path] = [info.st_size, info.st_mtime_ns, sha, stored]
-        mode = 0o755 if os.name != "nt" and info.st_mode & 0o111 else 0o644
-        entry: dict[str, Any] = {"path": path, "mode": mode, "size": info.st_size, "sha256": sha}
+        entry: dict[str, Any] = {"path": path, "mode": _file_mode(info), "size": info.st_size, "sha256": sha}
         if not stored:
             entry["stored"] = False
         entries.append(entry)
     entries.sort(key=lambda item: item["path"])
     manifest = json.dumps({"version": _MANIFEST_VERSION, "entries": entries}, sort_keys=True, separators=(",", ":"))
     manifest_sha = _write_object_bytes(store, manifest.encode("utf-8"))
-    _save_stat_cache(store, fresh_cache)
+    _save_stat_cache(cache_file, fresh_cache)
     return Capture(manifest_sha=manifest_sha, files=len(entries), bytes=total, excluded=excluded)
 
 
@@ -502,3 +515,117 @@ def restore(
                 _remove_empty_tree(root / path)
             _write_entry(store, root, path, target[path])
     return before, work
+
+
+# Materialize and pull
+
+
+def _refuse_unstored(entries: dict[str, dict[str, Any]], paths: Sequence[str]) -> None:
+    unavailable = [path for path in paths if entries[path].get("stored") is False]
+    if unavailable:
+        raise CheckpointConflict(unavailable, "Files above max_file_bytes have no stored content")
+
+
+def _nested(entries: dict[str, dict[str, Any]]) -> list[str]:
+    """Entries that sit under another entry. A capture never lists such a pair."""
+    return [
+        path for path in sorted(entries)
+        if any("/".join(_segments(path)[:count]) in entries for count in range(1, len(_segments(path))))
+    ]
+
+
+def materialize(store: Path, manifest_sha: str, dest: Path) -> int:
+    """Write every entry of a manifest into dest, which must be missing or an empty directory; return the count."""
+    entries = load_manifest(store, manifest_sha)
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        raise CheckpointConflict([str(dest)], "Destination is not a directory")
+    if dest.exists() and any(dest.iterdir()):
+        raise CheckpointConflict([str(dest)], "Destination directory is not empty")
+    _refuse_unstored(entries, sorted(entries))
+    nested = _nested(entries)
+    if nested:
+        raise CheckpointConflict(nested, "A manifest entry sits under another entry")
+    dest.mkdir(parents=True, exist_ok=True)
+    for path in sorted(entries):
+        _write_entry(store, dest, path, entries[path])
+    return len(entries)
+
+
+def _is_captured(path: str, exclude: Sequence[str]) -> bool:
+    """True when a capture of a root outside Git lists this file path."""
+    return not (
+        _is_secret(path) or _matches_exclude(path, exclude)
+        or any(part in DEFAULT_EXCLUDES for part in _segments(path)[:-1])
+    )
+
+
+def _present(root: Path, keys: Sequence[str], exclude: Sequence[str]) -> set[str]:
+    """The files and symlinks under the keys that a capture of root would list.
+
+    A junction and everything below a junction or a symlinked directory stay out, so a pull never deletes outside root.
+    """
+    found: set[str] = set()
+    for key in keys:
+        start = root / key
+        if not os.path.lexists(start) or _is_junction(start):
+            continue
+        if _is_link(start) or not start.is_dir():
+            found.add(key)
+            continue
+        found.update(f"{key}/{name}" for name in _walk_files(start, [0]))
+    linked: dict[str, bool] = {}
+    return {path for path in found if _is_captured(path, exclude) and _link_parent(root, path, linked) is None}
+
+
+def _current_entry(root: Path, path: str) -> dict[str, Any] | None:
+    """The comparable entry of a file or link at path; None for a missing path, a directory, or a linked parent."""
+    if _link_parent(root, path) is not None:
+        return None
+    full = root / path
+    try:
+        info = os.lstat(full)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(info.st_mode):
+        return {"mode": LINK_MODE, "link": os.readlink(full)}
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return {"mode": _file_mode(info), "sha256": _hash_file(full, None)}
+
+
+def pull_paths(
+    store: Path, root: Path, manifest_sha: str, paths: Sequence[str], *, exclude: Sequence[str] = (),
+) -> list[str]:
+    """Make the given paths of root match a manifest, deletes included; return the paths that changed.
+
+    A file under the paths that a capture skips stays: secrets, default excludes, and the exclude globs.
+    The pull writes only under root and refuses a symlinked or junction parent.
+    """
+    root = root.resolve()
+    target = load_manifest(store, manifest_sha)
+    keys = sorted({safe_relative(item).rstrip("/") for item in paths})
+    linked = [key for key in keys if _link_parent(root, key) is not None]
+    if linked:
+        raise CheckpointConflict(linked, "A parent directory is a symlink or a junction")
+    present = _present(root, keys, exclude)
+    deletes = {path for path in present if path not in target}
+    work = [
+        path for path in sorted(target)
+        if _covered(path, keys) and not _same(_current_entry(root, path), target[path])
+    ]
+    _refuse_unstored(target, work)
+    unsafe = [path for path in work if (parent := _link_parent(root, path)) is not None and parent not in deletes]
+    if unsafe:
+        raise CheckpointConflict(unsafe, "A parent directory is a symlink or a junction")
+    current = {path: {} for path in present}
+    # A path below a link that the pull deletes does not exist after the delete, so only the other paths can be blocked.
+    blocked = [path for path in work if _link_parent(root, path) is None and _blocked(root, path, current, deletes)]
+    if blocked:
+        raise CheckpointConflict(blocked, "Files outside the current capture are in the way")
+    for path in sorted(deletes, reverse=True):
+        os.unlink(root / path)
+    for path in work:
+        if (root / path).is_dir() and not _is_link(root / path):
+            _remove_empty_tree(root / path)
+        _write_entry(store, root, path, target[path])
+    return sorted(deletes | set(work))

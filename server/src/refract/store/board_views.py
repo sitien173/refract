@@ -70,3 +70,4 @@ class CheckpointView:
     files: int
     bytes: int
     created_at: str
+    source: str = "checkout"

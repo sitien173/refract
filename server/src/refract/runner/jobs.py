@@ -11,14 +11,19 @@ from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
+from refract.board_handoffs import checkpoint_policy, handoff
+from refract.config.load import load_project_config
 from refract.logging_setup import get_logger
-from refract.models import TERMINAL_STATES, ProjectView
+from refract.models import TERMINAL_STATES, OrchestrationError, ProjectView
 from refract.runner.attempts import TargetExecutionResult, TargetExecutor
 from refract.runner.drivers import DriverResult
+from refract.runner.outcomes import attempt_outcome
 from refract.runner.planning import parse_execution_plan
+from refract.runner.session_scope import phase_session
+from refract.runner.workspaces import WorkspaceManager, WorkspaceSetupError
 from refract.scheduling.cancel import CancelEvent
 from refract.store.database import Database
-from refract.store.pool import run_db, run_on
+from refract.store.pool import run_db, run_on, run_sync
 
 log = get_logger("execution")
 
@@ -40,6 +45,7 @@ class JobRunner:
         notifier: JobNotifier | None = None,
         on_terminal: JobTerminalCallback | None = None,
         on_started: Callable[[str], None] | None = None,
+        workspaces: WorkspaceManager | None = None,
     ) -> None:
         self.database = database
         self.targets = targets
@@ -47,6 +53,7 @@ class JobRunner:
         self.notifier = notifier or _noop_notifier
         self.on_terminal = on_terminal or (lambda _job_id, _state, **_kwargs: None)
         self.on_started = on_started or (lambda _job_id: None)
+        self.workspaces = workspaces
         self._commits: dict[str, bool] = {}
 
     async def _notify(self, job_id: str) -> None:
@@ -117,8 +124,9 @@ class JobRunner:
         outcome: dict[str, Any] | None = None
         # Held for the whole job and released after the terminal commit, before the terminal signal.
         session_scope = AsyncExitStack()
+        scoped_session = phase_session(record["session"], record.get("phase"))
         try:
-            hold = self.targets.hold_session(project.id, record["session"], record["agent"], cancel_event)
+            hold = self.targets.hold_session(project.id, scoped_session, record["agent"], cancel_event)
             if not await session_scope.enter_async_context(hold):
                 # Cancelled or shut down while queued behind the session; the job keeps its queued row.
                 return
@@ -127,6 +135,17 @@ class JobRunner:
                 return
             self._started(job_id)
             await self._notify(job_id)
+            try:
+                cwd = await self._job_cwd(job_id, record, root)
+            except (WorkspaceSetupError, OrchestrationError) as exc:
+                # Setup runs before the first attempt, so no attempt row exists; the failure is the request's.
+                fatal = DriverResult("REQUEST_FATAL", "", "", str(exc), "workspace_setup")
+                changed = await self._commit(job_id, self.database.finish_job, job_id, "failed", error=str(exc), **attempt_outcome(fatal, None, None))
+                committed_state = "failed"
+                await session_scope.aclose()
+                await self._terminal(job_id, committed_state, changed)
+                await self._notify(job_id)
+                return
             plan = parse_execution_plan(json.loads(record["plan_json"]))
             execution = await self.targets.execute(
                 job_id=job_id,
@@ -135,9 +154,10 @@ class JobRunner:
                 session=record["session"],
                 plan=plan,
                 prompt=record["prompt"],
-                cwd=root,
+                cwd=cwd,
                 cancel_event=cancel_event,
                 fresh=bool(record.get("fresh", 0)),
+                phase=record.get("phase"),
             )
             outcome = execution.outcome
             if execution.result.outcome != "SUCCESS" or cancel_event.is_set():
@@ -148,6 +168,7 @@ class JobRunner:
                 await self._terminal(job_id, final_state, changed)
                 await self._notify(job_id)
                 return
+            await self._final_handoff(job_id, project, record, cwd)
             changed = await self._finish_success(job_id, project, record, execution)
             committed_state = "succeeded"
             await session_scope.aclose()
@@ -163,6 +184,43 @@ class JobRunner:
             self._commits.pop(job_id, None)
             completed = await run_db(self.database.job, job_id)
             log.info("Job finished", extra={"event": "job.finished", "job_id": job_id, "project_id": project_id, "state": completed.state if completed else "unknown", "duration_ms": round((time.monotonic() - started_at) * 1000, 2)})
+
+    async def _job_cwd(self, job_id: str, record: dict[str, Any], root: Path) -> Path:
+        """The ready workspace of a phase job on a `workspaces` board, recorded on the job; else the checkout."""
+        board_id, phase = record.get("board_id"), record.get("phase")
+        if self.workspaces is None or not board_id or phase is None:
+            return root
+        board = await run_db(self.database.board_by_id, board_id)
+        if board is None or board.state.get("parallel") != "workspaces":
+            return root
+        path = await self.workspaces.prepare(board_id, int(phase), root)
+        await run_db(self.database.set_job_workspace_root, job_id, str(path))
+        return path
+
+    async def _final_handoff(self, job_id: str, project: ProjectView, record: dict[str, Any], cwd: Path) -> None:
+        """Write one more handoff for a succeeded worker job that ran in a phase workspace.
+
+        It runs before the terminal commit, so a Coordinator that sees the job succeeded also sees the handoff. A failure
+        is logged and posted as a note; it never fails the job.
+        """
+        root = Path(project.root)
+        if self.workspaces is None or record["agent"] != "worker" or cwd == root or not record.get("board_id"):
+            return
+        board_id, phase = str(record["board_id"]), int(record["phase"])
+        try:
+            board = await run_db(self.database.board_by_id, board_id)
+            if board is None:
+                return
+            policy = checkpoint_policy(await run_sync(load_project_config, root, self.targets.config))
+            await handoff(self.database, board, phase, policy, job_id=job_id)
+        except Exception as exc:  # The job succeeded; report the missing handoff without failing it.
+            log.warning(
+                "Final handoff failed", extra={"event": "job.final_handoff_failed", "job_id": job_id}, exc_info=True,
+            )
+            await run_db(
+                self.database.add_post, board_id, phase=phase, author_kind="job", author_job_id=job_id, kind="note",
+                body=f"The server could not write the final handoff of phase {phase}: {exc}", mentions=["role:coordinator"],
+            )
 
     async def _prepare_job(self, job_id: str, project_id: str, cancel_event: CancelEvent) -> ProjectView | None:
         if self.is_closing():
@@ -192,7 +250,7 @@ class JobRunner:
             return await self._commit(job_id, self.database.finish_fresh_job_success,
                 job_id=job_id,
                 project_id=project.id,
-                session=execution.scoped_session or record["session"],
+                session=execution.scoped_session or phase_session(record["session"], record.get("phase")),
                 agent=record["agent"],
                 target=execution.target_id,
                 target_key=execution.session_key or execution.target_key,

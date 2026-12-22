@@ -46,6 +46,7 @@ from refract.config.profile_issues import (
 from refract.config.profile_issues import (
     declarations as valid_declarations,
 )
+from refract.config.workspace_setup import SetupCommand, WorkspaceSetup, WorkspaceSetupFile
 
 _ARGS_MESSAGES = {
     "args_nul": "args cannot contain NUL bytes",
@@ -227,6 +228,15 @@ def _log_path(file: str | None, home: Path) -> Path | None:
     return candidate if candidate.is_absolute() else home / candidate
 
 
+def _workspace_setup(item: WorkspaceSetupFile) -> WorkspaceSetup:
+    return WorkspaceSetup(
+        root=item.root,
+        copy=tuple(item.copy),
+        commands=tuple(SetupCommand(cwd=cmd.cwd, argv=tuple(cmd.argv)) for cmd in item.commands),
+        timeout_s=item.timeout_s,
+    )
+
+
 # Source handling
 
 
@@ -356,6 +366,7 @@ def _load_config_source(config_path: Path, home: Path, source: ConfigSource) -> 
         session_ask_timeout_s=daemon.session_ask_timeout_s,
         host_job_lease_s=daemon.host_job_lease_s,
         telegram_user_id=parsed.telegram.user_id if parsed.telegram else None,
+        workspace_setup=tuple(_workspace_setup(item) for item in parsed.workspace_setup),
     )
 
 
@@ -399,6 +410,17 @@ def _load_project_config_values(
         except FileNotFoundError:
             return base
     raw = _parse(data, path, None, "project")
+    if "workspace_setup" in raw:
+        raise _source_error(
+            make_issue(
+                "extra_forbidden",
+                ("workspace_setup",),
+                "project",
+                msg="[[workspace_setup]] is only accepted in the global config",
+            ),
+            path,
+            None,
+        )
     parsed: ProjectConfigFile = _validate(ProjectConfigFile, raw, path, None, "project")
     targets, issues = _project_targets(parsed, base)
     _raise_issues(issues, path, None)

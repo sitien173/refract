@@ -1,4 +1,4 @@
-"""Schema v10: one DDL, `open` for a fresh file, v1-v9 migrations, and `.bak` retire for others."""
+"""Schema v11: one DDL, `open` for a fresh file, v1-v10 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -19,12 +19,14 @@ from refract.store.board_schema import (
     BOARD_DDL_V8,
     JOB_BOARD_COLUMNS,
     JOB_OWNER_COLUMN,
+    JOB_WORKSPACE_ROOT_COLUMN,
 )
 from refract.store.schema_support import SIDECARS, backup_files, utc_now  # noqa: F401  # SIDECARS and utc_now stay importable from here.
 from refract.store.schema_v9 import migrate_v8_to_v9
+from refract.store.schema_v11 import migrate_v10_to_v11
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
 _PROBE_RETRY_DELAY_S = 0.05
@@ -105,7 +107,8 @@ CREATE TABLE jobs (
     dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)),
     board_id TEXT,
     phase INTEGER,
-    {JOB_OWNER_COLUMN}
+    {JOB_OWNER_COLUMN},
+    {JOB_WORKSPACE_ROOT_COLUMN}
 );
 {_ATTEMPTS_DDL};
 CREATE TABLE questions (
@@ -160,13 +163,13 @@ _ATTEMPT_COLUMNS = (
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v10 database; migrate v1-v9 in place or retire any other user_version."""
+    """Make `path` a schema v11 database; migrate v1-v10 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     migrations = (
         _migrate_v1_to_v2, _migrate_v2_to_v3, _migrate_v3_to_v4, _migrate_v4_to_v5,
         _migrate_v5_to_v6, _migrate_v6_to_v7, _migrate_v7_to_v8, migrate_v8_to_v9,
-        _migrate_v9_to_v10,
+        _migrate_v9_to_v10, migrate_v10_to_v11,
     )
     if version is not None and 1 <= version < SCHEMA_VERSION:
         for migrate in migrations[version - 1:]:

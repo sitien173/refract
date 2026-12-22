@@ -10,6 +10,7 @@ import shutil
 import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -60,6 +61,11 @@ def _parser() -> argparse.ArgumentParser:
     board_post = board_commands.add_parser("post", parents=[job_option], help="Post standard input to the board")
     board_post.add_argument("--kind", choices=("note", "message"), required=True)
     board_post.add_argument("--to", default="", help="Comma-separated mentions, such as phase:2,role:review")
+    board_commands.add_parser("handoff", parents=[job_option], help="Capture the claimed paths of this phase workspace as a handoff")
+    board_pull = board_commands.add_parser("pull", parents=[job_option], help="Write the claimed paths of a dependency handoff into this workspace")
+    board_pull.add_argument("--phase", type=int, required=True, metavar="N", help="The dependency phase to pull")
+    board_diff = board_commands.add_parser("diff", parents=[job_option], help="Write a patch file and print its path")
+    board_diff.add_argument("--phase", type=int, default=None, metavar="N", help="Patch from the base of phase N to its latest handoff")
     update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
     update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
     for name, verb in (("install", "Install"), ("uninstall", "Remove")):
@@ -222,6 +228,37 @@ def _format_post(post: dict[str, object]) -> str:
     return f"--- post {post['id']} phase {phase} {post['kind']} from {author}{target} at {post['created_at']}\n{body.rstrip()}\n"
 
 
+def _more(total: int, shown: int) -> str:
+    return f", and {total - shown} more" if total > shown else ""
+
+
+def _format_handoff(reply: dict[str, Any]) -> str:
+    output = f"handoff {reply['checkpoint']} post {reply['post']}: {reply['files']} files, {reply['bytes']} bytes\n"
+    outside = [str(item) for item in reply["outside_claims"]]
+    if outside:
+        output += (
+            f"changed outside your claims, not in the handoff: {', '.join(outside)}"
+            f"{_more(int(reply['outside_claims_total']), len(outside))}\n"
+        )
+    return output
+
+
+def _format_pull(reply: dict[str, Any]) -> str:
+    written = [str(item) for item in reply["written"]]
+    total = int(reply["written_total"])
+    output = f"pull phase {reply['pull']['from_phase']} handoff {reply['pull']['checkpoint']}: {total} paths written\n"
+    output += "".join(f"  {path}\n" for path in written)
+    return output + (f"  and {total - len(written)} more\n" if total > len(written) else "")
+
+
+def _format_diff(reply: dict[str, Any]) -> str:
+    total = int(reply["changed_total"])
+    output = f"patch {reply['patch_path']}\n{total} changed paths\n"
+    for item in reply["changed"]:
+        output += f"  {item['status']} {item['path']}{' (binary)' if item['binary'] else ''}\n"
+    return output + (f"  and {total - len(reply['changed'])} more\n" if total > len(reply["changed"]) else "")
+
+
 def _board(args: argparse.Namespace) -> int:
     credentials = _worker_endpoint("board", args.job)
     if credentials is None:
@@ -240,6 +277,8 @@ def _board(args: argparse.Namespace) -> int:
             sys.stderr.write("Standard input must be UTF-8 text.\n")
             return 1
         payload.update(kind=args.kind, body=body, mentions=[item.strip() for item in args.to.split(",") if item.strip()])
+    if args.board_command in ("pull", "diff") and args.phase is not None:
+        payload["phase"] = args.phase
     try:
         request = Request(
             url,
@@ -253,6 +292,12 @@ def _board(args: argparse.Namespace) -> int:
             output = str(reply["post"]["body"]).rstrip() + "\n"
         elif args.board_command == "context":
             output = "".join(_format_post(post) for post in reply["posts"]) + (_MORE_POSTS if reply.get("more") is True else "")
+        elif args.board_command == "handoff":
+            output = _format_handoff(reply)
+        elif args.board_command == "pull":
+            output = _format_pull(reply)
+        elif args.board_command == "diff":
+            output = _format_diff(reply)
         else:
             output = f"post {reply['post']['id']}\n"
     except HTTPError as exc:

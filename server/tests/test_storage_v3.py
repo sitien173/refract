@@ -12,11 +12,13 @@ from pathlib import Path
 
 import pytest
 
+from refract.store import schema
 from refract.store.database import Database
 
 V3_TABLES = {
     "projects", "jobs", "attempts", "questions", "session_routes", "backend_sessions", "target_health",
     "boards", "phases", "posts", "mentions", "board_reads", "claims", "checkpoints", "board_debt",
+    "workspaces", "pulls",
 }
 V3_COLUMNS = {
     "projects": {"id", "root", "created_at"},
@@ -24,6 +26,7 @@ V3_COLUMNS = {
         "id", "project_id", "agent", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
         "failure_kind", "error", "next_target", "result", "events_committed", "content_pruned", "pgid", "plan_json",
         "created_at", "started_at", "finished_at", "updated_at", "dismissed", "board_id", "phase", "owner",
+        "workspace_root",
     },
     "attempts": {
         "id", "job_id", "seq", "reason", "target", "backend", "model", "state", "failure_kind", "replay_safe",
@@ -42,7 +45,10 @@ V3_COLUMNS = {
         "impl_job", "review_job", "updated_at", "summary", "spec_status", "quality_status",
     },
     "posts": {"id", "board_id", "phase", "author_kind", "author_job_id", "kind", "body", "created_at"},
+    "checkpoints": {"id", "board_id", "phase", "label", "manifest_sha", "files", "bytes", "created_at", "source"},
     "board_debt": {"id", "board_id", "phase", "item", "owner", "created_at"},
+    "workspaces": {"id", "board_id", "phase", "root", "base_checkpoint", "state", "created_at", "updated_at"},
+    "pulls": {"board_id", "consumer_phase", "producer_phase", "checkpoint_id", "created_at"},
 }
 TOKEN_COLUMNS = ("tok_context_used", "tok_context_window", "tok_input", "tok_output", "tok_cache_read", "tok_cache_write")
 
@@ -128,7 +134,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 10
+    assert _user_version(path) == schema.SCHEMA_VERSION
 
 
 def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
@@ -209,7 +215,7 @@ def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 10
+    assert _user_version(path) == schema.SCHEMA_VERSION
 
 
 def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:

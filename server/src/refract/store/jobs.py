@@ -15,6 +15,7 @@ from refract.store import boards, health, questions, sessions
 from refract.store.job_titles import TITLE_COLUMNS, TITLE_JOINS, error_head, with_title
 from refract.store.pool import tx, writes
 from refract.store.schema import utc_now
+from refract.store.sessions import phase_session
 
 EMPTY_REPLY = "The job returned an empty reply."
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
@@ -183,6 +184,11 @@ def set_pgid(conn: sqlite3.Connection, job_id: str, pgid: int) -> None:
 
 
 @writes
+def set_workspace_root(conn: sqlite3.Connection, job_id: str, root: str) -> None:
+    conn.execute("UPDATE jobs SET workspace_root=? WHERE id=?", (root, job_id))
+
+
+@writes
 def set_dismissed(conn: sqlite3.Connection, job_id: str, dismissed: bool) -> str:
     """Set `dismissed` for a failed, cancelled, or interrupted job without altering `updated_at`."""
     updated = conn.execute(
@@ -242,7 +248,9 @@ def finish(
             _post_result(conn, job_id, result)
             row = conn.execute(f"{RECORD} WHERE j.id=?", (job_id,)).fetchone()
             if row["target"]:
-                sessions.set_sticky_target(conn, row["project_id"], row["session"], row["agent"], row["target"])
+                sessions.set_sticky_target(
+                    conn, row["project_id"], phase_session(row["session"], row["phase"]), row["agent"], row["target"],
+                )
         return True
 
 
@@ -347,6 +355,15 @@ def overview(
         f"SELECT COUNT(*) FROM jobs WHERE project_id=? AND state IN ({_TERMINAL_SQL})", (project_id, *_TERMINAL)
     ).fetchone()[0]
     return [dict(row) for row in active], [dict(row) for row in recent], max(0, int(total) - len(recent))
+
+
+def checkout_active(conn: sqlite3.Connection, project_id: str) -> bool:
+    """True when a job of the project that has no workspace is queued or running."""
+    row = conn.execute(
+        f"SELECT 1 FROM jobs WHERE project_id=? AND workspace_root IS NULL AND state NOT IN ({_TERMINAL_SQL}) LIMIT 1",
+        (project_id, *_TERMINAL),
+    ).fetchone()
+    return row is not None
 
 
 def summaries(

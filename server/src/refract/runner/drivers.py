@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from coding_agent_cli import Outcome, Request, Result, Usage, events
 
 from refract.config import TargetConfig, validate_target_args
 from refract.logging_setup import get_logger, is_sensitive_key, redact_text
+from refract.runner.processes import kill_process_tree
 from refract.runner.tokens import TOKEN_KEYS
 from refract.scheduling.cancel import CancelEvent
 
@@ -350,12 +352,51 @@ class DriverRegistry:
                 await on_event(row)
 
         cancel = asyncio.Event()
-        mirror = asyncio.create_task(_mirror_cancel(cancel_event, cancel))
+        spawned_pid: int | None = None
+        killed_tree = False
+
+        def handle_spawn(pid: int) -> Awaitable[None] | None:
+            nonlocal spawned_pid, killed_tree
+            spawned_pid = pid
+            # MSIX pwsh.exe on Windows places children outside the job object that
+            # coding_agent_cli terminates on cancel, so kill by parent-child tree first.
+            if os.name == "nt" and cancel_event.is_set() and not killed_tree:
+                killed_tree = True
+                kill_process_tree(pid)
+            return None if on_spawn is None else on_spawn(pid)
+
+        async def watch_cancel() -> None:
+            nonlocal killed_tree
+            await cancel_event.wait_async()
+            if os.name == "nt" and spawned_pid is not None and not killed_tree:
+                killed_tree = True
+                await asyncio.to_thread(kill_process_tree, spawned_pid)
+            cancel.set()
+
+        mirror = asyncio.create_task(watch_cancel())
         try:
-            result = await coding_agent_cli.run(request, on_event=forward, cancel=cancel, on_spawn=on_spawn)
+            result = await coding_agent_cli.run(
+                request,
+                on_event=forward,
+                cancel=cancel,
+                on_spawn=handle_spawn if os.name == "nt" else on_spawn,
+            )
         finally:
             mirror.cancel()
-        return _normalize(result)
+        normalized = _normalize(result)
+        if killed_tree and normalized.outcome not in {"CANCELLED", "SUCCESS"}:
+            return DriverResult(
+                outcome="CANCELLED",
+                session_id=normalized.session_id,
+                text=normalized.text,
+                error="run cancelled",
+                error_code="cancelled",
+                model=normalized.model,
+                tokens=normalized.tokens,
+                cost_usd=normalized.cost_usd,
+                num_turns=normalized.num_turns,
+            )
+        return normalized
 
 
 __all__ = ["DriverOutcome", "DriverRegistry", "DriverResult", "instruction_args"]
