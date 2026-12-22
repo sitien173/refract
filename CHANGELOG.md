@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.5 - 2026-12-22
+
 - Fix console windows on Windows. `refract service install` and `refract restart` started `refract.exe serve` as a detached process, so its Python child opened a `refract.exe` window. The login service ran the daemon under `pythonw.exe`, so each worker CLI and each `agy usage` quota probe could open a window. The daemon now runs with a hidden console that the programs it starts share, and `agy usage` and the agy catalog read start with no window.
 - The `refract:worker` sub-agent now runs on Sonnet by default (`model: sonnet`). Before, it used the model of the main session. The Coordinator can still launch it with another model, and passes the alias it runs on to `open_host_job`.
 - The dashboard board page lists the board jobs in one list, sorted by phase and then oldest first, such as Phase 1 worker, Phase 1 review, and Phase 2 worker. Each job card is named `<agent> · Phase <N>: <title>` and shows the job ID and the worker session ID with a Copy button. In Activity, a post by a board job names its author `<agent> · <job title>` in place of `job <id>`, and shows the short job and worker session IDs. Its detail panel adds the agent, the job title, a job link, the session, the target, and the model. The Jobs console header shows the worker session ID next to the job ID, and the Attempts tab shows the session of each attempt.
