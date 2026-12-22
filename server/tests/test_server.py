@@ -44,7 +44,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 general = "primary"
@@ -353,7 +353,7 @@ async def test_tool_schema_limits_and_annotations_are_v3() -> None:
     }
     assert set(expected_annotations) == set(tools)
     open_schema = tools["open_host_job"].input_schema
-    assert open_schema["properties"]["agent"]["enum"] == ["impl", "review"]
+    assert open_schema["properties"]["agent"]["enum"] == ["worker", "review"]
     assert open_schema["properties"]["phase"]["minimum"] == 1
     close_schema = tools["close_host_job"].input_schema
     assert close_schema["properties"]["state"]["enum"] == ["succeeded", "failed", "cancelled"]
@@ -453,8 +453,8 @@ async def test_actual_client_rejects_sdk_coercions_before_dispatch(tmp_path, mon
         invalid_calls = [
             ("wait", {"job_ids": ["missing"], "timeout_s": True}),
             ("wait", {"job_ids": ["missing"], "timeout_s": "0"}),
-            ("submit", {"path": str(root), "agent": "impl", "prompt": "must not queue", "fresh": 1}),
-            ("submit", {"path": str(root), "agent": "impl", "prompt": "must not queue", "fresh": "false"}),
+            ("submit", {"path": str(root), "agent": "worker", "prompt": "must not queue", "fresh": 1}),
+            ("submit", {"path": str(root), "agent": "worker", "prompt": "must not queue", "fresh": "false"}),
         ]
         for name, arguments in invalid_calls:
             response = await client.call_tool(name, arguments)
@@ -502,7 +502,7 @@ async def test_expected_runtime_error_families_are_compact_json(tmp_path, monkey
         await check("list", {"path": str(root / "missing")}, "invalid_path")
         await check("wait", {"job_ids": ["missing-job"], "timeout_s": 0}, "unknown_job")
         await check("cancel", {"job_id": "missing-job"}, "unknown_job")
-        await check("submit", {"path": str(root), "agent": "impl", "prompt": "x", "profile": "missing-profile"}, "unknown_profile")
+        await check("submit", {"path": str(root), "agent": "worker", "prompt": "x", "profile": "missing-profile"}, "unknown_profile")
 
         runtime.database.create_job(
             job_id="failed-parent", project_id=project.id, agent="review", profile="balanced",
@@ -522,7 +522,7 @@ async def test_expected_runtime_error_families_are_compact_json(tmp_path, monkey
         (root / ".refract" / "config.toml").unlink()
 
         runtime._closing = True
-        await check("submit", {"path": str(root), "agent": "impl", "prompt": "stopping"}, "daemon_stopping")
+        await check("submit", {"path": str(root), "agent": "worker", "prompt": "stopping"}, "daemon_stopping")
         runtime._closing = False
 
 
@@ -609,7 +609,7 @@ async def test_submit_from_job_cancel_overflow_reports_applied_root_ids(tmp_path
         project = register_project(runtime, str(root))
 
         submitted = await client.call_tool("submit", {
-            "path": str(root), "agent": "impl", "prompt": "submit",
+            "path": str(root), "agent": "worker", "prompt": "submit",
             "session": "s" * 10000,
         })
         assert submitted.is_error
@@ -672,7 +672,7 @@ async def test_failed_driver_diagnostic_is_capped_in_wait_and_whole_in_operator_
         git(root, "init", "-q")
         runtime.drivers = PrivateFailureDrivers()
         submitted = await client.call_tool("submit", {
-            "path": str(root), "agent": "impl", "prompt": "fail safely",
+            "path": str(root), "agent": "worker", "prompt": "fail safely",
         })
         job_id = json.loads(submitted.content[0].text)["job"]["id"]
         response = await client.call_tool("wait", {"job_ids": [job_id], "timeout_s": 10})
@@ -697,10 +697,10 @@ def _job_view(state: str) -> JobView:
     return JobView(
         id="job-1",
         project_id="project-1",
-        agent="impl",
+        agent="worker",
         profile="balanced",
         state=state,
-        session="impl",
+        session="worker",
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
     )

@@ -43,6 +43,8 @@ function formatRelativeTime(dateString: string, now: number = Date.now()): strin
 
 export type JobLike = {
   id: string;
+  /** Server label: "<board> · Phase <N>: <title>" for a board job, else the first prompt line. */
+  title?: string | null;
   agent: string | null;
   session?: string | null;
   target: string | null;
@@ -123,19 +125,80 @@ export function stateBadgeClass(tone: JobStateTone, selected = false): string {
   }
 }
 
+/** "Run again" repeats a job that succeeded; "Retry" repeats one that failed, was cancelled, or was interrupted. */
+export function retryLabel(state: string | null | undefined): string {
+  return state === "succeeded" ? "Run again" : "Retry";
+}
+
 export function jobFailureKind(job: { state: string; failure_kind?: string | null }): string | null {
   return job.state === "failed" && job.failure_kind ? job.failure_kind : null;
 }
 
-export function jobLabel(job: JobLike, now?: number): JobLabelResult {
-  const agent = job.agent || "job";
-  const title = job.session ? `${agent} · ${job.session}` : agent;
+export const shortJobId = (id: string) => id.slice(0, 8);
+
+/** The first 8 characters with an ellipsis when the ID is longer, for a job or worker session ID. */
+export const abbreviateId = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}…` : id);
+
+export type JobTitle = {
+  text: string;
+  /** True when the server sent no title and the text is built from the agent and the short ID. */
+  fallback: boolean;
+};
+
+/** The server title, else the agent and the short ID, else "Job" and the short ID. */
+export function jobTitle(job: Pick<JobLike, "id" | "agent" | "title">): JobTitle {
+  const title = job.title?.trim();
+  if (title) return { text: title, fallback: false };
+  const agent = job.agent?.trim();
+  if (!job.id) return { text: agent || "Job", fallback: true };
+  return { text: agent ? `${agent} · ${shortJobId(job.id)}` : `Job ${shortJobId(job.id)}`, fallback: true };
+}
+
+/**
+ * A suffix for each loaded job whose title another loaded job shares: the session when no
+ * other job with that title has the same session, else the short ID. Unique titles get none.
+ */
+export function titleSuffixes(jobs: readonly JobLike[]): Map<string, string> {
+  const byTitle = new Map<string, JobLike[]>();
+  for (const job of jobs) {
+    const key = jobTitle(job).text;
+    const group = byTitle.get(key);
+    if (group) group.push(job);
+    else byTitle.set(key, [job]);
+  }
+  const suffixes = new Map<string, string>();
+  for (const group of byTitle.values()) {
+    if (group.length < 2) continue;
+    const sessions = new Map<string, number>();
+    for (const job of group) {
+      const session = job.session?.trim();
+      if (session) sessions.set(session, (sessions.get(session) ?? 0) + 1);
+    }
+    for (const job of group) {
+      const session = job.session?.trim();
+      suffixes.set(job.id, session && sessions.get(session) === 1 ? `session ${session}` : shortJobId(job.id));
+    }
+  }
+  return suffixes;
+}
+
+/**
+ * Title and secondary line for a job row. The secondary line keeps the agent (when the title
+ * does not already name it), target, reasoning, relative time, session, and short ID.
+ */
+export function jobLabel(job: JobLike, now?: number, suffix?: string): JobLabelResult {
+  const base = jobTitle(job);
+  const title = suffix ? `${base.text} · ${suffix}` : base.text;
+  const shortId = job.id ? shortJobId(job.id) : "";
+  const session = job.session?.trim();
 
   const parts: string[] = [];
+  if (!base.fallback && job.agent) parts.push(job.agent);
   if (job.target) parts.push(job.target);
   parts.push(formatReasoning(job.effective_reasoning));
   if (job.updated_at && !Number.isNaN(Date.parse(job.updated_at))) parts.push(formatRelativeTime(job.updated_at, now));
-  if (job.id) parts.push(job.id.slice(0, 8));
+  if (session && suffix !== `session ${session}`) parts.push(`session ${session}`);
+  if (shortId && !base.fallback && suffix !== shortId) parts.push(shortId);
 
   return {
     title,

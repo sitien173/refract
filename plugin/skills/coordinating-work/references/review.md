@@ -34,7 +34,7 @@ reviewer contract. Submit later review jobs prompt-only, scoped to the phase del
 Pass `review_of` with the phase implement job ID and the ID of every `FIX:` job of the phase. A host job ID
 counts like an external job ID, and the server compares backend and model exactly. Omit job IDs that do not
 exist, such as an implement step run inline, and omit `review_of` when no job ID remains. On `agent_unrouted` whose message names `review_of`, submit the review without `review_of` and
-cap Quality at `PASS_WITH_DEBT` with debt "Quality reviewed by the implementer's model", owner `user`. For
+cap Quality at `PASS_WITH_DEBT` with debt "Quality reviewed by the worker's model", owner `user`. For
 any other `agent_unrouted`, follow [tool-contract.md](tool-contract.md) and do not cap Quality.
 
 Instruct the reviewer to judge only whether those changes are correct, secure,
@@ -54,7 +54,7 @@ Triage the findings of every review per [review-findings.md](review-findings.md#
 accepts a blocking finding:
 
 1. Collect every accepted blocking finding into one fix batch.
-2. Submit one `FIX:` `impl` job on the plan `session` with `phase=<N>`, listing only the findings, allowed paths,
+2. Submit one `FIX:` `worker` job on the plan `session` with `phase=<N>`, listing only the findings, allowed paths,
    the tests for the findings as affected checks, and the absolute path of `<plugin-root>/shared/worker-contract.md`.
    Add any build whose output the fix must keep current as the last step, and allow its output paths.
 3. Capture a `candidate` after the job. Run the affected checks fresh.

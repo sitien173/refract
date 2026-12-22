@@ -131,9 +131,9 @@ later runs. Without it, the Executor is `external`.
 | Executor | Implement | Review |
 | --- | --- | --- |
 | `external` | Refract external agent | Refract external agent |
-| `subagent` | `refract:implementer` as a host job | Read-only `refract:reviewer` as a host job |
+| `subagent` | `refract:worker` as a host job | Read-only `refract:reviewer` as a host job |
 | `inline` | Coordinator session | Coordinator session, recorded as debt |
-| `hybrid` | `refract:implementer` as a host job, or the Coordinator | Refract external agent |
+| `hybrid` | `refract:worker` as a host job, or the Coordinator | Refract external agent |
 
 When the Executor is unavailable, the Coordinator proposes the next one in the
 order `external`, `subagent`, `inline`.
@@ -204,7 +204,7 @@ prefilled link that you submit. Turn proposals off with
 ## Parallel phases
 
 - A phase may declare `**Depends on:** Phase 1, Phase 3` or `**Depends on:** none`. Without the line, it depends on the previous phase.
-- A wave is every phase whose dependencies have their `impl` checkpoint. A single-phase wave runs exactly as a sequential phase.
+- A wave is every phase whose dependencies have their `accepted` checkpoint. A single-phase wave runs exactly as a sequential phase.
 - A multi-phase wave sets file claims for every phase, runs the implement jobs at the same time in one project directory, validates once after every job ends, and reviews each phase in plan order.
 - The Coordinator waits round-robin while several jobs are active. With more than four active jobs, a worker question can expire before it is answered.
 - Wave mechanics live in `skills/coordinating-work/references/waves.md`.
@@ -220,7 +220,7 @@ prefilled link that you submit. Turn proposals off with
 ## Layout
 
 ```text
-agents/     implementer and read-only reviewer sub-agents
+agents/     worker, read-only reviewer, and read-only scout sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
 shared/     worker contract, response protocol, note post template
 hooks/      session relay hooks and the Refract pane mod in hooks/pane/

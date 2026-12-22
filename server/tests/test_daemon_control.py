@@ -272,12 +272,13 @@ def test_detached_kwargs_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert processes.detached_kwargs() == {"start_new_session": True}
 
 
-def test_detached_kwargs_on_windows_adds_detached_process(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_process_kwargs_use_a_hidden_console_not_detached_process(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processes.os, "name", "nt")
     monkeypatch.setattr(processes.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
     monkeypatch.setattr(processes.subprocess, "DETACHED_PROCESS", 0x8, raising=False)
-    assert processes.process_group_kwargs() == {"creationflags": 0x200}
-    assert processes.detached_kwargs() == {"creationflags": 0x200 | 0x8}
+    assert processes.CREATE_NO_WINDOW == 0x08000000
+    assert processes.process_group_kwargs() == {"creationflags": 0x200 | 0x08000000}
+    assert processes.detached_kwargs() == {"creationflags": 0x200 | 0x08000000}
 
 
 def test_spawn_serve_starts_detached_process_on_posix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -303,7 +304,7 @@ def test_spawn_serve_starts_detached_process_on_windows(monkeypatch: pytest.Monk
     monkeypatch.setattr(daemon_control.subprocess, "Popen", lambda *args, **kwargs: seen.append((args, kwargs)))
     daemon_control.spawn_serve()
     assert seen[0][0] == (["C:\\refract.exe", "serve"],)
-    assert seen[0][1]["creationflags"] == 0x200 | 0x8
+    assert seen[0][1]["creationflags"] == 0x200 | 0x08000000
     assert "start_new_session" not in seen[0][1]
     assert seen[0][1]["stdin"] is daemon_control.subprocess.DEVNULL
     assert seen[0][1]["stdout"] is daemon_control.subprocess.DEVNULL

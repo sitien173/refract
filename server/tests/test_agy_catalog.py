@@ -7,10 +7,12 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Self
 
 import pytest
 
+from refract.models import OrchestrationError
 from refract.runner import agy_catalog
 from refract.runner.agy_catalog import (
     CATALOG_TTL_S,
@@ -481,3 +483,20 @@ def test_run_agy_command_runs_fake_agy_cli_end_to_end(
     recorded = json.loads(record_path.read_text(encoding="utf-8"))
     assert recorded["argv"] == ["agy", "usage", "--json"]
     assert recorded["stdin"] == ""
+
+
+
+def test_missing_model_error_lists_catalog_models() -> None:
+    catalog = agy_catalog.AgyCatalog(parse_catalog("\n".join(RECORDED_AGY_MODELS_LINES)))
+    models = agy_catalog.catalog_models(catalog)
+    assert models[:2] == ("gemini-4-neon (Gemini 4 Neon)", "gemini-4-carbon (Gemini 4 Carbon)")
+    assert len(models) == len(set(models))
+    plan = SimpleNamespace(targets=(SimpleNamespace(id="agy/neon", model="Gemini Neon X"),))
+    with pytest.raises(OrchestrationError) as raised:
+        agy_catalog.drop_missing_targets(plan, frozenset({"agy/neon"}), catalog)  # type: ignore[arg-type]
+    assert raised.value.code == "targets_unavailable"
+    assert "'agy/neon' model 'Gemini Neon X'" in str(raised.value)
+    assert "Catalog models: gemini-4-neon (Gemini 4 Neon), gemini-4-carbon (Gemini 4 Carbon)" in str(raised.value)
+    with pytest.raises(OrchestrationError) as without:
+        agy_catalog.drop_missing_targets(plan, frozenset({"agy/neon"}))  # type: ignore[arg-type]
+    assert "Catalog models" not in str(without.value)

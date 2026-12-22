@@ -12,7 +12,7 @@ from tests.orchestration_helpers import config
 
 
 def test_agent_names_are_the_sorted_profile_keys(tmp_path: Path) -> None:
-    assert agent_names(config(tmp_path / "home")) == ["advise", "general", "impl", "review"]
+    assert agent_names(config(tmp_path / "home")) == ["advise", "general", "review", "worker"]
 
 
 def test_profiles_payload_lists_each_issue(tmp_path: Path) -> None:

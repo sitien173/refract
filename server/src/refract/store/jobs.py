@@ -12,6 +12,7 @@ from typing import Any
 from refract.models import TERMINAL_STATES
 from refract.store import attempts as attempt_rows
 from refract.store import boards, health, questions, sessions
+from refract.store.job_titles import TITLE_COLUMNS, TITLE_JOINS, error_head, with_title
 from refract.store.pool import tx, writes
 from refract.store.schema import utc_now
 
@@ -48,10 +49,10 @@ DERIVED = ", ".join([
 RECORD = f"SELECT j.*, {DERIVED} FROM jobs j"
 _ACTIVE_OVERVIEW_SQL = (
     "WITH active_jobs AS ("
-    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json"
+    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json, board_id, phase, prompt"
     " FROM jobs WHERE state = 'queued'"
     " UNION ALL"
-    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json"
+    " SELECT id, project_id, state, agent, profile, created_at, started_at, plan_json, board_id, phase, prompt"
     " FROM jobs WHERE state = 'running'"
     ")"
     " SELECT j.id, j.state, j.agent, j.profile, COALESCE(p.root, '') AS project_root,"
@@ -60,9 +61,11 @@ _ACTIVE_OVERVIEW_SQL = (
     " COALESCE(a.reasoning, '') AS effective_reasoning,"
     " a.seq AS attempt_seq,"
     " a.started_at AS attempt_started_at,"
-    " a.steps AS steps"
+    " a.steps AS steps,"
+    f" {TITLE_COLUMNS}"
     " FROM active_jobs j"
     " LEFT JOIN projects p ON j.project_id = p.id"
+    f"{TITLE_JOINS}"
     " LEFT JOIN attempts a ON a.id = ("
     "  SELECT a2.id FROM attempts a2 WHERE a2.job_id = j.id ORDER BY a2.seq DESC LIMIT 1"
     " )"
@@ -74,8 +77,12 @@ _RECENT_FAILURES_COUNT_SQL = (
 )
 _RECENT_FAILURES_SQL = (
     f"SELECT j.id, j.agent, {_TARGET} AS target, j.failure_kind,"
-    " COALESCE(j.finished_at, j.updated_at) AS finished_at"
+    " COALESCE(j.finished_at, j.updated_at) AS finished_at,"
+    " COALESCE(p.root, '') AS project_root, j.error,"
+    f" {TITLE_COLUMNS}"
     " FROM jobs j"
+    " LEFT JOIN projects p ON j.project_id = p.id"
+    f"{TITLE_JOINS}"
     " WHERE j.state = 'failed' AND j.dismissed = 0 AND COALESCE(j.finished_at, j.updated_at) >= ?"
     " ORDER BY COALESCE(j.finished_at, j.updated_at) DESC, j.id DESC"
     " LIMIT ?"
@@ -305,13 +312,18 @@ def live(conn: sqlite3.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
 
 def active_overview(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(_ACTIVE_OVERVIEW_SQL).fetchall()
-    return [dict(row) for row in rows]
+    return [with_title(dict(row)) for row in rows]
 
 
 def recent_failures(conn: sqlite3.Connection, since: str, *, limit: int = 10) -> tuple[int, list[dict[str, Any]]]:
     total = int(conn.execute(_RECENT_FAILURES_COUNT_SQL, (since,)).fetchone()[0])
     rows = conn.execute(_RECENT_FAILURES_SQL, (since, limit)).fetchall()
-    return total, [dict(row) for row in rows]
+    failures = []
+    for row in rows:
+        item = with_title(dict(row))
+        item["error_head"] = error_head(item.pop("error"))
+        failures.append(item)
+    return total, failures
 
 
 def for_project(conn: sqlite3.Connection, project_id: str) -> list[dict[str, Any]]:
@@ -387,8 +399,9 @@ def summaries(
     sql = (
         f"SELECT j.id, j.state, j.project_id, COALESCE(p.root, '') AS project_root, j.agent, j.profile, "
         f"{_TARGET} AS target, {_EFFECTIVE_REASONING} AS effective_reasoning, "
-        "j.session, j.from_job, j.failure_kind, j.dismissed, j.created_at, j.updated_at "
-        "FROM jobs j LEFT JOIN projects p ON j.project_id = p.id"
+        "j.session, j.from_job, j.failure_kind, j.dismissed, j.created_at, j.updated_at, j.owner, "
+        f"{TITLE_COLUMNS} "
+        f"FROM jobs j LEFT JOIN projects p ON j.project_id = p.id{TITLE_JOINS}"
         + (" WHERE " + " AND ".join(clauses) if clauses else "")
         + " ORDER BY j.created_at DESC, j.id DESC LIMIT ?"
     )
@@ -396,7 +409,14 @@ def summaries(
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor = encode_cursor(page[-1]["created_at"], page[-1]["id"]) if has_more and page else None
-    return [{**dict(row), "dismissed": bool(row["dismissed"])} for row in page], next_cursor
+    return [_summary(row) for row in page], next_cursor
+
+
+def _summary(row: sqlite3.Row) -> dict[str, Any]:
+    item = with_title(dict(row))
+    item["dismissed"] = bool(item["dismissed"])
+    item["host"] = item.pop("owner") == "host"
+    return item
 
 
 def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -419,11 +439,11 @@ def filter_options(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def detail(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
     row = conn.execute(
-        f"SELECT j.*, {DERIVED}, COALESCE(p.root, '') AS project_root "
-        "FROM jobs j LEFT JOIN projects p ON j.project_id = p.id WHERE j.id = ?",
+        f"SELECT j.*, {DERIVED}, COALESCE(p.root, '') AS project_root, {TITLE_COLUMNS} "
+        f"FROM jobs j LEFT JOIN projects p ON j.project_id = p.id{TITLE_JOINS} WHERE j.id = ?",
         (job_id,),
     ).fetchone()
-    return dict(row) if row else None
+    return with_title(dict(row)) if row else None
 
 
 @writes

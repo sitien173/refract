@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: relay an AskUserQuestion call to the Refract dashboard and Telegram.
+"""Relay an AskUserQuestion call to the Refract dashboard and Telegram.
 
-Any failure ends with exit 0 and no output, so Claude Code shows its normal terminal prompt.
+The Refract pane module (hooks/pane/ask.ts) runs this script while the terminal dialog is open.
+It reads a hook-style event on stdin and prints the answers as PreToolUse hook output.
+Any failure ends with exit 0 and no output, so only the terminal dialog answers.
 """
 
 import json

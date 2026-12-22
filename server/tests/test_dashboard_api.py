@@ -678,7 +678,7 @@ async def test_stats_api_uses_state_repos_for_project_duration_without_git(
         for jid, pid, dur in (("j1", "p1", 100), ("j2", "p2", 300)):
             connection.execute(
                 "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json,"
-                " created_at, finished_at, updated_at) VALUES (?, ?, 'impl', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
+                " created_at, finished_at, updated_at) VALUES (?, ?, 'worker', 'base', 's', 'succeeded', '{}', ?, ?, ?)",
                 (jid, pid, stamp, stamp, stamp),
             )
             connection.execute(
@@ -818,9 +818,10 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     expected_keys = {
         "id", "state", "project_id", "project_root", "repo_root", "branch", "removed",
         "agent", "profile", "target", "effective_reasoning", "session", "from_job", "failure_kind", "dismissed",
-        "created_at", "updated_at",
+        "created_at", "updated_at", "title", "host",
     }
     assert set(job.keys()) == expected_keys
+    assert job["host"] is False
     assert job["effective_reasoning"] == ""
     assert job["dismissed"] is False
     assert job["repo_root"] is None
@@ -1031,7 +1032,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
         "target", "session", "from_job", "failure_kind", "dismissed", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
         "reasoning", "effective_reasoning",
-        "attempts",
+        "attempts", "title", "host", "backend_session_id",
     }
     assert set(body.keys()) == expected_keys
     assert body["dismissed"] is False
@@ -2102,7 +2103,7 @@ async def test_get_live_running_jobs_steps_output_and_ordering(tmp_path: Any) ->
 
         for job_id, pid, agent, started in (
             ("job-late", p2.id, "reviewer", "2026-12-08T10:02:00+00:00"),
-            ("job-tie-b", p1.id, "implementer", "2026-12-08T10:01:00+00:00"),
+            ("job-tie-b", p1.id, "worker", "2026-12-08T10:01:00+00:00"),
             ("job-tie-a", p1.id, "advise", "2026-12-08T10:01:00+00:00"),
         ):
             db.create_job(
@@ -2351,7 +2352,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         db.create_job(
             job_id="job-a-queued",
             project_id=p1.id,
-            agent="impl",
+            agent="worker",
             profile="base",
             prompt="queued prompt",
             plan_json=json.dumps({"selection": {"targets": ["t1"], "timeout_s": 600}, "targets": []}),
@@ -2484,7 +2485,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         expected_active_keys = {
             "id", "state", "agent", "profile", "target", "effective_reasoning", "project_root",
             "repo_root", "branch", "created_at", "started_at", "attempt_seq", "attempt_started_at",
-            "timeout_s", "deadline_at", "steps", "pending_question",
+            "timeout_s", "deadline_at", "steps", "pending_question", "title",
         }
         for item in body["active"]:
             assert set(item.keys()) == expected_active_keys
@@ -2493,7 +2494,8 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         assert by_id["job-a-queued"] == {
             "id": "job-a-queued",
             "state": "queued",
-            "agent": "impl",
+            "agent": "worker",
+            "title": "queued prompt",
             "profile": "base",
             "target": "",
             "effective_reasoning": "",
@@ -2513,6 +2515,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "id": "job-b-running",
             "state": "running",
             "agent": "review",
+            "title": "running prompt",
             "profile": "strict",
             "target": "t2",
             "effective_reasoning": "",
@@ -2526,7 +2529,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "timeout_s": 300,
             "deadline_at": "2026-12-08T08:14:00+00:00",
             "steps": {"done": 1, "total": 3, "current": "Run tests"},
-            "pending_question": {"question_id": "q-9", "text": "Keep going?"},
+            "pending_question": {"question_id": "q-9", "text": "Keep going?", "expires_at": None},
         }
         assert by_id["job-c-zero-timeout"]["timeout_s"] == 0
         assert by_id["job-c-zero-timeout"]["deadline_at"] is None
@@ -2560,7 +2563,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="impl",
+                agent="worker",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2584,7 +2587,7 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="impl",
+                agent="worker",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2634,8 +2637,10 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
         assert len(failures["jobs"]) == 10
         assert [item["id"] for item in failures["jobs"]] == [f"fail-in-{idx:02d}" for idx in range(10)]
         for item in failures["jobs"]:
-            assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at"}
-        assert failures["jobs"][0]["agent"] == "impl"
+            assert set(item.keys()) == {
+                "id", "agent", "target", "failure_kind", "finished_at", "project_root", "repo_root", "title", "error_head",
+            }
+        assert failures["jobs"][0]["agent"] == "worker"
         assert failures["jobs"][0]["target"] == "tgt-00"
         assert failures["jobs"][0]["failure_kind"] == "transient"
     finally:
@@ -2710,7 +2715,7 @@ def test_overview_queries_use_existing_indexes_and_exact_24h_boundary(tmp_path: 
             db.create_job(
                 job_id=job_id,
                 project_id=project.id,
-                agent="impl",
+                agent="worker",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -2749,7 +2754,7 @@ async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_type
         db.create_job(
             job_id="job-multi-attempt",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="base",
             prompt="do work",
             plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "timeout_s": 600}}),
@@ -2792,6 +2797,9 @@ async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_type
         job_view = db.job("job-multi-attempt")
         assert job_view is not None
         mcp_payload = json.loads(await tools._job_response(runtime, job_view, attempts=True))
+        # The dashboard adds each attempt's worker session; MCP `wait` leaves it out.
+        assert [item.pop("backend_session_id") for item in detail["attempts"]] == [None, None]
+        assert all("backend_session_id" not in item for item in mcp_payload["attempts"])
         assert detail["attempts"] == mcp_payload["attempts"]
         assert [item["seq"] for item in detail["attempts"]] == [1, 2]
         assert type(detail["attempts"][0]["replay_safe"]) is bool
@@ -2868,7 +2876,7 @@ async def test_get_jobs_repo_metadata_options_filter_and_pagination(
             db.create_job(
                 job_id=job_id,
                 project_id=pid,
-                agent="impl",
+                agent="worker",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -3112,7 +3120,7 @@ def test_store_job_summaries_project_ids_empty_and_q_length_validation(tmp_path:
             db.create_job(
                 job_id=f"j-{idx}",
                 project_id=pid,
-                agent="impl",
+                agent="worker",
                 profile="base",
                 prompt="p",
                 plan_json="{}",
@@ -3156,7 +3164,7 @@ async def test_get_jobs_request_path_makes_no_filesystem_calls(
         db.create_job(
             job_id="j-main",
             project_id=p_main.id,
-            agent="impl",
+            agent="worker",
             profile="base",
             prompt="p",
             plan_json="{}",
@@ -3165,7 +3173,7 @@ async def test_get_jobs_request_path_makes_no_filesystem_calls(
         db.create_job(
             job_id="j-wt",
             project_id=p_wt.id,
-            agent="impl",
+            agent="worker",
             profile="base",
             prompt="p",
             plan_json="{}",
@@ -3488,7 +3496,7 @@ async def test_effective_reasoning_across_jobs_overview_and_detail(tmp_path: Any
         db.create_job(
             job_id="j-running",
             project_id=proj.id,
-            agent="impl",
+            agent="worker",
             profile="base",
             prompt="running",
             plan_json=json.dumps({"selection": {"targets": ["t1", "t2"], "reasoning": "low"}}),
@@ -3498,7 +3506,7 @@ async def test_effective_reasoning_across_jobs_overview_and_detail(tmp_path: Any
         db.create_job(
             job_id="j-done",
             project_id=proj.id,
-            agent="impl",
+            agent="worker",
             profile="base",
             prompt="done",
             plan_json=json.dumps({"selection": {"targets": ["t1"]}}),
@@ -3809,7 +3817,7 @@ def test_overview_maps_active_jobs_and_progress_to_repositories_with_one_signal(
         return {
             "id": job_id,
             "state": "running",
-            "agent": "impl",
+            "agent": "worker",
             "profile": None,
             "target": "codex",
             "effective_reasoning": None,
@@ -3879,3 +3887,18 @@ def test_overview_maps_active_jobs_and_progress_to_repositories_with_one_signal(
     assert all(job["repo_root"] is None and job["branch"] is None for job in no_repos["active"])
     assert all(item["main_repo_root"] is None for item in no_repos["coordinator_progress"])
     assert signals == 0
+
+
+
+def test_overview_pending_question_expires_at_is_now_plus_the_registry_deadline() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from refract.api.http.overview import _pending_question
+
+    now = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    with_deadline = SimpleNamespace(get_pending=lambda _job: SimpleNamespace(question_id="q-1", text="Go?", expires_in_s=90.0))
+    without = SimpleNamespace(get_pending=lambda _job: SimpleNamespace(question_id="q-2", text="Stop?", expires_in_s=None))
+    assert _pending_question(with_deadline, "j", now) == {"question_id": "q-1", "text": "Go?", "expires_at": "2026-01-02T03:05:35+00:00"}
+    assert _pending_question(without, "j", now) == {"question_id": "q-2", "text": "Stop?", "expires_at": None}
+    assert _pending_question(None, "j", now) is None

@@ -15,13 +15,13 @@ of skipped secret and excluded paths.
 | `base` | none | Plan start, before the first job |
 | `base` | N | Before the implement job of phase N |
 | `candidate` | N | After each implement or `FIX:` job of phase N, and before each `FIX:` job |
-| `impl` | N | The last candidate that passed phase validation and review |
+| `accepted` | N | The last candidate that passed phase validation and review |
 | `wave-base` | none | Once before the jobs of a multi-phase wave |
 | `wave-end` | none | After every job of the wave is terminal |
 | `pre-restore` | N or none | The server captures it before each restore |
 | `final` | none | At consolidation, after the final phase closes |
 
-Record the phase `base` and `impl` IDs on the phase row as `base_checkpoint`
+Record the phase `base` and `accepted` IDs on the phase row as `base_checkpoint`
 and `impl_checkpoint` with `board_write op=phase`. `board_read` lists every
 checkpoint with its label and phase.
 
@@ -51,7 +51,7 @@ file to the user.
 |---|---|---|---|
 | Active phase | Phase `base` | Latest `candidate` | None |
 | Fix delta | `candidate` before the `FIX:` job | `candidate` after it | Phase claims |
-| Closed phase | Phase `base` | Phase `impl` | None |
+| Closed phase | Phase `base` | Phase `accepted` | None |
 | Wave phase | `wave-base` | Latest capture | Claims of that phase |
 | Whole plan | Plan `base` | `final` | None |
 
@@ -78,7 +78,7 @@ checkpoint IDs.
 
 ## Consolidation
 
-After every phase has its `impl` checkpoint:
+After every phase has its `accepted` checkpoint:
 
 1. Confirm that no project job is queued or running.
 2. Confirm that every phase row has `base_checkpoint` and `impl_checkpoint`.

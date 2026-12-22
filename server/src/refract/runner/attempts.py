@@ -336,6 +336,7 @@ class TargetExecutor(Invocation, TargetPool):
     ) -> tuple[int | None, float, bool]:
         attempt_id = await run_db(
             self.database.begin_attempt, job_id, target.id, reason, reasoning, new_session=not session_id,
+            backend_session_id=session_id,
         )
         started_at = time.monotonic()
         log.info("Target attempt started", extra={"event": "target.attempt_started", "job_id": job_id, "target_id": target.id, "profile": plan.profile, "agent": agent, "attempt": attempt_number, "reason": reason, "timeout_s": plan.selection.timeout_s, "resumed_session": bool(session_id)})
@@ -412,6 +413,8 @@ class TargetExecutor(Invocation, TargetPool):
         if reason == "resume" and result.outcome == "SUCCESS" and not result.session_id:
             # The driver kept the conversation but did not report its ID again; a fresh job stores this one.
             result = replace(result, session_id=session_id)
+        if attempt_id is not None and result.session_id and result.session_id != session_id:
+            await run_db(self.database.record_attempt_session, attempt_id, result.session_id)
         clear_cache_on_error(target.backend, result.outcome, result.error)
         return _Finished(
             result, counters[-1] if counters else None, int((time.monotonic() - started_at) * 1000), attempt_id,

@@ -255,3 +255,28 @@ it("falls back to raw start time text inside <time> when started_at is not a par
   expect(startTimeEl).toHaveAttribute("title", "unknown-time");
   expect(startTimeEl).toHaveTextContent("unknown-time");
 });
+
+it("shows each attempt's worker session in short form with the full ID on hover, and nothing for an attempt without one", () => {
+  const attempts = [
+    makeAttempt({ seq: 1, backend_session_id: "7b1e0d44-5c3a-4f1e-9d2b-0123456789ab" }),
+    makeAttempt({ seq: 2, reason: "retry", backend_session_id: "9c0ffee1-0000-4000-8000-000000000000" }),
+    makeAttempt({ seq: 3, reason: "fallback", backend_session_id: null }),
+  ];
+  render(<AttemptsPanel attempts={attempts} />);
+  const table = screen.getByRole("table", { name: "Job attempts" });
+  const headers = within(table)
+    .getAllByRole("columnheader")
+    .map((th) => th.textContent);
+  expect(headers.slice(0, 6)).toEqual(["Seq", "Reason", "Target", "Backend", "Session", "Model"]);
+  const rows = within(table).getAllByRole("row");
+  const session = (row: number) => within(rows[row]).getAllByRole("cell")[4];
+  expect(session(1)).toHaveTextContent("7b1e0d44…");
+  expect(within(session(1)).getByText("7b1e0d44…")).toHaveAttribute("title", "7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
+  expect(session(2)).toHaveTextContent("9c0ffee1…");
+  expect(session(3)).toBeEmptyDOMElement();
+});
+
+it("has no Session column when no attempt recorded a worker session", () => {
+  render(<AttemptsPanel attempts={[makeAttempt({ backend_session_id: null }), makeAttempt({ seq: 2 })]} />);
+  expect(within(screen.getByRole("table", { name: "Job attempts" })).queryByRole("columnheader", { name: "Session" })).toBeNull();
+});

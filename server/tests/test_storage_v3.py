@@ -29,6 +29,7 @@ V3_COLUMNS = {
         "id", "job_id", "seq", "reason", "target", "backend", "model", "state", "failure_kind", "replay_safe",
         "started_at", "finished_at", "duration_ms", "tok_context_used", "tok_context_window", "tok_input",
         "tok_output", "tok_cache_read", "tok_cache_write", "steps", "reasoning", "new_session",
+        "backend_session_id",
     },
     "questions": {"id", "job_id", "attempt_id", "text", "state", "answer", "asked_at", "answered_at"},
     "session_routes": {"project_id", "session", "agent", "sticky_target", "updated_at"},
@@ -81,7 +82,7 @@ def _new_job(database: Database, tmp_path: Path) -> str:
     project = database.upsert_project(project_id=str(uuid.uuid4()), root=tmp_path.as_posix())
     job_id = str(uuid.uuid4())
     database.create_job(
-        job_id=job_id, project_id=project.id, agent="impl", profile="default",
+        job_id=job_id, project_id=project.id, agent="worker", profile="default",
         prompt="p", plan_json="{}", session="s",
     )
     return job_id
@@ -127,7 +128,7 @@ def test_newer_schema_database_is_renamed_with_its_bytes_intact(tmp_path: Path) 
     Database(path).close()
 
     assert (tmp_path / "refract.db.999.bak").read_bytes() == before
-    assert _user_version(path) == 9
+    assert _user_version(path) == 10
 
 
 def test_fresh_schema_has_exact_v3_tables_and_columns(tmp_path: Path) -> None:
@@ -208,7 +209,7 @@ def test_fresh_database_reports_schema_v3(tmp_path: Path) -> None:
     path = tmp_path / "refract.db"
     Database(path).close()
 
-    assert _user_version(path) == 9
+    assert _user_version(path) == 10
 
 
 def _line_scan(path: Path, committed: int, after: int, limit: int) -> tuple[list[dict], int, bool]:

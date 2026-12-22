@@ -102,7 +102,9 @@ def seed(home: Path) -> None:
 
 
 SEEDED_BOARD_SLUG = "e2e-board"
-SEEDED_HOST_JOB_ID = "e2e-host-impl"
+SEEDED_HOST_JOB_ID = "e2e-host-worker"
+SEEDED_BOARD_JOB_ID = "e2e-board-worker"
+SEEDED_WORKER_SESSION_ID = "7b1e0d44-e2e-worker-session"
 
 
 def seed_board(database: Database, home: Path) -> None:
@@ -127,9 +129,9 @@ def seed_board(database: Database, home: Path) -> None:
     )
     (root / "src" / "app.py").write_text("print('two')\n", encoding="utf-8")
     (root / "NOTES.md").write_text("# Notes\n", encoding="utf-8")
-    impl = capture(root, store, policy)
+    worker = capture(root, store, policy)
     database.add_checkpoint(
-        board.id, phase=1, label="impl", manifest_sha=impl.manifest_sha, files=impl.files, bytes_=impl.bytes
+        board.id, phase=1, label="accepted", manifest_sha=worker.manifest_sha, files=worker.files, bytes_=worker.bytes
     )
     board = database.set_claims(board.id, board.revision, {1: ["src/app.py"], 2: ["NOTES.md"]}, casefold=False)
     board = database.update_phase(
@@ -140,13 +142,25 @@ def seed_board(database: Database, home: Path) -> None:
         board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt",
         body="Change **app.py** to print two.", mentions=[],
     )
+    # A daemon worker job of phase 1 whose attempt recorded a worker CLI session.
+    database.create_job(
+        job_id=SEEDED_BOARD_JOB_ID, project_id=project.id, agent="worker", profile="seed",
+        prompt="Seeded board worker job", plan_json=_PLAN, session=SEEDED_BOARD_JOB_ID, board_id=board.id, phase=1,
+    )
+    database.start_job(SEEDED_BOARD_JOB_ID)
+    attempt_id = database.begin_attempt(SEEDED_BOARD_JOB_ID, "e2e", "initial", backend_session_id=SEEDED_WORKER_SESSION_ID)
+    assert attempt_id is not None
+    database.finish_job(
+        SEEDED_BOARD_JOB_ID, "succeeded", text="Seeded board worker result", target="e2e", model="e2e",
+        duration_ms=1000, tokens=_TOKENS,
+    )
     database.add_post(
-        board.id, phase=1, author_kind="job", author_job_id="e2e-seed-000", kind="note",
+        board.id, phase=1, author_kind="job", author_job_id=SEEDED_BOARD_JOB_ID, kind="note",
         body="Done. The patch touches `src/app.py` only.", mentions=["role:coordinator"],
     )
     # A host job of phase 1: its `result` post comes from the server when the job succeeds.
     database.open_host_job(
-        job_id=SEEDED_HOST_JOB_ID, project_id=project.id, agent="impl", session=SEEDED_HOST_JOB_ID,
+        job_id=SEEDED_HOST_JOB_ID, project_id=project.id, agent="worker", session=SEEDED_HOST_JOB_ID,
         prompt="Seeded host job", plan_json=_PLAN, board_id=board.id, phase=1, model="sonnet",
     )
     database.finish_host_job(SEEDED_HOST_JOB_ID, "succeeded", text="Phase 1 is implemented.")

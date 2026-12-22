@@ -32,7 +32,7 @@ def _config_text(*, daemon_extra: str = "") -> str:
         'id = "primary"\n'
         'backend = "codex"\n\n'
         "[profiles.balanced]\n"
-        'impl = "primary"\n'
+        'worker = "primary"\n'
         'review = "primary"\n'
         'advise = "primary"\n'
         'general = "primary"\n'

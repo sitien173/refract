@@ -1,7 +1,7 @@
 <!-- refract-shared-version: 5.0.4 -->
 # Worker Contract
 
-Execution process for the phase implementer. The phase `prompt` post lists the
+Execution process for the phase worker. The phase `prompt` post lists the
 tasks and the paths of the bundled `erp.md` and `notes-template.md`. This file
 defines how to run the tasks.
 

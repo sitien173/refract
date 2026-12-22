@@ -47,7 +47,7 @@ Call only these tools, each with only its own parameters. They belong to the `re
 | `open_host_job` | `path`, `session`, `phase`, `agent`, `model`, `prompt` | `{job}` |
 | `close_host_job` | `job_id`, `state`, `result=""`, `error=""` | `{job}` |
 
-- Executors `subagent` and `hybrid` use these tools for each host sub-agent, per [executors.md](executors.md#running-jobs). `agent` is `impl` or `review`. `model` is the Agent tool alias, such as `sonnet`. `session` is the board slug, and `phase` is a phase of that board. `state` is `succeeded`, `failed`, or `cancelled`.
+- Executors `subagent` and `hybrid` use these tools for each host sub-agent, per [executors.md](executors.md#running-jobs). `agent` is `worker` or `review`. `model` is the Agent tool alias, such as `sonnet`. `session` is the board slug, and `phase` is a phase of that board. `state` is `succeeded`, `failed`, or `cancelled`.
 - The job is `running` at once. The token goes to a file on the daemon host and never into a response. `wait` returns a closed host job like any job, and `review_of` accepts its ID.
 - `cancel`, dashboard Cancel, and dashboard Retry reject a host job with the next action to stop the sub-agent and call `close_host_job` with `state=cancelled`. `submit(from_job=<host job>)` returns `invalid_request`.
 - Each worker call with the token renews the lease of `[daemon] host_job_lease_s` (default 3600 s). Past it, the job becomes `interrupted`. `close_host_job` on a closed or interrupted job returns `invalid_state` with the current state.
@@ -61,7 +61,7 @@ Call only these tools, each with only its own parameters. They belong to the `re
 ## Choosing agent and profile
 
 - `list` takes no phase argument. Put the complete request in `submit.prompt`. Choose `agent` from `agents` and `profile` from `profiles.available`. Omit `profile` to use `profiles.default`.
-- `agents` lists each agent name that a profile maps. The plugin uses `impl`, `review`, `advise`, and `general`.
+- `agents` lists each agent name that a profile maps. The plugin uses `worker`, `review`, `advise`, and `general`.
 - A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. Follow the error; never invent a replacement.
 
 ## Admission

@@ -27,7 +27,7 @@ def _setup_running_attempt(
     db.create_job(
         job_id=job_id,
         project_id="proj",
-        agent="impl",
+        agent="worker",
         profile="balanced",
         prompt="work",
         plan_json="{}",
@@ -721,7 +721,7 @@ async def test_fake_worker_cli_runs_refract_update_steps_during_job(
         await runtime.start()
         try:
             project = register_project(runtime, str(root))
-            submission = await runtime.submit(project.id, "impl", "run steps")
+            submission = await runtime.submit(project.id, "worker", "run steps")
             job = await runtime.wait(submission.job_id, 15)
             assert job.state == "succeeded"
             assert runtime.database.job_steps(job.id) == expected_steps
@@ -806,7 +806,7 @@ async def test_fake_worker_job_exposes_steps_in_mcp_wait_and_job_detail(
         await runtime.start()
         try:
             project = register_project(runtime, str(root))
-            submission = await runtime.submit(project.id, "impl", "run steps")
+            submission = await runtime.submit(project.id, "worker", "run steps")
             job = await runtime.wait(submission.job_id, 15)
             assert job.state == "succeeded"
 
@@ -870,7 +870,7 @@ async def test_new_attempt_starts_with_null_steps_in_wait_detail_and_list(tmp_pa
         db.create_job(
             job_id="job-attempts",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="retry me",
             plan_json="{}",
@@ -929,7 +929,7 @@ async def test_mcp_list_returns_steps_summary_on_active_rows_only(tmp_path: Path
         db.create_job(
             job_id="active-with-current",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work 1",
             plan_json="{}",
@@ -953,7 +953,7 @@ async def test_mcp_list_returns_steps_summary_on_active_rows_only(tmp_path: Path
         db.create_job(
             job_id="active-no-current",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work 2",
             plan_json="{}",
@@ -975,7 +975,7 @@ async def test_mcp_list_returns_steps_summary_on_active_rows_only(tmp_path: Path
         db.create_job(
             job_id="active-queued",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work 3",
             plan_json="{}",
@@ -986,7 +986,7 @@ async def test_mcp_list_returns_steps_summary_on_active_rows_only(tmp_path: Path
         db.create_job(
             job_id="terminal-with-steps",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="work 4",
             plan_json="{}",
@@ -1043,7 +1043,7 @@ async def test_mcp_wait_with_max_steps_and_large_result_stays_within_byte_limit(
         db.create_job(
             job_id="job-big",
             project_id=project.id,
-            agent="impl",
+            agent="worker",
             profile="balanced",
             prompt="big",
             plan_json="{}",

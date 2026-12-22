@@ -168,11 +168,11 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
 async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_excluded_target(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
-        impl_sub = await runtime.submit(project.id, "impl", "build it")
-        impl = await runtime.wait(impl_sub.job_id, 5)
-        assert impl.target_id == "a"
+        impl_sub = await runtime.submit(project.id, "worker", "build it")
+        worker = await runtime.wait(impl_sub.job_id, 5)
+        assert worker.target_id == "a"
 
-        review_sub = await runtime.submit(project.id, "review", "review it", review_of=[impl.id])
+        review_sub = await runtime.submit(project.id, "review", "review it", review_of=[worker.id])
         review = await runtime.wait(review_sub.job_id, 5)
         assert review.target_id == "b"
 
@@ -196,7 +196,7 @@ async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_exclu
         assert retried.state == "succeeded"
         assert retried.target_id == "b"
         stored_plan = json.loads(runtime.database.job_record(retried.id)["plan_json"])
-        assert stored_plan["review_of"] == [impl.id]
+        assert stored_plan["review_of"] == [worker.id]
         assert stored_plan["excluded_targets"] == ["a"]
     finally:
         await runtime.close()
@@ -207,7 +207,7 @@ async def test_from_job_rejects_a_host_job_source_in_every_state(tmp_path) -> No
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
         runtime.database.create_board(project.id, "s", [{"number": 1, "title": "One", "files": ["one"], "depends_on": []}])
-        host = await runtime.open_host_job(project.root, "s", 1, "impl", "sonnet", "go")
+        host = await runtime.open_host_job(project.root, "s", 1, "worker", "sonnet", "go")
         app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
 
         status, body, _ = await _post(app, {"from_job": host.id})

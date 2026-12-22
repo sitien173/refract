@@ -2,11 +2,14 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
-import { jobStateTone, stateBadgeClass, stateDotClass } from "../lib/jobs";
+import { abbreviateId, jobStateTone, jobTitle, stateBadgeClass, stateDotClass } from "../lib/jobs";
 import { type DashboardTab, TABS } from "../router";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
 import { AttemptsPanel } from "./AttemptsPanel";
+import { CopyButton } from "./CopyButton";
 import { JobProgress } from "./JobProgress";
+import { JobDetailContext } from "./job/JobDetailContext";
+import { JobOutcomeSummary } from "./job/JobOutcomeSummary";
 import { Markdown } from "./Markdown";
 import { StepsChecklist } from "./StepsChecklist";
 import { TranscriptView } from "./TranscriptView";
@@ -33,6 +36,7 @@ const TAB_PANEL_CLASS = "min-h-0 flex-1 overflow-y-auto rounded-sm focus-visible
 
 function metadataRows(detail: Detail): [string, string | number | null | undefined][] {
   return [
+    ["Title", detail.title || null],
     ["State", detail.state],
     ["Project", detail.project_id],
     ["Project root", detail.project_root],
@@ -50,7 +54,31 @@ function metadataRows(detail: Detail): [string, string | number | null | undefin
     ["Duration (ms)", detail.result?.duration_ms],
     ["Failure kind", detail.failure_kind],
     ["Error", detail.result?.error],
+    ["Host job", detail.host == null ? null : detail.host ? "Yes" : "No"],
   ];
+}
+
+/** The worker session next to the job ID. A host job has no worker session, and an older server sends no field, so both show nothing. */
+function WorkerSession({ detail }: { detail: Detail }) {
+  const id = detail.backend_session_id;
+  if (detail.host || id === undefined) return null;
+  return (
+    <div className="flex min-w-0 items-center">
+      <dt className="sr-only">Worker session</dt>
+      <dd className="flex min-w-0 items-center gap-1 text-muted-foreground">
+        {id ? (
+          <>
+            <span className="font-mono break-all" title={id}>
+              Session {abbreviateId(id)}
+            </span>
+            <CopyButton text={id} label={`Copy session ID ${abbreviateId(id)}`} />
+          </>
+        ) : (
+          "Session not recorded"
+        )}
+      </dd>
+    </div>
+  );
 }
 
 function ErrorPanel({ error }: { error: DetailError }) {
@@ -136,18 +164,25 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
   }
 
   const stateTone = jobStateTone(detail.state);
+  // Without a title or an agent, the heading names the full job ID, so no second ID line is needed.
+  const derived = jobTitle(detail);
+  const idOnly = derived.fallback && !detail.agent?.trim();
+  const title = idOnly ? `Job ${detail.id}` : derived.text;
+  const transcriptComplete = Boolean(outputStatus?.terminal && !outputStatus.has_more);
+  const hasMore = Boolean(outputStatus?.has_more);
 
   return (
     <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col gap-2.5">
-      <div data-slot="job-detail-header" className="flex shrink-0 flex-col">
+      {/* The cap keeps the transcript visible on short screens; a taller header scrolls on its own. */}
+      <div data-slot="job-detail-header" className="flex max-h-[60%] shrink-0 flex-col overflow-y-auto">
         <div className="flex flex-col gap-2">
           {error && (
             <div role="status" className="callout callout-warning">
               Showing the last loaded details. Refreshing failed: {error.message ?? "Unable to refresh job."}
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xl font-semibold tracking-tight break-all">Job {detail.id}</h2>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <h2 className="min-w-0 text-xl font-semibold tracking-tight break-words">{title}</h2>
             <span
               data-state-tone={stateTone}
               className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium leading-tight", stateBadgeClass(stateTone))}
@@ -158,6 +193,13 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
           </div>
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
             <dl className="flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm">
+              {!idOnly && (
+                <div className="flex min-w-0 items-baseline">
+                  <dt className="sr-only">ID</dt>
+                  <dd className="font-mono break-all text-muted-foreground">Job {detail.id}</dd>
+                </div>
+              )}
+              <WorkerSession detail={detail} />
               <div className="flex items-baseline gap-2">
                 <dt className="text-muted-foreground">Agent</dt>
                 <dd>{detail.agent ?? "Not specified"}</dd>
@@ -167,7 +209,7 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
                 <dd>{detail.target ?? "Not specified"}</dd>
               </div>
             </dl>
-            {actions}
+            <JobDetailContext.Provider value={{ host: Boolean(detail.host) }}>{actions}</JobDetailContext.Provider>
           </div>
           {outputError && (
             <div role="alert" className="callout callout-error">
@@ -185,6 +227,7 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
             </p>
           )}
           <JobProgress detail={detail} stats={stats ?? null} />
+          <JobOutcomeSummary key={detail.id} detail={detail} rows={events} hasMore={hasMore} onOpenTab={onTabChange} />
         </div>
         <div ref={stepsSlotRef} data-slot="steps-slot" className="min-w-0 [&:not(:empty)]:pt-2">
           <StepsChecklist key={detail.id} steps={detail.steps} onToggle={syncStepsScrollOffset} />
@@ -211,7 +254,7 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
             }
           }}
         >
-          <TranscriptView key={detail.id} rows={events} terminal={Boolean(outputStatus?.terminal && !outputStatus.has_more)} finished={isTerminalJobState(detail.state)} />
+          <TranscriptView key={detail.id} rows={events} terminal={transcriptComplete} finished={isTerminalJobState(detail.state)} />
         </TabsContent>
         <TabsContent ref={setNonTranscriptRef("prompt")} value="prompt" tabIndex={0} aria-label="Prompt" className={TAB_PANEL_CLASS}>
           <Markdown text={detail.prompt} />

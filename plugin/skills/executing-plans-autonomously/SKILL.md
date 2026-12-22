@@ -56,7 +56,7 @@ current phase.
 2. **Reconcile.** Run Coordinator setup and job reconciliation. Resolve a
    `BLOCKED` board under the policy and continue from the current
    unfinished phase.
-3. **Run waves.** Loop waves until every phase has its `impl` checkpoint, selecting
+3. **Run waves.** Loop waves until every phase has its `accepted` checkpoint, selecting
    each per [waves.md](../coordinating-work/references/waves.md).
    A single-phase wave runs the `executing-plans` phase steps unchanged; a
    multi-phase wave runs through `waves.md`. When a wave phase fails,

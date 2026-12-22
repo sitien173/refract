@@ -29,13 +29,16 @@ def _deadline_at(attempt_started_at: str | None, timeout_s: int) -> str | None:
     return (started.astimezone(UTC) + timedelta(seconds=timeout_s)).isoformat()
 
 
-def _pending_question(ask_registry: Any, job_id: str) -> dict[str, str] | None:
+def _pending_question(ask_registry: Any, job_id: str, now: datetime) -> dict[str, str | None] | None:
+    """The job's open question with `expires_at`, the UTC time it expires, or None when the registry holds no deadline."""
     if ask_registry is None:
         return None
     pending = ask_registry.get_pending(job_id)
     if pending is None:
         return None
-    return {"question_id": pending.question_id, "text": pending.text}
+    expires_in_s = getattr(pending, "expires_in_s", None)
+    expires_at = None if expires_in_s is None else (now + timedelta(seconds=expires_in_s)).isoformat()
+    return {"question_id": pending.question_id, "text": pending.text, "expires_at": expires_at}
 
 
 def _repo_info(repos: RepoMap | None, root: str | None) -> tuple[RepoInfo | None, bool]:
@@ -105,6 +108,7 @@ def get_overview(
             "id": row["id"],
             "state": state,
             "agent": row["agent"],
+            "title": row.get("title"),
             "profile": row["profile"],
             "target": row["target"],
             "effective_reasoning": row["effective_reasoning"],
@@ -118,7 +122,24 @@ def get_overview(
             "timeout_s": timeout_s,
             "deadline_at": _deadline_at(row["attempt_started_at"], timeout_s),
             "steps": steps_summary(row["steps"]),
-            "pending_question": _pending_question(ask_registry, row["id"]),
+            "pending_question": _pending_question(ask_registry, row["id"], current),
+        })
+
+    failures: list[dict[str, Any]] = []
+    for row in failure_rows:
+        project_root = row.get("project_root") or None
+        info, missing = _repo_info(repos, project_root)
+        unmapped = unmapped or missing
+        failures.append({
+            "id": row["id"],
+            "agent": row["agent"],
+            "target": row["target"],
+            "failure_kind": row["failure_kind"],
+            "title": row.get("title"),
+            "error_head": row.get("error_head"),
+            "finished_at": row["finished_at"],
+            "project_root": project_root,
+            "repo_root": _main_repo_root(info),
         })
 
     snapshots = (
@@ -137,15 +158,6 @@ def get_overview(
         "recent_failures": {
             "since": since,
             "count": failure_count,
-            "jobs": [
-                {
-                    "id": row["id"],
-                    "agent": row["agent"],
-                    "target": row["target"],
-                    "failure_kind": row["failure_kind"],
-                    "finished_at": row["finished_at"],
-                }
-                for row in failure_rows
-            ],
+            "jobs": failures,
         },
     }

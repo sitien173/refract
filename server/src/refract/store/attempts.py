@@ -50,6 +50,11 @@ def serialize(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def latest_session(attempt_list: list[dict[str, Any]]) -> str | None:
+    """The worker CLI session of the newest attempt that recorded one, or None."""
+    return next((item["backend_session_id"] for item in reversed(attempt_list) if item.get("backend_session_id")), None)
+
+
 def token_values(tokens: dict[str, int | None] | None) -> tuple[int | None, ...]:
     """Token counters in column order; a missing key stays NULL."""
     tokens = tokens or {}
@@ -110,11 +115,18 @@ def begin(conn: sqlite3.Connection, job_id: str, target: str, reasoning: str = "
 @writes
 def begin_with_reason(
     conn: sqlite3.Connection, job_id: str, target: str, reason: str, reasoning: str = "",
-    new_session: bool | None = None,
+    new_session: bool | None = None, backend_session_id: str = "",
 ) -> int:
     """Open a `running` attempt on `target` with the reason the runner chose. Returns the attempt id."""
     seq = conn.execute("SELECT COUNT(*) FROM attempts WHERE job_id=?", (job_id,)).fetchone()[0] + 1
-    return _insert(conn, job_id, seq, reason, target, "running", None, reasoning, new_session)
+    return _insert(conn, job_id, seq, reason, target, "running", None, reasoning, new_session, backend_session_id)
+
+
+@writes
+def record_session(conn: sqlite3.Connection, attempt_id: int, backend_session_id: str) -> None:
+    """Store the worker CLI session that the attempt used; an empty ID changes nothing."""
+    if backend_session_id:
+        conn.execute("UPDATE attempts SET backend_session_id=? WHERE id=?", (backend_session_id, attempt_id))
 
 
 @writes
@@ -232,15 +244,15 @@ def _close(conn: sqlite3.Connection, attempt_id: int, state: str, failure_kind: 
 
 def _insert(
     conn: sqlite3.Connection, job_id: str, seq: int, reason: str, target: str, state: str,
-    model: str | None, reasoning: str = "", new_session: bool | None = None,
+    model: str | None, reasoning: str = "", new_session: bool | None = None, backend_session_id: str = "",
 ) -> int:
     plan = conn.execute("SELECT plan_json FROM jobs WHERE id=?", (job_id,)).fetchone()
     backend = backend_for_target(plan["plan_json"], target) if plan else ""
     rowid = conn.execute(
-        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, reasoning, state, started_at, new_session) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO attempts(job_id, seq, reason, target, backend, model, reasoning, state, started_at, new_session, "
+        "backend_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (job_id, seq, reason, target, backend, model, reasoning, state, utc_now(),
-         None if new_session is None else int(new_session)),
+         None if new_session is None else int(new_session), backend_session_id or None),
     ).lastrowid
     if rowid is None:
         raise RuntimeError("INSERT INTO attempts did not return a rowid")

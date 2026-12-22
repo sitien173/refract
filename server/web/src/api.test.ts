@@ -1115,7 +1115,7 @@ describe("board API", () => {
     jobs: [
       {
         id: "host-1",
-        agent: "impl",
+        agent: "worker",
         state: "running",
         target: "host",
         model: "sonnet",
@@ -1142,7 +1142,7 @@ describe("board API", () => {
   it("parses a phase journal and keeps null summary, statuses, target, model, and times", () => {
     const parsed = PhaseJournalSchema.parse(journal);
     expect(parsed.phase).toMatchObject({ number: 2, summary: null, spec_status: "pass", quality_status: null, impl_job: "host-1" });
-    expect(parsed.jobs[0]).toMatchObject({ agent: "impl", finished_at: null, tokens: { input: 5, cache_read: null } });
+    expect(parsed.jobs[0]).toMatchObject({ agent: "worker", finished_at: null, tokens: { input: 5, cache_read: null } });
     expect(parsed.posts[0]).toMatchObject({ kind: "result", size_bytes: 42, first_line: "Done" });
     expect(PhaseJournalSchema.safeParse({ ...journal, jobs: undefined }).success).toBe(false);
     expect(PhaseJournalSchema.safeParse({ ...journal, phase: { ...journal.phase, status: undefined } }).success).toBe(false);

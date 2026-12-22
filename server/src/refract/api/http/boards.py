@@ -46,9 +46,13 @@ async def _roots(runtime: Any) -> dict[str, str]:
 
 
 def _summary(board: BoardView, roots: dict[str, str]) -> dict[str, Any]:
+    current = board.state.get("current_phase")
+    phase = next((item for item in board.phases if item.number == current), None)
     return {
         "id": board.id, "project": roots.get(board.project_id, ""), "slug": board.slug, "status": board.status,
-        "current_phase": board.state.get("current_phase"), "updated_at": board.updated_at,
+        "current_phase": current, "updated_at": board.updated_at,
+        "current_phase_title": phase.title if phase is not None else None,
+        "phases_done": sum(1 for item in board.phases if item.status == "done"), "phases_total": len(board.phases),
     }
 
 
@@ -81,6 +85,7 @@ async def _board(state: DashboardState, request: Request) -> Response:
     roots = await _roots(runtime)
     posts = await run_db(runtime.database.posts, board.id, after=int(raw_after), limit=int(raw_limit))
     checkpoints = await run_db(runtime.database.checkpoints, board.id)
+    board_jobs = await run_db(runtime.database.board_jobs, board.id)
     return api_json_response({
         "board": {
             **_summary(board, roots), "revision": board.revision, "state": board.state,
@@ -90,6 +95,7 @@ async def _board(state: DashboardState, request: Request) -> Response:
         },
         "checkpoints": [_without_board_id(item) for item in checkpoints],
         "posts": [_without_board_id(item) for item in posts],
+        "jobs": board_jobs,
         "next_after": posts[-1].id if posts else int(raw_after),
     })
 

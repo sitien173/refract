@@ -42,11 +42,11 @@ def config(home: Path, targets: tuple[TargetConfig, ...] | None = None) -> Daemo
         max_jobs=2,
         default_profile="balanced",
         targets=resolved_targets,
-        profiles={"balanced": {"impl": selection, "review": selection, "advise": selection, "general": selection}},
+        profiles={"balanced": {"worker": selection, "review": selection, "advise": selection, "general": selection}},
         profile_declarations={
             "balanced": ProfileDeclaration(
                 agents={
-                    "impl": selection,
+                    "worker": selection,
                     "review": selection,
                     "advise": selection,
                     "general": selection,

@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { jobState, submitJob } from "./helpers";
+import { jobState, openedJob, submitJob } from "./helpers";
 
 const VIEWPORT_WIDTH = 414;
 const VIEWPORT_HEIGHT = 896;
@@ -25,7 +25,7 @@ async function expectInsideViewport(locator: Locator): Promise<void> {
 const jobsNav = (page: Page) => page.getByRole("navigation", { name: "Jobs" });
 const firstJob = (page: Page) => jobsNav(page).getByRole("button").first();
 // The first listed job is a metrics seed whose detail does not load, so detail tests open a regular seeded job.
-const seededJob = (page: Page) => jobsNav(page).getByRole("button", { name: /^advise · e2e-seed-100(\s|$)/ });
+const seededJob = (page: Page) => jobsNav(page).getByRole("button", { name: /^Seeded dashboard job 100(\s|$)/ });
 
 test("overview fits a 414 px screen", async ({ page }) => {
   await page.goto("/dashboard/");
@@ -164,7 +164,7 @@ test("jump to latest lands at the bottom on a 414 px screen", async ({ page }) =
 test("job action dialogs fit a 414 px screen", async ({ page, request }) => {
   const open = async (id: string) => {
     await page.goto(`/dashboard/jobs/${encodeURIComponent(id)}`);
-    await expect(page.getByRole("heading", { name: `Job ${id}` })).toBeVisible();
+    await expect(openedJob(page, id)).toBeVisible();
   };
   const cancelQuietly = async (id: string) => {
     const state = await jobState(request, id).catch(() => "succeeded");
@@ -177,8 +177,8 @@ test("job action dialogs fit a 414 px screen", async ({ page, request }) => {
   const doneId = await submitJob(request, "E2E mobile retry source job");
   await expect.poll(() => jobState(request, doneId), { timeout: 20_000 }).toBe("succeeded");
   await open(doneId);
-  // Retry runs on one tap and opens no dialog, so only the button is checked.
-  const retry = page.getByRole("button", { name: "Retry job" });
+  // Run again (Retry for a succeeded job) runs on one tap and opens no dialog, so only the button is checked.
+  const retry = page.getByRole("button", { name: "Run again" });
   await expect(retry).toBeEnabled();
   await expectInsideViewport(retry);
 

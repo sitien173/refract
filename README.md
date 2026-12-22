@@ -83,7 +83,7 @@ model = "sonnet"
 args = ["--safe-mode", "--strict-mcp-config", "--tools", "Read,Grep,Glob"]
 
 [profiles.base]
-impl = "codex-code"
+worker = "codex-code"
 review = "claude-review"
 advise = ["claude-review", "codex-code"]
 ```
@@ -138,10 +138,12 @@ The Refract plugin ships a Claude Code mod that opens a Refract pane beside the 
 The pane shows these parts:
 
 - A map of the Refract stations. Each submitted job travels from the Coordinator core to its agent and gate. A worker question and a board post that mentions the Coordinator travel back to You. Board writes, posts, and checkpoints show at Plan or Execute. The map is adapted from [lot-map](https://github.com/alexeyw/lot-map) under the MIT license.
-- The Coordinator checklist from `refract_progress`, with its elapsed time.
-- The plan board that the Coordinator works on, with its slug, revision, and each phase with its status. The pane follows the board of the last board tool call, or of a `submit` with `phase`, and reads it with `board_read` at each job poll. It counts the new posts that mention `role:coordinator` or `all`, and a Coordinator `board_read` clears the count. It never shows post text.
-- Up to 8 active Refract jobs of the project, with their board phase, steps, and elapsed time. Select a job with its arrow button.
-- The live transcript of the selected job, or of the newest active job. The pane reads it from the daemon's loopback route `/dashboard/api/jobs/<id>/output` once a second. When `refract_url` is not on loopback, the pane shows no transcript.
+- A `Now` block at the top with the current phase, the Coordinator step in progress, the running agents with their target, phase, and step, and the blockers: a `BLOCKED` board with its next action, blocked phases, failed steps, and open worker questions. A question shows its agent and job ID, never its text. With no blocker, the block shows `Blockers None reported`.
+- An update line, such as `Updated 12s ago · job list checked every 3s`. The line shows `Stale: no update for 9s` when more than 2.5 poll intervals pass without a new job list. When the daemon stops answering, the pane says that job rows and the plan board stopped updating, and names `refract status` and `refract serve`.
+- The Coordinator checklist from `refract_progress`, headed `Coordinator steps`, with counts such as `6 of 8 steps done · 2h37m elapsed`.
+- The plan board that the Coordinator works on, headed `Plan board <slug>`, with counts such as `4 of 6 phases done · revision 80`, and each phase with its status. A run of 2 or more finished phases or steps folds into one row, such as `✓ Phases 1 to 5 done`, which its `▸` button opens. When Coordinator steps name board phases, such as `Phase 1: Store`, the pane merges the checklist and the board into one list. A step that names a phase shows that phase with its board status. The pane follows the board of the last board tool call, or of a `submit` with `phase`, and reads it with `board_read` at each job poll. It counts the new posts that mention `role:coordinator` or `all`, and a Coordinator `board_read` clears the count. It never shows post text.
+- Up to 8 active Refract jobs of the project, with their board phase, steps, and elapsed time. A job with a shown board phase sits under its phase row. Select a job with its arrow button.
+- The live transcript of the selected job, or of the newest active job. The pane reads it from the daemon's loopback route `/dashboard/api/jobs/<id>/output` once a second. When `refract_url` is not on loopback, the pane reads the daemon address from `~/.refract/daemon.json` through `hooks/refract-daemon-base.py`, which prints no token. When neither gives a loopback address, the pane shows no transcript and says how to fix it: run `refract serve` on this machine or set `refract_url` to a loopback address, then restart Claude Code.
 
 Three plugin options change the pane: `theme` (`auto`, `dark`, or `light`), `motion` (`full` or `reduced`), and `terminalView` (`text` or `braille`). In a terminal, `text` shows the rows only and `braille` also draws the map in braille dots. The transcript stays in the mod's memory and is not written to the session state. Tested with Claude Code 2.1.351.
 
@@ -151,7 +153,7 @@ Each job runs one agent. An agent is a name that a profile maps to targets. The 
 
 | Agent | Use |
 | --- | --- |
-| `impl` | Repository changes |
+| `worker` | Repository changes |
 | `review` | Independent verification of a change |
 | `advise` | Read-only analysis and second opinions |
 | `general` | Anything else |

@@ -420,7 +420,7 @@ async def checkpoint(
     op: Annotated[CheckpointOp, Field(description="capture, diff, or restore.")],
     ctx: Context,
     phase: Annotated[int | None, Field(description="Phase number of a capture or a restore; empty for the whole plan.", ge=1)] = None,
-    label: Annotated[str, Field(description="Capture label, such as base, candidate, or impl.", max_length=64)] = "",
+    label: Annotated[str, Field(description="Capture label, such as base, candidate, or accepted.", max_length=64)] = "",
     base: Annotated[str, Field(description="op=diff: the older checkpoint ID.")] = "",
     target: Annotated[str, Field(description="op=diff: the newer checkpoint ID. op=restore: the checkpoint to restore.")] = "",
     expected: Annotated[str, Field(description="op=restore: the checkpoint that the paths must match now.")] = "",
@@ -439,7 +439,7 @@ async def checkpoint(
     try:
         if op == "capture":
             if not label.strip():
-                raise _invalid("op=capture needs a label.", "Pass a label such as base, candidate, or impl.")
+                raise _invalid("op=capture needs a label.", "Pass a label such as base, candidate, or accepted.")
             policy = await _policy(runtime, root)
             captured = await run_sync(capture, root, store, policy)
             row = await run_db(

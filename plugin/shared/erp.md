@@ -1,7 +1,7 @@
 <!-- refract-shared-version: 5.0.4 -->
 # External Response Protocol (ERP)
 
-Response format for the phase implementer. Your final reply is this block. The
+Response format for the phase worker. Your final reply is this block. The
 server stores the reply of a board job as the `result` post of the job, and the
 Coordinator reads each field.
 

@@ -45,7 +45,7 @@ async def test_cancel_rejects_a_running_host_job_and_leaves_its_token_valid(tmp_
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
         runtime.database.create_board(project.id, "s", [{"number": 1, "title": "One", "files": ["one"], "depends_on": []}])
-        job = await runtime.open_host_job(project.root, "s", 1, "impl", "sonnet", "go")
+        job = await runtime.open_host_job(project.root, "s", 1, "worker", "sonnet", "go")
         token = (runtime.config.home / "host-tokens" / job.id).read_text(encoding="utf-8").strip()
         with pytest.raises(OrchestrationError) as raised:
             await runtime.cancel_job(job.id)

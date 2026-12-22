@@ -366,7 +366,7 @@ def board_job(conn, job_id="j", *, host=False):
     board = boards.get(conn, "p", "wave") or boards.create(conn, "p", "wave", PHASES)
     if host:
         jobs.create_host(
-            conn, job_id=job_id, project_id="p", agent="impl", profile="host", prompt="hello", plan_json="{}",
+            conn, job_id=job_id, project_id="p", agent="worker", profile="host", prompt="hello", plan_json="{}",
             session="wave", board_id=board.id, phase=1,
         )
     else:

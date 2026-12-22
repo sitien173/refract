@@ -535,7 +535,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 """
 
 
@@ -607,7 +607,7 @@ print(json.dumps({{'type': 'item.completed', 'item': {{'type': 'agent_message', 
     await runtime.start()
     try:
         project = register_project(runtime, str(root))
-        submitted = await runtime.submit(project.id, "impl", "check env")
+        submitted = await runtime.submit(project.id, "worker", "check env")
         job = await runtime.wait(submitted.job_id, 15)
         assert job.state == "succeeded"
         seen = json.loads(captured.read_text(encoding="utf-8"))

@@ -44,6 +44,11 @@ same gates and checkpoint rules through `executors.md`. Under `subagent` and
 `hybrid`, each sub-agent is a host job: open it with `open_host_job`, close it
 with `close_host_job`, and post no copy of its notes or reply.
 
+To gather facts before a decision, launch the read-only `refract:scout`
+sub-agent. It runs on Haiku and reports facts with their sources. Its report is
+input for you, not a phase result: it opens no host job, binds to no phase, and
+is no submission.
+
 ## Refract Contract
 
 Read [references/tool-contract.md](references/tool-contract.md) before the
@@ -51,12 +56,12 @@ first Refract call in a session. It owns routing, admission, privacy, session
 reuse, waiting, result truncation, and recovery. Apply it to every submit,
 wait, and recovery.
 
-Canonical gates use the `impl` and `review` agents; `brainstorming` uses `advise`.
+Canonical gates use the `worker` and `review` agents; `brainstorming` uses `advise`.
 Use the plan slug as `session` and pass `phase=<N>` to bind a job to its phase.
 Call `list(path)` once per phase.
 Put the complete phase request in a self-contained `submit.prompt`:
 
-- repository change → `impl`
+- repository change → `worker`
 - code-quality review → `review`
 - analysis or advice → `advise`
 - other explicitly supported work → `general` or another agent that `list` returns
@@ -119,7 +124,7 @@ Emit:
 # ROUTE
 - Executor: external | subagent | inline | hybrid
 - Rigor: reviewed | planned | full
-- Sequence: impl -> review
+- Sequence: worker -> review
 - Implement Profile: <name | default>
 - Review Profile: <name | default>
 - Implement Reasoning: <value | default>
@@ -133,8 +138,8 @@ Emit:
 For folder plans, `executing-plans` owns the phase `prompt` post, the claims,
 and the phase `base` capture.
 
-1. Submit one prompt-only `impl` job with the saved route and `phase=<N>`,
-   built from [implementer-prompt.md](../executing-plans/implementer-prompt.md).
+1. Submit one prompt-only `worker` job with the saved route and `phase=<N>`,
+   built from [worker-prompt.md](../executing-plans/worker-prompt.md).
    Pass `Implement Reasoning` as `submit(reasoning=...)`; `default` sends no
    override. The worker reads its phase request with `refract board prompt`.
    Under another Executor, run the same prompt per

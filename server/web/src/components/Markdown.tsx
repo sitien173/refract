@@ -1,14 +1,12 @@
 import { Check, Copy } from "lucide-react";
-import { type ComponentProps, isValidElement, memo, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ComponentProps, isValidElement, memo, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Button } from "@/components/ui/button";
+import { type CopyState, useCopyToClipboard } from "./CopyButton";
 
 /** Longer text is shown as plain text so one huge message cannot stall the dashboard. */
 export const MARKDOWN_LIMIT = 50_000;
-const COPY_RESET_MS = 2000;
-
-type CopyState = "idle" | "copied" | "failed";
 const COPY_LABELS: Record<CopyState, string> = { idle: "Copy code", copied: "Copied", failed: "Copy failed" };
 
 function textOf(node: ReactNode): string {
@@ -19,25 +17,8 @@ function textOf(node: ReactNode): string {
 }
 
 function CodeBlock({ children, ...props }: ComponentProps<"pre">) {
-  const [state, setState] = useState<CopyState>("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  const copy = async () => {
-    let next: CopyState = "copied";
-    try {
-      await navigator.clipboard.writeText(textOf(children).replace(/\n$/, ""));
-    } catch {
-      next = "failed";
-    }
-    setState(next);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => setState("idle"), COPY_RESET_MS);
-  };
+  const [state, copyText] = useCopyToClipboard();
+  const copy = () => copyText(textOf(children).replace(/\n$/, ""));
   return (
     <div className="markdown-code">
       <pre {...props}>{children}</pre>

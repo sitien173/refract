@@ -1,5 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { elapsedMs, formatDurationCompact, formatRelativeFromServer, isNearTimeout, serverClockOffsetMs, timeLeftMs } from "./overview";
+import type { BoardSummary } from "../api";
+import {
+  boardStatusCounts,
+  boardStatusLabel,
+  closesInText,
+  completedPrefixLength,
+  completedRangeLabel,
+  currentPlanStep,
+  elapsedMs,
+  formatDurationCompact,
+  formatRelativeFromServer,
+  groupAttention,
+  isNearTimeout,
+  planBoard,
+  planConsolePath,
+  serverClockOffsetMs,
+  timeLeftMs,
+} from "./overview";
 
 describe("overview clock and timeout helpers", () => {
   it("computes server clock offset as server now minus client time at fetch", () => {
@@ -71,5 +88,135 @@ describe("overview clock and timeout helpers", () => {
 
     expect(formatRelativeFromServer("2026-12-08T09:55:00Z", client5MinAhead, offset)).toBe("5 minutes ago");
     expect(formatRelativeFromServer("2026-12-08T08:00:00Z", client5MinAhead, offset)).toBe("2 hours ago");
+  });
+});
+
+describe("closesInText", () => {
+  it("formats the time left, says closing at 0, and returns null without a deadline", () => {
+    expect(closesInText(492_000)).toBe("closes in 8m 12s");
+    expect(closesInText(0)).toBe("closing");
+    expect(closesInText(null)).toBeNull();
+  });
+});
+
+describe("groupAttention", () => {
+  type Item = { id: string; path?: string | null; nest?: boolean };
+  const group = (items: Item[]) => groupAttention(items, (item) => ({ path: item.path, nest: item.nest })).map((g) => ({ root: g.root, ids: g.items.map((item) => item.id) }));
+
+  it("groups by path in the order of the first item and puts items without a path last", () => {
+    expect(group([{ id: "a", path: "/work/api" }, { id: "none" }, { id: "b", path: "/work/web" }, { id: "c", path: "/work/api/" }])).toEqual([
+      { root: "/work/api", ids: ["a", "c"] },
+      { root: "/work/web", ids: ["b"] },
+      { root: null, ids: ["none"] },
+    ]);
+  });
+
+  it("treats backslash and slash paths as one project", () => {
+    expect(
+      group([
+        { id: "a", path: "C:\\work\\api" },
+        { id: "b", path: "C:/work/api" },
+      ]),
+    ).toEqual([{ root: "C:\\work\\api", ids: ["a", "b"] }]);
+  });
+
+  it("puts a nested item in the deepest project that holds its path, and in its own group otherwise", () => {
+    expect(
+      group([
+        { id: "session-sub", path: "/work/api/pkg/core", nest: true },
+        { id: "session-alone", path: "/work/docs", nest: true },
+        { id: "session-sibling", path: "/work/api-old", nest: true },
+        { id: "job", path: "/work/api" },
+        { id: "job-pkg", path: "/work/api/pkg" },
+      ]),
+    ).toEqual([
+      { root: "/work/api/pkg", ids: ["session-sub", "job-pkg"] },
+      { root: "/work/docs", ids: ["session-alone"] },
+      { root: "/work/api-old", ids: ["session-sibling"] },
+      { root: "/work/api", ids: ["job"] },
+    ]);
+  });
+});
+
+describe("plan and board helpers", () => {
+  const board = (id: string, project: string, status: string): BoardSummary => ({ id, project, slug: id, status, current_phase: null, updated_at: "2026-12-08T10:00:00Z" });
+
+  it("picks the current plan step as the first in_progress, else failed, else pending step", () => {
+    expect(
+      currentPlanStep([
+        { title: "A", status: "done" },
+        { title: "B", status: "failed" },
+        { title: "C", status: "in_progress" },
+      ])?.title,
+    ).toBe("C");
+    expect(
+      currentPlanStep([
+        { title: "A", status: "pending" },
+        { title: "B", status: "failed" },
+      ])?.title,
+    ).toBe("B");
+    expect(
+      currentPlanStep([
+        { title: "A", status: "done" },
+        { title: "B", status: "pending" },
+      ])?.title,
+    ).toBe("B");
+    expect(currentPlanStep([{ title: "A", status: "done" }])).toBeNull();
+  });
+
+  it("counts the leading done or skipped steps and stops at a step to keep open", () => {
+    const steps = [
+      { title: "A", status: "done" },
+      { title: "B", status: "skipped" },
+      { title: "C", status: "in_progress" },
+      { title: "D", status: "done" },
+    ] as const;
+    expect(completedPrefixLength(steps)).toBe(2);
+    expect(completedPrefixLength(steps, (index) => index === 1)).toBe(1);
+    expect(completedPrefixLength([])).toBe(0);
+    expect(completedPrefixLength([{ title: "A", status: "failed" }])).toBe(0);
+  });
+
+  it("labels a folded range of steps", () => {
+    const done = [
+      { title: "A", status: "done" },
+      { title: "B", status: "done" },
+    ] as const;
+    expect(completedRangeLabel(done, 1)).toBe("Step 1 done");
+    expect(completedRangeLabel(done, 2)).toBe("Steps 1 to 2 done");
+    expect(completedRangeLabel([{ title: "A", status: "skipped" }], 1)).toBe("Step 1 done or skipped");
+  });
+
+  it("links the console to the plan's main repository, else its root, else the unfiltered console", () => {
+    expect(planConsolePath({ repo_root: "/work/a/.worktrees/x", main_repo_root: "/work/a" })).toBe("/dashboard/jobs?repo=%2Fwork%2Fa");
+    expect(planConsolePath({ repo_root: "C:\\work\\a", main_repo_root: null })).toBe("/dashboard/jobs?repo=C%3A%5Cwork%5Ca");
+    expect(planConsolePath({ repo_root: "", main_repo_root: null })).toBe("/dashboard/jobs");
+  });
+
+  it("finds the plan's board only when exactly one board that is not DONE matches its root", () => {
+    const plan = { repo_root: "C:\\work\\a\\", main_repo_root: null };
+    expect(planBoard([board("b1", "C:/work/a", "ACTIVE"), board("b2", "C:/work/b", "ACTIVE")], plan)?.id).toBe("b1");
+    expect(planBoard([board("b1", "C:/work/a", "active"), board("b2", "C:/work/a", "DONE")], plan)?.id).toBe("b1");
+    expect(planBoard([board("b1", "C:/work/a", "ACTIVE"), board("b2", "C:/work/a", "BLOCKED")], plan)).toBeNull();
+    expect(planBoard([board("b1", "C:/work/a", "DONE")], plan)).toBeNull();
+    expect(planBoard([board("b1", "/work/main", "ACTIVE")], { repo_root: "/work/main/.worktrees/p1", main_repo_root: "/work/main" })?.id).toBe("b1");
+    expect(planBoard(null, plan)).toBeNull();
+    expect(planBoard([board("b1", "", "ACTIVE")], { repo_root: "", main_repo_root: null })).toBeNull();
+  });
+
+  it("counts boards by status in ACTIVE, BLOCKED, DONE order, then other statuses, ignoring case", () => {
+    expect(boardStatusCounts([board("a", "/p", "done"), board("b", "/p", "BLOCKED"), board("c", "/p", "ACTIVE"), board("d", "/p", "active"), board("e", "/p", "PAUSED")])).toEqual([
+      { status: "ACTIVE", count: 2 },
+      { status: "BLOCKED", count: 1 },
+      { status: "DONE", count: 1 },
+      { status: "PAUSED", count: 1 },
+    ]);
+    expect(boardStatusCounts([])).toEqual([]);
+  });
+
+  it("labels a board status in sentence case and an empty status as Unknown", () => {
+    expect(boardStatusLabel("BLOCKED")).toBe("Blocked");
+    expect(boardStatusLabel("active")).toBe("Active");
+    expect(boardStatusLabel("")).toBe("Unknown");
   });
 });

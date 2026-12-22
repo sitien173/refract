@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 
 const MCP_HEADERS = { accept: "application/json, text/event-stream", "content-type": "application/json" };
 const PROTOCOL_VERSION = "2025-03-26";
@@ -53,3 +53,14 @@ export async function jobState(request: APIRequestContext, jobId: string): Promi
   const response = await request.get(`/dashboard/api/jobs/${encodeURIComponent(jobId)}`);
   return ((await response.json()) as { state: string }).state;
 }
+
+/**
+ * The "Job <id>" line of the job detail pane, which shows which job is open. The heading is the
+ * job title; a job with no title and no agent has "Job <id>" as its heading instead.
+ */
+export function openedJob(page: Page, jobId: string) {
+  return page.getByRole("region", { name: "Job detail" }).getByText(`Job ${jobId}`, { exact: true });
+}
+
+/** Title of a seeded job from server/tests/e2e/serve_seeded.py: its first prompt line. */
+export const seededTitle = (jobId: string) => `Seeded dashboard job ${Number(jobId.replace(/^e2e-seed-/, ""))}`;

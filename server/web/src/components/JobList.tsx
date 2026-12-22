@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { JobSummary } from "../api";
-import { groupJobsByRepo, jobFailureKind, jobLabel, jobStateTone, stateBadgeClass, stateDotClass } from "../lib/jobs";
+import { groupJobsByRepo, jobFailureKind, jobLabel, jobStateTone, stateBadgeClass, stateDotClass, titleSuffixes } from "../lib/jobs";
 
 type JobListProps = {
   jobs: JobSummary[];
@@ -42,9 +42,10 @@ function CollapsibleGroup({ defaultOpen, reveal, className, summary, children }:
 
 export function JobList({ jobs, selectedId, onSelect, loading = false, error = null }: JobListProps) {
   const groups = groupJobsByRepo(jobs);
+  const suffixes = titleSuffixes(jobs);
 
   const renderJobRow = (job: JobSummary) => {
-    const { title, meta } = jobLabel(job);
+    const { title, meta } = jobLabel(job, undefined, suffixes.get(job.id));
     const isSelected = job.id === selectedId;
     const tone = jobStateTone(job.state);
     const failureKind = jobFailureKind(job);
@@ -57,10 +58,10 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
         onClick={() => onSelect(job.id)}
       >
         <span className="flex w-full items-start justify-between gap-2">
-          <span className="min-w-0 font-medium">{title}</span>{" "}
+          <span className="min-w-0 text-sm font-medium">{title}</span>{" "}
           <span
             data-state-tone={tone}
-            className={cn("inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight", stateBadgeClass(tone, isSelected))}
+            className={cn("inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium leading-tight", stateBadgeClass(tone, isSelected))}
           >
             <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateDotClass(tone))} />
             <span>{job.state}</span>
@@ -116,7 +117,7 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
                     {group.root}
                   </span>
                 ) : null}
-                {showRepoRemoved ? <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Removed</span> : null}
+                {showRepoRemoved ? <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">Removed</span> : null}
                 <span className="ml-auto shrink-0 font-normal text-muted-foreground tabular-nums">{group.total} loaded</span>
               </summary>
             }
@@ -139,7 +140,7 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
                           <span title={worktree.root || undefined} className="min-w-0 truncate">
                             {worktree.label}
                           </span>
-                          {worktree.removed ? <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">Removed</span> : null}
+                          {worktree.removed ? <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">Removed</span> : null}
                           <span className="ml-auto shrink-0 font-normal text-muted-foreground tabular-nums">{worktree.items.length} loaded</span>
                         </summary>
                       }

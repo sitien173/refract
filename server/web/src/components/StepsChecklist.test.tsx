@@ -246,4 +246,44 @@ describe("StepsChecklist", () => {
     expect(row.nextElementSibling?.contains(child)).toBe(true);
     expect(row.nextElementSibling).toHaveClass("pl-6");
   });
+
+  it("folds the leading done and skipped steps into one collapsed row when collapseCompleted is set", () => {
+    render(<StepList steps={ALL_STATUS_STEPS} collapseCompleted />);
+    const outer = screen.getAllByRole("list")[0];
+    const rows = Array.from(outer.children);
+    expect(rows).toHaveLength(5);
+    expect(rows[0]).toHaveAttribute("data-completed-steps", "1");
+    const details = rows[0].querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")).toHaveTextContent("Step 1 done");
+    expect(details).toHaveTextContent("Done: Read existing code");
+    expect(rows.slice(1).map((row) => row.getAttribute("data-status"))).toEqual(["in_progress", "skipped", "failed", "pending"]);
+
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(details.open).toBe(true);
+  });
+
+  it("names a folded range with skipped steps as done or skipped and keeps a step with children visible", () => {
+    const steps = [
+      { title: "One", status: "done" },
+      { title: "Two", status: "skipped" },
+      { title: "Three", status: "done" },
+      { title: "Four", status: "pending" },
+    ] as const;
+    const { rerender } = render(<StepList steps={steps} collapseCompleted />);
+    expect(screen.getByText("Steps 1 to 3 done or skipped")).toBeInTheDocument();
+
+    rerender(<StepList steps={steps} collapseCompleted renderChildren={(_step, index) => (index === 2 ? <p>jobs of Three</p> : null)} />);
+    expect(screen.getByText("Steps 1 to 2 done or skipped")).toBeInTheDocument();
+    const three = screen.getByText("jobs of Three").closest("li") as HTMLElement;
+    expect(three.closest("details")).toBeNull();
+  });
+
+  it("renders no folded row without collapseCompleted or without a leading done step", () => {
+    const { container, rerender } = render(<StepList steps={ALL_STATUS_STEPS} />);
+    expect(container.querySelector("details")).toBeNull();
+    rerender(<StepList steps={[{ title: "Start", status: "in_progress" }]} collapseCompleted />);
+    expect(container.querySelector("details")).toBeNull();
+  });
 });

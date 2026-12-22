@@ -44,7 +44,7 @@ from refract.store.attempts import HOST_TARGET
 from refract.store.database import Database
 
 COPYABLE_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
-HOST_AGENTS = ("impl", "review")
+HOST_AGENTS = ("worker", "review")
 HOST_BACKEND = "claude"
 
 
@@ -198,7 +198,7 @@ class Admission:
                 override = reasoning if from_job else (reasoning or plan.selection.reasoning)
                 model_overrides, missing = _validate_reasoning(plan, override, agy_catalog)
                 if missing:
-                    plan = drop_missing_targets(plan, missing)
+                    plan = drop_missing_targets(plan, missing, agy_catalog)
                 if override != plan.selection.reasoning or model_overrides:
                     plan = replace(
                         plan,
@@ -259,7 +259,7 @@ class Admission:
             raise OrchestrationError(
                 f"Invalid {bad or 'agent'} for a host job.",
                 code="invalid_request",
-                next_action="Pass agent impl or review, a non-blank model alias, and a non-blank prompt.",
+                next_action="Pass agent worker or review, a non-blank model alias, and a non-blank prompt.",
             )
         model = model.strip()
         plan = {

@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import type { Attempt } from "../api";
-import { formatReasoning, jobStateTone } from "../lib/jobs";
+import { abbreviateId, formatReasoning, jobStateTone } from "../lib/jobs";
 
 export type AttemptsPanelProps = {
   attempts: readonly Attempt[] | null | undefined;
@@ -69,6 +69,10 @@ export function AttemptsPanel({ attempts }: AttemptsPanelProps) {
     return <p className="text-sm text-muted-foreground">No attempts recorded.</p>;
   }
 
+  // The Session column appears once any attempt recorded a worker session; a fresh-session retry can start a new one.
+  const showSession = attempts.some((attempt) => attempt.backend_session_id);
+  const headings: readonly string[] = showSession ? [...HEADINGS.slice(0, 4), "Session", ...HEADINGS.slice(4)] : HEADINGS;
+
   return (
     <div className="flex flex-col gap-3">
       <ol aria-label="Failover chain" className="flex flex-wrap items-center gap-1.5 text-sm">
@@ -89,7 +93,7 @@ export function AttemptsPanel({ attempts }: AttemptsPanelProps) {
         <table aria-label="Job attempts" className="w-full text-left text-xs">
           <thead className="text-muted-foreground">
             <tr>
-              {HEADINGS.map((heading) => (
+              {headings.map((heading) => (
                 <th key={heading} scope="col" className="px-1.5 py-2 font-medium whitespace-nowrap">
                   {heading}
                 </th>
@@ -103,6 +107,11 @@ export function AttemptsPanel({ attempts }: AttemptsPanelProps) {
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.reason}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.target}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.backend || "-"}</td>
+                {showSession ? (
+                  <td className="px-1.5 py-2 font-mono whitespace-nowrap">
+                    {attempt.backend_session_id ? <span title={attempt.backend_session_id}>{abbreviateId(attempt.backend_session_id)}</span> : null}
+                  </td>
+                ) : null}
                 <td className="px-1.5 py-2 whitespace-nowrap">{attempt.model ?? "-"}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">{formatReasoning(attempt.reasoning)}</td>
                 <td className="px-1.5 py-2 whitespace-nowrap">

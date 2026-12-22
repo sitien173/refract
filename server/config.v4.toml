@@ -317,7 +317,7 @@ env = { REFRACT_DISABLE = "1" }
 # ------------------------------- END_ANTIGRAVITY ----------------------------------------
 
 [profiles."base"]
-impl = ["cc/claude-sonnet-medium", "cc/claude-haiku-high", "agy-gemini-flash-high"]
+worker = ["cc/claude-sonnet-medium", "cc/claude-haiku-high", "agy-gemini-flash-high"]
 advise = ["cc/claude-opus-high", "agy-gemini-pro-medium", "codex/sol-high", "codex/astra-medium"]
 review = ["codex/sol-medium", "agy-gemini-hydrogen-high", "cc/claude-opus-medium"]
 general = ["agy-gemini-flash-high", "codex/luna-high"]
@@ -325,23 +325,23 @@ general = ["agy-gemini-flash-high", "codex/luna-high"]
 [profiles."balanced"]
 extends = "base"
 advise = ["agy-gemini-pro-medium", "codex/astra-medium", "cc/claude-opus-medium", "agy-opus"]
-impl = ["agy-gemini-hydrogen-high", "codex/luna-high", "cc/claude-sonnet-medium", "agy-gemini-flash-high"]
+worker = ["agy-gemini-hydrogen-high", "codex/luna-high", "cc/claude-sonnet-medium", "agy-gemini-flash-high"]
 review = ["codex/terra-high", "cc/claude-opus-medium"]
 
 [profiles."google"]
 extends = "base"
 advise = ["agy-gemini-pro-medium"]
-impl = ["agy-gemini-hydrogen-medium", "agy-gemini-flash-high", "agy-sonnet"]
+worker = ["agy-gemini-hydrogen-medium", "agy-gemini-flash-high", "agy-sonnet"]
 review = "agy-gemini-hydrogen-high"
 
 [profiles."openai"]
 extends = "base"
 advise = ["codex/sol-high", "codex/astra-medium"]
-impl = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high", strategy = "round-robin" }
+worker = { targets = ["codex/luna-high"], timeout_s = 1800, reasoning = "high", strategy = "round-robin" }
 review = { targets = ["codex/terra-high", "codex/sol-medium"], strategy = "weighted", weights = { "codex/terra-high" = 3 } }
 
 [profiles."anthropic"]
 extends = "base"
 advise = ["cc/claude-opus-high"]
-impl = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
+worker = ["cc/claude-sonnet-medium", "cc/claude-haiku-high"]
 review = ["cc/claude-opus-medium"]

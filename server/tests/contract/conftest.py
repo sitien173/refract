@@ -77,31 +77,31 @@ retry = {{ attempts = 2, codes = ["service_error"] }}
 
 [profiles.contract]
 advise = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
-impl = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
+worker = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
 review = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
 general = {{ targets = ["claude-primary", "claude-secondary"], timeout_s = 30 }}
 
 [profiles.nonstream]
 advise = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
-impl = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
+worker = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
 review = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
 general = {{ targets = ["agy-nonstream", "claude-secondary"], timeout_s = 30 }}
 
 [profiles.codex]
 advise = {{ targets = ["codex-primary"], timeout_s = 30 }}
-impl = {{ targets = ["codex-primary"], timeout_s = 30 }}
+worker = {{ targets = ["codex-primary"], timeout_s = 30 }}
 review = {{ targets = ["codex-primary"], timeout_s = 30 }}
 general = {{ targets = ["codex-primary"], timeout_s = 30 }}
 
 [profiles.codex-retry]
 advise = {{ targets = ["codex-retry"], timeout_s = 30 }}
-impl = {{ targets = ["codex-retry"], timeout_s = 30 }}
+worker = {{ targets = ["codex-retry"], timeout_s = 30 }}
 review = {{ targets = ["codex-retry"], timeout_s = 30 }}
 general = {{ targets = ["codex-retry"], timeout_s = 30 }}
 
 [profiles.fallback]
 advise = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
-impl = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
+worker = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
 review = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
 general = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
 """

@@ -27,7 +27,11 @@ test("overview loads seeded data without fetching jobs, shows only the two panes
   await expect(page.getByRole("region", { name: "Now running" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Needs attention" })).toBeVisible();
   const boards = page.getByRole("region", { name: "Boards", exact: true });
-  await expect(boards.getByRole("link", { name: "e2e-board" })).toHaveAttribute("href", /\/dashboard\/boards\/[^/]+$/);
+  await expect(boards.getByRole("link", { name: "e2e-board", exact: true })).toHaveAttribute("href", /\/dashboard\/boards\/[^/]+$/);
+  await expect(boards.getByRole("link", { name: "Open board e2e-board" })).toHaveAttribute("href", /\/dashboard\/boards\/[^/]+$/);
+  const summary = page.getByRole("region", { name: "Summary", exact: true });
+  await expect(summary).toContainText("Running plans");
+  await expect(summary).toContainText("Active boards");
 
   for (const name of ["Status summary", "Status", "Quotas", "Jobs", "Tokens", "Failover", "Sessions", "Targets", "Coordinator progress"]) {
     await expect(page.getByRole("region", { name, exact: true })).toHaveCount(0);
@@ -66,9 +70,10 @@ test("overview surfaces a live pending question under Needs attention and links 
   const jobId = await submitJob(request, `E2E_MODE=ask\nE2E_ASK: ${question}`);
   try {
     const needsAttention = page.getByRole("region", { name: "Needs attention" });
-    const questionLink = needsAttention.getByRole("link", { name: new RegExp(question) });
-    await expect(questionLink).toBeVisible({ timeout: 20_000 });
-    await expect(questionLink).toContainText("Pending question");
+    const questionItem = needsAttention.getByRole("listitem").filter({ hasText: question });
+    await expect(questionItem).toBeVisible({ timeout: 20_000 });
+    await expect(questionItem).toContainText("Pending question");
+    const questionLink = questionItem.getByRole("link", { name: `Details for job ${jobId}` });
     await expect(questionLink).toHaveAttribute("href", `/dashboard/jobs/${encodeURIComponent(jobId)}`);
 
     const nowRunning = page.getByRole("region", { name: "Now running" });
@@ -113,7 +118,7 @@ test("Overview skips the job list query, the navigation has 2 links, and back an
   await expect(page).toHaveURL(/\/dashboard\/jobs$/);
   await expect(nav.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
-  await expect(page.getByText("advise · e2e-seed-100")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Jobs" }).getByText("Seeded dashboard job 100", { exact: true })).toBeVisible();
   expect(jobListRequests.length).toBeGreaterThan(0);
 
   await page.goBack();
@@ -146,9 +151,9 @@ test("shows Reconnecting when the server event stream fails", async ({ page }) =
 
 test("opens the Attempts tab of a seeded job by click and by ?tab=attempts deep link", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-100");
-  await expect(page.getByRole("heading", { name: "Job e2e-seed-100" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Job detail" }).getByText("Job e2e-seed-100", { exact: true })).toBeVisible();
 
-  const seededRow = page.getByRole("button", { name: /^advise · e2e-seed-100\s+/ });
+  const seededRow = page.getByRole("button", { name: /^Seeded dashboard job 100\s+/ });
   await expect(seededRow).toContainText("succeeded");
   await expect(seededRow).toContainText(/ago|now|second|minute|hour|day/);
 
@@ -195,6 +200,8 @@ test("displays a failover chain in Attempts and failure_kind with state badges i
     session: "failover-1",
     from_job: "",
     failure_kind: "timeout",
+    // The server sends the first prompt line as the title.
+    title: "Test failover prompt",
     created_at: fiveMinutesAgo,
     updated_at: fiveMinutesAgo,
   };
@@ -254,7 +261,7 @@ test("displays a failover chain in Attempts and failure_kind with state badges i
 
   await page.goto("/dashboard/jobs/e2e-failover-001?tab=attempts");
 
-  const rowButton = page.getByRole("button", { name: /^consult · failover-1\s+/ });
+  const rowButton = page.getByRole("button", { name: /^Test failover prompt\s+/ });
   await expect(rowButton).toContainText("failed");
   await expect(rowButton).toContainText("5 minutes ago");
   await expect(rowButton).toContainText("timeout");
@@ -397,14 +404,16 @@ test("overview nests running jobs under Coordinator steps inside Now running", a
   const nowRunning = page.getByRole("region", { name: "Now running" });
   const card = nowRunning.getByRole("article", { name: "Phase 4 rollout" });
   await expect(card).toBeVisible();
-  await expect(card).toContainText("1/2");
+  await expect(card).toContainText("1 of 2 steps done");
   await expect(card.getByTitle("/work/refract-demo")).toHaveText("/work/refract-demo");
   await expect(card.getByText("refract-demo")).toBeVisible();
   await expect(card.getByTestId("coordinator-branch")).toHaveText("feat/demo");
   await expect(card.getByTestId("coordinator-elapsed")).toHaveText("7m 30s");
-  await expect(card).toContainText("Current: UI cards");
-  await expect(card.getByRole("listitem").first()).toContainText("Schemas");
+  await expect(card).toContainText("Current step: UI cards");
+  await expect(card.getByRole("listitem").first()).toContainText("Step 1 done");
   await expect(card.getByRole("listitem").nth(1)).toContainText("UI cards");
   await expect(card.getByRole("listitem").nth(1).getByRole("table", { name: "UI cards jobs" }).getByRole("link", { name: "job-demo-1" })).toBeVisible();
+  await card.getByText("Step 1 done").click();
+  await expect(card.getByRole("listitem").filter({ hasText: "Schemas" }).last()).toBeVisible();
   await expect(nowRunning.getByRole("table", { name: "Now running jobs" })).toHaveCount(0);
 });

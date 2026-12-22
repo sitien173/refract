@@ -28,7 +28,7 @@ backend = "codex"
 {target_extra}
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 {profile_extra}
@@ -203,7 +203,7 @@ id = "primary"
 env = { B = "project", C = "project" }
 """)
 
-    assert resolve_execution_plan("impl", resolved, "fast").selection.targets == ("primary",)
+    assert resolve_execution_plan("worker", resolved, "fast").selection.targets == ("primary",)
     assert resolved.targets[0].env == {"A": "global", "B": "project", "C": "project"}
     assert base.targets[0].env == {"A": "global", "B": "global"}
 
@@ -341,7 +341,7 @@ def test_example_v4_config_loads_and_covers_every_key(tmp_path, monkeypatch) -> 
         *(set(value) for value in workflow_values if isinstance(value, dict))
     ) == set(SelectionFile.model_fields)
     assert config.profile_issues == {}
-    assert config.profiles["openai"]["impl"].strategy == "round-robin"
+    assert config.profiles["openai"]["worker"].strategy == "round-robin"
     selection = config.profiles["openai"]["review"]
     assert selection.strategy == "weighted"
     assert selection.weights == (("codex/terra-high", 3),)
@@ -660,13 +660,13 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = ["primary"]
 custom-agent = { targets = ["primary"], timeout_s = 30 }
 """,
     )
     assert catalog.profiles["balanced"] == {
-        "impl": TargetSelection(("primary",), 0),
+        "worker": TargetSelection(("primary",), 0),
         "review": TargetSelection(("primary",), 0),
         "custom-agent": TargetSelection(("primary",), 30),
     }
@@ -687,7 +687,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 """,
         )
     assert caught.value.payload()["code"] == "config_invalid"
@@ -741,7 +741,7 @@ id = "secondary"
 backend = "codex"
 
 [profiles.base]
-impl = "primary"
+worker = "primary"
 advise = "primary"
 
 [profiles.child]
@@ -751,7 +751,7 @@ my-custom-agent = "secondary"
 """,
     )
     assert catalog.profiles["child"] == {
-        "impl": TargetSelection(("primary",), 0),
+        "worker": TargetSelection(("primary",), 0),
         "advise": TargetSelection(("secondary",), 0),
         "my-custom-agent": TargetSelection(("secondary",), 0),
     }
@@ -801,7 +801,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = ["primary"]
 advise = { targets = ["primary"], reasoning = "high" }
 general = { targets = ["primary"], timeout_s = 60, reasoning = "" }
@@ -812,7 +812,7 @@ general = { targets = ["primary"], timeout_s = 60, reasoning = "" }
     assert advise.targets == ("primary",)
     assert advise.timeout_s == 0
     assert advise.reasoning == "high"
-    assert catalog.profiles["balanced"]["impl"].reasoning == ""
+    assert catalog.profiles["balanced"]["worker"].reasoning == ""
     assert catalog.profiles["balanced"]["review"].reasoning == ""
     assert catalog.profiles["balanced"]["general"].reasoning == ""
 
@@ -848,7 +848,7 @@ id = "secondary"
 backend = "codex"
 
 [profiles.base]
-impl = { targets = ["primary"], timeout_s = 30, reasoning = "high" }
+worker = { targets = ["primary"], timeout_s = 30, reasoning = "high" }
 review = { targets = ["primary"], reasoning = "medium" }
 advise = { targets = ["primary"], reasoning = "xhigh" }
 
@@ -859,7 +859,7 @@ advise = { targets = ["secondary"], reasoning = "low" }
 """,
     )
     assert catalog.profile_issues == {}
-    inherited = catalog.profiles["child"]["impl"]
+    inherited = catalog.profiles["child"]["worker"]
     assert inherited.targets == ("primary",)
     assert inherited.timeout_s == 30
     assert inherited.reasoning == "high"
@@ -876,7 +876,7 @@ advise = { targets = ["secondary"], reasoning = "low" }
         '[profiles.local]\nextends = "base"\nreview = ["secondary"]\n',
     )
     assert project.profile_issues == {}
-    assert project.profiles["local"]["impl"].reasoning == "high"
+    assert project.profiles["local"]["worker"].reasoning == "high"
     assert project.profiles["local"]["review"].reasoning == ""
 
 
@@ -893,7 +893,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = ["primary"]
 advise = { targets = ["primary"], strategy = "round-robin" }
 general = { targets = "primary", timeout_s = 60, strategy = "quota-first" }
@@ -901,7 +901,7 @@ custom-agent = { targets = ["primary"], timeout_s = 30 }
 """,
     )
     assert catalog.profile_issues == {}
-    assert catalog.profiles["balanced"]["impl"].strategy == "quota-first"
+    assert catalog.profiles["balanced"]["worker"].strategy == "quota-first"
     assert catalog.profiles["balanced"]["review"].strategy == "quota-first"
     assert catalog.profiles["balanced"]["advise"].strategy == "round-robin"
     assert catalog.profiles["balanced"]["general"].strategy == "quota-first"
@@ -950,7 +950,7 @@ id = "secondary"
 backend = "codex"
 
 [profiles.base]
-impl = { targets = ["primary"], timeout_s = 30, strategy = "round-robin" }
+worker = { targets = ["primary"], timeout_s = 30, strategy = "round-robin" }
 review = { targets = ["primary"], strategy = "round-robin" }
 advise = { targets = ["primary"], strategy = "round-robin" }
 
@@ -961,7 +961,7 @@ advise = { targets = ["secondary"], strategy = "quota-first" }
 """,
     )
     assert catalog.profile_issues == {}
-    inherited = catalog.profiles["child"]["impl"]
+    inherited = catalog.profiles["child"]["worker"]
     assert inherited.targets == ("primary",)
     assert inherited.timeout_s == 30
     assert inherited.strategy == "round-robin"
@@ -978,7 +978,7 @@ advise = { targets = ["secondary"], strategy = "quota-first" }
         '[profiles.local]\nextends = "base"\nreview = ["secondary"]\n',
     )
     assert project.profile_issues == {}
-    assert project.profiles["local"]["impl"].strategy == "round-robin"
+    assert project.profiles["local"]["worker"].strategy == "round-robin"
     assert project.profiles["local"]["review"].strategy == "quota-first"
 
 

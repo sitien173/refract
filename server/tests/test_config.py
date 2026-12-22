@@ -28,7 +28,7 @@ id = "primary"
 backend = "codex"
 
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 """
@@ -36,7 +36,7 @@ advise = "primary"
 
 def test_default_builtins_resolve_capable_targets(tmp_path) -> None:
     catalog = config(tmp_path / "home")
-    for name in ("impl", "review", "advise"):
+    for name in ("worker", "review", "advise"):
         assert resolve_execution_plan(name, catalog, "balanced").selection.targets == ("primary",)
 
 
@@ -140,13 +140,13 @@ def test_project_config_overlays_profiles(tmp_path) -> None:
     root = tmp_path / "project"
     (root / ".refract").mkdir(parents=True)
     (root / ".refract" / "config.toml").write_text("""[profiles.quality]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 """, encoding="utf-8")
     catalog = config(tmp_path / "home")
     resolved = load_project_config(root, catalog)
-    assert resolve_execution_plan("impl", resolved, "quality").selection.targets == ("primary",)
+    assert resolve_execution_plan("worker", resolved, "quality").selection.targets == ("primary",)
 
 
 def _profile_chain_config(profiles: str) -> str:
@@ -196,7 +196,7 @@ extends = "base"
 review = "primary"
 
 [profiles.base]
-impl = "primary"
+worker = "primary"
 """
         ),
         encoding="utf-8",
@@ -204,7 +204,7 @@ impl = "primary"
 
     catalog = load_config(path)
 
-    assert set(catalog.profiles["child"]) == {"impl", "review", "advise"}
+    assert set(catalog.profiles["child"]) == {"worker", "review", "advise"}
     assert catalog.profile_declarations["child"].extends == "middle"
     assert set(catalog.profile_declarations["child"].agents) == {"advise"}
 
@@ -234,7 +234,7 @@ def test_extends_only_profile_loads(tmp_path) -> None:
     path.write_text(
         _profile_chain_config(
             """[profiles.base]
-impl = "primary"
+worker = "primary"
 
 [profiles.child]
 extends = "base"
@@ -330,7 +330,7 @@ def _layered_base_config(tmp_path):
     path.write_text(
         _profile_chain_config(
             """[profiles.base]
-impl = "primary"
+worker = "primary"
 review = "primary"
 
 [profiles.shadow]
@@ -379,7 +379,7 @@ advise = "primary"
 
     resolved = load_project_config(root, base)
 
-    assert set(resolved.profiles["child"]) == {"impl", "review", "advise"}
+    assert set(resolved.profiles["child"]) == {"worker", "review", "advise"}
 
 
 def test_project_self_extends_uses_shadowed_base_snapshot(tmp_path) -> None:
@@ -396,7 +396,7 @@ advise = "primary"
 
     resolved = load_project_config(root, base)
 
-    assert set(resolved.profiles["base"]) == {"impl", "review", "advise"}
+    assert set(resolved.profiles["base"]) == {"worker", "review", "advise"}
 
 
 def test_project_self_extends_without_base_parent_becomes_a_profile_issue(tmp_path) -> None:
@@ -442,11 +442,11 @@ def test_child_workflow_override_replaces_selection_policy(tmp_path) -> None:
     path.write_text(
         _profile_chain_config(
             """[profiles.base]
-impl = { targets = ["primary"], timeout_s = 10 }
+worker = { targets = ["primary"], timeout_s = 10 }
 
 [profiles.child]
 extends = "base"
-impl = { targets = ["primary"], timeout_s = 3 }
+worker = { targets = ["primary"], timeout_s = 3 }
 """
         ),
         encoding="utf-8",
@@ -454,7 +454,7 @@ impl = { targets = ["primary"], timeout_s = 3 }
 
     catalog = load_config(path)
 
-    assert catalog.profiles["child"]["impl"].timeout_s == 3
+    assert catalog.profiles["child"]["worker"].timeout_s == 3
 
 
 def test_global_self_extends_is_a_cycle_issue(tmp_path) -> None:
@@ -538,7 +538,7 @@ backend = "codex"
 [daemon]
 default_profile = "balanced"
 [profiles.balanced]
-impl = "primary"
+worker = "primary"
 review = "primary"
 advise = "primary"
 general = "primary"
@@ -546,7 +546,7 @@ general = "primary"
     monkeypatch.setenv("REFRACT_HOME", str(home))
     catalog = load_config(home / "config.toml")
     assert not hasattr(TargetConfig(id="primary", backend="codex"), "capabilities")
-    assert all(resolve_execution_plan(name, catalog, "balanced").selection.targets == ("primary",) for name in ("impl", "review", "advise", "general"))
+    assert all(resolve_execution_plan(name, catalog, "balanced").selection.targets == ("primary",) for name in ("worker", "review", "advise", "general"))
 
 
 @pytest.mark.parametrize(
@@ -621,12 +621,12 @@ def test_max_project_readers_is_unsupported_daemon_setting(tmp_path) -> None:
 
 def test_breaker_config_defaults(tmp_path) -> None:
     path = tmp_path / "config.toml"
-    path.write_text(_explicit_config().replace('impl = "primary"', 'impl = { targets = ["primary"] }'), encoding="utf-8")
+    path.write_text(_explicit_config().replace('worker = "primary"', 'worker = { targets = ["primary"] }'), encoding="utf-8")
     catalog = load_config(path)
     assert catalog.breaker_failure_threshold == 3
     assert catalog.breaker_base_cooldown_s == 60
     assert catalog.breaker_max_cooldown_s == 900
-    assert catalog.profiles["balanced"]["impl"].targets == ("primary",)
+    assert catalog.profiles["balanced"]["worker"].targets == ("primary",)
 
 
 def test_breaker_max_cooldown_must_not_be_below_base(tmp_path) -> None:
@@ -829,29 +829,29 @@ def _load_text(tmp_path, text: str):
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ('impl = "a"', _sel(("a",))),
-        ('impl = " a "', _sel(("a",))),
-        ('impl = ["a", "b"]', _sel(("a", "b"))),
-        ('impl = { targets = "a" }', _sel(("a",))),
-        ('impl = { targets = ["b"], timeout_s = 30 }', _sel(("b",), 30)),
+        ('worker = "a"', _sel(("a",))),
+        ('worker = " a "', _sel(("a",))),
+        ('worker = ["a", "b"]', _sel(("a", "b"))),
+        ('worker = { targets = "a" }', _sel(("a",))),
+        ('worker = { targets = ["b"], timeout_s = 30 }', _sel(("b",), 30)),
     ],
 )
 def test_profile_selection_shapes_load(tmp_path, value, expected) -> None:
-    assert _load_text(tmp_path, _selection_config(value)).profiles["p"]["impl"] == expected
+    assert _load_text(tmp_path, _selection_config(value)).profiles["p"]["worker"] == expected
 
 
 @pytest.mark.parametrize(
     ("value", "code", "loc"),
     [
-        ('impl = "zzz"', "unknown_target", ("profiles", "p", "impl", "targets", 0)),
-        ('impl = ["a", "a"]', "duplicate_selection_target", ("profiles", "p", "impl", "targets", 1)),
-        ('impl = ""', "unknown_target", ("profiles", "p", "impl", "targets", 0)),
-        ("impl = []", "too_short", ("profiles", "p", "impl", "targets")),
-        ("impl = { targets = [1] }", "string_type", ("profiles", "p", "impl", "targets", 0)),
-        ('impl = { targets = ["a"], timeout_s = -1 }', "greater_than_equal", ("profiles", "p", "impl", "timeout_s")),
-        ('impl = { targets = ["a"], extra = 1 }', "extra_forbidden", ("profiles", "p", "impl", "extra")),
-        ("impl = 5", "model_type", ("profiles", "p", "impl")),
-        ('impl = "a"\nBogus = "a"', "invalid_agent_name", ("profiles", "p", "Bogus")),
+        ('worker = "zzz"', "unknown_target", ("profiles", "p", "worker", "targets", 0)),
+        ('worker = ["a", "a"]', "duplicate_selection_target", ("profiles", "p", "worker", "targets", 1)),
+        ('worker = ""', "unknown_target", ("profiles", "p", "worker", "targets", 0)),
+        ("worker = []", "too_short", ("profiles", "p", "worker", "targets")),
+        ("worker = { targets = [1] }", "string_type", ("profiles", "p", "worker", "targets", 0)),
+        ('worker = { targets = ["a"], timeout_s = -1 }', "greater_than_equal", ("profiles", "p", "worker", "timeout_s")),
+        ('worker = { targets = ["a"], extra = 1 }', "extra_forbidden", ("profiles", "p", "worker", "extra")),
+        ("worker = 5", "model_type", ("profiles", "p", "worker")),
+        ('worker = "a"\nBogus = "a"', "invalid_agent_name", ("profiles", "p", "Bogus")),
     ],
 )
 def test_profile_selection_errors_carry_code_and_loc(tmp_path, value, code, loc) -> None:
@@ -871,7 +871,7 @@ def test_profile_selection_errors_carry_code_and_loc(tmp_path, value, code, loc)
 )
 def test_profile_declaration_errors_carry_code_and_loc(tmp_path, body, code, loc) -> None:
     with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, _selection_config('impl = "a"', f"\n[profiles.q]\n{body}\n"))
+        _load_text(tmp_path, _selection_config('worker = "a"', f"\n[profiles.q]\n{body}\n"))
     assert [(issue.code, issue.loc) for issue in caught.value.issues] == [(code, loc)]
 
 
@@ -883,7 +883,7 @@ def test_profile_declaration_errors_carry_code_and_loc(tmp_path, body, code, loc
     ],
 )
 def test_profile_issues_carry_code_and_loc(tmp_path, body, code, loc) -> None:
-    catalog = _load_text(tmp_path, _selection_config('impl = "a"', f"\n[profiles.q]\n{body}\n"))
+    catalog = _load_text(tmp_path, _selection_config('worker = "a"', f"\n[profiles.q]\n{body}\n"))
     issue = catalog.profile_issues[("q", None)]
     assert (issue.code, issue.loc) == (code, loc)
     assert set(catalog.profiles) == {"p"}
@@ -903,7 +903,7 @@ def test_profile_issues_carry_code_and_loc(tmp_path, body, code, loc) -> None:
     ],
 )
 def test_target_env_errors_carry_code(tmp_path, env, code) -> None:
-    text = _selection_config('impl = "a"').replace(
+    text = _selection_config('worker = "a"').replace(
         'id = "a"\nbackend = "codex"\n', f'id = "a"\nbackend = "codex"\nenv = {env}\n'
     )
     with pytest.raises(ValueError) as caught:
@@ -914,7 +914,7 @@ def test_target_env_errors_carry_code(tmp_path, env, code) -> None:
 
 def test_every_load_error_maps_to_config_invalid_payload(tmp_path) -> None:
     with pytest.raises(ValueError) as caught:
-        _load_text(tmp_path, _selection_config('impl = "a"').replace('"p"', '"zzz"', 1))
+        _load_text(tmp_path, _selection_config('worker = "a"').replace('"p"', '"zzz"', 1))
     payload = caught.value.payload()
     assert payload["code"] == "config_invalid"
     assert all(set(entry) == {"code", "loc", "msg", "hint"} for entry in payload["errors"])
@@ -928,7 +928,7 @@ _RESOLVE_PROFILE_MAP_CASES = {
         (
             {
                 "a": ProfileDeclaration(
-                    extends=None, agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends=None, agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 ),
                 "b": ProfileDeclaration(
                     extends="a", agents={"review": TargetSelection(targets=("t2",), timeout_s=0)}
@@ -940,9 +940,9 @@ _RESOLVE_PROFILE_MAP_CASES = {
             None,
         ),
         {
-            "a": {"impl": _sel(("t1",))},
-            "b": {"impl": _sel(("t1",)), "review": _sel(("t2",))},
-            "c": {"impl": _sel(("t1",)), "review": _sel(("t2",)), "advise": _sel(("t3",))},
+            "a": {"worker": _sel(("t1",))},
+            "b": {"worker": _sel(("t1",)), "review": _sel(("t2",))},
+            "c": {"worker": _sel(("t1",)), "review": _sel(("t2",)), "advise": _sel(("t3",))},
         },
     ),
     "chain_child_first": (
@@ -955,27 +955,27 @@ _RESOLVE_PROFILE_MAP_CASES = {
                     extends="a", agents={"review": TargetSelection(targets=("t2",), timeout_s=0)}
                 ),
                 "a": ProfileDeclaration(
-                    extends=None, agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends=None, agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 ),
             },
             None,
         ),
         {
-            "a": {"impl": _sel(("t1",))},
-            "b": {"impl": _sel(("t1",)), "review": _sel(("t2",))},
-            "c": {"impl": _sel(("t1",)), "review": _sel(("t2",)), "advise": _sel(("t3",))},
+            "a": {"worker": _sel(("t1",))},
+            "b": {"worker": _sel(("t1",)), "review": _sel(("t2",))},
+            "c": {"worker": _sel(("t1",)), "review": _sel(("t2",)), "advise": _sel(("t3",))},
         },
     ),
     "no_extends": (
         (
             {
                 "a": ProfileDeclaration(
-                    extends=None, agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends=None, agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 )
             },
             None,
         ),
-        {"a": {"impl": _sel(("t1",))}},
+        {"a": {"worker": _sel(("t1",))}},
     ),
     "override": (
         (
@@ -983,26 +983,26 @@ _RESOLVE_PROFILE_MAP_CASES = {
                 "a": ProfileDeclaration(
                     extends=None,
                     agents={
-                        "impl": TargetSelection(targets=("t1",), timeout_s=0),
+                        "worker": TargetSelection(targets=("t1",), timeout_s=0),
                         "review": TargetSelection(targets=("t1",), timeout_s=0),
                     },
                 ),
                 "b": ProfileDeclaration(
-                    extends="a", agents={"impl": TargetSelection(targets=("t2",), timeout_s=0)}
+                    extends="a", agents={"worker": TargetSelection(targets=("t2",), timeout_s=0)}
                 ),
             },
             None,
         ),
         {
-            "a": {"impl": _sel(("t1",)), "review": _sel(("t1",))},
-            "b": {"impl": _sel(("t2",)), "review": _sel(("t1",))},
+            "a": {"worker": _sel(("t1",)), "review": _sel(("t1",))},
+            "b": {"worker": _sel(("t2",)), "review": _sel(("t1",))},
         },
     ),
     "shared_parent": (
         (
             {
                 "a": ProfileDeclaration(
-                    extends=None, agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends=None, agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 ),
                 "b": ProfileDeclaration(
                     extends="a", agents={"review": TargetSelection(targets=("t2",), timeout_s=0)}
@@ -1014,16 +1014,16 @@ _RESOLVE_PROFILE_MAP_CASES = {
             None,
         ),
         {
-            "a": {"impl": _sel(("t1",))},
-            "b": {"impl": _sel(("t1",)), "review": _sel(("t2",))},
-            "c": {"impl": _sel(("t1",)), "review": _sel(("t3",))},
+            "a": {"worker": _sel(("t1",))},
+            "b": {"worker": _sel(("t1",)), "review": _sel(("t2",))},
+            "c": {"worker": _sel(("t1",)), "review": _sel(("t3",))},
         },
     ),
     "self_extends_no_snapshots": (
         (
             {
                 "a": ProfileDeclaration(
-                    extends="a", agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends="a", agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 )
             },
             None,
@@ -1037,9 +1037,9 @@ _RESOLVE_PROFILE_MAP_CASES = {
                     extends="a", agents={"review": TargetSelection(targets=("t2",), timeout_s=0)}
                 )
             },
-            {"a": {"impl": TargetSelection(targets=("t1",), timeout_s=0)}},
+            {"a": {"worker": TargetSelection(targets=("t1",), timeout_s=0)}},
         ),
-        {"a": {"impl": _sel(("t1",)), "review": _sel(("t2",))}},
+        {"a": {"worker": _sel(("t1",)), "review": _sel(("t2",))}},
     ),
     "self_extends_snapshot_missing": (
         (
@@ -1070,9 +1070,9 @@ _RESOLVE_PROFILE_MAP_CASES = {
                     extends="base", agents={"review": TargetSelection(targets=("t2",), timeout_s=0)}
                 )
             },
-            {"base": {"impl": TargetSelection(targets=("t1",), timeout_s=0)}},
+            {"base": {"worker": TargetSelection(targets=("t1",), timeout_s=0)}},
         ),
-        {"a": {"impl": _sel(("t1",)), "review": _sel(("t2",))}},
+        {"a": {"worker": _sel(("t1",)), "review": _sel(("t2",))}},
     ),
     "parent_unknown_no_snapshots": (
         (
@@ -1100,13 +1100,13 @@ _RESOLVE_PROFILE_MAP_CASES = {
         (
             {
                 "a": ProfileDeclaration(
-                    extends=None, agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends=None, agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 ),
                 "b": ProfileDeclaration(extends="a", agents={}),
             },
-            {"a": {"impl": TargetSelection(targets=("old",), timeout_s=0)}},
+            {"a": {"worker": TargetSelection(targets=("old",), timeout_s=0)}},
         ),
-        {"a": {"impl": _sel(("t1",))}, "b": {"impl": _sel(("t1",))}},
+        {"a": {"worker": _sel(("t1",))}, "b": {"worker": _sel(("t1",))}},
     ),
     "two_cycle": (
         (
@@ -1165,7 +1165,7 @@ _RESOLVE_PROFILE_MAP_CASES = {
         (
             {
                 "a": ProfileDeclaration(
-                    extends=None, agents={"impl": TargetSelection(targets=("t1",), timeout_s=0)}
+                    extends=None, agents={"worker": TargetSelection(targets=("t1",), timeout_s=0)}
                 ),
                 "b": ProfileDeclaration(extends="nope", agents={}),
                 "c": ProfileDeclaration(extends="a", agents={}),
@@ -1178,17 +1178,17 @@ _RESOLVE_PROFILE_MAP_CASES = {
         (
             {
                 "a": ProfileDeclaration(
-                    extends="snap", agents={"impl": TargetSelection(targets=("t2",), timeout_s=0)}
+                    extends="snap", agents={"worker": TargetSelection(targets=("t2",), timeout_s=0)}
                 )
             },
             {
                 "snap": {
-                    "impl": TargetSelection(targets=("t1",), timeout_s=0),
+                    "worker": TargetSelection(targets=("t1",), timeout_s=0),
                     "review": TargetSelection(targets=("t1",), timeout_s=0),
                 }
             },
         ),
-        {"a": {"impl": _sel(("t2",)), "review": _sel(("t1",))}},
+        {"a": {"worker": _sel(("t2",)), "review": _sel(("t1",))}},
     ),
 }
 
@@ -1233,7 +1233,7 @@ def test_retry_code_literal_matches_library_codes() -> None:
     ],
 )
 def test_load_config_rejects_unsafe_target_args(tmp_path, backend, arg) -> None:
-    text = _selection_config("impl = \"a\"").replace(
+    text = _selection_config("worker = \"a\"").replace(
         'id = "a"\nbackend = "codex"', f'id = "a"\nbackend = "{backend}"\nargs = [{arg}]'
     )
     with pytest.raises(ValueError) as caught:
@@ -1243,7 +1243,7 @@ def test_load_config_rejects_unsafe_target_args(tmp_path, backend, arg) -> None:
 
 
 def test_load_config_accepts_permitted_non_codex_args(tmp_path) -> None:
-    text = _selection_config('impl = "a"').replace(
+    text = _selection_config('worker = "a"').replace(
         'id = "a"\nbackend = "codex"', 'id = "a"\nbackend = "pi"\nargs = ["--cd", "x", "-C"]'
     )
     assert _load_text(tmp_path, text).targets[0].args == ("--cd", "x", "-C")
@@ -1251,13 +1251,13 @@ def test_load_config_accepts_permitted_non_codex_args(tmp_path) -> None:
 
 @pytest.mark.parametrize("timeout", ["true", "1.5", '"5"'])
 def test_load_config_records_issue_for_non_integer_workflow_timeouts(tmp_path, timeout) -> None:
-    text = _selection_config(f'impl = {{ targets = ["a"], timeout_s = {timeout} }}')
+    text = _selection_config(f'worker = {{ targets = ["a"], timeout_s = {timeout} }}')
     catalog = _load_text(tmp_path, text)
-    assert [issue.loc for issue in catalog.profile_issues.values()] == [("profiles", "p", "impl", "timeout_s")]
+    assert [issue.loc for issue in catalog.profile_issues.values()] == [("profiles", "p", "worker", "timeout_s")]
 
 
 def test_load_config_records_issue_for_empty_target_list_in_table_form(tmp_path) -> None:
-    catalog = _load_text(tmp_path, _selection_config("impl = { targets = [] }"))
+    catalog = _load_text(tmp_path, _selection_config("worker = { targets = [] }"))
     assert [(i.code, i.loc) for i in catalog.profile_issues.values()] == [
-        ("too_short", ("profiles", "p", "impl", "targets"))
+        ("too_short", ("profiles", "p", "worker", "targets"))
     ]

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from refract.store import attempts
 from refract.store.database import Database
-from tests.e2e.serve_seeded import seed
+from tests.e2e.serve_seeded import SEEDED_BOARD_JOB_ID, SEEDED_WORKER_SESSION_ID, seed
 
 
 def test_old_seed_attempt_counts_only_in_the_30_day_window(tmp_path: Path) -> None:
@@ -18,8 +18,13 @@ def test_old_seed_attempt_counts_only_in_the_30_day_window(tmp_path: Path) -> No
     now = datetime.now(UTC)
     in_7_days = attempts.counts_by_reason(connection, (now - timedelta(days=7)).isoformat())
     in_30_days = attempts.counts_by_reason(connection, (now - timedelta(days=30)).isoformat())
-    assert in_7_days == {"initial": 101}
-    assert in_30_days == {"initial": 102}
+    # 101 seeded jobs and the seeded board worker job; the host job is not counted.
+    assert in_7_days == {"initial": 102}
+    assert in_30_days == {"initial": 103}
+    session = connection.execute(
+        "SELECT backend_session_id FROM attempts WHERE job_id = ?", (SEEDED_BOARD_JOB_ID,)
+    ).fetchone()[0]
+    assert session == SEEDED_WORKER_SESSION_ID
 
 
 def test_seed_writes_steps_for_one_e2e_job_only(tmp_path: Path) -> None:

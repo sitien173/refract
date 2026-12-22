@@ -64,19 +64,20 @@ it("renders single-worktree repository groups directly with details open, path, 
   // Rows sit inside the right groups
   const group0Buttons = within(details[0]).getAllByRole("button");
   expect(group0Buttons).toHaveLength(2);
-  expect(group0Buttons[0]).toHaveTextContent("consult · s1");
+  expect(group0Buttons[0]).toHaveTextContent("consult · job-1111");
+  expect(group0Buttons[0]).toHaveTextContent("session s1");
   expect(group0Buttons[0]).toHaveAttribute("aria-current", "page");
-  expect(group0Buttons[1]).toHaveTextContent("plan · s3");
+  expect(group0Buttons[1]).toHaveTextContent("plan · job-3333");
   expect(group0Buttons[1]).not.toHaveAttribute("aria-current");
 
   const group1Buttons = within(details[1]).getAllByRole("button");
   expect(group1Buttons).toHaveLength(1);
-  expect(group1Buttons[0]).toHaveTextContent("review · s2");
+  expect(group1Buttons[0]).toHaveTextContent("review · job-2222");
   expect(group1Buttons[0]).not.toHaveAttribute("aria-current");
 
   const group2Buttons = within(details[2]).getAllByRole("button");
   expect(group2Buttons).toHaveLength(1);
-  expect(group2Buttons[0]).toHaveTextContent("code · s4");
+  expect(group2Buttons[0]).toHaveTextContent("code · job-4444");
   expect(group2Buttons[0]).not.toHaveAttribute("aria-current");
 });
 
@@ -165,13 +166,14 @@ it("renders worktree sub-groups labeled by branch with main first and removed wo
   expect(topDetails[1].querySelector(":scope > summary")).toHaveTextContent(/1 loaded$/);
 });
 
-it("renders job rows with title, state badge, relative time, and meta, omitting full job ID", () => {
+it("renders job rows with the server title, state badge, relative time, and meta, omitting full job ID", () => {
   vi.useFakeTimers();
   try {
     vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
     const onSelect = vi.fn();
     const job = makeJob({
       id: "abcdef1234567890",
+      title: "refract · Phase 2: Add the parser",
       agent: "consult",
       session: "ses-42",
       target: "backend-1",
@@ -182,11 +184,10 @@ it("renders job rows with title, state badge, relative time, and meta, omitting 
 
     const { container } = render(<JobList jobs={[job]} selectedId={job.id} onSelect={onSelect} />);
 
-    const button = screen.getByRole("button", { name: /^consult · ses-42\s+running/i });
+    const button = screen.getByRole("button", { name: /^refract · Phase 2: Add the parser\s+running/i });
     expect(button).toBeInTheDocument();
     expect(button).toHaveAttribute("aria-current", "page");
-    expect(button).toHaveTextContent("consult · ses-42");
-    expect(button).toHaveTextContent("backend-1 · high · 5 minutes ago · abcdef12");
+    expect(button).toHaveTextContent("consult · backend-1 · high · 5 minutes ago · session ses-42 · abcdef12");
     expect(button).toHaveAccessibleName(/running/);
     expect(button).toHaveAccessibleName(/5 minutes ago/);
 
@@ -200,7 +201,7 @@ it("renders job rows with title, state badge, relative time, and meta, omitting 
   }
 });
 
-it("renders agent only when session is null", () => {
+it("falls back to the agent and short ID without a title, and shows no session when it is null", () => {
   const job = makeJob({
     id: "j-null-session",
     agent: "consult",
@@ -208,10 +209,9 @@ it("renders agent only when session is null", () => {
     state: "succeeded",
   });
   render(<JobList jobs={[job]} selectedId={null} onSelect={vi.fn()} />);
-  const button = screen.getByRole("button", { name: /^consult.*succeeded/ });
+  const button = screen.getByRole("button", { name: /^consult · j-null-s\s+succeeded/ });
   expect(button).toBeInTheDocument();
-  expect(button).toHaveTextContent("consult");
-  expect(button).not.toHaveTextContent("consult ·");
+  expect(button).not.toHaveTextContent("session");
   expect(button).toHaveTextContent("default");
   expect(button).not.toHaveAttribute("aria-current");
 });
@@ -237,7 +237,8 @@ it("renders themed state badges with text for every job state", () => {
   render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
 
   for (const { state, expectedClass } of cases) {
-    const button = screen.getByRole("button", { name: new RegExp(`^consult · s-${state}\\s+${state}`) });
+    // The IDs share their first 8 characters, so the unique sessions tell the titles apart.
+    const button = screen.getByRole("button", { name: new RegExp(`^consult · job-stat · session s-${state}\\s+${state}`) });
     const badge = within(button).getByText(state).closest("span[data-state-tone]");
     expect(badge).not.toBeNull();
     expect(badge).toHaveClass(expectedClass);
@@ -256,16 +257,16 @@ it("shows failure_kind inside failed rows only and omits it on non-failed rows",
 
     render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
 
-    const failedWithKind = screen.getByRole("button", { name: /^consult · fail-1\s+failed/ });
+    const failedWithKind = screen.getByRole("button", { name: /^consult · job-fail · session fail-1\s+failed/ });
     expect(failedWithKind).toHaveTextContent("10 minutes ago");
     expect(failedWithKind).toHaveTextContent("rate_limit");
     expect(failedWithKind).toHaveAccessibleName(/rate_limit/);
 
-    const failedWithoutKind = screen.getByRole("button", { name: /^consult · fail-2\s+failed/ });
+    const failedWithoutKind = screen.getByRole("button", { name: /^consult · job-fail · session fail-2\s+failed/ });
     expect(failedWithoutKind).toHaveTextContent("15 minutes ago");
     expect(failedWithoutKind).not.toHaveTextContent("null");
 
-    const okJob = screen.getByRole("button", { name: /^consult · ok-1\s+succeeded/ });
+    const okJob = screen.getByRole("button", { name: /^consult · job-ok-1\s+succeeded/ });
     expect(okJob).not.toHaveTextContent("stale_error");
   } finally {
     vi.useRealTimers();
@@ -365,4 +366,31 @@ it("lets the repository path take the remaining width and exposes the full repos
   expect(within(summary).getByText("alpha")).toHaveAttribute("title", "alpha");
   expect(summary.querySelector('span[title^="/"]')).toHaveClass("min-w-0", "flex-1", "truncate");
   expect(summary).toHaveTextContent(/1 loaded$/);
+});
+
+it("tells apart loaded jobs that share a title by session, else by short ID", () => {
+  const jobs: JobSummary[] = [
+    makeJob({ id: "aaaaaaaa-1", title: "Review the parser", session: "s1" }),
+    makeJob({ id: "bbbbbbbb-2", title: "Review the parser", session: "s2" }),
+    makeJob({ id: "cccccccc-3", title: "Fix the build", session: "same", project_root: "/path/to/other" }),
+    makeJob({ id: "dddddddd-4", title: "Fix the build", session: "same" }),
+    makeJob({ id: "eeeeeeee-5", title: "Unique title", session: "s9" }),
+  ];
+  render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
+  expect(screen.getByRole("button", { name: /^Review the parser · session s1\s/ })).not.toHaveTextContent("· session s1 ·");
+  expect(screen.getByRole("button", { name: /^Review the parser · session s2\s/ })).toBeInTheDocument();
+  // Same title and same session across groups: the short ID decides, and the session stays in the meta line.
+  expect(screen.getByRole("button", { name: /^Fix the build · cccccccc\s/ })).toHaveTextContent("session same");
+  expect(screen.getByRole("button", { name: /^Fix the build · dddddddd\s/ })).toBeInTheDocument();
+  const unique = screen.getByRole("button", { name: /^Unique title\s+running/ });
+  expect(unique).toHaveTextContent("consult · local · default");
+  expect(unique).toHaveTextContent("eeeeeeee");
+});
+
+it("uses text no smaller than text-xs for badges and labels", () => {
+  const { container } = render(
+    <JobList jobs={[makeJob({ id: "j-old", project_root: "/work/r/.claude/worktrees/old", repo_root: "/work/r", removed: true })]} selectedId={null} onSelect={vi.fn()} />,
+  );
+  expect(container.innerHTML).not.toMatch(/text-\[(?:10|11)px\]/);
+  expect(within(screen.getByRole("button")).getByText("running").closest("span[data-state-tone]")).toHaveClass("text-xs");
 });

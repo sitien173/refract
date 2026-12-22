@@ -10,10 +10,15 @@ from refract.models import OrchestrationError
 from refract.store import boards
 from refract.store.attempts import TOKEN_COLUMNS
 from refract.store.boards import PhaseView, PostView
+from refract.store.job_titles import TITLE_COLUMNS, TITLE_JOINS, with_title
 
 FIRST_LINE_BYTES = 160
 _PAGE = 500
 _LAST_ATTEMPT = "SELECT a2.id FROM attempts a2 WHERE a2.job_id = j.id ORDER BY a2.seq DESC LIMIT 1"
+_LAST_SESSION = (
+    "SELECT a3.backend_session_id FROM attempts a3 WHERE a3.job_id = j.id AND a3.backend_session_id IS NOT NULL "
+    "ORDER BY a3.seq DESC LIMIT 1"
+)
 
 
 def first_line(body: str) -> str:
@@ -77,6 +82,19 @@ def _jobs(conn: sqlite3.Connection, board_id: str, phase: int) -> list[dict[str,
         }
         for row in rows
     ]
+
+
+def board_jobs(conn: sqlite3.Connection, board_id: str) -> list[dict[str, Any]]:
+    """Each job bound to the board in creation order, with its phase and title; target and model come from its last
+    attempt, and `backend_session_id` from its newest attempt that recorded a worker CLI session."""
+    rows = conn.execute(
+        "SELECT j.id, j.phase, j.agent, j.state, j.failure_kind, j.created_at, j.started_at, j.finished_at, j.updated_at, "
+        f"a.target, a.model, ({_LAST_SESSION}) AS backend_session_id, {TITLE_COLUMNS} "
+        f"FROM jobs j LEFT JOIN attempts a ON a.id = ({_LAST_ATTEMPT}){TITLE_JOINS} "
+        "WHERE j.board_id=? ORDER BY j.created_at, j.rowid",
+        (board_id,),
+    ).fetchall()
+    return [with_title(dict(row)) for row in rows]
 
 
 def _post_headers(conn: sqlite3.Connection, board_id: str, phase: int) -> list[dict[str, Any]]:

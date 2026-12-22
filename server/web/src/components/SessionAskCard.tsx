@@ -8,13 +8,17 @@ export type SessionAskCardProps = {
   ask: SessionAsk;
   /** Sends the answer. A rejection with status 409 means the other side answered first. */
   onSubmit: (body: SessionAskAnswerBody) => Promise<unknown>;
+  /** Text such as "closes in 8m 12s", shown in the header. */
+  closesIn?: string | null;
 };
+
+export const SESSION_CLOSE_HINT = "The question times out at this time. It closes sooner if the session stops waiting or gets an answer in another place.";
 
 const EMPTY_ANSWER: SessionAskAnswer = { labels: [], other: "" };
 
 const isAnswered = (answer: SessionAskAnswer | undefined) => Boolean(answer && (answer.labels.length > 0 || (answer.other ?? "").trim()));
 
-export function SessionAskCard({ ask, onSubmit }: SessionAskCardProps) {
+export function SessionAskCard({ ask, onSubmit, closesIn }: SessionAskCardProps) {
   const headingId = useId();
   const nameBase = useId();
   const [answers, setAnswers] = useState<Map<string, SessionAskAnswer>>(() => new Map());
@@ -66,11 +70,18 @@ export function SessionAskCard({ ask, onSubmit }: SessionAskCardProps) {
           <h4 id={headingId} className="text-xs font-semibold uppercase tracking-wide">
             {isPermission ? "Permission request" : isReply ? "Session waiting" : "Session question"}
           </h4>
-          {folder && (
-            <span title={ask.cwd} className="truncate font-mono text-xs opacity-85">
-              {folder}
-            </span>
-          )}
+          <div className="flex min-w-0 items-center gap-2">
+            {folder && (
+              <span title={ask.cwd} className="truncate font-mono text-xs opacity-85">
+                {folder}
+              </span>
+            )}
+            {closesIn && (
+              <span title={SESSION_CLOSE_HINT} className="shrink-0 text-xs font-medium tabular-nums">
+                {closesIn}
+              </span>
+            )}
+          </div>
         </div>
 
         {isPermission ? (

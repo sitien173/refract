@@ -9,10 +9,10 @@ so, to host jobs.
 
 | Executor | Implement | Review | Adviser |
 |---|---|---|---|
-| `external` | `impl` job through Refract | `review` job through Refract | `advise` job through Refract |
-| `subagent` | `refract:implementer` as a host job | New read-only `refract:reviewer` as a host job | New read-only `refract:reviewer` as a host job |
+| `external` | `worker` job through Refract | `review` job through Refract | `advise` job through Refract |
+| `subagent` | `refract:worker` as a host job | New read-only `refract:reviewer` as a host job | New read-only `refract:reviewer` as a host job |
 | `inline` | The Coordinator | The Coordinator | The Coordinator |
-| `hybrid` | `refract:implementer` as a host job, or the Coordinator when the host has none | `review` job through Refract | `advise` job through Refract |
+| `hybrid` | `refract:worker` as a host job, or the Coordinator when the host has none | `review` job through Refract | `advise` job through Refract |
 
 `external` is the default and keeps the behavior from before Executors existed.
 
@@ -61,25 +61,27 @@ gates unchanged.
 you open and close. It shows live steps on the dashboard and counts for
 `review_of`.
 
-1. Call `open_host_job(path, session=<slug>, phase=<N>, agent=impl|review,
+1. Call `open_host_job(path, session=<slug>, phase=<N>, agent=worker|review,
    model=<Agent alias>, prompt)`. `prompt` is the launch prompt. The response
    holds `{job}`. The token goes to a file on the daemon host, never into a
    response.
 2. Record `job.id` on the phase row right away: `impl_job`, `review_job`, or
    `fix_jobs`.
-3. Launch `refract:implementer` for implement work and `refract:reviewer` for
+3. Launch `refract:worker` for implement work and `refract:reviewer` for
    review or advise work. When the plugin agent is unavailable, launch a
    general sub-agent with the same prompt and tell review or advise sub-agents
    to work read-only. The implement prompt is the Host Envelope in
-   `implementer-prompt.md` with the job ID. It does not hold the phase request:
+   `worker-prompt.md` with the job ID. It does not hold the phase request:
    the sub-agent reads it with `refract board prompt --job <id>`.
+   `refract:worker` runs on Sonnet unless you launch it with another model.
+   Pass the alias it runs on, such as `sonnet`, as `model` in step 1.
 4. Tell a review or advise sub-agent that it is read-only. Give a review
    sub-agent only the `patch_path`, FILES MODIFIED, criteria, and check results,
    never the implementation conversation. A review sub-agent posts nothing.
 5. When the sub-agent returns, call `close_host_job(job_id, state, result=<reply>)`.
    Use `succeeded` with the full reply, or `failed` with `error` when the
    sub-agent failed or returned output that you cannot use. Post no copy of
-   its notes or reply: the implementer posts its own `note` posts, and the
+   its notes or reply: the worker posts its own `note` posts, and the
    server writes the reply as the `result` post of a `succeeded` job.
 - Keep secrets out of the prompt, as for a Refract job.
 - A `refract ask` of the sub-agent is the `pending_question` of its host job.
@@ -109,7 +111,7 @@ ERP block as a `result` post, then run the same checks. The Gate 2 capture,
 diff, and claim rules apply unchanged.
 
 **`hybrid`.** Implement as `subagent`, or as `inline` when the host has no
-sub-agent tool. Record the actual implementer in a `decision` post. Review and
+sub-agent tool. Record the actual worker in a `decision` post. Review and
 consult as `external`.
 
 A sub-agent launch counts as a submission for the source freeze.
@@ -119,7 +121,7 @@ A sub-agent launch counts as a submission for the source freeze.
 | Reviewer | Highest Quality status |
 |---|---|
 | Refract `review` job | `PASS` |
-| Refract `review` job on the implementer's backend and model | `PASS_WITH_DEBT`, debt "Quality reviewed by the implementer's model", owner `user` |
+| Refract `review` job on the worker's backend and model | `PASS_WITH_DEBT`, debt "Quality reviewed by the worker's model", owner `user` |
 | New sub-agent without the implementation context | `PASS` |
 | The Coordinator under `inline` | `PASS_WITH_DEBT`, debt "Quality self-reviewed", owner `user` |
 

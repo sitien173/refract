@@ -1,1 +1,3 @@
 *.sh text eol=lf
+# Vite copies this file into the committed bundle, so its line endings must match the CI build.
+server/web/index.html text eol=lf
