@@ -140,13 +140,18 @@ class Database(BoardMethods):
 
     def begin_attempt(
         self, job_id: str, target: str, reason: str, reasoning: str = "", new_session: bool | None = None,
+        backend_session_id: str = "",
     ) -> int | None:
         """Open an attempt on `target` with the runner's reason; None when the job is no longer running."""
         with self._pool.transaction() as conn:
             row = conn.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None or row["state"] != "running":
                 return None
-            return attempts.begin_with_reason(conn, job_id, target, reason, reasoning, new_session)
+            return attempts.begin_with_reason(conn, job_id, target, reason, reasoning, new_session, backend_session_id)
+
+    def record_attempt_session(self, attempt_id: int, backend_session_id: str) -> None:
+        """Store the worker CLI session that the attempt used; an empty ID changes nothing."""
+        attempts.record_session(self._connection, attempt_id, backend_session_id)
 
     def finish_attempt(
         self, attempt_id: int, state: str, *, failure_kind: str | None, replay_safe: bool, model: str = "",
@@ -339,7 +344,11 @@ class Database(BoardMethods):
         selection = self._plan_selection(row["plan_json"])
         timeout_s, targets = selection.get("timeout_s"), selection.get("targets")
         reasoning = selection.get("reasoning")
-        attempt_list = [attempts.serialize(item) for item in attempts.for_job(self._connection, job_id)]
+        # The dashboard adds the worker CLI session to the attempt format of MCP `wait`.
+        attempt_list = [
+            {**attempts.serialize(item), "backend_session_id": item["backend_session_id"]}
+            for item in attempts.for_job(self._connection, job_id)
+        ]
         return {
             **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
             "dismissed": bool(row["dismissed"]), "title": row["title"], "host": row["owner"] == "host",
@@ -349,6 +358,7 @@ class Database(BoardMethods):
             "reasoning": reasoning if isinstance(reasoning, str) else "",
             "effective_reasoning": row["effective_reasoning"] or "",
             "attempts": attempt_list,
+            "backend_session_id": attempts.latest_session(attempt_list),
         }
 
     @staticmethod

@@ -1245,3 +1245,49 @@ async def test_new_session_is_1_when_the_environment_revision_changes_and_0_when
         assert [_new_sessions(runtime, job) for job in (first, same, changed)] == [[1], [0], [1]]
     finally:
         await runtime.close()
+
+
+def _attempt_sessions(runtime, job) -> list[str | None]:
+    return [row[0] for row in runtime.database._connection.execute(
+        "SELECT backend_session_id FROM attempts WHERE job_id=? ORDER BY seq", (job.id,))]
+
+
+@pytest.mark.asyncio
+async def test_each_attempt_records_the_worker_session_it_used(tmp_path) -> None:
+    drivers = ScriptedDrivers(OK, OK)
+    runtime, first, _rows = await _run(tmp_path, drivers, (target("a"),), session="s")
+    try:
+        second = await runtime.wait((await runtime.submit(first.project_id, "worker", "again", session="s")).job_id, 10)
+        assert drivers.calls == [("a", ""), ("a", "sid")]
+        assert _attempt_sessions(runtime, first) == ["sid"]
+        assert _attempt_sessions(runtime, second) == ["sid"]
+        detail = runtime.database.job_detail(second.id)
+        assert detail is not None and detail["backend_session_id"] == "sid"
+        assert [item["backend_session_id"] for item in detail["attempts"]] == ["sid"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_session_retry_records_the_new_session_beside_the_old_one(tmp_path) -> None:
+    drivers = ScriptedDrivers(OVERFLOW, OK)
+    runtime, job, rows = await _run(
+        tmp_path, drivers, (target("a"),), prepare=_store_session("old"), session="s",
+    )
+    try:
+        assert [r[0] for r in rows] == ["initial", "fresh_session"]
+        assert _attempt_sessions(runtime, job) == ["old", "sid"]
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_without_a_reported_session_records_none(tmp_path) -> None:
+    drivers = ScriptedDrivers(TRANSIENT, OK)
+    runtime, job, rows = await _run(tmp_path, drivers, (target("a", retry=RETRY),))
+    try:
+        assert [r[0] for r in rows] == ["initial", "retry"]
+        assert _attempt_sessions(runtime, job) == [None, "sid"]
+    finally:
+        await runtime.close()
+

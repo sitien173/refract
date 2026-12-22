@@ -1,29 +1,38 @@
 import { type ChangeEvent, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { BoardPost } from "../../api";
+import type { BoardJob, BoardPost } from "../../api";
 import { Markdown } from "../../components/Markdown";
 import {
   ALL,
   authorLabel,
   type Board,
+  type BoardJobIndex,
   filterPosts,
   formatExact,
+  indexBoardJobs,
   type PostFilter,
   type PostOrder,
   phaseLabel,
   postFilterOptions,
+  postJob,
   postPreview,
   type Tone,
+  UNKNOWN,
   WHOLE_BOARD,
 } from "../../lib/board";
-import { HEADING, RelativeTime, SELECT, StatusBadge, SUBHEADING } from "./common";
+import { shortJobId } from "../../lib/jobs";
+import { jobPath } from "../../router";
+import { HEADING, InAppLink, RelativeTime, SELECT, SessionValue, StatusBadge, SUBHEADING } from "./common";
 
 export type ActivityFeedProps = {
   board: Board;
   posts: BoardPost[];
+  /** The board jobs, so a post by one of them names its worker. Older servers send none. */
+  jobs: BoardJob[] | null | undefined;
   now: number;
   selectedId: number | null;
   onSelect: (id: number) => void;
+  onNavigate: (path: string) => void;
 };
 
 const KIND_TONE: Record<string, Tone> = { decision: "primary", question: "warning", answer: "primary", result: "success", review: "primary" };
@@ -35,12 +44,31 @@ const ORDERS: [PostOrder, string][] = [
   ["oldest", "Oldest first"],
 ];
 
-function PostDetail({ post, board, now, hidden }: { post: BoardPost; board: Board; now: number; hidden: boolean }) {
+/** "Job 3f2a91c0 · Session 7b1e0d44" with each full ID on hover; no session part when none was recorded. */
+function WorkerIds({ job }: { job: BoardJob }) {
+  return (
+    <>
+      {" · "}
+      <span title={job.id}>Job {shortJobId(job.id)}</span>
+      {job.backend_session_id ? (
+        <>
+          {" · "}
+          <span title={job.backend_session_id}>Session {shortJobId(job.backend_session_id)}</span>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+type PostDetailProps = { post: BoardPost; board: Board; jobs: BoardJobIndex; now: number; hidden: boolean; onNavigate: (path: string) => void };
+
+function PostDetail({ post, board, jobs, now, hidden, onNavigate }: PostDetailProps) {
   const titleId = `board-post-${post.id}`;
+  const job = postJob(post, jobs);
   return (
     <article aria-labelledby={titleId} className="flex min-w-0 flex-col gap-3">
       <h4 id={titleId} className="text-base font-semibold break-words">
-        {post.kind} from {authorLabel(post)}
+        {post.kind} from {authorLabel(post, jobs, board.phases)}
       </h4>
       {hidden ? <p className="callout">The filters hide this post in the list.</p> : null}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
@@ -54,6 +82,45 @@ function PostDetail({ post, board, now, hidden }: { post: BoardPost; board: Boar
         </dd>
         <dt className="text-muted-foreground">Mentions</dt>
         <dd className="break-words">{post.mentions.length > 0 ? `To ${post.mentions.join(", ")}` : "None"}</dd>
+        {job ? (
+          <>
+            <dt className="text-muted-foreground">Agent</dt>
+            <dd className="break-words">{job.agent || UNKNOWN}</dd>
+            <dt className="text-muted-foreground">Job title</dt>
+            <dd className="break-words">{job.title?.trim() || "Not recorded"}</dd>
+            <dt className="text-muted-foreground">Job</dt>
+            <dd className="min-w-0">
+              <InAppLink
+                href={jobPath(job.id)}
+                onNavigate={onNavigate}
+                className="font-mono text-sm break-all text-primary underline-offset-4 hover:underline"
+                aria-label={`Open job ${job.id} in the console`}
+              >
+                {job.id}
+              </InAppLink>
+            </dd>
+            {job.backend_session_id === undefined ? null : (
+              <>
+                <dt className="text-muted-foreground">Session</dt>
+                <dd className="min-w-0">
+                  <SessionValue id={job.backend_session_id} />
+                </dd>
+              </>
+            )}
+            {job.target ? (
+              <>
+                <dt className="text-muted-foreground">Target</dt>
+                <dd className="break-words">{job.target}</dd>
+              </>
+            ) : null}
+            {job.model ? (
+              <>
+                <dt className="text-muted-foreground">Model</dt>
+                <dd className="break-words">{job.model}</dd>
+              </>
+            ) : null}
+          </>
+        ) : null}
       </dl>
       <div className="min-w-0 rounded-md border border-border p-3">
         <Markdown text={post.body} />
@@ -63,10 +130,11 @@ function PostDetail({ post, board, now, hidden }: { post: BoardPost; board: Boar
 }
 
 /** Posts as a filterable feed, with the full selected post beside it on wide screens and below it on narrow ones. */
-export function ActivityFeed({ board, posts, now, selectedId, onSelect }: ActivityFeedProps) {
+export function ActivityFeed({ board, posts, jobs, now, selectedId, onSelect, onNavigate }: ActivityFeedProps) {
   const [filter, setFilter] = useState<PostFilter>(NO_FILTER);
   const [order, setOrder] = useState<PostOrder>("newest");
-  const options = useMemo(() => postFilterOptions(posts), [posts]);
+  const jobIndex = useMemo(() => indexBoardJobs(jobs), [jobs]);
+  const options = useMemo(() => postFilterOptions(posts, jobIndex, board.phases), [posts, jobIndex, board.phases]);
   const shown = useMemo(() => filterPosts(posts, filter, order), [posts, filter, order]);
   const chosen = (selectedId === null ? null : posts.find((post) => post.id === selectedId)) ?? shown[0] ?? null;
   const hidden = chosen !== null && !shown.some((post) => post.id === chosen.id);
@@ -144,6 +212,7 @@ export function ActivityFeed({ board, posts, now, selectedId, onSelect }: Activi
               <ol aria-label="Post timeline" className="flex max-h-[40rem] min-w-0 flex-col gap-2 overflow-y-auto pr-1">
                 {shown.map((post) => {
                   const active = chosen?.id === post.id;
+                  const job = postJob(post, jobIndex);
                   return (
                     <li key={post.id}>
                       <button
@@ -154,11 +223,12 @@ export function ActivityFeed({ board, posts, now, selectedId, onSelect }: Activi
                       >
                         <span className="flex flex-wrap items-center gap-2">
                           <StatusBadge tone={kindTone(post.kind)}>{post.kind}</StatusBadge>
-                          <span className="font-semibold break-all">{authorLabel(post)}</span>
+                          <span className="min-w-0 font-semibold break-words">{authorLabel(post, jobIndex, board.phases)}</span>
                         </span>
                         <span className="break-words">{postPreview(post.body)}</span>
-                        <span className="text-muted-foreground">
+                        <span className="break-words text-muted-foreground">
                           Post {post.id} · {post.phase == null ? "Whole board" : `Phase ${post.phase}`} · <RelativeTime iso={post.created_at} now={now} />
+                          {job ? <WorkerIds job={job} /> : null}
                         </span>
                       </button>
                     </li>
@@ -170,7 +240,11 @@ export function ActivityFeed({ board, posts, now, selectedId, onSelect }: Activi
               <h3 id="board-post-detail-heading" className={SUBHEADING}>
                 Selected post
               </h3>
-              {chosen ? <PostDetail post={chosen} board={board} now={now} hidden={hidden} /> : <p className="text-sm">Choose a post to read it in full.</p>}
+              {chosen ? (
+                <PostDetail post={chosen} board={board} jobs={jobIndex} now={now} hidden={hidden} onNavigate={onNavigate} />
+              ) : (
+                <p className="text-sm">Choose a post to read it in full.</p>
+              )}
             </section>
           </div>
         </>

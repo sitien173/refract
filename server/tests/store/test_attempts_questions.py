@@ -84,6 +84,20 @@ def test_begin_with_reason_defaults_new_session_to_null(conn):
     assert attempts.for_job(conn, "j")[0]["new_session"] is None
 
 
+def test_attempts_record_the_worker_session_and_keep_it_out_of_the_wait_format(conn):
+    first = attempts.begin_with_reason(conn, "j", "t1", "initial")
+    attempts.record_session(conn, first, "")
+    attempts.begin_with_reason(conn, "j", "t1", "resume", backend_session_id="sess-1")
+    assert [row["backend_session_id"] for row in attempts.for_job(conn, "j")] == [None, "sess-1"]
+    attempts.record_session(conn, first, "sess-0")
+    rows = attempts.for_job(conn, "j")
+    assert [row["backend_session_id"] for row in rows] == ["sess-0", "sess-1"]
+    assert "backend_session_id" not in attempts.serialize(rows[0])
+    assert attempts.latest_session(rows) == "sess-1"
+    assert attempts.latest_session([{"backend_session_id": "a"}, {"backend_session_id": None}]) == "a"
+    assert attempts.latest_session([]) is None
+
+
 def test_padding_and_plain_begin_rows_keep_new_session_null(conn):
     jobs.start(conn, "j")
     attempts.begin(conn, "j", "t1")

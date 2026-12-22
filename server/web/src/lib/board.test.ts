@@ -4,6 +4,7 @@ import {
   authorLabel,
   type Board,
   blockersOf,
+  boardJobHeading,
   boardStatusInfo,
   checklistOf,
   currentPhaseOf,
@@ -11,10 +12,12 @@ import {
   filterPosts,
   formatAgo,
   hasBlockers,
+  indexBoardJobs,
   latestCoordinatorPost,
   nextActionOf,
   phaseProgress,
   postFilterOptions,
+  postJob,
   postPreview,
   sortBoardJobs,
 } from "./board";
@@ -133,14 +136,18 @@ describe("board status and phases", () => {
 });
 
 describe("board jobs and posts", () => {
-  it("puts running jobs first, then queued jobs, then the newest finished jobs", () => {
+  it("sorts jobs in plan order: by phase with unphased jobs last, then oldest first, then by ID", () => {
+    const at = (phaseNumber: number | null, created_at: string, id: string, state = "succeeded"): BoardJob => ({ ...job(id, state, created_at), phase: phaseNumber, created_at });
     const sorted = sortBoardJobs([
-      job("old", "succeeded", "2026-12-19T10:00:00Z"),
-      job("queued", "queued", "2026-12-19T09:00:00Z"),
-      job("new", "failed", "2026-12-19T11:00:00Z"),
-      job("run", "running", "2026-12-19T08:00:00Z"),
+      at(null, "2026-12-19T08:00:00Z", "loose"),
+      at(6, "2026-12-19T12:00:00Z", "p6-review", "running"),
+      at(1, "2026-12-19T10:00:00Z", "p1-review"),
+      at(6, "2026-12-19T11:00:00Z", "p6-impl"),
+      at(1, "2026-12-19T09:00:00Z", "p1-impl"),
+      at(2, "2026-12-19T10:30:00Z", "p2-b", "queued"),
+      at(2, "2026-12-19T10:30:00Z", "p2-a"),
     ]);
-    expect(sorted.map((item) => item.id)).toEqual(["run", "queued", "new", "old"]);
+    expect(sorted.map((item) => item.id)).toEqual(["p1-impl", "p1-review", "p2-a", "p2-b", "p6-impl", "p6-review", "loose"]);
   });
 
   it("filters posts by phase, author, and kind, and sorts them either way", () => {
@@ -161,6 +168,38 @@ describe("board jobs and posts", () => {
       ],
       kinds: ["decision", "note"],
     });
+  });
+
+  it("labels a post by a board job with the worker agent and job title, and keeps the job ID for other jobs", () => {
+    const phases = [phase(1, "done", "Store")];
+    const jobs = indexBoardJobs([
+      { ...job("j1", "succeeded", AT), title: "swarm · Phase 1: Store" },
+      { ...job("j2", "running", AT), agent: "reviewer", title: null },
+      { ...job("j3", "running", AT), phase: null, agent: "" },
+    ]);
+    const by = (id: string) => post(1, { author_kind: "job", author_job_id: id });
+    expect(authorLabel(by("j1"), jobs, phases)).toBe("worker · swarm · Phase 1: Store");
+    expect(authorLabel(by("j2"), jobs, phases)).toBe("reviewer · Phase 1: Store");
+    expect(authorLabel(by("j3"), jobs, phases)).toBe("Unknown · Whole board");
+    expect(authorLabel(by("other"), jobs, phases)).toBe("job other");
+    expect(authorLabel(by("j1"))).toBe("job j1");
+    expect(postJob(by("j2"), jobs)?.agent).toBe("reviewer");
+    expect(postJob(by("other"), jobs)).toBeNull();
+    expect(postJob(post(1), jobs)).toBeNull();
+    expect(postFilterOptions([by("j1"), by("other"), post(2)], jobs, phases).authors).toEqual([
+      { key: "coordinator", label: "Coordinator" },
+      { key: "job:other", label: "job other" },
+      { key: "job:j1", label: "worker · swarm · Phase 1: Store" },
+    ]);
+  });
+
+  it("heads a job card with its title, or with the agent and phase when it has none", () => {
+    const phases = [phase(1, "done", "Store")];
+    // The board page already names the board, so a phase job is named by its agent and phase, not its title.
+    expect(boardJobHeading({ ...job("j1", "succeeded", AT), title: "swarm · Phase 1: Store" }, phases)).toBe("worker · Phase 1: Store");
+    expect(boardJobHeading({ ...job("j1", "succeeded", AT), phase: null, title: "Audit the plan" }, phases)).toBe("worker · Audit the plan");
+    expect(boardJobHeading({ ...job("j1", "succeeded", AT), title: "  " }, phases)).toBe("worker · Phase 1: Store");
+    expect(boardJobHeading(job("j1", "succeeded", AT), phases)).toBe("worker · Phase 1: Store");
   });
 
   it("labels authors and previews the first line of a post", () => {

@@ -66,6 +66,8 @@ const detail: BoardDetail = {
       updated_at: "2026-12-19T10:20:00Z",
       target: "codex",
       model: "gpt-5",
+      title: "swarm · Phase 1: Store",
+      backend_session_id: "7b1e0d44-5c3a-4f1e-9d2b-0123456789ab",
     },
     {
       id: "job-9",
@@ -73,12 +75,13 @@ const detail: BoardDetail = {
       agent: "worker",
       state: "running",
       failure_kind: null,
-      created_at: AT,
+      created_at: "2026-12-19T10:25:00Z",
       started_at: "2026-12-19T10:30:00Z",
       finished_at: null,
       updated_at: "2026-12-19T10:30:00Z",
       target: null,
       model: null,
+      backend_session_id: null,
     },
   ],
   next_after: 2,
@@ -241,23 +244,33 @@ describe("BoardsView board page", () => {
     expect(summary).toHaveTextContent("No phase has started.");
   });
 
-  it("lists the Coordinator and each board job with running jobs first and Unknown for missing values", () => {
+  it("lists the Coordinator and each board job in plan order, oldest first, with Unknown for missing values", () => {
     const props = renderView({ detail });
     const agents = screen.getByRole("region", { name: "Agents" });
     const coordinator = within(agents).getByRole("region", { name: "Coordinator" });
     expect(coordinator).toHaveTextContent("Latest post: prompt · Plan text");
-    const active = within(agents).getByRole("list", { name: "Running and queued jobs" });
-    const running = within(active).getByRole("article", { name: "worker · Phase 2: Tools" });
+    expect(within(agents).queryByRole("button", { name: /Finished jobs/ })).toBeNull();
+    const list = within(agents).getByRole("list", { name: "Board jobs" });
+    const cards = within(list).getAllByRole("article");
+    expect(cards.map((card) => card.getAttribute("aria-labelledby"))).toEqual(["board-job-job-7", "board-job-job-9"]);
+    expect(within(agents).getByText("1 running · 0 queued · 1 finished")).toBeInTheDocument();
+
+    const running = within(list).getByRole("article", { name: "worker · Phase 2: Tools" });
+    expect(field(running, "Agent")).toHaveTextContent("worker");
     expect(field(running, "Target")).toHaveTextContent("Unknown");
     expect(field(running, "Model")).toHaveTextContent("Unknown");
     expect(field(running, "Claims")).toHaveTextContent("src/tools, tests");
+    expect(field(running, "Session")).toHaveTextContent("Not recorded");
+    expect(within(running).queryByRole("button", { name: /Copy session ID/ })).toBeNull();
     expect(within(running).getByText("running")).toBeInTheDocument();
-    expect(within(agents).getByText("1 running · 0 queued · 1 finished")).toBeInTheDocument();
 
-    expect(within(agents).queryByRole("list", { name: "Finished jobs" })).toBeNull();
-    fireEvent.click(within(agents).getByRole("button", { name: /Finished jobs \(1\)/ }));
-    const finished = within(agents).getByRole("article", { name: "worker · Phase 1: Store" });
+    const finished = within(list).getByRole("article", { name: "worker · Phase 1: Store" });
+    expect(field(finished, "Agent")).toHaveTextContent("worker");
     expect(field(finished, "Model")).toHaveTextContent("gpt-5");
+    const terms = Array.from(finished.querySelectorAll("dt")).map((term) => term.textContent);
+    expect(terms.indexOf("Session")).toBe(terms.indexOf("Job") + 1);
+    expect(field(finished, "Session")).toHaveTextContent("7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
+    expect(within(finished).getByRole("button", { name: "Copy session ID 7b1e0d44…" })).toBeInTheDocument();
     const link = within(finished).getByRole("link", { name: "Open job job-7 in the console" });
     expect(link).toHaveAttribute("href", "/dashboard/jobs/job-7");
     fireEvent.click(link);
@@ -268,13 +281,21 @@ describe("BoardsView board page", () => {
     const { jobs: _jobs, ...older } = detail;
     renderView({ detail: older });
     expect(screen.getByText(/This server does not list board jobs/)).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Post timeline" })).toHaveTextContent("job job-7");
+  });
+
+  it("hides the Session field when an older server sends no session", () => {
+    renderView({ detail: { ...detail, jobs: detail.jobs?.map(({ backend_session_id: _session, title: _title, ...job }) => job) } });
+    const list = screen.getByRole("list", { name: "Board jobs" });
+    const card = within(list).getByRole("article", { name: "worker · Phase 1: Store" });
+    expect(within(card).queryByText("Session")).toBeNull();
   });
 
   it("opens the Coordinator's latest post in the detail panel", () => {
     renderView({ detail });
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Post order" })).getByRole("radio", { name: "Oldest first" }));
     const panel = screen.getByRole("region", { name: "Selected post" });
-    expect(within(panel).getByRole("article", { name: "note from job job-7" })).toBeInTheDocument();
+    expect(within(panel).getByRole("article", { name: "note from worker · swarm · Phase 1: Store" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show post 2" }));
     expect(within(panel).getByRole("article", { name: "prompt from Coordinator" })).toBeInTheDocument();
   });
@@ -321,7 +342,8 @@ describe("BoardsView board page", () => {
     fireEvent.change(within(activity).getByLabelText("Author"), { target: { value: "job:job-7" } });
     expect(within(feed).getAllByRole("listitem")).toHaveLength(1);
     expect(within(activity).getByRole("status")).toHaveTextContent("Showing 1 of 2 posts");
-    const note = within(activity).getByRole("article", { name: "note from job job-7" });
+    expect(within(activity).getByLabelText("Author")).toHaveDisplayValue("worker · swarm · Phase 1: Store");
+    const note = within(activity).getByRole("article", { name: "note from worker · swarm · Phase 1: Store" });
     expect(within(note).getByText("bold").tagName).toBe("STRONG");
     expect(within(note).getByText("To role:coordinator")).toBeInTheDocument();
     expect(field(note, "Phase")).toHaveTextContent("Phase 1: Store");
@@ -334,6 +356,60 @@ describe("BoardsView board page", () => {
     const prompt = within(activity).getByRole("article", { name: "prompt from Coordinator" });
     expect(prompt).toHaveTextContent("Whole board");
     expect(field(prompt, "Mentions")).toHaveTextContent("None");
+  });
+
+  it("names the worker of a post by a board job, with its job and session IDs and a link to the console", () => {
+    const props = renderView({ detail });
+    const activity = screen.getByRole("region", { name: "Activity" });
+    const feed = within(activity).getByRole("list", { name: "Post timeline" });
+    const row = within(feed).getByRole("button", { name: /Use \*\*bold\*\* text/ });
+    expect(within(row).getByText("worker · swarm · Phase 1: Store")).toHaveClass("font-semibold");
+    expect(row).toHaveTextContent("Post 1 · Phase 1 · ");
+    expect(row).toHaveTextContent("· Job job-7 · Session 7b1e0d44");
+    expect(within(row).getByText("Job job-7")).toHaveAttribute("title", "job-7");
+    expect(within(row).getByText("Session 7b1e0d44")).toHaveAttribute("title", "7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
+    expect(within(feed).getByRole("button", { name: /Plan text/ })).not.toHaveTextContent("Job ");
+
+    fireEvent.click(row);
+    const note = within(activity).getByRole("article", { name: "note from worker · swarm · Phase 1: Store" });
+    expect(field(note, "Agent")).toHaveTextContent("worker");
+    expect(field(note, "Job title")).toHaveTextContent("swarm · Phase 1: Store");
+    expect(field(note, "Session")).toHaveTextContent("7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
+    expect(within(note).getByRole("button", { name: "Copy session ID 7b1e0d44…" })).toBeInTheDocument();
+    expect(field(note, "Target")).toHaveTextContent("codex");
+    expect(field(note, "Model")).toHaveTextContent("gpt-5");
+    const link = within(note).getByRole("link", { name: "Open job job-7 in the console" });
+    expect(link).toHaveAttribute("href", "/dashboard/jobs/job-7");
+    fireEvent.click(link);
+    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-7");
+  });
+
+  it("omits the session part for a job without a session and keeps the job ID for a job outside the board", () => {
+    const posts = [
+      { id: 3, phase: 2, author_kind: "job", author_job_id: "job-9", kind: "question", body: "Which path?", mentions: [], created_at: AT },
+      { id: 4, phase: 2, author_kind: "job", author_job_id: "job-x", kind: "note", body: "Elsewhere", mentions: [], created_at: AT },
+    ];
+    renderView({ detail: { ...detail, posts } });
+    const activity = screen.getByRole("region", { name: "Activity" });
+    const feed = within(activity).getByRole("list", { name: "Post timeline" });
+    const known = within(feed).getByRole("button", { name: /Which path\?/ });
+    expect(known).toHaveTextContent("worker · Phase 2: Tools");
+    expect(known).toHaveTextContent("· Job job-9");
+    expect(known).not.toHaveTextContent("Session");
+    const outside = within(feed).getByRole("button", { name: /Elsewhere/ });
+    expect(outside).toHaveTextContent("job job-x");
+    expect(outside).not.toHaveTextContent("Job job-x");
+    const authors = Array.from((within(activity).getByLabelText("Author") as HTMLSelectElement).options).map((option) => option.textContent);
+    expect(authors).toEqual(["All authors", "job job-x", "worker · Phase 2: Tools"]);
+
+    fireEvent.click(known);
+    const question = within(activity).getByRole("article", { name: "question from worker · Phase 2: Tools" });
+    expect(field(question, "Job title")).toHaveTextContent("Not recorded");
+    expect(field(question, "Session")).toHaveTextContent("Not recorded");
+    expect(within(question).queryByText("Target")).toBeNull();
+    fireEvent.click(outside);
+    const note = within(activity).getByRole("article", { name: "note from job job-x" });
+    expect(within(note).queryByText("Agent")).toBeNull();
   });
 
   it("sorts the activity feed oldest first on request", () => {

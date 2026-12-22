@@ -538,3 +538,34 @@ it("says the derived lists may grow while the job runs, and caps the fixed heade
   expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("No result yet.");
   expect(container.querySelector('[data-slot="job-detail-header"]')).toHaveClass("max-h-[60%]", "overflow-y-auto");
 });
+
+it("shows the worker session next to the job ID with a Copy button", () => {
+  const detail = {
+    id: "abcdef1234567890",
+    title: "Fix it",
+    agent: "worker",
+    state: "running",
+    backend_session_id: "7b1e0d44-5c3a-4f1e-9d2b-0123456789ab",
+    prompt: "P",
+    result: { text: null },
+  } as never;
+  render(<Harness detail={detail} events={[]} actions={null} />);
+  const session = screen.getByText("Session 7b1e0d44…");
+  expect(session).toHaveAttribute("title", "7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
+  expect(session).toHaveClass("break-all");
+  expect(screen.getByRole("button", { name: "Copy session ID 7b1e0d44…" })).toBeInTheDocument();
+  expect(screen.getByText("Job abcdef1234567890").closest("dl")).toContainElement(session);
+});
+
+it("says a daemon job has no recorded session, and shows nothing for a host job or an older server", () => {
+  const base = { id: "j1", agent: "worker", state: "running", prompt: "P", result: { text: null } };
+  const { rerender } = render(<Harness detail={{ ...base, backend_session_id: null } as never} events={[]} actions={null} />);
+  expect(screen.getByText("Session not recorded")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Copy session ID/ })).toBeNull();
+  rerender(<Harness detail={{ ...base, host: true, backend_session_id: null } as never} events={[]} actions={null} />);
+  expect(screen.queryByText(/^Session/)).toBeNull();
+  rerender(<Harness detail={{ ...base, host: true, backend_session_id: "abc" } as never} events={[]} actions={null} />);
+  expect(screen.queryByText(/^Session/)).toBeNull();
+  rerender(<Harness detail={base as never} events={[]} actions={null} />);
+  expect(screen.queryByText(/^Session/)).toBeNull();
+});

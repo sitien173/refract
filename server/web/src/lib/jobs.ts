@@ -136,6 +136,9 @@ export function jobFailureKind(job: { state: string; failure_kind?: string | nul
 
 export const shortJobId = (id: string) => id.slice(0, 8);
 
+/** The first 8 characters with an ellipsis when the ID is longer, for a job or worker session ID. */
+export const abbreviateId = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}…` : id);
+
 export type JobTitle = {
   text: string;
   /** True when the server sent no title and the text is built from the agent and the short ID. */

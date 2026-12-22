@@ -1,6 +1,8 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { CopyButton } from "../../components/CopyButton";
 import { formatAgo, formatExact, type Tone } from "../../lib/board";
+import { abbreviateId } from "../../lib/jobs";
 
 export const SECTION = "flex min-w-0 flex-col gap-4 rounded-lg bg-card p-4 shadow-card sm:p-5";
 export const HEADING = "text-lg font-semibold tracking-tight";
@@ -74,6 +76,17 @@ export function InAppLink({
     >
       {children}
     </a>
+  );
+}
+
+/** A worker session ID in full with a Copy button, or "Not recorded". */
+export function SessionValue({ id }: { id: string | null | undefined }) {
+  if (!id) return <span>Not recorded</span>;
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      <span className="min-w-0 font-mono text-sm break-all">{id}</span>
+      <CopyButton text={id} label={`Copy session ID ${abbreviateId(id)}`} />
+    </span>
   );
 }
 

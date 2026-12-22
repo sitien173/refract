@@ -24,12 +24,23 @@ test("lists the seeded board on Overview, opens it, and shows a checkpoint diff"
   await expect(completed).toContainText("src/app.py");
 
   const timeline = page.getByRole("list", { name: "Post timeline" });
-  await expect(timeline.getByRole("listitem")).toHaveCount(3);
+  // The prompt, the result and the note of the seeded worker job, and the result of the host job.
+  await expect(timeline.getByRole("listitem")).toHaveCount(4);
   const detail = page.getByRole("region", { name: "Selected post" });
   await timeline.getByRole("button", { name: /prompt.*Coordinator/ }).click();
   await expect(detail.locator("strong")).toHaveText("app.py");
-  await timeline.getByRole("button", { name: /note.*job e2e-seed-000/ }).click();
+  // A post by a board job names its worker and shows the short job and worker session IDs.
+  const note = timeline.getByRole("button", { name: /^note.*worker · .*Job e2e-boar · Session 7b1e0d44/ });
+  await expect(note.getByText("Session 7b1e0d44", { exact: true })).toHaveAttribute("title", "7b1e0d44-e2e-worker-session");
+  await note.click();
   await expect(detail).toContainText("role:coordinator");
+  await expect(detail.getByText("Session", { exact: true }).locator("xpath=following-sibling::dd[1]")).toContainText("7b1e0d44-e2e-worker-session");
+  await expect(detail.getByRole("button", { name: "Copy session ID 7b1e0d44…" })).toBeVisible();
+  await expect(detail.getByRole("link", { name: "Open job e2e-board-worker in the console" })).toBeVisible();
+
+  const agents = page.getByRole("region", { name: "Agents", exact: true });
+  const workerCard = agents.getByRole("listitem").filter({ hasText: "e2e-board-worker" });
+  await expect(workerCard.getByText("Session", { exact: true }).locator("xpath=following-sibling::dd[1]")).toContainText("7b1e0d44-e2e-worker-session");
 
   await page.getByRole("button", { name: "Show diff" }).click();
   const diff = page.getByRole("region", { name: "Diff" });
@@ -60,11 +71,12 @@ test("selecting a phase on the board page shows its journal from the server", as
   await expect(journal.getByText("Quality status", { exact: true }).locator("xpath=following-sibling::dd[1]")).toHaveText("Not set");
   await expect(journal.getByRole("row", { name: /e2e-host-worker worker succeeded sonnet/ })).toBeVisible();
   const posts = journal.getByRole("list", { name: "Phase posts" });
-  await expect(posts.getByRole("listitem")).toHaveCount(3);
-  await expect(posts.getByRole("listitem").nth(1)).toContainText("note from job e2e-seed-000");
-  await expect(posts.getByRole("listitem").nth(1)).toContainText("Done. The patch touches");
-  await expect(posts.getByRole("listitem").nth(2)).toContainText("result from job e2e-host-worker");
-  await expect(posts.getByRole("listitem").nth(2)).toContainText("Phase 1 is implemented.");
+  await expect(posts.getByRole("listitem")).toHaveCount(4);
+  await expect(posts.getByRole("listitem").nth(1)).toContainText("result from job e2e-board-worker");
+  await expect(posts.getByRole("listitem").nth(2)).toContainText("note from job e2e-board-worker");
+  await expect(posts.getByRole("listitem").nth(2)).toContainText("Done. The patch touches");
+  await expect(posts.getByRole("listitem").nth(3)).toContainText("result from job e2e-host-worker");
+  await expect(posts.getByRole("listitem").nth(3)).toContainText("Phase 1 is implemented.");
   await expect(journal.getByText(/pending/i)).toHaveCount(0);
 
   await page.getByRole("button", { name: "Journal for phase 2" }).click();
@@ -97,7 +109,8 @@ test.describe("on a 414 px screen", () => {
     await expect(page.getByRole("heading", { level: 1, name: "e2e-board" })).toBeVisible();
     await expect(page.getByRole("table", { name: "Phases" })).toHaveCount(0);
     await page.getByRole("button", { name: /Completed phases \(1\)/ }).click();
-    await expect(page.getByRole("button", { name: "Phase 1: Change the app" })).toBeVisible();
+    const completed = page.getByRole("list", { name: "Completed phases" });
+    await expect(completed.getByRole("button", { name: "Phase 1: Change the app" })).toBeVisible();
     const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
     expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
 

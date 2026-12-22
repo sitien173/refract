@@ -1,9 +1,8 @@
-import { Fragment, type ReactNode, useState } from "react";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Fragment, type ReactNode } from "react";
 import type { BoardJob, BoardPost } from "../../api";
-import { type Board, isActiveJob, jobTone, latestCoordinatorPost, phaseLabel, postPreview, sortBoardJobs, UNKNOWN } from "../../lib/board";
+import { type Board, boardJobHeading, isActiveJob, jobTone, latestCoordinatorPost, phaseLabel, postPreview, sortBoardJobs, UNKNOWN } from "../../lib/board";
 import { jobPath } from "../../router";
-import { Chevron, HEADING, InAppLink, RelativeTime, StatusBadge, SUBHEADING } from "./common";
+import { HEADING, InAppLink, RelativeTime, SessionValue, StatusBadge, SUBHEADING } from "./common";
 
 export type AgentsSectionProps = {
   board: Board;
@@ -24,18 +23,18 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function JobCard({ job, board, now, onNavigate }: { job: BoardJob; board: Board; now: number; onNavigate: (path: string) => void }) {
-  const phase = phaseLabel(board.phases, job.phase);
   const claims = job.phase == null ? null : (board.claims[String(job.phase)] ?? []);
   const headingId = `board-job-${job.id}`;
   return (
     <article aria-labelledby={headingId} className="flex flex-col gap-2 rounded-md border border-border p-3">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h4 id={headingId} className="min-w-0 text-base font-semibold break-words">
-          {job.agent || UNKNOWN} · {phase}
+          {boardJobHeading(job, board.phases)}
         </h4>
         <StatusBadge tone={jobTone(job.state)}>{job.state || UNKNOWN}</StatusBadge>
       </header>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        <Field label="Agent">{job.agent || UNKNOWN}</Field>
         <Field label="Target">{job.target ?? UNKNOWN}</Field>
         <Field label="Model">{job.model ?? UNKNOWN}</Field>
         <Field label="Started">{job.started_at ? <RelativeTime iso={job.started_at} now={now} /> : job.state === "queued" ? "Not started" : UNKNOWN}</Field>
@@ -56,31 +55,22 @@ function JobCard({ job, board, now, onNavigate }: { job: BoardJob; board: Board;
             {job.id}
           </InAppLink>
         </Field>
+        {job.backend_session_id === undefined ? null : (
+          <Field label="Session">
+            <SessionValue id={job.backend_session_id} />
+          </Field>
+        )}
       </dl>
     </article>
   );
 }
 
-function JobList({ jobs, label, ...rest }: { jobs: BoardJob[]; label: string; board: Board; now: number; onNavigate: (path: string) => void }) {
-  return (
-    <ul aria-label={label} className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      {jobs.map((job) => (
-        <li key={job.id} className="min-w-0">
-          <JobCard job={job} {...rest} />
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** The Coordinator and each board job: running work first, finished work behind a disclosure. */
+/** The Coordinator and each board job in plan order, oldest first; a running job keeps its place and its status badge. */
 export function AgentsSection({ board, jobs, posts, now, onNavigate, onShowPost }: AgentsSectionProps) {
   const latest = latestCoordinatorPost(posts);
   const sorted = jobs ? sortBoardJobs(jobs) : [];
-  const active = sorted.filter(isActiveJob);
-  const finished = sorted.filter((job) => !isActiveJob(job));
-  const [finishedOpen, setFinishedOpen] = useState(active.length === 0);
-  const running = active.filter((job) => job.state === "running").length;
+  const active = sorted.filter(isActiveJob).length;
+  const running = sorted.filter((job) => job.state === "running").length;
   return (
     <section id="board-agents" tabIndex={-1} aria-labelledby="board-agents-heading" className="flex min-w-0 flex-col gap-4 rounded-lg bg-card p-4 shadow-card sm:p-5">
       <h2 id="board-agents-heading" className={HEADING}>
@@ -116,7 +106,7 @@ export function AgentsSection({ board, jobs, posts, now, onNavigate, onShowPost 
           </h3>
           {jobs ? (
             <p className="text-sm text-muted-foreground">
-              {running} running · {active.length - running} queued · {finished.length} finished
+              {running} running · {active - running} queued · {sorted.length - active} finished
             </p>
           ) : null}
         </div>
@@ -125,24 +115,13 @@ export function AgentsSection({ board, jobs, posts, now, onNavigate, onShowPost 
         ) : sorted.length === 0 ? (
           <p className="text-sm text-muted-foreground">No jobs on this board yet.</p>
         ) : (
-          <>
-            {active.length > 0 ? (
-              <JobList jobs={active} label="Running and queued jobs" board={board} now={now} onNavigate={onNavigate} />
-            ) : (
-              <p className="text-sm">No job is running or queued.</p>
-            )}
-            {finished.length > 0 ? (
-              <Collapsible open={finishedOpen} onOpenChange={setFinishedOpen} className="flex flex-col gap-3">
-                <CollapsibleTrigger className="min-h-10 rounded-md text-sm font-semibold">
-                  <Chevron />
-                  Finished jobs ({finished.length})
-                </CollapsibleTrigger>
-                <CollapsibleContent>
-                  <JobList jobs={finished} label="Finished jobs" board={board} now={now} onNavigate={onNavigate} />
-                </CollapsibleContent>
-              </Collapsible>
-            ) : null}
-          </>
+          <ol aria-label="Board jobs" className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {sorted.map((job) => (
+              <li key={job.id} className="min-w-0">
+                <JobCard job={job} board={board} now={now} onNavigate={onNavigate} />
+              </li>
+            ))}
+          </ol>
         )}
       </section>
     </section>

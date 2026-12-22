@@ -89,7 +89,7 @@ function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diff
       <AgentsSection key={`agents-${board.id}`} board={board} jobs={jobs} posts={posts} now={now} onNavigate={onNavigate} onShowPost={showPost} />
       <PhaseTimeline key={`phases-${board.id}`} board={board} now={now} selected={journalPhase} onSelect={setJournalPhase} />
       {journalPhase !== null ? <PhaseJournalSection boardId={board.id} phase={journalPhase} /> : null}
-      <ActivityFeed key={`activity-${board.id}`} board={board} posts={posts} now={now} selectedId={selectedPost} onSelect={setSelectedPost} />
+      <ActivityFeed key={`activity-${board.id}`} board={board} posts={posts} jobs={jobs} now={now} selectedId={selectedPost} onSelect={setSelectedPost} onNavigate={onNavigate} />
       <DiffSection boardId={board.id} checkpoints={checkpoints} diff={diff} diffLoading={diffLoading} diffError={diffError} onDiff={onDiff} />
     </>
   );

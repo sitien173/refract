@@ -1032,7 +1032,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
         "target", "session", "from_job", "failure_kind", "dismissed", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
         "reasoning", "effective_reasoning",
-        "attempts", "title", "host",
+        "attempts", "title", "host", "backend_session_id",
     }
     assert set(body.keys()) == expected_keys
     assert body["dismissed"] is False
@@ -2797,6 +2797,9 @@ async def test_job_detail_attempts_matches_mcp_wait_and_preserves_order_and_type
         job_view = db.job("job-multi-attempt")
         assert job_view is not None
         mcp_payload = json.loads(await tools._job_response(runtime, job_view, attempts=True))
+        # The dashboard adds each attempt's worker session; MCP `wait` leaves it out.
+        assert [item.pop("backend_session_id") for item in detail["attempts"]] == [None, None]
+        assert all("backend_session_id" not in item for item in mcp_payload["attempts"])
         assert detail["attempts"] == mcp_payload["attempts"]
         assert [item["seq"] for item in detail["attempts"]] == [1, 2]
         assert type(detail["attempts"][0]["replay_safe"]) is bool

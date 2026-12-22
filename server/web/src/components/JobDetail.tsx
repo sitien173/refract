@@ -2,10 +2,11 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
-import { jobStateTone, jobTitle, stateBadgeClass, stateDotClass } from "../lib/jobs";
+import { abbreviateId, jobStateTone, jobTitle, stateBadgeClass, stateDotClass } from "../lib/jobs";
 import { type DashboardTab, TABS } from "../router";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
 import { AttemptsPanel } from "./AttemptsPanel";
+import { CopyButton } from "./CopyButton";
 import { JobProgress } from "./JobProgress";
 import { JobDetailContext } from "./job/JobDetailContext";
 import { JobOutcomeSummary } from "./job/JobOutcomeSummary";
@@ -55,6 +56,29 @@ function metadataRows(detail: Detail): [string, string | number | null | undefin
     ["Error", detail.result?.error],
     ["Host job", detail.host == null ? null : detail.host ? "Yes" : "No"],
   ];
+}
+
+/** The worker session next to the job ID. A host job has no worker session, and an older server sends no field, so both show nothing. */
+function WorkerSession({ detail }: { detail: Detail }) {
+  const id = detail.backend_session_id;
+  if (detail.host || id === undefined) return null;
+  return (
+    <div className="flex min-w-0 items-center">
+      <dt className="sr-only">Worker session</dt>
+      <dd className="flex min-w-0 items-center gap-1 text-muted-foreground">
+        {id ? (
+          <>
+            <span className="font-mono break-all" title={id}>
+              Session {abbreviateId(id)}
+            </span>
+            <CopyButton text={id} label={`Copy session ID ${abbreviateId(id)}`} />
+          </>
+        ) : (
+          "Session not recorded"
+        )}
+      </dd>
+    </div>
+  );
 }
 
 function ErrorPanel({ error }: { error: DetailError }) {
@@ -175,6 +199,7 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
                   <dd className="font-mono break-all text-muted-foreground">Job {detail.id}</dd>
                 </div>
               )}
+              <WorkerSession detail={detail} />
               <div className="flex items-baseline gap-2">
                 <dt className="text-muted-foreground">Agent</dt>
                 <dd>{detail.agent ?? "Not specified"}</dd>

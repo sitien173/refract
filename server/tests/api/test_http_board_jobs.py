@@ -38,9 +38,33 @@ async def test_board_detail_lists_the_board_jobs_and_job_reads_carry_title_and_h
     assert [(job["id"], job["phase"], job["agent"], job["state"]) for job in body["jobs"]] == [("job-host", 1, "worker", "running")]
     assert set(body["jobs"][0]) == {
         "id", "phase", "agent", "state", "failure_kind", "created_at", "started_at", "finished_at", "updated_at", "target", "model",
+        "title", "backend_session_id",
     }
+    assert (body["jobs"][0]["title"], body["jobs"][0]["backend_session_id"]) == ("wave · Phase 1: One", None)
 
     summaries, _cursor = db.job_summaries(limit=10)
     assert [(item["id"], item["title"], item["host"]) for item in summaries] == [("job-host", "wave · Phase 1: One", True)]
     detail = db.job_detail("job-host")
     assert detail is not None and (detail["title"], detail["host"]) == ("wave · Phase 1: One", True)
+
+
+@pytest.mark.asyncio
+async def test_board_jobs_and_job_detail_carry_the_newest_recorded_worker_session(tmp_path):
+    app, board, _base, _target, _root = _setup(tmp_path)
+    db = app.state.database
+    db.create_job(
+        job_id="job-w", project_id="proj", agent="worker", profile="default", prompt="x", plan_json="{}",
+        session="s", board_id=board.id, phase=1,
+    )
+    db.start_job("job-w")
+    db.begin_attempt("job-w", "t1", "initial", backend_session_id="sess-a")
+    db.begin_attempt("job-w", "t1", "retry")
+    status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}", method="GET")
+    assert status == 200
+    assert [(job["id"], job["title"], job["backend_session_id"]) for job in body["jobs"]] == [
+        ("job-w", "wave · Phase 1: One", "sess-a"),
+    ]
+    detail = db.job_detail("job-w")
+    assert detail is not None and detail["backend_session_id"] == "sess-a"
+    assert [item["backend_session_id"] for item in detail["attempts"]] == ["sess-a", None]
+

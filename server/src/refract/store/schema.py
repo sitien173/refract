@@ -1,4 +1,4 @@
-"""Schema v9: one DDL, `open` for a fresh file, v1-v8 migrations, and `.bak` retire for others."""
+"""Schema v10: one DDL, `open` for a fresh file, v1-v9 migrations, and `.bak` retire for others."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from refract.store.schema_support import SIDECARS, backup_files, utc_now  # noqa
 from refract.store.schema_v9 import migrate_v8_to_v9
 
 log = logging.getLogger("refract.database")
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 ATTEMPT_REASONS = ("initial", "retry", "fresh_session", "fallback", "resume")
 QUESTION_STATES = ("open", "answered", "expired")
 _PROBE_RETRY_DELAY_S = 0.05
@@ -64,8 +64,11 @@ _ATTEMPTS_V5_DDL = f"""CREATE TABLE attempts (
     UNIQUE (job_id, seq)
 )"""
 _NEW_SESSION_COLUMN = "new_session INTEGER CHECK (new_session IS NULL OR new_session IN (0, 1))"
+# The worker CLI session the attempt used; NULL when the CLI reported none or the attempt predates schema 10.
+_BACKEND_SESSION_COLUMN = "backend_session_id TEXT"
 _ATTEMPTS_DDL = _ATTEMPTS_V5_DDL.replace(
-    "    UNIQUE (job_id, seq)", f"    {_NEW_SESSION_COLUMN},\n    UNIQUE (job_id, seq)"
+    "    UNIQUE (job_id, seq)",
+    f"    {_NEW_SESSION_COLUMN},\n    {_BACKEND_SESSION_COLUMN},\n    UNIQUE (job_id, seq)",
 )
 _ATTEMPTS_INDEX_DDL = "CREATE INDEX attempts_job_idx ON attempts(job_id, seq)"
 
@@ -157,12 +160,13 @@ _ATTEMPT_COLUMNS = (
 
 
 def initialize(path: Path) -> None:
-    """Make `path` a schema v9 database; migrate v1-v8 in place or retire any other user_version."""
+    """Make `path` a schema v10 database; migrate v1-v9 in place or retire any other user_version."""
     path.parent.mkdir(parents=True, exist_ok=True)
     version = _probe_version(path)
     migrations = (
         _migrate_v1_to_v2, _migrate_v2_to_v3, _migrate_v3_to_v4, _migrate_v4_to_v5,
         _migrate_v5_to_v6, _migrate_v6_to_v7, _migrate_v7_to_v8, migrate_v8_to_v9,
+        _migrate_v9_to_v10,
     )
     if version is not None and 1 <= version < SCHEMA_VERSION:
         for migrate in migrations[version - 1:]:
@@ -399,6 +403,27 @@ def _migrate_v6_to_v7(path: Path) -> None:
             ) from exc
     log.info(
         "Migrated database from schema 6 to 7 (backup at %s)", backup,
+        extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
+    )
+
+
+def _migrate_v9_to_v10(path: Path) -> None:
+    """Back up a v9 database to `<name>.9.bak*` and add `attempts.backend_session_id` in one transaction."""
+    backup, _ = backup_files(path, 9)
+    with closing(sqlite3.connect(path, isolation_level=None)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(f"ALTER TABLE attempts ADD COLUMN {_BACKEND_SESSION_COLUMN}")
+            connection.execute("PRAGMA user_version = 10")
+            connection.execute("COMMIT")
+        except BaseException as exc:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise RuntimeError(
+                f"Database migration from v9 to v10 failed; backup at {backup}"
+            ) from exc
+    log.info(
+        "Migrated database from schema 9 to 10 (backup at %s)", backup,
         extra={"event": "database.migrated", "database": path.as_posix(), "backup": backup},
     )
 

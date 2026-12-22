@@ -111,19 +111,20 @@ export function defaultOpenPhases(board: Board): Set<number> {
   return open;
 }
 
-const JOB_RANK: Record<string, number> = { running: 0, queued: 1 };
+const ACTIVE_JOB_STATES = new Set(["running", "queued"]);
 
-export const isActiveJob = (job: Pick<BoardJob, "state">) => job.state in JOB_RANK;
+export const isActiveJob = (job: Pick<BoardJob, "state">) => ACTIVE_JOB_STATES.has(job.state);
 
 const timeOf = (iso: string | null | undefined) => {
   const value = iso ? Date.parse(iso) : Number.NaN;
   return Number.isFinite(value) ? value : 0;
 };
 
-/** Running jobs first, then queued jobs, then the rest; the newest first within each group. */
+/** Plan order, oldest first: by phase with unphased jobs last, then by creation time, then by ID. */
 export function sortBoardJobs(jobs: readonly BoardJob[]): BoardJob[] {
-  const rank = (job: BoardJob) => JOB_RANK[job.state] ?? 2;
-  return [...jobs].sort((a, b) => rank(a) - rank(b) || timeOf(b.updated_at) - timeOf(a.updated_at) || timeOf(b.created_at) - timeOf(a.created_at));
+  const phaseRank = (job: BoardJob) => job.phase ?? Number.POSITIVE_INFINITY;
+  const byPhase = (a: BoardJob, b: BoardJob) => (phaseRank(a) === phaseRank(b) ? 0 : phaseRank(a) < phaseRank(b) ? -1 : 1);
+  return [...jobs].sort((a, b) => byPhase(a, b) || timeOf(a.created_at) - timeOf(b.created_at) || a.id.localeCompare(b.id));
 }
 
 export function jobTone(state: string): Tone {
@@ -148,12 +149,37 @@ export function phaseLabel(phases: readonly BoardPhase[], number: number | null)
   return phase ? `Phase ${number}: ${phase.title}` : `Phase ${number}`;
 }
 
+/** "<agent> · <phase label>" for a phase job; a job with no phase uses its title in place of the phase label. */
+export function boardJobHeading(job: BoardJob, phases: readonly BoardPhase[]): string {
+  const agent = job.agent || UNKNOWN;
+  const title = job.title?.trim();
+  return job.phase == null && title ? `${agent} · ${title}` : `${agent} · ${phaseLabel(phases, job.phase)}`;
+}
+
+/** The worker identity: "<agent> · <job title>", or "<agent> · <phase label>" when the job has no title. */
+export function workerLabel(job: BoardJob, phases: readonly BoardPhase[]): string {
+  return `${job.agent || UNKNOWN} · ${job.title?.trim() || phaseLabel(phases, job.phase)}`;
+}
+
+/** Board jobs by ID, so a post can name the worker that wrote it. */
+export type BoardJobIndex = ReadonlyMap<string, BoardJob>;
+
+export const indexBoardJobs = (jobs: readonly BoardJob[] | null | undefined): BoardJobIndex => new Map((jobs ?? []).map((job) => [job.id, job]));
+
+/** The board job that wrote a post, or null when the author is not a job on this board. */
+export function postJob(post: Pick<BoardPost, "author_job_id">, jobs: BoardJobIndex | undefined): BoardJob | null {
+  return (post.author_job_id && jobs?.get(post.author_job_id)) || null;
+}
+
 const AUTHOR_NAMES: Record<string, string> = { coordinator: "Coordinator", user: "User" };
 
 /** A stable filter key for a post author: `job:<id>` for a job, else the author kind. */
 export const authorKey = (post: Pick<BoardPost, "author_kind" | "author_job_id">) => (post.author_job_id ? `job:${post.author_job_id}` : post.author_kind);
 
-export function authorLabel(post: Pick<BoardPost, "author_kind" | "author_job_id">): string {
+/** The worker label for a post by a known board job, else "job <id>" or the author kind. */
+export function authorLabel(post: Pick<BoardPost, "author_kind" | "author_job_id">, jobs?: BoardJobIndex, phases: readonly BoardPhase[] = []): string {
+  const job = postJob(post, jobs);
+  if (job) return workerLabel(job, phases);
   if (post.author_job_id) return `job ${post.author_job_id}`;
   return AUTHOR_NAMES[post.author_kind] ?? (post.author_kind || UNKNOWN);
 }
@@ -188,7 +214,7 @@ export function filterPosts(posts: readonly BoardPost[], filter: PostFilter, ord
 
 export type PostFilterOptions = { phases: number[]; hasBoardPosts: boolean; authors: { key: string; label: string }[]; kinds: string[] };
 
-export function postFilterOptions(posts: readonly BoardPost[]): PostFilterOptions {
+export function postFilterOptions(posts: readonly BoardPost[], jobs?: BoardJobIndex, boardPhases: readonly BoardPhase[] = []): PostFilterOptions {
   const phases = new Set<number>();
   const authors = new Map<string, string>();
   const kinds = new Set<string>();
@@ -196,7 +222,7 @@ export function postFilterOptions(posts: readonly BoardPost[]): PostFilterOption
   for (const post of posts) {
     if (post.phase === null) hasBoardPosts = true;
     else phases.add(post.phase);
-    authors.set(authorKey(post), authorLabel(post));
+    authors.set(authorKey(post), authorLabel(post, jobs, boardPhases));
     kinds.add(post.kind);
   }
   return {

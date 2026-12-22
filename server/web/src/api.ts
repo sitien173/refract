@@ -109,6 +109,8 @@ export const AttemptSchema = z.object({
   duration_ms: z.number().nullable(),
   replay_safe: z.boolean(),
   tokens: AttemptTokensSchema.nullish(),
+  /** The worker CLI session of this attempt, or null when none was recorded. A fresh-session retry starts a new one. */
+  backend_session_id: z.string().nullish(),
 });
 export type Attempt = z.infer<typeof AttemptSchema>;
 
@@ -123,6 +125,8 @@ export const JobDetailSchema = JobSummarySchema.extend({
   timeout_s: z.number().nullish(),
   target_count: z.number().nullish(),
   reasoning: z.string().nullish(),
+  /** The worker CLI session of the latest attempt that recorded one, or null. Older servers omit it. */
+  backend_session_id: z.string().nullish(),
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
 
@@ -667,6 +671,10 @@ export const BoardJobSchema = z.object({
   updated_at: z.string(),
   target: z.string().nullable(),
   model: z.string().nullable(),
+  /** "<board> · Phase <N>: <title>", or the first prompt line. Older servers omit it. */
+  title: z.string().nullish(),
+  /** The worker CLI session of the latest attempt that recorded one, or null. Older servers omit it. */
+  backend_session_id: z.string().nullish(),
 });
 export type BoardJob = z.infer<typeof BoardJobSchema>;
 
