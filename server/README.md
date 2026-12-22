@@ -60,10 +60,11 @@ monitors do not run with `-p`; use `wait` to read job details in either mode.
 | --- | --- | --- | --- |
 | Linux | systemd user unit `~/.config/systemd/user/refract.service` (`$XDG_CONFIG_HOME` when set) | `Restart=on-failure` after 5 seconds, at most 3 starts in 60 seconds | `journalctl --user -u refract` |
 | macOS | launchd agent `~/Library/LaunchAgents/dev.refract.daemon.plist` | `KeepAlive` with `SuccessfulExit = false`, at most once in 30 seconds | `~/.refract/service.log` |
-| Windows | Value `Refract` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which runs `pythonw.exe` without a console window | No | `~/.refract/service.log` |
+| Windows | Value `Refract` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which runs `pythonw.exe`. It starts `python.exe -m refract serve` with a hidden console and exits | No | `~/.refract/service.log` |
 
 - The systemd unit and the launchd agent keep `PATH` and `REFRACT_HOME` from the shell that runs `refract service install`, so the daemon finds the same worker CLIs. They get no other shell variable, such as `REFRACT_TELEGRAM_BOT_TOKEN`. Run `refract service install` again after a change to `PATH` or to the Refract install.
 - On Windows, the daemon reads the user environment variables, not the install shell. Set `REFRACT_HOME` there with `setx` when you use it.
+- On Windows, the daemon runs with a hidden console, also when `refract service install`, `refract restart`, or another command starts it in the background. The programs it starts, such as worker CLIs and `agy usage`, share that console and open no window.
 - A systemd user unit starts at login. To start it at boot, run `loginctl enable-linger "$USER"`.
 - `refract stop` exits with status 0, so no service manager starts the daemon again. `refract restart`, and `refract service install` when the daemon is stopped, start the daemon through the service manager. If the daemon already runs outside the service, `refract service install` leaves it running and asks for `refract restart`.
 - `refract service uninstall` refuses to remove the service while jobs run, as `refract stop` does. `--force` interrupts them.

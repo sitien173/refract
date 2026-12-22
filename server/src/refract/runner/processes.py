@@ -49,23 +49,27 @@ def prepare_command(command: list[str]) -> list[str]:
     ]
 
 
+# A console program started by a process without a console opens a visible window on Windows. CREATE_NO_WINDOW
+# gives it a console with no window instead, and the console programs it starts share that hidden console.
+CREATE_NO_WINDOW = 0x08000000
+
+
 def process_group_kwargs() -> Mapping[str, Any]:
-    """Return ``Popen`` options for a new, independently cancellable group."""
+    """Return ``Popen`` options for a new, independently cancellable group that opens no window on Windows."""
     if os.name == "nt":
         return {
-            "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | CREATE_NO_WINDOW,
         }
     return {"start_new_session": True}
 
 
 def detached_kwargs() -> Mapping[str, Any]:
-    """Return ``Popen`` options for a process detached from the caller's console."""
-    kwargs = dict(process_group_kwargs())
-    if os.name == "nt":
-        kwargs["creationflags"] = kwargs.get("creationflags", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
-    return kwargs
+    """Return ``Popen`` options for a background process apart from the caller's console.
+
+    On Windows the process gets its own hidden console, not ``DETACHED_PROCESS``: a detached process has no console,
+    so each console program it starts, such as the Python child of ``refract.exe`` or a worker CLI, opens a window.
+    """
+    return dict(process_group_kwargs())
 
 
 def _taskkill(process_id: int, *, force: bool, timeout_s: float) -> None:
