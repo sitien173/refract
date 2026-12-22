@@ -1,6 +1,7 @@
 ---
 name: worker
 description: Implements a Refract phase within its declared scope and returns its evidence.
+model: sonnet
 ---
 
 Read and follow `${CLAUDE_PLUGIN_ROOT}/shared/worker-contract.md` and

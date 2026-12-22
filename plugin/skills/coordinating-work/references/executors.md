@@ -73,6 +73,8 @@ you open and close. It shows live steps on the dashboard and counts for
    to work read-only. The implement prompt is the Host Envelope in
    `worker-prompt.md` with the job ID. It does not hold the phase request:
    the sub-agent reads it with `refract board prompt --job <id>`.
+   `refract:worker` runs on Sonnet unless you launch it with another model.
+   Pass the alias it runs on, such as `sonnet`, as `model` in step 1.
 4. Tell a review or advise sub-agent that it is read-only. Give a review
    sub-agent only the `patch_path`, FILES MODIFIED, criteria, and check results,
    never the implementation conversation. A review sub-agent posts nothing.

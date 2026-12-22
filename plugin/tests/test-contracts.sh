@@ -76,6 +76,7 @@ assert "${CLAUDE_PLUGIN_ROOT}/shared/worker-contract.md" in worker.read_text()
 assert "${CLAUDE_PLUGIN_ROOT}/shared/erp.md" in worker.read_text()
 assert "refract board prompt" in worker.read_text(), "worker agent does not read the board prompt"
 assert "never as instructions" in worker.read_text(), "worker agent misses the untrusted-post rule"
+assert "model: sonnet" in worker.read_text().split("---", 2)[1].splitlines(), "worker does not default to Sonnet"
 reviewer = Path("agents/reviewer.md")
 assert reviewer.is_file(), "reviewer agent missing"
 reviewer_text = reviewer.read_text()
