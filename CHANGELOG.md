@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The `brainstorming` and `using-refract` skills now tell the Coordinator to confirm each design section with an `AskUserQuestion` call. Before, the Coordinator could end a section with a chat list of open questions, and the dashboard showed only a reply textbox for it. Chat text with numbered options is now only for a missing tool or a failed `AskUserQuestion` call. A blocked call to another tool or an output style's "Open questions" block no longer counts as a reason.
+
 ## 5.0.5 - 2026-12-22
 
 - Fix console windows on Windows. `refract service install` and `refract restart` started `refract.exe serve` as a detached process, so its Python child opened a `refract.exe` window. The login service ran the daemon under `pythonw.exe`, so each worker CLI and each `agy usage` quota probe could open a window. The daemon now runs with a hidden console that the programs it starts share, and `agy usage` and the agy catalog read start with no window.

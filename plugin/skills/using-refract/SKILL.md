@@ -85,12 +85,14 @@ runs them.
 
 ## Questions
 
-Ask each question to the user through `AskUserQuestion` or in chat with numbered options when the
-tool is missing or fails. Write the context the user needs, such as
-trade-offs or a design section, before the call. Offer two to four one-line
-options, the recommended one first and labeled `(Recommended)`. For an open
-question, offer the likeliest answers. Batch up to four questions per call
-only when no answer changes another.
+Ask each question to the user through `AskUserQuestion`, which code mode calls
+as `tools.AskUserQuestion`. Use chat with numbered options only when the tool
+is missing or its own call fails. A blocked call to another tool or an output
+style's "Open questions" block does not change this. Write the context the user
+needs, such as trade-offs or a design section, before the call. Offer two to
+four one-line options, the recommended one first and labeled `(Recommended)`.
+For an open question, offer the likeliest answers. Batch up to four questions
+per call only when no answer changes another.
 
 ## Refract Issues
 
