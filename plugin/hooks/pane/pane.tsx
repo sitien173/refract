@@ -24,8 +24,17 @@ export type Worker = {
 }
 
 export type PlanPhase = { number: number; title: string; status: string }
-/** The plan board the Coordinator works on. mentions counts posts for the Coordinator since its last board_read. */
-export type Plan = { slug: string; status: string; revision: number; phases: PlanPhase[]; mentions: number }
+/**
+ * The plan board the Coordinator works on. mentions counts posts for the Coordinator since its last board_read.
+ * nextAction and currentPhase come from the board state, null when the board has none.
+ */
+export type Plan = { slug: string; status: string; revision: number; phases: PlanPhase[]; mentions: number; nextAction?: string | null; currentPhase?: number | null }
+
+/** A worker question that has no answer yet: the job and its agent, never the question text. */
+export type Question = { job: string; agent: string }
+
+/** When the job list last arrived, by the engine clock and by the wall clock, and whether the job poll runs. */
+export type Freshness = { updatedAt: number | null; updatedWall: number | null; polling: boolean; pollMs: number }
 
 export type View = {
   setup: Setup
@@ -34,6 +43,9 @@ export type View = {
   plan: Plan | null
   workers: Worker[]
   daemonDown: boolean
+  /** The worker questions that wait for an answer. */
+  questions: readonly Question[]
+  freshness: Freshness
   selectedId: string | undefined
   transcript: Transcript | undefined
   wallNow: number
@@ -44,12 +56,24 @@ export type View = {
   /** The transcript shows only failed tools, notices, and changed files. */
   issuesOnly: boolean
   onIssuesOnly: () => void
+  /** The keys of the folded runs of finished checklist rows the person opened. */
+  doneOpen: ReadonlySet<string>
+  onToggleDone: (key: string) => void
 }
 
 type PaneInput = { [P in RenderSurface]: RenderInputOf<'Pane', P> }[RenderSurface]
 
-/** Why no transcript shows: the pane reads it only from a daemon on this machine. */
-const NO_TRANSCRIPT = 'Transcript off: no local daemon address in refract_url or ~/.refract/daemon.json'
+/** Why no transcript shows, and what brings it: the pane reads it only from a daemon on this machine. */
+export const NO_TRANSCRIPT = 'Transcripts do not show: neither refract_url nor ~/.refract/daemon.json gives a daemon address on this machine.'
+export const NO_TRANSCRIPT_FIX = 'To see them, run `refract serve` on this machine or set refract_url to a loopback address such as http://127.0.0.1:8765/mcp, then restart Claude Code.'
+/** What a lost daemon stops, and how the person brings it back. Polling restarts at the next Refract tool call. */
+export const DAEMON_DOWN = 'Refract daemon not reachable: repeated job polls failed, so job rows and the plan board stopped updating.'
+export const DAEMON_DOWN_FIX = 'Check it with `refract status` and start it with `refract serve`. The pane polls again at the next Refract tool call.'
+/**
+ * The poll intervals with no new job list after which the data counts as stale: two polls in a row brought
+ * nothing, and the extra half interval lets one slow reply pass without a warning.
+ */
+export const STALE_POLLS = 2.5
 /** The most transcript rows a drawing holds; the newest stay. */
 const SHOWN_LINES = 200
 /** The longest a message row gets before it is cut. */
@@ -78,13 +102,42 @@ const oneLine = (text: string): string => {
   return flat.length > LONG_TEXT ? `${flat.slice(0, LONG_TEXT)}…` : flat
 }
 
+/** The width of a label in the status block, such as "Blocker". */
+const LABEL_WIDTH = 9
+/** The most running jobs the status block names; the rest are counted. */
+const STATUS_AGENTS = 3
+/** Board phase statuses of a phase in work. */
+const WORK_PHASES = new Set(['implementing', 'implemented', 'reviewing', 'requeued', 'blocked'])
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+
+/** A wall time as local HH:MM:SS, or Unknown. */
+export function clockTime(wall: number | null): string {
+  if (wall === null || !Number.isFinite(wall)) return 'Unknown'
+  const d = new Date(wall)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+}
+
+/** How fresh the job list is: its age while the poll runs, stale past STALE_POLLS intervals, its time once the poll stopped. */
+export function freshnessText(f: Freshness, now: number): { text: string; tone: 'fresh' | 'stale' | 'paused' } {
+  const every = `job list checked every ${Math.round(f.pollMs / 1000)}s`
+  if (f.updatedAt === null) return f.polling ? { text: `Waiting for the first update · ${every}`, tone: 'fresh' } : { text: 'Not updated yet', tone: 'paused' }
+  if (!f.polling) return { text: `Updated at ${clockTime(f.updatedWall)} · checks paused until the next Refract call`, tone: 'paused' }
+  const age = Math.max(0, now - f.updatedAt)
+  if (age > f.pollMs * STALE_POLLS) return { text: `Stale: no update for ${formatElapsed(age)} · ${every}`, tone: 'stale' }
+  return { text: `Updated ${formatElapsed(age)} ago · ${every}`, tone: 'fresh' }
+}
+
+/** "1 of 3 phases done", with the noun in the plural for any count but one. */
+export const countText = (done: number, total: number, noun: string): string => `${done} of ${total} ${total === 1 ? noun : `${noun}s`} done`
+
 /** A job's step count and current step, such as "step 2/5 Write tests", or its state when it has no steps. */
 const stepText = (w: Worker): string =>
   w.steps !== null ? `step ${w.steps.done}/${w.steps.total}${w.steps.current ? ` ${w.steps.current}` : ''}` : w.state
 
 /** A worker row's text: mark, agent, board phase, target, then its step count and current step, or its state. */
 export function workerText(w: Worker): string {
-  const phase = w.phase !== null ? `P${w.phase} ` : ''
+  const phase = w.phase !== null ? `phase ${w.phase} ` : ''
   return `${w.state === 'running' ? '●' : '○'} ${w.agent.padEnd(7)} ${phase}${w.targetId}  ${stepText(w)}`.trimEnd()
 }
 
@@ -95,7 +148,7 @@ export const phaseText = (p: PlanPhase): string => `  ${PHASE_MARK[p.status] ?? 
 export const nestedJobText = (w: Worker): string => `    └ ${w.agent} · ${w.targetId} · ${stepText(w)}`
 
 /** A checklist row: a Coordinator step, a plan phase, or one row for both when the step names the phase. */
-export type Item = { key: string; text: string; status: 'done' | 'active' | 'failed' | 'warning' | 'idle'; phase: number | null }
+export type Item = { key: string; text: string; status: 'done' | 'active' | 'failed' | 'warning' | 'idle'; phase: number | null; skipped?: true }
 
 const ITEM_COLOR: Record<Item['status'], 'ide' | 'error' | 'warning' | undefined> = { done: undefined, active: 'ide', failed: 'error', warning: 'warning', idle: undefined }
 const PHASE_STATE: Record<string, Item['status']> = { done: 'done', implementing: 'active', reviewing: 'active', blocked: 'failed', requeued: 'warning' }
@@ -109,6 +162,7 @@ export const stepItem = (s: Coordinator['steps'][number], i: number): Item => ({
   text: `  ${STEP_MARK[s.status]} ${s.title}`,
   status: STEP_STATE[s.status],
   phase: null,
+  ...(s.status === 'skipped' ? { skipped: true as const } : {}),
 })
 
 /**
@@ -131,6 +185,86 @@ export function mergeChecklist(c: Coordinator, plan: Plan): Item[] | null {
   const last = items.reduce((at, item, i) => (item.phase !== null ? i : at), -1)
   items.splice(last + 1, 0, ...rest)
   return items
+}
+
+/** A checklist row as the pane draws it: one item, or a folded run of finished items. */
+export type ChecklistRow = { item: Item } | { key: string; items: Item[] }
+
+/**
+ * The items with each run of MIN_GROUP or more finished items folded into one row. A finished phase with a job
+ * under it stays out of a run, so its job row still shows. The key follows the run's first item, so the run
+ * stays open as more items finish after it.
+ */
+export function foldDone(items: readonly Item[], hasJobs: (phase: number) => boolean = () => false): ChecklistRow[] {
+  const rows: ChecklistRow[] = []
+  let run: Item[] = []
+  const flush = (): void => {
+    const first = run[0]
+    if (first !== undefined && run.length >= MIN_GROUP) rows.push({ key: `done-${first.key}`, items: run })
+    else for (const item of run) rows.push({ item })
+    run = []
+  }
+  for (const item of items) {
+    if (item.status === 'done' && (item.phase === null || !hasJobs(item.phase))) {
+      run.push(item)
+      continue
+    }
+    flush()
+    rows.push({ item })
+  }
+  flush()
+  return rows
+}
+
+/** A folded run's text, such as "✓ Phases 1 to 5 done" or "✓ Phase 3 and 2 steps done or skipped". */
+export function doneText(items: readonly Item[]): string {
+  const phases = items.flatMap(i => (i.phase === null ? [] : [i.phase]))
+  const steps = items.length - phases.length
+  const parts: string[] = []
+  const last = phases[phases.length - 1]
+  if (phases.length === 1) parts.push(`Phase ${phases[0]}`)
+  else if (phases.length > 1) {
+    const isRange = phases.every((n, i) => i === 0 || n === (phases[i - 1] as number) + 1)
+    parts.push(isRange ? `Phases ${phases[0]} to ${last}` : `Phases ${phases.join(', ')}`)
+  }
+  if (steps > 0) parts.push(`${steps} ${steps === 1 ? 'step' : 'steps'}`)
+  return `✓ ${parts.join(' and ')} ${items.some(i => i.skipped) ? 'done or skipped' : 'done'}`
+}
+
+/**
+ * The phase the plan is on, as "2 Tools · implementing": the board's current_phase, else the first phase in work;
+ * null when the board names none.
+ */
+export function currentPhaseText(plan: Plan): string | null {
+  const named = plan.currentPhase != null ? plan.phases.find(p => p.number === plan.currentPhase) : undefined
+  if (named === undefined && plan.currentPhase != null) return `${plan.currentPhase} · not on the board`
+  const p = named ?? plan.phases.find(p => WORK_PHASES.has(p.status))
+  return p === undefined ? null : `${p.number} ${p.title} · ${p.status}`.replace(/ {2,}/g, ' ')
+}
+
+/** The Coordinator step in progress, or what the steps say when none is. */
+export function currentStepText(c: Coordinator): string {
+  const active = c.steps.find(s => s.status === 'in_progress')
+  if (active !== undefined) return active.title
+  if (c.steps.every(s => s.status === 'done' || s.status === 'skipped')) return 'All steps done'
+  return 'None in progress'
+}
+
+/** A running job as the status block names it: agent, target, phase, and its step count or state. */
+export const agentText = (w: Worker): string =>
+  `${w.agent || 'Unknown agent'} on ${w.targetId || 'unknown target'}${w.phase !== null ? ` · phase ${w.phase}` : ''} · ${stepText(w)}`
+
+/** What holds the work up: a blocked board with its next action, blocked phases, failed steps, and unanswered questions. */
+export function blockerTexts(c: Coordinator | null, plan: Plan | null, questions: readonly Question[], workers: readonly Worker[]): string[] {
+  const out: string[] = []
+  if (plan !== null && plan.status === 'BLOCKED') out.push(`Plan board ${plan.slug} is BLOCKED · next action: ${plan.nextAction ? oneLine(plan.nextAction) : 'Not set'}`)
+  for (const p of plan?.phases ?? []) if (p.status === 'blocked') out.push(`Phase ${p.number} ${p.title} is blocked`.replace(/ {2,}/g, ' '))
+  for (const s of c?.steps ?? []) if (s.status === 'failed') out.push(`Coordinator step failed: ${s.title}`)
+  for (const q of questions) {
+    const agent = q.agent || workers.find(w => w.id === q.job)?.agent || 'job'
+    out.push(`${agent} ${q.job.slice(0, 8)} asked a question that waits for an answer`)
+  }
+  return out
 }
 
 /** A transcript row's text. */
@@ -235,74 +369,173 @@ export async function drawPane($: EngineInterface, e: PaneInput, view: View, boa
       </Box>
     )
   }
+  /** A section heading: a bold title, and its counts at the right; a blank line above it sets it apart. */
   const header = (key: string, title: string, color: 'claude' | 'error', right: string): RenderElement => (
-    <Box key={key} flexDirection="row" gap={1} alignItems="flex-start">
+    <Box key={key} flexDirection="row" gap={1} alignItems="flex-start" marginTop={1}>
       <Box flexGrow={1} flexShrink={1} minWidth={0}>
-        <Text color={color} wrap="truncate-end">{title}</Text>
+        <Text color={color} weight="bold" wrap="truncate-end">
+          {title}
+        </Text>
       </Box>
       <Box flexShrink={0}>
-        <Text mono dimColor>{right.trimEnd()}</Text>
+        <Text mono>{right.trimEnd()}</Text>
       </Box>
     </Box>
   )
   /** The phases whose rows are drawn: their jobs sit under them, not in the flat job list. */
   const shownPhases = new Set<number>()
+  const drawItem = (item: Item): void => {
+    parts.push(
+      <Text key={item.key} color={ITEM_COLOR[item.status]} dimColor={item.status === 'done'} wrap="truncate-end">
+        {item.text}
+      </Text>,
+    )
+    if (item.phase === null) return
+    shownPhases.add(item.phase)
+    for (const w of view.workers) if (w.phase === item.phase) parts.push(jobRow(w, true))
+  }
+  /** The items, with each run of finished items folded into one row that its toggle opens. */
   const drawItems = (items: readonly Item[]): void => {
-    for (const item of items) {
+    for (const row of foldDone(items, phase => view.workers.some(w => w.phase === phase))) {
+      if ('item' in row) {
+        drawItem(row.item)
+        continue
+      }
+      const isOpen = view.doneOpen.has(row.key)
       parts.push(
-        <Text key={item.key} color={ITEM_COLOR[item.status]} dimColor={item.status === 'done'} wrap="truncate-end">
-          {item.text}
-        </Text>,
+        <Box key={`row-${row.key}`} flexDirection="row" gap={1} alignItems="flex-start">
+          <Button key={row.key} plain dimColor={!isOpen} label={isOpen ? '▾' : '▸'} onPress={() => view.onToggleDone(row.key)} />
+          <Box flexGrow={1} flexShrink={1} minWidth={0}>
+            <Text wrap="truncate-end">{doneText(row.items)}</Text>
+          </Box>
+        </Box>,
       )
-      if (item.phase === null) continue
-      shownPhases.add(item.phase)
-      for (const w of view.workers) if (w.phase === item.phase) parts.push(jobRow(w, true))
+      // A folded phase row still counts as shown, so its jobs do not move to the flat list.
+      for (const item of row.items) if (item.phase !== null) shownPhases.add(item.phase)
+      if (isOpen) for (const item of row.items) drawItem(item)
     }
   }
 
   const c = view.coordinator
   const plan = view.plan
+
+  if (view.daemonDown) {
+    parts.push(
+      <Box key="down" flexDirection="column">
+        <Text color="error" weight="bold" wrap="wrap">
+          {DAEMON_DOWN}
+        </Text>
+        <Text wrap="wrap">{DAEMON_DOWN_FIX}</Text>
+      </Box>,
+    )
+  }
+
+  if (c !== null || plan !== null || view.workers.length > 0) {
+    const statusRow = (key: string, label: string, value: string, color?: 'ide' | 'error' | 'warning', wrap: 'wrap' | 'truncate-end' = 'truncate-end'): RenderElement => (
+      <Text key={key} wrap={wrap}>
+        <Text dimColor>{label.padEnd(LABEL_WIDTH)}</Text>
+        <Text color={color}>{value}</Text>
+      </Text>
+    )
+    const rows: RenderElement[] = [
+      <Text key="status-title" weight="bold">
+        Now
+      </Text>,
+    ]
+    if (plan !== null) {
+      const phase = currentPhaseText(plan)
+      rows.push(statusRow('status-phase', 'Phase', phase ?? 'Not set', phase !== null ? 'ide' : undefined))
+    }
+    if (c !== null) rows.push(statusRow('status-step', 'Step', currentStepText(c), c.steps.some(s => s.status === 'in_progress') ? 'ide' : undefined))
+    const runningJobs = view.workers.filter(w => w.state === 'running')
+    const queued = view.workers.length - runningJobs.length
+    const waiting = queued > 0 ? ` · ${queued} more not running` : ''
+    if (runningJobs.length === 0) rows.push(statusRow('status-agent', 'Agent', `None running${waiting}`))
+    runningJobs.slice(0, STATUS_AGENTS).forEach((w, i) => rows.push(statusRow(`status-agent-${i}`, i === 0 ? 'Agent' : '', agentText(w), 'ide')))
+    if (runningJobs.length > STATUS_AGENTS) rows.push(statusRow('status-agent-more', '', `and ${runningJobs.length - STATUS_AGENTS} more running${waiting}`))
+    else if (runningJobs.length > 0 && queued > 0) rows.push(statusRow('status-agent-more', '', `${queued} more not running`))
+    const blockers = blockerTexts(c, plan, view.questions, view.workers)
+    if (blockers.length === 0) rows.push(statusRow('status-blockers', 'Blockers', 'None reported'))
+    // A blocker wraps instead of losing its end: the next action is what the person acts on.
+    blockers.forEach((b, i) => rows.push(statusRow(`status-blocker-${i}`, i === 0 ? 'Blocker' : '', b, 'error', 'wrap')))
+    const fresh = freshnessText(view.freshness, now)
+    rows.push(
+      <Text key="status-fresh" color={fresh.tone === 'stale' ? 'warning' : undefined} dimColor={fresh.tone !== 'stale'} wrap="truncate-end">
+        {fresh.text}
+      </Text>,
+    )
+    parts.push(
+      <Box key="status" flexDirection="column">
+        {rows}
+      </Box>,
+    )
+  }
+
   const mentions = (): void => {
     if (plan !== null && plan.mentions > 0) {
       parts.push(<Text key="mentions" color="warning">{`  ! ${plan.mentions} ${plan.mentions === 1 ? 'mention' : 'mentions'} for the Coordinator`}</Text>)
     }
   }
+  const elapsed = (ms: number | null): string => {
+    const text = formatElapsed(ms)
+    return text === '' ? '' : ` · ${text} elapsed`
+  }
+  const statusTag = (p: Plan): string => (p.status === 'ACTIVE' || p.status === '' ? '' : ` · ${p.status}`)
   const merged = c !== null && plan !== null ? mergeChecklist(c, plan) : null
   if (c !== null && plan !== null && merged !== null) {
     const done = merged.filter(i => i.status === 'done').length
-    const status = plan.status === 'ACTIVE' ? '' : ` ${plan.status}`
-    parts.push(header('coordinator', `◆ ${c.title}${status}`, plan.status === 'BLOCKED' ? 'error' : 'claude', `${done}/${merged.length} ${formatElapsed(c.elapsedMs)}`))
+    parts.push(header('coordinator', `◆ ${c.title}${statusTag(plan)}`, plan.status === 'BLOCKED' ? 'error' : 'claude', `${done} of ${merged.length} done${elapsed(c.elapsedMs)}`))
+    parts.push(
+      <Text key="merged-note" dimColor wrap="truncate-end">
+        {`Coordinator steps merged with plan board ${plan.slug}, revision ${plan.revision}`}
+      </Text>,
+    )
     mentions()
     drawItems(merged)
   } else {
     if (c !== null) {
       const done = c.steps.filter(s => s.status === 'done').length
-      parts.push(header('coordinator', `◆ ${c.title}`, 'claude', `${done}/${c.steps.length} ${formatElapsed(c.elapsedMs)}`))
+      parts.push(header('coordinator', `◆ Coordinator steps · ${c.title}`, 'claude', `${countText(done, c.steps.length, 'step')}${elapsed(c.elapsedMs)}`))
       drawItems(c.steps.map(stepItem))
     }
     if (plan !== null) {
       const done = plan.phases.filter(p => p.status === 'done').length
-      const status = plan.status === 'ACTIVE' ? '' : ` ${plan.status}`
-      parts.push(header('plan', `▤ ${plan.slug}${status}`, plan.status === 'BLOCKED' ? 'error' : 'claude', `${done}/${plan.phases.length} rev ${plan.revision}`))
+      parts.push(header('plan', `▤ Plan board ${plan.slug}${statusTag(plan)}`, plan.status === 'BLOCKED' ? 'error' : 'claude', `${countText(done, plan.phases.length, 'phase')} · revision ${plan.revision}`))
       mentions()
       drawItems(plan.phases.map(phaseItem))
     }
   }
 
-  if (view.daemonDown) parts.push(<Text key="down" color="error">Refract daemon not reachable</Text>)
-  for (const w of view.workers) if (w.phase === null || !shownPhases.has(w.phase)) parts.push(jobRow(w, false))
+  const flatJobs = view.workers.filter(w => w.phase === null || !shownPhases.has(w.phase))
+  if (flatJobs.length > 0) {
+    parts.push(
+      <Box key="jobs-title" flexDirection="column" marginTop={1}>
+        <Text weight="bold">{shownPhases.size > 0 ? 'Other active jobs' : 'Active jobs'}</Text>
+      </Box>,
+    )
+  }
+  for (const w of flatJobs) parts.push(jobRow(w, false))
 
   let tail: RenderElement | undefined
   const t = view.transcript
   if (view.setup.base === undefined) {
-    if (view.selectedId !== undefined) parts.push(<Text key="no-local" dimColor>{NO_TRANSCRIPT}</Text>)
+    if (view.selectedId !== undefined) {
+      parts.push(
+        <Box key="no-local" flexDirection="column" marginTop={1}>
+          <Text color="warning" wrap="wrap">
+            {NO_TRANSCRIPT}
+          </Text>
+          <Text wrap="wrap">{NO_TRANSCRIPT_FIX}</Text>
+        </Box>,
+      )
+    }
   } else if (t !== undefined) {
     const worker = view.workers.find(w => w.id === t.job)
     const agent = worker?.agent
     parts.push(
-      <Box key="transcript" flexDirection="row" gap={1} alignItems="flex-start">
+      <Box key="transcript" flexDirection="row" gap={1} alignItems="flex-start" marginTop={1}>
         <Box flexGrow={1} flexShrink={1} minWidth={0}>
-          <Text dimColor wrap="truncate-end">{`Transcript · ${agent !== undefined ? `${agent} ` : ''}${t.job.slice(0, 8)}${toolSummary(t.toolCounts)}`}</Text>
+          <Text weight="bold" wrap="truncate-end">{`Transcript · ${agent !== undefined ? `${agent} ` : ''}${t.job.slice(0, 8)}${toolSummary(t.toolCounts)}`}</Text>
         </Box>
         <Button key="transcript-filter" plain dimColor={!view.issuesOnly} label={`${view.issuesOnly ? '■' : '□'} issues`} onPress={view.onIssuesOnly} />
         <Button key="transcript-end" plain dimColor label="↓ end" onPress={() => quietly(() => $.ui.scroll({ in: e.requestId, to: 'end' }))} />

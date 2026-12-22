@@ -1,14 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
-import { groupJobsByRepo, jobFailureKind, jobLabel, jobStateTone, normalizePathCompare, REMOVED_WORKTREES_GROUP, stateBadgeClass, stateDotClass } from "./jobs";
+import {
+  groupJobsByRepo,
+  jobFailureKind,
+  jobLabel,
+  jobStateTone,
+  jobTitle,
+  normalizePathCompare,
+  REMOVED_WORKTREES_GROUP,
+  retryLabel,
+  stateBadgeClass,
+  stateDotClass,
+  titleSuffixes,
+} from "./jobs";
 
 describe("jobs logic", () => {
   describe("jobLabel", () => {
     const fixedNow = new Date("2026-11-08T12:00:00Z").getTime();
 
-    it("formats full job label with agent, session, target, reasoning, relative time, and short id", () => {
+    it("uses the server title and keeps agent, target, reasoning, relative time, session, and short id as meta", () => {
       const label = jobLabel(
         {
           id: "1234567890abcdef",
+          title: "plan-x · Phase 2: Add the parser",
           agent: "consult",
           session: "s1",
           target: "local",
@@ -18,80 +31,42 @@ describe("jobs logic", () => {
         },
         fixedNow,
       );
-      expect(label.title).toBe("consult · s1");
-      expect(label.meta).toBe("local · high · 5 minutes ago · 12345678");
+      expect(label.title).toBe("plan-x · Phase 2: Add the parser");
+      expect(label.meta).toBe("consult · local · high · 5 minutes ago · session s1 · 12345678");
     });
 
-    it("omits session when session is null or empty", () => {
-      const withNullSession = jobLabel({
-        id: "12345678",
-        agent: "plan",
-        session: null,
-        target: "local",
-      });
-      expect(withNullSession.title).toBe("plan");
-
-      const withEmptySession = jobLabel({
-        id: "12345678",
-        agent: "plan",
-        session: "",
-        target: "local",
-      });
-      expect(withEmptySession.title).toBe("plan");
-    });
-
-    it("falls back to 'job' when agent is null or empty", () => {
-      const nullWfWithSession = jobLabel({
-        id: "12345678",
-        agent: null,
-        session: "s1",
-        target: null,
-      });
-      expect(nullWfWithSession.title).toBe("job · s1");
-
-      const nullWfNoSession = jobLabel({
-        id: "12345678",
-        agent: null,
-        session: null,
-        target: null,
-      });
-      expect(nullWfNoSession.title).toBe("job");
-
-      const emptyWfNoSession = jobLabel({
-        id: "12345678",
-        agent: "",
-        session: "",
-        target: null,
-      });
-      expect(emptyWfNoSession.title).toBe("job");
-    });
-
-    it("defaults empty or missing effective_reasoning to default and skips missing target/time/id", () => {
-      const onlyId = jobLabel({
-        id: "1234567890",
-        agent: "run",
-        target: null,
-      });
-      expect(onlyId.meta).toBe("default · 12345678");
-
-      const onlyTime = jobLabel(
+    it("falls back to the agent and short id when the title is missing or blank, and moves the session to meta", () => {
+      const label = jobLabel(
         {
-          id: "",
-          agent: "run",
-          target: null,
-          effective_reasoning: "",
+          id: "1234567890abcdef",
+          agent: "consult",
+          session: "s1",
+          target: "local",
+          effective_reasoning: "high",
           updated_at: "2026-11-08T11:55:00Z",
         },
         fixedNow,
       );
+      expect(label.title).toBe("consult · 12345678");
+      expect(label.meta).toBe("local · high · 5 minutes ago · session s1");
+      expect(jobLabel({ id: "12345678", title: "  ", agent: "plan", session: null, target: "local" }).title).toBe("plan · 12345678");
+      expect(jobLabel({ id: "12345678", title: null, agent: "plan", session: "", target: "local" }).meta).toBe("local · default");
+    });
+
+    it("falls back to Job and the short id when agent is null or empty", () => {
+      expect(jobLabel({ id: "1234567890", agent: null, session: "s1", target: null }).title).toBe("Job 12345678");
+      expect(jobLabel({ id: "12345678", agent: "", session: "", target: null }).title).toBe("Job 12345678");
+      expect(jobTitle({ id: "", agent: null }).text).toBe("Job");
+    });
+
+    it("defaults empty or missing effective_reasoning to default and skips missing target, time, and id", () => {
+      const onlyId = jobLabel({ id: "1234567890", title: "Fix it", agent: null, target: null });
+      expect(onlyId.meta).toBe("default · 12345678");
+
+      const onlyTime = jobLabel({ id: "", title: "Fix it", agent: null, target: null, effective_reasoning: "", updated_at: "2026-11-08T11:55:00Z" }, fixedNow);
       expect(onlyTime.meta).toBe("default · 5 minutes ago");
 
-      const allMissing = jobLabel({
-        id: "",
-        agent: null,
-        target: null,
-        effective_reasoning: null,
-      });
+      const allMissing = jobLabel({ id: "", agent: null, target: null, effective_reasoning: null });
       expect(allMissing.meta).toBe("default");
     });
 
@@ -99,27 +74,52 @@ describe("jobs logic", () => {
       vi.useFakeTimers();
       try {
         vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
-        const label = jobLabel({
-          id: "12345678",
-          agent: "consult",
-          target: null,
-          updated_at: "2026-11-08T11:55:00Z",
-        });
-        expect(label.meta).toBe("default · 5 minutes ago · 12345678");
+        const label = jobLabel({ id: "12345678", title: "Fix it", agent: "consult", target: null, updated_at: "2026-11-08T11:55:00Z" });
+        expect(label.meta).toBe("consult · default · 5 minutes ago · 12345678");
       } finally {
         vi.useRealTimers();
       }
     });
 
     it("skips relative time part when updated_at is an invalid date string", () => {
-      const label = jobLabel({
-        id: "12345678",
-        agent: "consult",
-        target: "local",
-        effective_reasoning: "medium",
-        updated_at: "invalid-date",
-      });
-      expect(label.meta).toBe("local · medium · 12345678");
+      const label = jobLabel({ id: "12345678", title: "Fix it", agent: "consult", target: "local", effective_reasoning: "medium", updated_at: "invalid-date" });
+      expect(label.meta).toBe("consult · local · medium · 12345678");
+    });
+
+    it("appends a distinguishing suffix to the title and does not repeat it in meta", () => {
+      const job = { id: "1234567890", title: "Fix it", agent: "consult", session: "s1", target: null };
+      expect(jobLabel(job, undefined, "session s1")).toEqual({ title: "Fix it · session s1", meta: "consult · default · 12345678" });
+      expect(jobLabel(job, undefined, "12345678")).toEqual({ title: "Fix it · 12345678", meta: "consult · default · session s1" });
+    });
+  });
+
+  describe("titleSuffixes", () => {
+    const job = (id: string, title: string | null, session: string | null = null, agent: string | null = "consult") => ({ id, title, session, agent, target: null });
+
+    it("gives no suffix to titles that only one loaded job has", () => {
+      expect(titleSuffixes([job("a1", "One"), job("b2", "Two"), job("c3", null)]).size).toBe(0);
+    });
+
+    it("tells shared titles apart by a unique session, else by the short id", () => {
+      const suffixes = titleSuffixes([
+        job("aaaaaaaa-1", "Review", "s1"),
+        job("bbbbbbbb-2", "Review", "s2"),
+        job("cccccccc-3", "Fix", "same"),
+        job("dddddddd-4", "Fix", "same"),
+        job("eeeeeeee-5", "Fix", null),
+      ]);
+      expect(suffixes.get("aaaaaaaa-1")).toBe("session s1");
+      expect(suffixes.get("bbbbbbbb-2")).toBe("session s2");
+      expect(suffixes.get("cccccccc-3")).toBe("cccccccc");
+      expect(suffixes.get("dddddddd-4")).toBe("dddddddd");
+      expect(suffixes.get("eeeeeeee-5")).toBe("eeeeeeee");
+    });
+  });
+
+  describe("retryLabel", () => {
+    it("says Run again for a succeeded job and Retry for other terminal jobs", () => {
+      expect(retryLabel("succeeded")).toBe("Run again");
+      for (const state of ["failed", "cancelled", "interrupted"]) expect(retryLabel(state)).toBe("Retry");
     });
   });
 

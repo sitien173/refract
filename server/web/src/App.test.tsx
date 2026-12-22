@@ -495,7 +495,7 @@ it("restores deep-link filters, selects the retry job, and keeps the retry annou
   await settle();
   expect(screen.getByRole("heading", { name: "Job old" })).toBeInTheDocument();
   expect(screen.getByLabelText("Search")).toHaveValue("needle");
-  fireEvent.click(screen.getByRole("button", { name: "Retry job" }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await settle();
   expect(location.pathname).toBe("/dashboard/jobs/new-job");
   expect(location.search).toBe("?state=running&q=needle");
@@ -658,7 +658,7 @@ it("announces list warning only when error becomes non-null and does not overwri
   expect(announcements()).toHaveTextContent("list offline");
 
   // User action announces something
-  fireEvent.click(screen.getByRole("button", { name: "Retry job" }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await settle();
   expect(announcements()).toHaveTextContent("Retry started");
 

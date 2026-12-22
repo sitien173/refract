@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { settle } from "../test/async";
 import { JobActions } from "./JobActions";
+import { JobDetailContext } from "./job/JobDetailContext";
 
 type Props = React.ComponentProps<typeof JobActions>;
 const question = { question_id: "q1", text: "Proceed?" };
@@ -72,21 +73,73 @@ it("clears the answer draft when switching jobs", () => {
   expect(screen.getByLabelText("Your answer")).toHaveValue("");
 });
 
-it("disables cancellation for terminal jobs and retry for nonterminal jobs", () => {
-  const { rerender } = render(<JobActions {...props({ state: "succeeded" })} />);
-  expect(screen.getByRole("button", { name: "Cancel job" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Retry job" })).toBeEnabled();
+it("shows Cancel only for queued or running jobs and Retry only for terminal jobs", () => {
+  const { rerender } = render(<JobActions {...props({ state: "queued" })} />);
+  expect(screen.getByRole("button", { name: "Cancel job" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: /^(Retry|Run again)$/ })).not.toBeInTheDocument();
   rerender(<JobActions {...props({ state: "running" })} />);
   expect(screen.getByRole("button", { name: "Cancel job" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "Retry job" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: /^(Retry|Run again)$/ })).not.toBeInTheDocument();
+  rerender(<JobActions {...props({ state: "succeeded" })} />);
+  expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Run again" })).toBeEnabled();
+  for (const state of ["failed", "cancelled", "interrupted"]) {
+    rerender(<JobActions {...props({ state })} />);
+    expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  }
+  rerender(<JobActions {...props({ state: null })} />);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("calls onRetry from Run again and Retry", () => {
+  const onRetry = vi.fn();
+  const { rerender } = render(<JobActions {...props({ state: "succeeded", onRetry })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Run again" }));
+  rerender(<JobActions {...props({ state: "failed", onRetry })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(onRetry).toHaveBeenCalledTimes(2);
+});
+
+it("explains a queued cancellation differently from a running one", async () => {
+  const { unmount } = render(<JobActions {...props({ state: "queued" })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+  await settle();
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("The queued job will not start.");
+  unmount();
+  render(<JobActions {...props({ state: "running" })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+  await settle();
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("A running job may take time to stop.");
+});
+
+it("shows no Cancel or Retry for a host job and says the Coordinator session manages it, while keeping Dismiss and Answer", () => {
+  const { rerender } = render(<JobActions {...props({ state: "running", host: true, pendingQuestion: question })} />);
+  expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
+  expect(screen.getByText(/Coordinator session manages this host sub-agent job/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Answer question" })).toBeEnabled();
+  rerender(<JobActions {...props({ state: "failed", host: true })} />);
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+});
+
+it("reads the host flag from the enclosing job detail when no prop is given", () => {
+  render(
+    <JobDetailContext.Provider value={{ host: true }}>
+      <JobActions {...props({ state: "succeeded" })} />
+    </JobDetailContext.Provider>,
+  );
+  expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
+  expect(screen.getByText(/cannot be cancelled or retried here/)).toBeInTheDocument();
 });
 
 it("disables every action while a request is active", () => {
-  render(<JobActions {...props({ state: "failed", busy: true, pendingQuestion: question })} />);
-  expect(screen.getByRole("button", { name: "Cancel job" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Retry job" })).toBeDisabled();
+  const { rerender } = render(<JobActions {...props({ state: "failed", busy: true, pendingQuestion: question })} />);
+  expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Answer question" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeDisabled();
+  rerender(<JobActions {...props({ state: "running", busy: true })} />);
+  expect(screen.getByRole("button", { name: "Cancel job" })).toBeDisabled();
 });
 
 it("shows Dismiss without confirmation only for failed, cancelled, and interrupted jobs, and Undismiss when dismissed", async () => {

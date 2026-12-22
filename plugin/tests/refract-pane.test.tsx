@@ -963,7 +963,7 @@ describe('elapsed time', () => {
         { title: 'Test', status: 'in_progress' },
       ],
     });
-    expect(paneRows(await renderPane($))[0]).toContain('1/2 1m05s');
+    expect(paneRows(await renderPane($))[0]).toContain('1 of 2 steps done · 1m05s elapsed');
 
     await callProgress($, {
       title: 'Phase 2',
@@ -973,13 +973,13 @@ describe('elapsed time', () => {
       ],
     });
     await clock.advance(30_000);
-    expect(paneRows(await renderPane($))[0]).toContain('2/2 1m05s');
+    expect(paneRows(await renderPane($))[0]).toContain('2 of 2 steps done · 1m05s elapsed');
 
     await callProgress($, {
       title: 'Phase 3',
       steps: [{ title: 'Next', status: 'in_progress' }],
     });
-    expect(paneRows(await renderPane($))[0]).toContain('◆ Phase 3 0/1 0s');
+    expect(paneRows(await renderPane($))[0]).toBe('◆ Coordinator steps · Phase 3 0 of 1 step done · 0s elapsed');
   });
 
   test('counts worker elapsed from created_at, including Python microsecond timestamps', async ($, on) => {
@@ -1360,7 +1360,10 @@ describe('refract pane', () => {
     await clock.advance(3_000);
     const lines = extractRenderedLines(await renderPane($));
     await flush();
-    expect(lines).toContain('Transcript off: no local daemon address in refract_url or ~/.refract/daemon.json');
+    expect(lines).toContain('Transcripts do not show: neither refract_url nor ~/.refract/daemon.json gives a daemon address on this machine.');
+    expect(lines).toContain(
+      'To see them, run `refract serve` on this machine or set refract_url to a loopback address such as http://127.0.0.1:8765/mcp, then restart Claude Code.',
+    );
     expect(fetched).toEqual([]);
   });
 
@@ -1446,8 +1449,8 @@ describe('plan board', () => {
 
     expect(mcpCalls.filter((c) => c.tool === 'board_read')[0]?.args).toEqual({ path: '/repo', slug: 'demo', after: 0, limit: 50 });
     let lines = extractRenderedLines(await renderPane($));
-    expect(lines).toContain('▤ demo');
-    expect(lines).toContain('1/3 rev 3');
+    expect(lines).toContain('▤ Plan board demo');
+    expect(lines).toContain('1 of 3 phases done · revision 3');
     expect(lines).toContain('  ✓ 1 Store');
     expect(lines).toContain('  ● 2 Tools');
     expect(lines).toContain('  ○ 3 Docs');
@@ -1496,7 +1499,7 @@ describe('plan board', () => {
     await startSession($);
     await $.tool.call({ tool: boardTool('board_write'), path: '/repo', slug: 'demo', op: 'phase', data: { number: 2, status: 'implementing' }, expected_revision: 2 } as never);
     await flush();
-    expect(extractRenderedLines(await renderPane($))).toContain('▤ demo');
+    expect(extractRenderedLines(await renderPane($))).toContain('▤ Plan board demo');
 
     posts.push(post(2, 'job', ['role:coordinator'], 'cccc2222dddd'), post(3, 'user', ['all']));
     await clock.advance(3_000);
@@ -1523,7 +1526,7 @@ describe('plan board', () => {
     await $.tool.call({ tool: boardTool('submit'), path: '/repo', agent: 'worker', prompt: 'p', session: 'demo', phase: 1 } as never);
     await flush();
     expect(mcpCalls.filter((c) => c.tool === 'board_read').map((c) => c.args.slug)).toEqual(['demo']);
-    expect(extractRenderedLines(await renderPane($))).toContain('▤ demo');
+    expect(extractRenderedLines(await renderPane($))).toContain('▤ Plan board demo');
   });
 });
 
@@ -1592,5 +1595,187 @@ describe('merged checklist', () => {
     expect(at('    └ worker · agy/gemini · step 2/5 Path policy')).toBe(at('  ● 1 Store') + 1);
     expect(at('  ○ 3 Docs')).toBeLessThan(at('  ○ Final audit'));
     expect(at('● review  codex  running')).toBeGreaterThan(at('  ○ Final audit'));
+  });
+});
+
+describe('status block, finished rows, and freshness', () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const boardPayload = (board: Record<string, unknown>) =>
+    jsonMcpResult({ board: { id: 'b1', slug: 'demo', revision: 7, claims: {}, ...board }, checkpoints: [], posts: [], next_after: 0, truncated: false, result_path: null });
+  const boardSummary = JSON.stringify({ board: { id: 'b1', slug: 'demo', status: 'ACTIVE', revision: 7 } });
+  const writeBoard = ($: TestEngine) =>
+    $.tool.call({ tool: 'mcp__plugin_refract_refract__board_write', path: '/repo', slug: 'demo', op: 'phase', data: { number: 2 }, expected_revision: 6 } as never);
+
+  test('shows the current phase, the running agent, and the blockers at the top, and drops an answered question', async ($, on) => {
+    let answered = false;
+    const { clock } = setupHarness(on, {
+      onMcpCall: (call) =>
+        call.tool === 'board_read'
+          ? boardPayload({
+              status: 'BLOCKED',
+              state: { current_phase: 2, next_action: 'Ask the user which API version to keep' },
+              phases: [
+                { number: 1, title: 'Store', status: 'done' },
+                { number: 2, title: 'Tools', status: 'blocked' },
+                { number: 3, title: 'Docs', status: 'todo' },
+              ],
+            })
+          : jsonMcpResult({
+              active: [
+                { id: 'j1abcdef99', agent: 'worker', target_id: 'codex', state: 'running', steps: { done: 2, total: 5, current: 'Path policy' }, phase: 2 },
+                { id: 'j2', agent: 'review', target_id: 'cc/opus', state: 'queued', steps: null, phase: null },
+              ],
+              recent: [],
+              agents: [],
+              profiles: {},
+            }),
+      toolResult: (tool) => {
+        if (tool.endsWith('board_write')) return boardSummary;
+        if (tool.endsWith('wait')) {
+          return JSON.stringify({
+            job: { id: 'j1abcdef99', agent: 'worker', state: 'running' },
+            pending_question: answered ? null : { question_id: 'q1', text: 'SECRET question text' },
+          });
+        }
+        if (tool.endsWith('answer')) return JSON.stringify({ job: { id: 'j1abcdef99', agent: 'worker', state: 'running' } });
+        return undefined;
+      },
+    });
+    await startSession($);
+    await writeBoard($);
+    await $.tool.call({ tool: 'mcp__plugin_refract_refract__wait', path: '/repo', job_ids: ['j1abcdef99'] } as never);
+    await clock.advance(3_000);
+    await flush();
+
+    let lines = extractRenderedLines(await renderPane($));
+    expect(lines.slice(0, 8)).toEqual([
+      'Now',
+      'Phase    2 Tools · blocked',
+      'Agent    worker on codex · phase 2 · step 2/5 Path policy',
+      '         1 more not running',
+      'Blocker  Plan board demo is BLOCKED · next action: Ask the user which API version to keep',
+      '         Phase 2 Tools is blocked',
+      '         worker j1abcdef asked a question that waits for an answer',
+      'Updated 0s ago · job list checked every 3s',
+    ]);
+    expect(lines.join('\n')).not.toContain('SECRET');
+    expect(lines).toContain('▤ Plan board demo · BLOCKED');
+    expect(lines).toContain('Other active jobs');
+
+    answered = true;
+    await $.tool.call({ tool: 'mcp__plugin_refract_refract__answer', path: '/repo', job_id: 'j1abcdef99', answer: 'v2' } as never);
+    await flush();
+    lines = extractRenderedLines(await renderPane($));
+    expect(lines.some((l) => l.includes('asked a question'))).toBe(false);
+  });
+
+  test('says when nothing blocks and when the board names no current phase', async ($, on) => {
+    setupHarness(on, {
+      onMcpCall: (call) =>
+        call.tool === 'board_read'
+          ? boardPayload({ status: 'ACTIVE', state: {}, phases: [{ number: 1, title: 'Store', status: 'todo' }] })
+          : jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }),
+      toolResult: (tool) => (tool.endsWith('board_write') ? boardSummary : undefined),
+    });
+    await startSession($);
+    await writeBoard($);
+    await flush();
+    const lines = extractRenderedLines(await renderPane($));
+    expect(lines).toContain('Phase    Not set');
+    expect(lines).toContain('Agent    None running');
+    expect(lines).toContain('Blockers None reported');
+  });
+
+  test('labels both lists, spells out their counts, and folds finished rows into one row that its toggle opens', async ($, on) => {
+    setupHarness(on, {
+      onMcpCall: (call) =>
+        call.tool === 'board_read'
+          ? boardPayload({
+              status: 'ACTIVE',
+              state: { current_phase: 3 },
+              phases: [
+                { number: 1, title: 'Store', status: 'done' },
+                { number: 2, title: 'Tools', status: 'done' },
+                { number: 3, title: 'Docs', status: 'implementing' },
+              ],
+            })
+          : jsonMcpResult({ active: [], recent: [], agents: [], profiles: {} }),
+      toolResult: (tool) => (tool.endsWith('board_write') ? boardSummary : undefined),
+    });
+    await startSession($);
+    await callProgress($, {
+      title: 'Release',
+      steps: [
+        { title: 'Build', status: 'done' },
+        { title: 'Lint', status: 'skipped' },
+        { title: 'Ship', status: 'in_progress' },
+      ],
+    });
+    await writeBoard($);
+    await flush();
+
+    const tree = await renderPane($);
+    expect(JSON.stringify(tree)).toContain('"label":"▸"');
+    const rows = paneRows(tree);
+    expect(rows).toEqual([
+      '◆ Coordinator steps · Release 1 of 3 steps done · 0s elapsed',
+      '✓ 2 steps done or skipped',
+      '▤ Plan board demo 2 of 3 phases done · revision 7',
+      '✓ Phases 1 to 2 done',
+    ]);
+    let lines = extractRenderedLines(await renderPane($));
+    expect(lines).toContain('Phase    3 Docs · implementing');
+    expect(lines).toContain('Step     Ship');
+    expect(lines).not.toContain('  ✓ 1 Store');
+
+    await $.ui.press({ plugin: 'refract', key: 'done-phase-1' });
+    lines = extractRenderedLines(await renderPane($));
+    expect(lines).toContain('  ✓ 1 Store');
+    expect(lines).toContain('  ✓ 2 Tools');
+    expect(lines).not.toContain('  ✓ Build');
+    expect(JSON.stringify(await renderPane($))).toContain('"label":"▾"');
+
+    await $.ui.press({ plugin: 'refract', key: 'done-phase-1' });
+    expect(extractRenderedLines(await renderPane($))).not.toContain('  ✓ 1 Store');
+  });
+
+  test('marks the job list stale when no poll answers for more than 2.5 intervals', async ($, on) => {
+    let hang = false;
+    const { clock } = setupHarness(on, {
+      onMcpCall: () =>
+        hang
+          ? new Promise(() => undefined)
+          : jsonMcpResult({ active: [{ id: 'j1', agent: 'worker', target_id: 'codex', state: 'running', steps: null }], recent: [], agents: [], profiles: {} }),
+    });
+    await startSession($);
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    expect(extractRenderedLines(await renderPane($))).toContain('Updated 0s ago · job list checked every 3s');
+
+    hang = true;
+    await clock.advance(6_000);
+    expect(extractRenderedLines(await renderPane($))).toContain('Updated 6s ago · job list checked every 3s');
+    await clock.advance(3_000);
+    expect(extractRenderedLines(await renderPane($))).toContain('Stale: no update for 9s · job list checked every 3s');
+  });
+
+  test('shows the time of the last job list once the poll stops', async ($, on) => {
+    const { clock } = setupHarness(on);
+    await startSession($);
+    await callProgress($, { title: 'Done plan', steps: [{ title: 'Ship', status: 'done' }] });
+    await $.tool.call({ tool: REFRACT_LIST_TOOL, path: '/repo' } as never);
+    await clock.advance(3_000);
+    const lines = extractRenderedLines(await renderPane($));
+    expect(lines.some((l) => /^Updated at \d\d:\d\d:\d\d · checks paused until the next Refract call$/.test(l))).toBe(true);
+  });
+
+  test('explains a lost daemon and how to bring it back', async ($, on) => {
+    const { clock } = setupHarness(on, { onMcpCall: () => ({ deny: 'down' }) });
+    await startSession($);
+    await callProgress($, { title: 'Plan', steps: [{ title: 'Work', status: 'in_progress' }] });
+    await clock.advance(9_000);
+    const lines = extractRenderedLines(await renderPane($));
+    expect(lines[0]).toBe('Refract daemon not reachable: repeated job polls failed, so job rows and the plan board stopped updating.');
+    expect(lines[1]).toBe('Check it with `refract status` and start it with `refract serve`. The pane polls again at the next Refract tool call.');
   });
 });

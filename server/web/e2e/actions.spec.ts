@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { jobState, submitJob } from "./helpers";
+import { jobState, openedJob, submitJob } from "./helpers";
 
 test("cancel reports the request and later the final state", async ({ page, request }) => {
   const jobId = await submitJob(request, "E2E_MODE=block\nE2E blocking job");
   try {
     await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("running");
     await page.goto(`/dashboard/jobs/${encodeURIComponent(jobId)}`);
-    await expect(page.getByRole("heading", { name: `Job ${jobId}` })).toBeVisible();
+    await expect(openedJob(page, jobId)).toBeVisible();
     await page.getByRole("button", { name: "Cancel job" }).click();
     await page.getByRole("button", { name: "Confirm cancellation" }).click();
     await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Cancellation requested");
@@ -22,13 +22,17 @@ test("retry opens the new job", async ({ page, request }) => {
   const sourceId = await submitJob(request, "E2E retry source job");
   await expect.poll(() => jobState(request, sourceId), { timeout: 20_000 }).toBe("succeeded");
   await page.goto(`/dashboard/jobs/${encodeURIComponent(sourceId)}`);
-  await expect(page.getByRole("heading", { name: `Job ${sourceId}` })).toBeVisible();
-  await page.getByRole("button", { name: "Retry job" }).click();
+  await expect(openedJob(page, sourceId)).toBeVisible();
+  // The first prompt line is the job title.
+  await expect(page.getByRole("heading", { level: 2, name: "E2E retry source job" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel job" })).toHaveCount(0);
+  // A succeeded job offers "Run again"; "Retry" is for failed, cancelled, or interrupted jobs.
+  await page.getByRole("button", { name: "Run again" }).click();
   await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Retry started");
   await expect(page).not.toHaveURL(new RegExp(`/dashboard/jobs/${encodeURIComponent(sourceId)}$`));
   const retriedId = decodeURIComponent(new URL(page.url()).pathname.split("/").pop() ?? "");
   expect(retriedId).not.toBe(sourceId);
-  await expect(page.getByRole("heading", { name: `Job ${retriedId}` })).toBeVisible();
+  await expect(openedJob(page, retriedId)).toBeVisible();
   await expect.poll(() => jobState(request, retriedId), { timeout: 20_000 }).toBe("succeeded");
 });
 
@@ -125,7 +129,7 @@ test("dismiss hides a failed job, Show dismissed shows it with Undismiss, and a 
   const jobRow = listNav.getByRole("button", { name: /failed-row-s/ });
 
   await page.goto("/dashboard/jobs/e2e-dismiss-failed");
-  await expect(page.getByRole("heading", { name: "Job e2e-dismiss-failed" })).toBeVisible();
+  await expect(openedJob(page, "e2e-dismiss-failed")).toBeVisible();
   await expect(jobRow).toBeVisible();
 
   await page.getByRole("button", { name: "Dismiss", exact: true }).click();
@@ -140,11 +144,11 @@ test("dismiss hides a failed job, Show dismissed shows it with Undismiss, and a 
   await expect(jobRow).toBeVisible();
 
   await jobRow.click();
-  await expect(page.getByRole("heading", { name: "Job e2e-dismiss-failed" })).toBeVisible();
+  await expect(openedJob(page, "e2e-dismiss-failed")).toBeVisible();
   await expect(page.getByRole("button", { name: "Undismiss", exact: true })).toBeVisible();
 
   await page.goto("/dashboard/jobs/e2e-dismiss-failed");
-  await expect(page.getByRole("heading", { name: "Job e2e-dismiss-failed" })).toBeVisible();
+  await expect(openedJob(page, "e2e-dismiss-failed")).toBeVisible();
   await expect(page.getByRole("button", { name: "Undismiss", exact: true })).toBeVisible();
   await expect(jobRow).toHaveCount(0);
 
@@ -164,7 +168,7 @@ test("dismiss and undismiss persist against the server for a cancelled job", asy
     const jobRow = listNav.getByRole("button", { name: new RegExp(session) });
 
     await page.goto(`/dashboard/jobs/${encodeURIComponent(jobId)}`);
-    await expect(page.getByRole("heading", { name: `Job ${jobId}` })).toBeVisible();
+    await expect(openedJob(page, jobId)).toBeVisible();
     await page.getByRole("button", { name: "Cancel job" }).click();
     await page.getByRole("button", { name: "Confirm cancellation" }).click();
     await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("cancelled");

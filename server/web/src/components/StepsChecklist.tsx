@@ -1,6 +1,7 @@
 import { ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, LoaderCircle, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { Step, StepStatus } from "../api";
+import { completedPrefixLength, completedRangeLabel } from "../lib/overview";
 
 export type StepsChecklistProps = {
   steps: readonly Step[] | null | undefined;
@@ -61,35 +62,56 @@ export type StepListProps = {
   className?: string;
   /** Content shown under a step, such as the jobs that run it. `index` is the position in `steps`. */
   renderChildren?: (step: Step, index: number) => ReactNode;
+  /**
+   * Folds the leading done or skipped steps into one row, such as "Steps 1 to 6 done", that starts collapsed. A step with children
+   * stays visible, and so does every step after it.
+   */
+  collapseCompleted?: boolean;
 };
 
-export function StepList({ steps, className, renderChildren }: StepListProps) {
+export function StepList({ steps, className, renderChildren, collapseCompleted = false }: StepListProps) {
+  const [completedOpen, setCompletedOpen] = useState(false);
+  const listClass = className ? `flex flex-col gap-1.5 ${className}` : "flex flex-col gap-1.5";
+  const children = steps.map((step, index) => renderChildren?.(step, index));
+  const items = keyedSteps(steps).map(({ key, step }, index) => {
+    const { icon: Icon, label, iconClass, titleClass } = STEP_STATUS_CONFIG[step.status];
+    const stepChildren = children[index];
+    const row = (
+      <>
+        <Icon aria-hidden="true" className={iconClass} />
+        <span className="sr-only">{label}: </span>
+        <span className={titleClass}>{step.title}</span>
+      </>
+    );
+    if (!stepChildren) {
+      return (
+        <li key={key} data-status={step.status} className="flex items-start gap-2">
+          {row}
+        </li>
+      );
+    }
+    return (
+      <li key={key} data-status={step.status} className="min-w-0">
+        <div className="flex items-start gap-2">{row}</div>
+        <div className="min-w-0 pl-6">{stepChildren}</div>
+      </li>
+    );
+  });
+  const collapsed = collapseCompleted ? completedPrefixLength(steps, (index) => Boolean(children[index])) : 0;
+  if (collapsed === 0) return <ol className={listClass}>{items}</ol>;
   return (
-    <ol className={className ? `flex flex-col gap-1.5 ${className}` : "flex flex-col gap-1.5"}>
-      {keyedSteps(steps).map(({ key, step }, index) => {
-        const { icon: Icon, label, iconClass, titleClass } = STEP_STATUS_CONFIG[step.status];
-        const children = renderChildren?.(step, index);
-        const row = (
-          <>
-            <Icon aria-hidden="true" className={iconClass} />
-            <span className="sr-only">{label}: </span>
-            <span className={titleClass}>{step.title}</span>
-          </>
-        );
-        if (!children) {
-          return (
-            <li key={key} data-status={step.status} className="flex items-start gap-2">
-              {row}
-            </li>
-          );
-        }
-        return (
-          <li key={key} data-status={step.status} className="min-w-0">
-            <div className="flex items-start gap-2">{row}</div>
-            <div className="min-w-0 pl-6">{children}</div>
-          </li>
-        );
-      })}
+    <ol className={listClass}>
+      <li data-completed-steps={collapsed} className="min-w-0">
+        <details className="group/done" open={completedOpen} onToggle={(e) => setCompletedOpen(e.currentTarget.open)}>
+          <summary className="flex cursor-pointer select-none items-start gap-2 list-none rounded-sm text-foreground [&::-webkit-details-marker]:hidden">
+            <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-foreground" />
+            <span className="min-w-0 leading-5 font-medium">{completedRangeLabel(steps, collapsed)}</span>
+            <ChevronRight aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-open/done:rotate-90" />
+          </summary>
+          <ol className="mt-1.5 flex flex-col gap-1.5 pl-6">{items.slice(0, collapsed)}</ol>
+        </details>
+      </li>
+      {items.slice(collapsed)}
     </ol>
   );
 }

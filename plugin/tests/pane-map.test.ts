@@ -8,7 +8,24 @@ import { drawMap } from '../hooks/pane/draw';
 import { baseOf, setupFrom } from '../hooks/pane/setup';
 import { STATIONS, stationsOf } from '../hooks/pane/stations';
 import { schemeFrom } from '../hooks/pane/terminal';
-import { foldRows, groupText, isIssue, lineText, toolSummary } from '../hooks/pane/pane';
+import {
+  blockerTexts,
+  clockTime,
+  countText,
+  currentPhaseText,
+  currentStepText,
+  doneText,
+  foldDone,
+  foldRows,
+  freshnessText,
+  groupText,
+  isIssue,
+  lineText,
+  phaseItem,
+  stepItem,
+  toolSummary,
+} from '../hooks/pane/pane';
+import type { Plan } from '../hooks/pane/pane';
 import { applyEvents, applyFailure, applyPage, emptyTranscript, parsePage } from '../hooks/pane/transcript';
 import type { Line } from '../hooks/pane/transcript';
 
@@ -179,4 +196,77 @@ test('runs of thinking rows fold, and the issues filter keeps failed tools, noti
     { kind: 'assistant', text: 'x', attempt: 1 },
   ];
   expect(lines.filter(isIssue).map(lineText)).toEqual(['✕ Bash', '! n', '✎ a.py']);
+});
+
+const PLAN: Plan = {
+  slug: 'demo',
+  status: 'ACTIVE',
+  revision: 80,
+  mentions: 0,
+  phases: [
+    { number: 1, title: 'Store', status: 'done' },
+    { number: 2, title: 'Tools', status: 'done' },
+    { number: 3, title: 'Docs', status: 'reviewing' },
+    { number: 4, title: 'Ship', status: 'todo' },
+  ],
+};
+
+test('finished checklist rows fold into runs, except a single row and a phase with a job under it', () => {
+  const items = PLAN.phases.map(phaseItem);
+  const rows = foldDone(items);
+  expect(rows.map((r) => ('item' in r ? r.item.key : r.key))).toEqual(['done-phase-1', 'phase-3', 'phase-4']);
+  expect(foldDone(items, (phase) => phase === 2).map((r) => ('item' in r ? r.item.key : r.key))).toEqual(['phase-1', 'phase-2', 'phase-3', 'phase-4']);
+  expect(foldDone([items[0]!, items[2]!]).every((r) => 'item' in r)).toBe(true);
+});
+
+test('a folded run names its phases and counts its steps', () => {
+  const phases = PLAN.phases.slice(0, 2).map(phaseItem);
+  expect(doneText(phases)).toBe('✓ Phases 1 to 2 done');
+  expect(doneText([phaseItem({ number: 1, title: 'A', status: 'done' }), phaseItem({ number: 3, title: 'C', status: 'done' })])).toBe('✓ Phases 1, 3 done');
+  const steps = [stepItem({ title: 'Build', status: 'done' }, 0), stepItem({ title: 'Lint', status: 'skipped' }, 1)];
+  expect(doneText(steps)).toBe('✓ 2 steps done or skipped');
+  expect(doneText([phases[0]!, steps[0]!])).toBe('✓ Phase 1 and 1 step done');
+});
+
+test('counts read as words', () => {
+  expect(countText(6, 8, 'step')).toBe('6 of 8 steps done');
+  expect(countText(0, 1, 'phase')).toBe('0 of 1 phase done');
+});
+
+test('the current phase comes from the board state, else the first phase in work, else is unknown', () => {
+  expect(currentPhaseText({ ...PLAN, currentPhase: 2 })).toBe('2 Tools · done');
+  expect(currentPhaseText(PLAN)).toBe('3 Docs · reviewing');
+  expect(currentPhaseText({ ...PLAN, currentPhase: 9 })).toBe('9 · not on the board');
+  expect(currentPhaseText({ ...PLAN, phases: [{ number: 1, title: 'Store', status: 'todo' }] })).toBeNull();
+});
+
+test('the current step is the step in progress, or says that none is', () => {
+  const c = (statuses: ('done' | 'pending' | 'in_progress' | 'skipped')[]) => ({ title: 'x', elapsedMs: null, steps: statuses.map((status, i) => ({ title: `S${i}`, status })) });
+  expect(currentStepText(c(['done', 'in_progress']))).toBe('S1');
+  expect(currentStepText(c(['done', 'skipped']))).toBe('All steps done');
+  expect(currentStepText(c(['done', 'pending']))).toBe('None in progress');
+});
+
+test('blockers name a blocked board with its next action, blocked phases, failed steps, and open questions without their text', () => {
+  const blocked: Plan = { ...PLAN, status: 'BLOCKED', nextAction: 'Pick an API\nversion', phases: [{ number: 2, title: 'Tools', status: 'blocked' }] };
+  const c = { title: 'x', elapsedMs: null, steps: [{ title: 'Audit', status: 'failed' as const }] };
+  expect(blockerTexts(c, blocked, [{ job: 'abcdef1234', agent: 'worker' }], [])).toEqual([
+    'Plan board demo is BLOCKED · next action: Pick an API version',
+    'Phase 2 Tools is blocked',
+    'Coordinator step failed: Audit',
+    'worker abcdef12 asked a question that waits for an answer',
+  ]);
+  expect(blockerTexts(null, { ...PLAN, status: 'BLOCKED' }, [], [])).toEqual(['Plan board demo is BLOCKED · next action: Not set']);
+  expect(blockerTexts(null, PLAN, [], [])).toEqual([]);
+});
+
+test('freshness shows the age while the poll runs, stale past 2.5 intervals, and the time once it stops', () => {
+  const f = { updatedAt: 10_000, updatedWall: new Date(2026, 0, 2, 9, 5, 7).getTime(), polling: true, pollMs: 3_000 };
+  expect(freshnessText(f, 12_000)).toEqual({ text: 'Updated 2s ago · job list checked every 3s', tone: 'fresh' });
+  expect(freshnessText(f, 17_500)).toEqual({ text: 'Updated 7s ago · job list checked every 3s', tone: 'fresh' });
+  expect(freshnessText(f, 17_501)).toEqual({ text: 'Stale: no update for 7s · job list checked every 3s', tone: 'stale' });
+  expect(freshnessText({ ...f, polling: false }, 99_000)).toEqual({ text: 'Updated at 09:05:07 · checks paused until the next Refract call', tone: 'paused' });
+  expect(freshnessText({ ...f, updatedAt: null, updatedWall: null }, 0).text).toBe('Waiting for the first update · job list checked every 3s');
+  expect(freshnessText({ ...f, updatedAt: null, updatedWall: null, polling: false }, 0).text).toBe('Not updated yet');
+  expect(clockTime(null)).toBe('Unknown');
 });

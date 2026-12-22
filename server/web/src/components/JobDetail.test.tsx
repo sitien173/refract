@@ -3,6 +3,7 @@ import { useState } from "react";
 import { expect, it } from "vitest";
 import { JobDetailSchema } from "../api";
 import type { DashboardTab } from "../router";
+import { JobActions } from "./JobActions";
 import { JobDetail } from "./JobDetail";
 
 function Harness({ initial = "transcript", ...props }: { initial?: DashboardTab } & Omit<React.ComponentProps<typeof JobDetail>, "tab" | "onTabChange">) {
@@ -434,4 +435,106 @@ it("shows a Reasoning row after Model in the Metadata tab with value or Not spec
     const term = Array.from(screen.getByRole("tabpanel", { name: "Metadata" }).querySelectorAll("dt")).find((el) => el.textContent === "Reasoning");
     expect(term?.nextElementSibling).toHaveTextContent("Not specified");
   }
+});
+
+it("uses the job title as the heading and keeps the full job ID as secondary text", () => {
+  const detail = { id: "abcdef1234567890", title: "plan-x · Phase 2: Add the parser", agent: "worker", state: "running", prompt: "P", result: { text: null } } as never;
+  render(<Harness detail={detail} events={[]} actions={null} />);
+  expect(screen.getByRole("heading", { level: 2, name: "plan-x · Phase 2: Add the parser" })).toBeInTheDocument();
+  expect(screen.getByText("Job abcdef1234567890")).toBeInTheDocument();
+});
+
+it("falls back to the agent and short ID, or to the job ID alone, when the title is missing", () => {
+  const { rerender } = render(
+    <Harness detail={{ id: "abcdef1234567890", agent: "worker", state: "running", prompt: "P", result: { text: null } } as never} events={[]} actions={null} />,
+  );
+  expect(screen.getByRole("heading", { level: 2, name: "worker · abcdef12" })).toBeInTheDocument();
+  expect(screen.getByText("Job abcdef1234567890")).toBeInTheDocument();
+  rerender(<Harness detail={{ id: "abcdef1234567890", agent: null, state: "running", prompt: "P", result: { text: null } } as never} events={[]} actions={null} />);
+  expect(screen.getByRole("heading", { level: 2, name: "Job abcdef1234567890" })).toBeInTheDocument();
+  expect(screen.getAllByText("Job abcdef1234567890")).toHaveLength(1);
+});
+
+it("shows the title and host flag in the Metadata tab", () => {
+  const detail = { id: "j1", title: "Fix it", host: true, state: "succeeded", prompt: "P", result: { text: "R" } } as never;
+  render(<Harness initial="metadata" detail={detail} events={[]} actions={null} />);
+  const panel = screen.getByRole("tabpanel", { name: "Metadata" });
+  const value = (term: string) => Array.from(panel.querySelectorAll("dt")).find((el) => el.textContent === term)?.nextElementSibling;
+  expect(value("Title")).toHaveTextContent("Fix it");
+  expect(value("Host job")).toHaveTextContent("Yes");
+});
+
+it("summarizes the outcome, tests, changed files, and warnings from the transcript", () => {
+  const detail = {
+    id: "j1",
+    state: "failed",
+    failure_kind: "timeout",
+    prompt: "P",
+    result: { text: "Partial result\nmore", error: "Timed out after 600 s\ntraceback line" },
+  } as never;
+  const events = [
+    { id: "tool-0", attempt: 1, kind: "tool", text: "Bash", state: "completed", input: { command: "uv run pytest -q" }, output: "2 failed, 3 passed" },
+    { id: "tool-1", attempt: 1, kind: "tool", text: "Edit", state: "completed", input: { file_path: "src/a.py" } },
+    { id: "notice-2", attempt: 1, kind: "notice", text: "rate limited", data: { level: "error" } },
+  ];
+  const status = { events: [], next: 3, has_more: false, available: true, state: "failed", terminal: true };
+  render(<Harness detail={detail} events={events} actions={null} outputStatus={status} />);
+  const summary = screen.getByRole("region", { name: "Summary" });
+  expect(summary).toHaveTextContent("OutcomeFailed (timeout)");
+  expect(summary).toHaveTextContent("Error: Timed out after 600 s");
+  expect(summary).not.toHaveTextContent("traceback line");
+  expect(summary).toHaveTextContent("Tests1 test run: 1 failed");
+  expect(summary).toHaveTextContent("Changed files1 file");
+  expect(summary).toHaveTextContent("Warnings1 warning");
+  // The result preview and the source note sit behind the disclosure to keep the fixed header short.
+  expect(summary).not.toHaveTextContent("Partial result");
+
+  const toggle = screen.getByRole("button", { name: "Show details" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle);
+  expect(summary).toHaveTextContent(/Result:\s?Partial result/);
+  expect(summary).toHaveTextContent("derived from the transcript.");
+  expect(screen.getByRole("region", { name: "Tests" })).toHaveTextContent("Faileduv run pytest -q2 failed, 3 passed");
+  expect(screen.getByRole("region", { name: "Changed files" })).toHaveTextContent("src/a.py");
+  expect(screen.getByRole("region", { name: "Warnings" })).toHaveTextContent("rate limited");
+
+  fireEvent.click(screen.getByRole("button", { name: "Open the Result tab" }));
+  expect(screen.getByRole("tab", { name: "Result" })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Full error in Metadata" }));
+  expect(screen.getByRole("tab", { name: "Metadata" })).toHaveAttribute("aria-selected", "true");
+});
+
+it("shows explicit empty states and makes no test claim without transcript evidence", () => {
+  const detail = { id: "j1", state: "failed", failure_kind: null, prompt: "P", result: { text: null, error: null } } as never;
+  const events = [{ id: "tool-0", attempt: 1, kind: "tool", text: "Bash", state: "completed", input: { command: "pnpm test" }, output: "running suites" }];
+  render(<Harness detail={detail} events={events} actions={null} outputStatus={{ events: [], next: 1, has_more: true, available: true, state: "failed", terminal: true }} />);
+  const summary = screen.getByRole("region", { name: "Summary" });
+  expect(summary).toHaveTextContent("Failed (failure kind not reported)");
+  expect(summary).toHaveTextContent("No error text reported.");
+  expect(summary).toHaveTextContent("Tests1 test run: 1 result not shown");
+  expect(summary).toHaveTextContent("Changed filesNone found");
+  expect(summary).not.toHaveTextContent("Passed");
+  fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+  expect(summary).toHaveTextContent("more events have not loaded yet");
+  expect(summary).toHaveTextContent("Result:No result text.");
+  expect(screen.getByRole("region", { name: "Changed files" })).toHaveTextContent("None found in the transcript");
+  expect(screen.getByRole("region", { name: "Warnings" })).toHaveTextContent("None found in the transcript");
+  expect(screen.getByRole("region", { name: "Tests" })).toHaveTextContent("Result not shown");
+});
+
+it("hides Cancel and Retry for a host job through the job detail context", () => {
+  const actions = <JobActions jobId="j1" state="running" pendingQuestion={null} busy={false} onCancel={() => {}} onRetry={() => {}} onAnswer={() => {}} />;
+  const { rerender } = render(<Harness detail={{ id: "j1", state: "running", host: true, prompt: "P", result: { text: null } } as never} events={[]} actions={actions} />);
+  expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
+  expect(screen.getByText(/Coordinator session manages this host sub-agent job/)).toBeInTheDocument();
+  rerender(<Harness detail={{ id: "j1", state: "running", host: false, prompt: "P", result: { text: null } } as never} events={[]} actions={actions} />);
+  expect(screen.getByRole("button", { name: "Cancel job" })).toBeInTheDocument();
+});
+
+it("says the derived lists may grow while the job runs, and caps the fixed header so the transcript keeps room", () => {
+  const { container } = render(<Harness detail={{ id: "j1", state: "running", prompt: "P", result: { text: null, error: null } } as never} events={[]} actions={null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+  expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("so far; the job has not finished.");
+  expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("No result yet.");
+  expect(container.querySelector('[data-slot="job-detail-header"]')).toHaveClass("max-h-[60%]", "overflow-y-auto");
 });

@@ -24,21 +24,27 @@ const NOW_MS = Date.parse("2026-12-10T09:05:00+00:00");
 const props = { nowMs: NOW_MS, offsetMs: 0 };
 
 describe("CoordinatorProgressCard", () => {
-  it("renders title, done/total count, full path with root tooltip, current step, and styled checklist", () => {
+  it("renders title, steps done in words with a progress bar, full path with root tooltip, current step, and styled checklist", () => {
     render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} />);
 
     const card = screen.getByRole("article", { name: "Implement Phase 4" });
     expect(within(card).getByRole("heading", { name: "Implement Phase 4" })).toBeInTheDocument();
-    expect(within(card).getByText("1/3")).toBeInTheDocument();
+    expect(within(card).getByText("1 of 3 steps done")).toBeInTheDocument();
+    const bar = within(card).getByRole("progressbar", { name: "Implement Phase 4 progress" });
+    expect(bar).toHaveAttribute("aria-valuenow", "33");
+    expect(bar).toHaveAttribute("aria-valuetext", "1 of 3 steps done");
+    expect(within(card).queryByText("1/3")).toBeNull();
 
     const repoLabel = within(card).getByText("refract");
     expect(within(card).getByTitle("/home/dev/projects/refract")).toContainElement(repoLabel);
 
-    expect(within(card).getByText(/Current:/)).toHaveTextContent("Current: Build progress card");
+    expect(within(card).getByTestId("coordinator-current")).toHaveTextContent("Current step: Build progress card");
 
     const checklist = within(card).getByRole("region", { name: "Implement Phase 4 steps" });
     expect(within(card).queryByRole("region", { name: "Steps" })).toBeNull();
-    const items = within(checklist).getAllByRole("listitem");
+    const items = within(checklist)
+      .getAllByRole("listitem")
+      .filter((li) => li.hasAttribute("data-status"));
     expect(items).toHaveLength(3);
     expect(items[0]).toHaveAttribute("data-status", "done");
     expect(items[0]).toHaveTextContent("Done: Extend schemas");
@@ -48,7 +54,7 @@ describe("CoordinatorProgressCard", () => {
     expect(items[2]).toHaveTextContent("Pending: Run verification");
   });
 
-  it("picks current step as first in_progress, else first failed, else first pending, else omits it", () => {
+  it("picks current step as first in_progress, else first failed, else first pending, else shows None", () => {
     const { rerender } = render(
       <CoordinatorProgressCard
         snapshot={makeSnapshot({
@@ -61,7 +67,7 @@ describe("CoordinatorProgressCard", () => {
         {...props}
       />,
     );
-    expect(screen.getByText(/Current:/)).toHaveTextContent("Current: Active step");
+    expect(screen.getByTestId("coordinator-current")).toHaveTextContent("Current step: Active step");
 
     rerender(
       <CoordinatorProgressCard
@@ -75,7 +81,7 @@ describe("CoordinatorProgressCard", () => {
         {...props}
       />,
     );
-    expect(screen.getByText(/Current:/)).toHaveTextContent("Current: Step B");
+    expect(screen.getByTestId("coordinator-current")).toHaveTextContent("Current step: Step B Failed");
 
     rerender(
       <CoordinatorProgressCard
@@ -89,7 +95,7 @@ describe("CoordinatorProgressCard", () => {
         {...props}
       />,
     );
-    expect(screen.getByText(/Current:/)).toHaveTextContent("Current: Step C");
+    expect(screen.getByTestId("coordinator-current")).toHaveTextContent("Current step: Step C Pending");
 
     rerender(
       <CoordinatorProgressCard
@@ -103,8 +109,8 @@ describe("CoordinatorProgressCard", () => {
         {...props}
       />,
     );
-    expect(screen.getByText("1/2")).toBeInTheDocument();
-    expect(screen.queryByText(/Current:/)).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 2 steps done")).toBeInTheDocument();
+    expect(screen.getByTestId("coordinator-current")).toHaveTextContent("Current step: None");
     expect(screen.getByText("Step B")).toHaveClass("line-through");
   });
 
@@ -123,7 +129,7 @@ describe("CoordinatorProgressCard", () => {
     );
     expect(screen.getByText("C:\\Users\\dev\\work\\")).toBeInTheDocument();
     expect(screen.getByTitle("C:\\Users\\dev\\work\\my-app")).toContainElement(screen.getByText("my-app"));
-    const items = screen.getAllByRole("listitem");
+    const items = screen.getAllByRole("listitem").filter((li) => li.hasAttribute("data-status"));
     expect(items).toHaveLength(2);
     expect(items[1]).toHaveAttribute("data-status", "failed");
   });
@@ -204,7 +210,9 @@ describe("CoordinatorProgressCard", () => {
   it("renders step children from renderStepChildren inside the matching step of the steps region", () => {
     render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} renderStepChildren={(step, index) => (index === 1 ? <p>{`jobs of ${step.title}`}</p> : null)} />);
     const checklist = screen.getByRole("region", { name: "Implement Phase 4 steps" });
-    const items = within(checklist).getAllByRole("listitem");
+    const items = within(checklist)
+      .getAllByRole("listitem")
+      .filter((li) => li.hasAttribute("data-status"));
     expect(within(items[1]).getByText("jobs of Build progress card")).toBeInTheDocument();
     expect(within(checklist).getAllByText(/jobs of/)).toHaveLength(1);
   });
@@ -234,5 +242,44 @@ describe("CoordinatorProgressCard", () => {
     rerender(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} onClose={onClose} />);
     fireEvent.click(screen.getByRole("button", { name: "Close Implement Phase 4" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("folds the leading done steps into one collapsed row and keeps the current and pending steps visible", () => {
+    const snapshot = makeSnapshot({
+      steps: [
+        { title: "Phase 1", status: "done" },
+        { title: "Phase 2", status: "done" },
+        { title: "Phase 3", status: "in_progress" },
+        { title: "Phase 4", status: "pending" },
+      ],
+    });
+    render(<CoordinatorProgressCard snapshot={snapshot} {...props} />);
+    const checklist = screen.getByRole("region", { name: "Implement Phase 4 steps" });
+    const summary = within(checklist).getByText("Steps 1 to 2 done");
+    const done = summary.closest("details") as HTMLDetailsElement;
+    expect(done.open).toBe(false);
+    expect(done).toContainElement(within(checklist).getByText("Phase 1"));
+    expect(done).toContainElement(within(checklist).getByText("Phase 2"));
+    expect(done).not.toContainElement(within(checklist).getByText("Phase 3"));
+    expect(done).not.toContainElement(within(checklist).getByText("Phase 4"));
+    expect(screen.getByText("2 of 4 steps done")).toBeInTheDocument();
+
+    fireEvent.click(summary);
+    done.open = true;
+    fireEvent(done, new Event("toggle"));
+    expect(done.open).toBe(true);
+  });
+
+  it("shows No steps reported and no progress bar for a plan without steps", () => {
+    render(<CoordinatorProgressCard snapshot={makeSnapshot({ steps: [] })} {...props} />);
+    expect(screen.getByText("No steps reported")).toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByTestId("coordinator-current")).toHaveTextContent("Current step: None");
+  });
+
+  it("renders actions below the progress bar", () => {
+    render(<CoordinatorProgressCard snapshot={makeSnapshot()} {...props} actions={<a href="/dashboard/jobs">Open console</a>} />);
+    const link = screen.getByRole("link", { name: "Open console" });
+    expect(screen.getByRole("progressbar").compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

@@ -1,13 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
-import { submitJob } from "./helpers";
+import { openedJob, seededTitle, submitJob } from "./helpers";
 
-const sessionOf = (id: string) => id.replace(/^e2e-seed-0*(\d+)$/, "e2e-seed-$1");
-// Relies on the row's title and meta spans producing a whitespace-separated accessible name.
-const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^advise · ${sessionOf(id)}(\\s|$)`) });
+// A row's accessible name starts with the job title; the title and meta spans produce a whitespace-separated name.
+const jobButton = (page: import("@playwright/test").Page, id: string) => page.getByRole("button", { name: new RegExp(`^${seededTitle(id)}(\\s|$)`) });
 
 test("deep links open a job and unknown dashboard paths redirect to overview", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-042");
-  await expect(page.getByRole("heading", { name: "Job e2e-seed-042" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Seeded dashboard job 42" })).toBeVisible();
+  await expect(openedJob(page, "e2e-seed-042")).toBeVisible();
   await expect(page.getByText("Seeded output 42")).toBeVisible();
 
   for (const path of ["/dashboard/board"]) {
@@ -59,15 +59,15 @@ test("tabs follow the tab query parameter through back and forward", async ({ pa
   await expect(page.getByRole("tabpanel", { name: "Metadata" })).toContainText("e2e-project");
 
   await jobButton(page, "e2e-seed-011").click();
-  await expect(page.getByRole("heading", { name: "Job e2e-seed-011" })).toBeVisible();
+  await expect(openedJob(page, "e2e-seed-011")).toBeVisible();
   await expect(page).toHaveURL(/jobs\/e2e-seed-011\?tab=metadata/);
 
   await page.goBack();
-  await expect(page.getByRole("heading", { name: "Job e2e-seed-010" })).toBeVisible();
+  await expect(openedJob(page, "e2e-seed-010")).toBeVisible();
   await expect(page.getByRole("tab", { name: "Metadata" })).toHaveAttribute("aria-selected", "true");
 
   await page.goForward();
-  await expect(page.getByRole("heading", { name: "Job e2e-seed-011" })).toBeVisible();
+  await expect(openedJob(page, "e2e-seed-011")).toBeVisible();
   await expect(page.getByRole("tab", { name: "Metadata" })).toHaveAttribute("aria-selected", "true");
 
   await page.goto("/dashboard/jobs/e2e-seed-010?tab=prompt");
@@ -77,7 +77,7 @@ test("tabs follow the tab query parameter through back and forward", async ({ pa
 test("the transcript loads to the end after a live job finishes", async ({ page, request }) => {
   const jobId = await submitJob(request, "E2E live transcript");
   await page.goto(`/dashboard/jobs/${encodeURIComponent(jobId)}`);
-  await expect(page.getByRole("heading", { name: `Job ${jobId}` })).toBeVisible();
+  await expect(openedJob(page, jobId)).toBeVisible();
   await expect(page.getByRole("region", { name: "Job detail" }).getByText("succeeded", { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("region", { name: "Output transcript" })).toContainText("E2E backend completed", { timeout: 20_000 });
 });
@@ -183,8 +183,10 @@ test("transcript rows expand and collapse individually and all at once", async (
   await expect(thinking).toHaveAttribute("aria-expanded", "false");
   await expect(tool).toHaveAttribute("aria-expanded", "false");
 
-  await expect(transcript.getByRole("button", { name: "All", exact: true })).toHaveCount(0);
-  await expect(transcript.getByRole("button", { name: "Tools", exact: true })).toHaveCount(0);
+  // Filters show their counts, and All is selected so every row stays visible.
+  const filters = transcript.getByRole("group", { name: "Transcript filter" }).getByRole("button");
+  await expect(filters).toHaveText(["All (3)", "Messages (2)", "Tools (1)", "Errors (0)", "Changes (0)"]);
+  await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "Rendered", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Raw", exact: true })).toHaveCount(0);
   await expect(tool).toBeVisible();
@@ -429,7 +431,8 @@ test("a finished job shows final values without a shimmer", async ({ page }) => 
 test("a seeded job with steps shows the checklist above the transcript and a job without steps hides it", async ({ page }) => {
   await page.goto("/dashboard/jobs/e2e-seed-098");
   const detail = page.getByRole("region", { name: "Job detail" });
-  await expect(detail.getByRole("heading", { name: "Job e2e-seed-098" })).toBeVisible();
+  await expect(detail.getByRole("heading", { level: 2, name: seededTitle("e2e-seed-098") })).toBeVisible();
+  await expect(openedJob(page, "e2e-seed-098")).toBeVisible();
 
   const checklist = detail.getByRole("region", { name: "Steps" });
   const transcript = detail.getByRole("region", { name: "Output transcript" });
@@ -465,12 +468,14 @@ test("a seeded job with steps shows the checklist above the transcript and a job
   expect(distinctIcons).toBe(5);
 
   await page.goto("/dashboard/jobs/e2e-seed-042");
-  await expect(page.getByRole("heading", { name: "Job e2e-seed-042" })).toBeVisible();
+  await expect(openedJob(page, "e2e-seed-042")).toBeVisible();
   await expect(page.getByText("Seeded output 42")).toBeVisible();
   await expect(page.getByRole("region", { name: "Steps" })).toHaveCount(0);
 });
 
 test("arriving and updating steps via server events do not shift a scrolled transcript", async ({ page }) => {
+  // The job detail header holds a summary line, so a taller viewport keeps a fully visible row inside the transcript margins below.
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.addInitScript(() => {
     const NativeEventSource = window.EventSource;
     const sources: EventSource[] = [];
@@ -1005,7 +1010,7 @@ test("visibility switches persist in the URL across reload and reveal dismissed 
   await expect(nav.locator("summary", { hasText: "wt-gone" })).toBeVisible();
 
   await nav.getByRole("button", { name: /dismissed-s/ }).click();
-  await expect(page.getByRole("heading", { name: "Job j-dismissed" })).toBeVisible();
+  await expect(openedJob(page, "j-dismissed")).toBeVisible();
 
   await dismissedSwitch.click();
   await expect(page).toHaveURL(/\/dashboard\/jobs\?show_removed=1$/);

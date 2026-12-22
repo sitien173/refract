@@ -1,8 +1,9 @@
-import { Brain, ChevronRight, CircleDot, FilePen, Info, MessageSquare, TriangleAlert, Wrench } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Brain, ChevronRight, CircleDot, FilePen, Info, Layers, MessageSquare, TriangleAlert, Wrench } from "lucide-react";
+import { memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { brief, clip } from "../transcript/brief";
+import { filterCounts, groupRows, isErrorState, TRANSCRIPT_FILTERS, type TranscriptFilter } from "../transcript/groups";
 import type { TranscriptRow } from "../transcript/reduce";
 import { Markdown } from "./Markdown";
 
@@ -17,8 +18,6 @@ function formatDuration(ms: number): string {
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
   return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
 }
-
-const isErrorState = (state: string | undefined) => state !== undefined && /err|fail/i.test(state);
 
 /** Default expansion; a user toggle for the row id always wins over this. */
 function defaultOpen(row: TranscriptRow): boolean {
@@ -64,11 +63,11 @@ function rowLabel(row: TranscriptRow): { title: string; detail: string; meta: st
 }
 
 function rowBody(row: TranscriptRow, complete: boolean): ReactNode {
-  if (row.kind === "assistant") return complete ? <Markdown text={row.text} /> : <pre className="font-mono text-xs whitespace-pre-wrap break-words">{row.text}</pre>;
+  if (row.kind === "assistant") return complete ? <Markdown text={row.text} /> : <pre className="font-mono text-sm whitespace-pre-wrap break-words">{row.text}</pre>;
   if (row.kind === "thinking") {
     return (
       <>
-        <pre className="font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground">{row.text}</pre>
+        <pre className="font-mono text-sm whitespace-pre-wrap break-words text-muted-foreground">{row.text}</pre>
         {row.truncated && <TruncatedMarker />}
       </>
     );
@@ -94,7 +93,7 @@ type TranscriptRowItemProps = {
 
 /** Memoized on the row object: the reducer keeps unchanged rows referentially stable. */
 const TranscriptRowItem = memo(function TranscriptRowItem({ row, open, complete, onToggle }: TranscriptRowItemProps) {
-  const itemClass = "transcript-row rounded-md bg-accent px-3 py-2 text-[0.8125rem]";
+  const itemClass = "transcript-row rounded-md bg-accent px-3 py-2 text-sm";
   if (!COLLAPSIBLE_KINDS.has(row.kind)) {
     return (
       <li data-attempt={row.attempt} data-entity={row.entity} className={itemClass}>
@@ -122,6 +121,56 @@ const TranscriptRowItem = memo(function TranscriptRowItem({ row, open, complete,
     </li>
   );
 });
+
+type ToolGroupItemProps = {
+  id: string;
+  rows: readonly TranscriptRow[];
+  toggles: Readonly<Record<string, boolean>>;
+  isComplete: (row: TranscriptRow) => boolean;
+  onToggle: (id: string, open: boolean) => void;
+};
+
+/** A group stays open while any tool in it is running, interrupted, or failed, unless the reader toggled it. */
+const groupDefaultOpen = (rows: readonly TranscriptRow[]) => rows.some((row) => defaultOpen(row));
+
+function groupMeta(rows: readonly TranscriptRow[]): string {
+  const running = rows.filter((row) => row.state === "running").length;
+  const failed = rows.filter((row) => isErrorState(row.state)).length;
+  const interrupted = rows.filter((row) => row.state === "interrupted").length;
+  return [running && `${running} running`, failed && `${failed} failed`, interrupted && `${interrupted} interrupted`].filter(Boolean).join(" · ");
+}
+
+function groupNames(rows: readonly TranscriptRow[]): string {
+  const names = [...new Set(rows.map((row) => row.text))];
+  return names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3} more` : names.join(", ");
+}
+
+/** Consecutive tool calls of one turn, folded under one disclosure. */
+function ToolGroupItem({ id, rows, toggles, isComplete, onToggle }: ToolGroupItemProps) {
+  const open = toggles[id] ?? groupDefaultOpen(rows);
+  const label = `${rows.length} tool calls`;
+  const meta = groupMeta(rows);
+  return (
+    <li data-group={id} className="transcript-row rounded-md border border-border px-3 py-2 text-sm">
+      <Collapsible open={open} onOpenChange={(next) => onToggle(id, next)}>
+        <CollapsibleTrigger className="min-w-0 rounded-sm">
+          <ChevronRight aria-hidden="true" className="transcript-chevron size-4 shrink-0 text-muted-foreground" />
+          <Layers aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 font-semibold">{label}</span>
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{groupNames(rows)}</span>
+          {meta && <span className="ml-auto shrink-0 text-xs font-medium">{meta}</span>}
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-2">
+          <ol aria-label={label} className="flex flex-col gap-2">
+            {rows.map((row) => (
+              <TranscriptRowItem key={row.id} row={row} open={toggles[row.id] ?? defaultOpen(row)} complete={isComplete(row)} onToggle={onToggle} />
+            ))}
+          </ol>
+        </CollapsibleContent>
+      </Collapsible>
+    </li>
+  );
+}
 
 /** The element that really scrolls the transcript: the nearest overflowing scroll container, else the nearest scroll container, else the page. */
 export function scrollingElement(node: HTMLElement | null): HTMLElement | null {
@@ -166,6 +215,7 @@ export type TranscriptViewProps = {
 /** Renders the reduced transcript as a collapsible timeline that follows the tail while the reader is at the bottom. */
 export function TranscriptView({ rows = [], terminal = false, finished = false }: TranscriptViewProps) {
   const [toggles, setToggles] = useState<Readonly<Record<string, boolean>>>({});
+  const [filter, setFilter] = useState<TranscriptFilter>("all");
   const [behind, setBehind] = useState(false);
   const sectionRef = useRef<HTMLElement>(null);
   const following = useRef(true);
@@ -175,7 +225,18 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
   const stopFollow = useRef<() => void>(() => {});
 
   const onToggle = useCallback((id: string, open: boolean) => setToggles((prev) => ({ ...prev, [id]: open })), []);
-  const setAll = (open: boolean) => setToggles((prev) => ({ ...prev, ...Object.fromEntries(rows.filter((row) => COLLAPSIBLE_KINDS.has(row.kind)).map((row) => [row.id, open])) }));
+  const counts = useMemo(() => filterCounts(rows), [rows]);
+  const items = useMemo(() => groupRows(rows, filter), [rows, filter]);
+  // Every group of the unfiltered view, so a group stays expanded or collapsed when the filter changes.
+  const setAll = (open: boolean) =>
+    setToggles((prev) => {
+      const next = { ...prev };
+      for (const row of rows) if (COLLAPSIBLE_KINDS.has(row.kind)) next[row.id] = open;
+      for (const item of groupRows(rows)) if (item.type === "group") next[item.id] = open;
+      return next;
+    });
+  const lastRow = rows[rows.length - 1];
+  const isComplete = (row: TranscriptRow) => row.state === "completed" || terminal || row !== lastRow;
 
   useEffect(() => {
     // Scroll events do not bubble, so capture them at the document and ignore scrollers that do not contain the transcript.
@@ -256,13 +317,23 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
 
   return (
     <section ref={sectionRef} aria-label="Output transcript" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
-          Expand all
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => setAll(false)}>
-          Collapse all
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <fieldset className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0">
+          <legend className="sr-only">Transcript filter</legend>
+          {TRANSCRIPT_FILTERS.map(({ value, label }) => (
+            <Button key={value} variant={filter === value ? "secondary" : "ghost"} size="sm" aria-pressed={filter === value} onClick={() => setFilter(value)}>
+              {label} ({counts[value]})
+            </Button>
+          ))}
+        </fieldset>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={() => setAll(true)}>
+            Expand all
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => setAll(false)}>
+            Collapse all
+          </Button>
+        </div>
       </div>
       <p role="status" className="sr-only">
         {behind ? "New events below" : ""}
@@ -274,16 +345,15 @@ export function TranscriptView({ rows = [], terminal = false, finished = false }
           </Button>
         </div>
       )}
+      {rows.length > 0 && items.length === 0 && <p className="text-sm">No events match this filter.</p>}
       <ol className="flex flex-col gap-2">
-        {rows.map((row) => (
-          <TranscriptRowItem
-            key={row.id}
-            row={row}
-            open={toggles[row.id] ?? defaultOpen(row)}
-            complete={row.state === "completed" || terminal || row !== rows[rows.length - 1]}
-            onToggle={onToggle}
-          />
-        ))}
+        {items.map((item) =>
+          item.type === "group" ? (
+            <ToolGroupItem key={item.id} id={item.id} rows={item.rows} toggles={toggles} isComplete={isComplete} onToggle={onToggle} />
+          ) : (
+            <TranscriptRowItem key={item.row.id} row={item.row} open={toggles[item.row.id] ?? defaultOpen(item.row)} complete={isComplete(item.row)} onToggle={onToggle} />
+          ),
+        )}
       </ol>
     </section>
   );

@@ -18,6 +18,10 @@ export const JobSummarySchema = z.object({
   failure_kind: z.string().nullable(),
   created_at: z.string(),
   updated_at: z.string(),
+  /** Short label: "<board> · Phase <N>: <title>" for a board job, else the first prompt line, or null. */
+  title: z.string().nullish(),
+  /** True for a host sub-agent job, which the dashboard cannot cancel or retry. */
+  host: z.boolean().nullish(),
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;
 
@@ -157,6 +161,7 @@ export const OverviewActiveJobSchema = z.object({
   id: z.string(),
   state: z.string(),
   agent: z.string().nullable(),
+  title: z.string().nullish(),
   profile: z.string().nullable(),
   target: z.string().nullable(),
   effective_reasoning: z.string().nullish(),
@@ -179,6 +184,9 @@ export const OverviewFailureJobSchema = z.object({
   agent: z.string().nullable(),
   target: z.string().nullable(),
   failure_kind: z.string().nullable(),
+  title: z.string().nullish(),
+  /** First line of the job error, redacted and cut to 200 characters, or null when the job has no error text. */
+  error_head: z.string().nullish(),
   finished_at: z.string(),
   project_root: z.string().nullish(),
   repo_root: z.string().nullish(),
@@ -601,6 +609,9 @@ export const BoardSummarySchema = z.object({
   status: z.string(),
   current_phase: z.number().nullable().catch(null),
   updated_at: z.string(),
+  current_phase_title: z.string().nullish(),
+  phases_done: z.number().nullish(),
+  phases_total: z.number().nullish(),
 });
 export type BoardSummary = z.infer<typeof BoardSummarySchema>;
 
@@ -644,6 +655,21 @@ export const BoardCheckpointSchema = z.object({
 });
 export type BoardCheckpoint = z.infer<typeof BoardCheckpointSchema>;
 
+export const BoardJobSchema = z.object({
+  id: z.string(),
+  phase: z.number().nullable(),
+  agent: z.string(),
+  state: z.string(),
+  failure_kind: z.string().nullable(),
+  created_at: z.string(),
+  started_at: z.string().nullable(),
+  finished_at: z.string().nullable(),
+  updated_at: z.string(),
+  target: z.string().nullable(),
+  model: z.string().nullable(),
+});
+export type BoardJob = z.infer<typeof BoardJobSchema>;
+
 export const BoardDetailSchema = z.object({
   board: BoardSummarySchema.extend({
     revision: z.number(),
@@ -654,6 +680,8 @@ export const BoardDetailSchema = z.object({
   }),
   checkpoints: z.array(BoardCheckpointSchema),
   posts: z.array(BoardPostSchema),
+  /** Each job bound to the board, in creation order. Older servers omit it. */
+  jobs: z.array(BoardJobSchema).nullish(),
   next_after: z.number(),
 });
 export type BoardDetail = z.infer<typeof BoardDetailSchema>;

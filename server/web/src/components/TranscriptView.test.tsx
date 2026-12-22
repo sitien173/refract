@@ -120,11 +120,15 @@ it("labels path-based tools with the path", () => {
   expect(trigger(/^Read/)).toHaveTextContent("/repo/src/a.ts");
 });
 
-it("shows every row without All or Tools filter buttons while keeping Expand all and Collapse all", () => {
+it("shows every row under the All filter by default with counts per filter, and keeps Expand all and Collapse all", () => {
   render(<TranscriptView rows={mixed()} />);
-  expect(screen.queryByRole("group", { name: "Transcript filter" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "All" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Tools" })).toBeNull();
+  const filters = screen.getByRole("group", { name: "Transcript filter" });
+  expect(
+    within(filters)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["All (9)", "Messages (2)", "Tools (4)", "Errors (2)", "Changes (2)"]);
+  expect(within(filters).getByRole("button", { name: "All (9)" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByRole("button", { name: "Expand all" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Collapse all" })).toBeInTheDocument();
   expect(screen.getByText("visible answer")).toBeInTheDocument();
@@ -132,14 +136,89 @@ it("shows every row without All or Tools filter buttons while keeping Expand all
   expect(trigger(/^Read/)).toBeInTheDocument();
 });
 
-it("expands and collapses every row", () => {
+it("filters rows to messages, tools, errors, or changes and back to all", () => {
+  render(<TranscriptView rows={mixed()} />);
+  const pick = (name: RegExp) => fireEvent.click(within(screen.getByRole("group", { name: "Transcript filter" })).getByRole("button", { name }));
+
+  pick(/^Messages/);
+  expect(screen.getByRole("button", { name: /^Messages/ })).toHaveAttribute("aria-pressed", "true");
+  expect(trigger(/^Assistant/)).toBeInTheDocument();
+  expect(trigger(/^Thinking/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Read/ })).toBeNull();
+  expect(screen.queryByText("src/changed.ts")).toBeNull();
+
+  pick(/^Tools/);
+  for (const name of [/^Read/, /^Bash/, /^Grep/, /^Write/]) expect(trigger(name)).toBeInTheDocument();
+  expect(screen.queryByText("visible answer")).toBeNull();
+
+  pick(/^Errors/);
+  expect(trigger(/^Grep/)).toBeInTheDocument();
+  expect(trigger(/rate limited/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Read/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /resumed quietly/ })).toBeNull();
+
+  pick(/^Changes/);
+  expect(trigger(/^Write/)).toBeInTheDocument();
+  expect(screen.getByText("src/changed.ts")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Bash/ })).toBeNull();
+
+  pick(/^All/);
+  expect(screen.getByText("visible answer")).toBeInTheDocument();
+  expect(trigger(/^Read/)).toBeInTheDocument();
+});
+
+it("says so when no row matches the filter", () => {
+  render(<TranscriptView rows={[row({ id: "assistant-0", kind: "assistant", text: "only text", state: "completed" })]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Errors (0)" }));
+  expect(screen.getByText("No events match this filter.")).toBeInTheDocument();
+});
+
+it("groups consecutive tool calls of one turn and keeps a lone tool call as its own row", () => {
+  const rows = [
+    row({ id: "assistant-0", kind: "assistant", text: "first", state: "completed" }),
+    row({ id: "tool-1", kind: "tool", text: "Read", state: "completed", input: { file_path: "/a.ts" } }),
+    row({ id: "tool-2", kind: "tool", text: "Grep", state: "completed", input: { pattern: "x" } }),
+    row({ id: "tool-3", kind: "tool", text: "Read", state: "completed", input: { file_path: "/b.ts" } }),
+    row({ id: "assistant-4", kind: "assistant", text: "second", state: "completed" }),
+    row({ id: "tool-5", kind: "tool", text: "Bash", state: "completed", input: { command: "ls" } }),
+  ];
+  render(<TranscriptView rows={rows} />);
+  const group = trigger(/^3 tool calls/);
+  expect(group).toHaveTextContent("Read, Grep");
+  // Every tool in it completed, so the group starts collapsed.
+  expect(group).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: /^Grep/ })).toBeNull();
+  expect(trigger(/^Bash/)).toBeInTheDocument();
+  fireEvent.click(group);
+  expect(screen.getByRole("list", { name: "3 tool calls" })).toBeInTheDocument();
+  expect(trigger(/^Grep/)).toHaveAttribute("aria-expanded", "false");
+});
+
+it("opens a tool group by default while one of its tools runs or failed, and summarizes those states", () => {
+  render(<TranscriptView rows={mixed()} />);
+  const group = trigger(/^4 tool calls/);
+  expect(group).toHaveAttribute("aria-expanded", "true");
+  expect(group).toHaveTextContent("1 running · 1 failed · 1 interrupted");
+});
+
+it("does not group tool calls of different attempts", () => {
+  const rows = [row({ id: "tool-0", kind: "tool", text: "Read", state: "completed" }), row({ id: "tool-1", kind: "tool", text: "Bash", state: "completed", attempt: 2 })];
+  render(<TranscriptView rows={rows} />);
+  expect(screen.queryByRole("button", { name: /tool calls/ })).toBeNull();
+  expect(trigger(/^Read/)).toBeInTheDocument();
+  expect(trigger(/^Bash/)).toBeInTheDocument();
+});
+
+it("expands and collapses every row and tool group", () => {
   render(<TranscriptView rows={mixed()} />);
   fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
-  for (const name of [/^Assistant/, /^Thinking/, /^Read/, /^Bash/, /^Grep/, /^Write/, /rate limited/, /resumed quietly/])
+  for (const name of [/^Assistant/, /^Thinking/, /^4 tool calls/, /^Read/, /^Bash/, /^Grep/, /^Write/, /rate limited/, /resumed quietly/])
     expect(trigger(name)).toHaveAttribute("aria-expanded", "true");
   fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
-  for (const name of [/^Assistant/, /^Thinking/, /^Read/, /^Bash/, /^Grep/, /^Write/, /rate limited/, /resumed quietly/])
-    expect(trigger(name)).toHaveAttribute("aria-expanded", "false");
+  for (const name of [/^Assistant/, /^Thinking/, /^4 tool calls/, /rate limited/, /resumed quietly/]) expect(trigger(name)).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: /^Read/ })).toBeNull();
+  fireEvent.click(trigger(/^4 tool calls/));
+  for (const name of [/^Read/, /^Bash/, /^Grep/, /^Write/]) expect(trigger(name)).toHaveAttribute("aria-expanded", "false");
 });
 
 it("renders every row with no window and keeps revealed rows when one is appended", () => {

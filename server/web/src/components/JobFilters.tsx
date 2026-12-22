@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { JobPage } from "../api";
 import { pathFolderName } from "../lib/jobs";
 
-const FIELD_LABEL = "text-[0.8125rem] font-medium text-muted-foreground";
+const FIELD_LABEL = "text-sm font-medium text-foreground";
 
 type FilterItem = { value: string; label: string };
 type RepoChoice = { value: string | null; label: string; indented?: boolean };

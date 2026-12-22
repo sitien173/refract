@@ -342,7 +342,7 @@ class Database(BoardMethods):
         attempt_list = [attempts.serialize(item) for item in attempts.for_job(self._connection, job_id)]
         return {
             **{key: row[key] for key in keys}, "from_job": row["from_job"], "result": result,
-            "dismissed": bool(row["dismissed"]),
+            "dismissed": bool(row["dismissed"]), "title": row["title"], "host": row["owner"] == "host",
             "steps": attempts.parse_steps(row["steps"]),
             "timeout_s": timeout_s if type(timeout_s) is int else None,
             "target_count": len(targets) if isinstance(targets, list) else None,

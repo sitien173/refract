@@ -88,6 +88,9 @@ class BoardMethods:
     def phase_journal(self, board_id: str, phase: int) -> dict[str, Any]:
         return journal.phase_journal(self._connection, board_id, phase)
 
+    def board_jobs(self, board_id: str) -> list[dict[str, Any]]:
+        return journal.board_jobs(self._connection, board_id)
+
     def posts_by_id(self, board_id: str, ids: Sequence[int]) -> list[PostView]:
         return journal.posts_by_id(self._connection, board_id, ids)
 

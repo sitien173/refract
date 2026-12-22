@@ -6,7 +6,7 @@ import type { Status } from '../../types'
 import { ASK_TOOL, askEverywhere, pythonCommand } from './ask'
 import { begin, change, finishJob, quietly, readBoard, runningJobs, stationOfJob } from './board'
 import { drawPane } from './pane'
-import type { Coordinator, Plan, PlanPhase, StepStatus, Worker } from './pane'
+import type { Coordinator, Plan, PlanPhase, Question, StepStatus, Worker } from './pane'
 import { baseOf, setupFrom } from './setup'
 import type { Setup } from './setup'
 import { stationsOf } from './stations'
@@ -108,6 +108,13 @@ let transcriptInFlight = false
 let expandedGroups = new Set<string>()
 let issuesOnly = false
 let questionsSeen: string[] = []
+/** Worker questions from wait results that have no answer yet, oldest first. */
+let openQuestions: Question[] = []
+/** When the last job list arrived: engine clock for its age, wall clock for the time shown once polling stops. */
+let lastListAt: number | null = null
+let lastListWall: number | null = null
+/** The folded runs of finished checklist rows the person opened. */
+let doneOpen = new Set<string>()
 let planSlug: string | null = null
 let plan: Plan | null = null
 let postCursor: number | null = null
@@ -216,6 +223,10 @@ function resetModuleState(): void {
   issuesOnly = false
   transcriptInFlight = false
   questionsSeen = []
+  openQuestions = []
+  lastListAt = null
+  lastListWall = null
+  doneOpen = new Set()
   forgetBoard()
   inWorker = false
   paneAutoOpened = false
@@ -330,16 +341,17 @@ function mcpJson(result: unknown): Record<string, unknown> | undefined {
   }
 }
 
-function parseList(result: unknown): { workers: Worker[]; recent: Map<string, string> } | null {
+function parseList(result: unknown): { workers: Worker[]; activeIds: Set<string>; recent: Map<string, string> } | null {
   const parsed = mcpJson(result)
   if (parsed === undefined || !Array.isArray(parsed.active)) return null
   const workers: Worker[] = []
+  const activeIds = new Set<string>()
   for (const item of parsed.active) {
+    const id = isObject(item) ? (item as Record<string, unknown>).id : undefined
+    if (typeof id === 'string') activeIds.add(id)
+    if (workers.length >= MAX_WORKER_ROWS) continue
     const row = parseWorkerRow(item)
-    if (row !== null) {
-      workers.push(row)
-      if (workers.length >= MAX_WORKER_ROWS) break
-    }
+    if (row !== null) workers.push(row)
   }
   const recent = new Map<string, string>()
   if (Array.isArray(parsed.recent)) {
@@ -348,7 +360,7 @@ function parseList(result: unknown): { workers: Worker[]; recent: Map<string, st
       if (row && typeof row === 'object' && typeof row.id === 'string' && typeof row.state === 'string') recent.set(row.id, row.state)
     }
   }
-  return { workers, recent }
+  return { workers, activeIds, recent }
 }
 
 type BoardPost = { id: number; mentions: string[]; author: string }
@@ -375,12 +387,20 @@ function parseBoardRead(result: unknown, after: number): { board: Omit<Plan, 'me
   const b = parsed?.board as Record<string, unknown> | undefined
   if (parsed === undefined || b === null || typeof b !== 'object' || typeof b.slug !== 'string') return null
   const posts = Array.isArray(parsed.posts) ? parsed.posts.flatMap(parsePost) : []
+  const same = plan?.slug === b.slug ? plan : null
+  // A spilled page carries no state, so the last next action and current phase of the same board stay.
+  const state = isObject(b.state) ? (b.state as Record<string, unknown>) : undefined
+  const nextAction = state === undefined ? (same?.nextAction ?? null) : typeof state.next_action === 'string' && state.next_action.trim() !== '' ? state.next_action : null
+  const current = state?.current_phase
+  const currentPhase = state === undefined ? (same?.currentPhase ?? null) : typeof current === 'number' && Number.isInteger(current) && current >= 1 ? current : null
   return {
     board: {
       slug: b.slug,
       status: typeof b.status === 'string' ? b.status : '',
       revision: typeof b.revision === 'number' ? b.revision : 0,
-      phases: Array.isArray(b.phases) ? b.phases.flatMap(parsePhase) : plan?.slug === b.slug ? plan.phases : [],
+      phases: Array.isArray(b.phases) ? b.phases.flatMap(parsePhase) : (same?.phases ?? []),
+      nextAction,
+      currentPhase,
     },
     posts,
     // A spilled page drops trailing posts, so the cursor follows the last post the page holds.
@@ -452,8 +472,9 @@ function handlePollFailure($: EngineInterface, activeTimer: Timer | null): void 
     workerRows = []
     daemonDown = true
     stopPolling()
-    safeInvalidate($)
   }
+  // A redraw updates the age of the last job list, so a failed poll can show the data as stale.
+  safeInvalidate($)
 }
 
 async function pollOnce($: EngineInterface, activeTimer: Timer | null): Promise<void> {
@@ -470,6 +491,9 @@ async function pollOnce($: EngineInterface, activeTimer: Timer | null): Promise<
     consecutiveFailures = 0
     daemonDown = false
     workerRows = parsed.workers
+    lastListAt = await safeClockNow($)
+    lastListWall = Date.now()
+    openQuestions = openQuestions.filter(q => parsed.activeIds.has(q.job))
     await settleJobs($, parsed.workers, parsed.recent)
     safeInvalidate($)
     await refreshBoard($)
@@ -486,6 +510,8 @@ function startPollTimer($: EngineInterface): void {
   try {
     let timer: Timer | null = null
     timer = $.clock.every(POLL_INTERVAL_MS, () => {
+      // A poll still in flight skips this tick; the redraw keeps the age of the job list current.
+      if (pollInFlight) safeInvalidate($)
       void pollOnce($, timer)
     })
     pollTimer = timer
@@ -695,6 +721,13 @@ async function noteBoardCall($: EngineInterface, name: string, e: Record<string,
   followBoard($, slug)
 }
 
+/** Drops the open question of a job once it is answered, ends, or a wait shows none. */
+function forgetQuestion($: EngineInterface, job: string): void {
+  if (!openQuestions.some(q => q.job === job)) return
+  openQuestions = openQuestions.filter(q => q.job !== job)
+  safeInvalidate($)
+}
+
 /** Puts a Refract tool call on the map: a submit goes out to its agent and gate, a question comes in to You, a board call goes to Plan or Execute. */
 async function noteCall($: EngineInterface, e: Record<string, unknown>, result: unknown): Promise<void> {
   const name = String(e.tool ?? '').replace(REFRACT_MCP_TOOL_PATTERN, '')
@@ -714,6 +747,7 @@ async function noteCall($: EngineInterface, e: Record<string, unknown>, result: 
     return
   }
   if (name === 'answer') {
+    forgetQuestion($, id)
     const board = await readBoard($)
     await begin($, { station: stationOfJob(board, id) ?? stationsOf(agent).agent, label: `answer to ${label}`, status: 'ok' })
     return
@@ -725,6 +759,10 @@ async function noteCall($: EngineInterface, e: Record<string, unknown>, result: 
     await begin($, { station: 'you', label: `question from ${label}`, from: 'inbound', status: 'ok' })
   }
   const state = typeof job?.state === 'string' ? job.state : ''
+  if (questionId !== '' && !TERMINAL_STATES.has(state)) {
+    if (!openQuestions.some(q => q.job === id)) openQuestions = [...openQuestions, { job: id, agent }]
+    safeInvalidate($)
+  } else forgetQuestion($, id)
   if (TERMINAL_STATES.has(state)) await finishJob($, id, statusOfState(state))
 }
 
@@ -827,6 +865,8 @@ export const register: Register = (on, options) => {
         plan,
         workers: workerRows,
         daemonDown,
+        questions: openQuestions,
+        freshness: { updatedAt: lastListAt, updatedWall: lastListWall, polling: pollTimer !== null, pollMs: POLL_INTERVAL_MS },
         selectedId: chosen,
         transcript,
         // Worker created_at is server wall time, so compare it with Date.now().
@@ -840,6 +880,11 @@ export const register: Register = (on, options) => {
         issuesOnly,
         onIssuesOnly: () => {
           issuesOnly = !issuesOnly
+          safeInvalidate($)
+        },
+        doneOpen,
+        onToggleDone: key => {
+          if (!doneOpen.delete(key)) doneOpen.add(key)
           safeInvalidate($)
         },
       },

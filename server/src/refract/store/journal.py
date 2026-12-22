@@ -79,6 +79,18 @@ def _jobs(conn: sqlite3.Connection, board_id: str, phase: int) -> list[dict[str,
     ]
 
 
+def board_jobs(conn: sqlite3.Connection, board_id: str) -> list[dict[str, Any]]:
+    """Each job bound to the board in creation order, with its phase; target and model come from its last attempt."""
+    rows = conn.execute(
+        "SELECT j.id, j.phase, j.agent, j.state, j.failure_kind, j.created_at, j.started_at, j.finished_at, j.updated_at, "
+        "a.target, a.model "
+        f"FROM jobs j LEFT JOIN attempts a ON a.id = ({_LAST_ATTEMPT}) "
+        "WHERE j.board_id=? ORDER BY j.created_at, j.rowid",
+        (board_id,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def _post_headers(conn: sqlite3.Connection, board_id: str, phase: int) -> list[dict[str, Any]]:
     headers: list[dict[str, Any]] = []
     after = 0

@@ -48,7 +48,7 @@ async def test_boards_lists_every_board_with_its_project(tmp_path):
     assert headers["cache-control"] == "no-store"
     assert body["boards"] == [{
         "id": board.id, "project": root.as_posix(), "slug": "wave", "status": "ACTIVE", "current_phase": 1,
-        "updated_at": body["boards"][0]["updated_at"],
+        "updated_at": body["boards"][0]["updated_at"], "current_phase_title": "One", "phases_done": 0, "phases_total": 1,
     }]
 
 
@@ -64,6 +64,7 @@ async def test_board_returns_state_phases_claims_checkpoints_and_a_post_page(tmp
     assert [item["id"] for item in body["checkpoints"]] == [base.id, target.id]
     assert [post["kind"] for post in body["posts"]] == ["prompt", "note"]
     assert body["next_after"] == body["posts"][-1]["id"]
+    assert body["jobs"] == []
     status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}?after={body['posts'][0]['id']}&limit=1", method="GET")
     assert [post["body"] for post in body["posts"]] == ["Done."]
     status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}?limit=0", method="GET")

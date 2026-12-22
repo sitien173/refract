@@ -818,9 +818,10 @@ async def test_get_jobs_contract_and_summary_keys(tmp_path: Any) -> None:
     expected_keys = {
         "id", "state", "project_id", "project_root", "repo_root", "branch", "removed",
         "agent", "profile", "target", "effective_reasoning", "session", "from_job", "failure_kind", "dismissed",
-        "created_at", "updated_at",
+        "created_at", "updated_at", "title", "host",
     }
     assert set(job.keys()) == expected_keys
+    assert job["host"] is False
     assert job["effective_reasoning"] == ""
     assert job["dismissed"] is False
     assert job["repo_root"] is None
@@ -1031,7 +1032,7 @@ async def test_get_job_detail_contract_and_forbidden_keys(tmp_path: Any) -> None
         "target", "session", "from_job", "failure_kind", "dismissed", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
         "reasoning", "effective_reasoning",
-        "attempts",
+        "attempts", "title", "host",
     }
     assert set(body.keys()) == expected_keys
     assert body["dismissed"] is False
@@ -2484,7 +2485,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
         expected_active_keys = {
             "id", "state", "agent", "profile", "target", "effective_reasoning", "project_root",
             "repo_root", "branch", "created_at", "started_at", "attempt_seq", "attempt_started_at",
-            "timeout_s", "deadline_at", "steps", "pending_question",
+            "timeout_s", "deadline_at", "steps", "pending_question", "title",
         }
         for item in body["active"]:
             assert set(item.keys()) == expected_active_keys
@@ -2494,6 +2495,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "id": "job-a-queued",
             "state": "queued",
             "agent": "worker",
+            "title": "queued prompt",
             "profile": "base",
             "target": "",
             "effective_reasoning": "",
@@ -2513,6 +2515,7 @@ async def test_overview_contract_active_order_counts_deadlines_steps_and_questio
             "id": "job-b-running",
             "state": "running",
             "agent": "review",
+            "title": "running prompt",
             "profile": "strict",
             "target": "t2",
             "effective_reasoning": "",
@@ -2634,7 +2637,9 @@ async def test_overview_recent_failures_window_limit_and_full_count(tmp_path: An
         assert len(failures["jobs"]) == 10
         assert [item["id"] for item in failures["jobs"]] == [f"fail-in-{idx:02d}" for idx in range(10)]
         for item in failures["jobs"]:
-            assert set(item.keys()) == {"id", "agent", "target", "failure_kind", "finished_at", "project_root", "repo_root"}
+            assert set(item.keys()) == {
+                "id", "agent", "target", "failure_kind", "finished_at", "project_root", "repo_root", "title", "error_head",
+            }
         assert failures["jobs"][0]["agent"] == "worker"
         assert failures["jobs"][0]["target"] == "tgt-00"
         assert failures["jobs"][0]["failure_kind"] == "transient"
