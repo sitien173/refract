@@ -118,6 +118,19 @@ def set_state(conn: sqlite3.Connection, workspace_id: str, state: WorkspaceState
 
 
 @writes
+def set_base(conn: sqlite3.Connection, workspace_id: str, base_checkpoint: str) -> None:
+    cursor = conn.execute(
+        "UPDATE workspaces SET base_checkpoint=?, updated_at=? WHERE id=?",
+        (base_checkpoint, utc_now(), workspace_id),
+    )
+    if cursor.rowcount == 0:
+        raise _invalid(
+            f"Workspace {workspace_id!r} does not exist.",
+            "Pass a workspace ID from the store.",
+        )
+
+
+@writes
 def add_pull(
     conn: sqlite3.Connection,
     board_id: str,

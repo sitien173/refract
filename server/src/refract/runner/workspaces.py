@@ -87,6 +87,8 @@ class WorkspaceManager:
             workspace = await run_db(self.database.create_workspace, board_id, phase, str(root), base.id)
         else:
             root, workspace = Path(existing.root), existing
+            # The Coordinator may have captured a new base after a failed build; diffs compare with the row.
+            await run_db(self.database.set_workspace_base, workspace.id, base.id)
             await run_db(self.database.set_workspace_state, workspace.id, "creating")
         store = self.home / "checkpoints" / board.project_id
         task = asyncio.ensure_future(

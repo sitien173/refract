@@ -245,6 +245,40 @@ def test_pull_paths_writes_changes_and_deletes_removals_inside_the_paths_only(tm
     assert (consumer / "other" / "x.txt").read_bytes() == b"consumer x\n"
 
 
+def _fs_ignores_case(tmp_path: Path) -> bool:
+    probe = tmp_path / "CaseProbe"
+    probe.mkdir()
+    return (tmp_path / "caseprobe").exists()
+
+
+def test_pull_paths_with_a_claim_in_another_case_writes_the_manifest_spelling_and_deletes_nothing(tmp_path: Path) -> None:
+    store, consumer, producer = _pair(tmp_path)
+    (producer / "src" / "a.py").write_bytes(b"a = 2\n")
+    handoff = capture(producer, store, POLICY)
+    changed = pull_paths(store, consumer, handoff.manifest_sha, ["SRC"], casefold=True)
+    assert changed == ["src/a.py"]
+    assert (consumer / "src" / "a.py").read_bytes() == b"a = 2\n"
+    assert (consumer / "src" / "old.py").read_bytes() == b"old\n"
+    assert (consumer / "src" / "same.py").read_bytes() == b"same\n"
+    assert sorted(path.relative_to(consumer).as_posix() for path in consumer.rglob("*.py")) == [
+        "src/a.py", "src/old.py", "src/same.py",
+    ]
+
+
+def test_pull_paths_with_a_claim_in_another_case_still_deletes_what_the_handoff_removed(tmp_path: Path) -> None:
+    if not _fs_ignores_case(tmp_path):
+        pytest.skip("The file system tells src and SRC apart, so the claim SRC names no directory.")
+    store, consumer, producer = _pair(tmp_path)
+    (producer / "src" / "a.py").write_bytes(b"a = 2\n")
+    (producer / "src" / "old.py").unlink()
+    handoff = capture(producer, store, POLICY)
+    changed = pull_paths(store, consumer, handoff.manifest_sha, ["SRC"], casefold=True)
+    assert sorted(item.casefold() for item in changed) == ["src/a.py", "src/old.py"]
+    assert (consumer / "src" / "a.py").read_bytes() == b"a = 2\n"
+    assert not (consumer / "src" / "old.py").exists()
+    assert (consumer / "src" / "same.py").read_bytes() == b"same\n"
+
+
 def test_pull_paths_accepts_a_single_file_and_ignores_the_rest_of_its_directory(tmp_path: Path) -> None:
     store, consumer, producer = _pair(tmp_path)
     (producer / "src" / "a.py").write_bytes(b"a = 2\n")

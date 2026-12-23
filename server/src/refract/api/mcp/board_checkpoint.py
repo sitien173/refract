@@ -13,7 +13,7 @@ from refract.api.mcp.board import CASEFOLD_CLAIMS, _board, _fit, _invalid, _spil
 from refract.api.mcp.checkpoint_patch import write_patch
 from refract.api.mcp.responses import _render_payload
 from refract.api.mcp.tools import _annotations, _logged_request, _runtime, _tool
-from refract.board_handoffs import checkpoint_failure, pull, ready_workspace
+from refract.board_handoffs import capture_workspace, checkpoint_failure, pull, ready_workspace
 from refract.checkpoints import (
     CheckpointConflict,
     CheckpointMissing,
@@ -124,15 +124,16 @@ async def checkpoint(
         if op == "capture":
             if not label.strip():
                 raise _invalid("op=capture needs a label.", "Pass a label such as base, candidate, or accepted.")
-            capture_root, cache_name = root, "stat-cache.json"
+            workspace = None
             if source == "workspace":
                 if phase is None:
                     raise _invalid("source=workspace needs phase.", "Pass the phase whose workspace to capture.")
                 workspace = await ready_workspace(runtime.database, board, phase)
-                # The stat cache is keyed by path only, so each workspace root keeps its own file.
-                capture_root, cache_name = Path(workspace.root), f"stat-cache-{workspace.id}.json"
             policy = await board_tools._policy(runtime, root)
-            captured = await run_sync(capture, capture_root, store, policy, cache_name=cache_name)
+            if workspace is None:
+                captured = await run_sync(capture, root, store, policy)
+            else:
+                captured = await capture_workspace(runtime.database, workspace, store, policy)
             row = await run_db(
                 runtime.database.add_checkpoint, board.id, phase=phase, label=label.strip(),
                 manifest_sha=captured.manifest_sha, files=captured.files, bytes_=captured.bytes, source=source,

@@ -6,13 +6,15 @@ import asyncio
 import json
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
-from refract.checkpoints import CheckpointPolicy, capture
+from refract.board_handoffs import capture_workspace, handoff
+from refract.checkpoints import CheckpointPolicy, capture, load_manifest
 from refract.config import TargetConfig
 from refract.models import OrchestrationError
 from refract.runner import workspaces as workspaces_module
@@ -21,7 +23,7 @@ from refract.runtime import Runtime
 from refract.store.database import Database
 from tests.cli_stub import stub_cli
 from tests.orchestration_helpers import config as make_config
-from tests.orchestration_helpers import repository
+from tests.orchestration_helpers import git, repository
 
 pytestmark = pytest.mark.asyncio
 POLICY = CheckpointPolicy(max_bytes=10_000_000, max_file_bytes=1_000_000, exclude=())
@@ -149,14 +151,20 @@ async def test_a_failed_workspace_is_built_again_at_the_same_path(env: Env, monk
 
 async def test_cancelling_a_build_marks_the_workspace_failed(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     real = workspaces_module.materialize
+    started = threading.Event()
 
     def slow(store: Path, manifest_sha: str, dest: Path) -> int:
+        started.set()
         time.sleep(0.5)
         return real(store, manifest_sha, dest)
 
     monkeypatch.setattr(workspaces_module, "materialize", slow)
     build = asyncio.create_task(env.manager().prepare(env.board_id, 1))
-    await asyncio.sleep(0.1)
+    # Cancel only after the build reached materialize, so a loaded machine cannot cancel an earlier step.
+    deadline = time.monotonic() + 30
+    while not started.is_set() and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert started.is_set()
     build.cancel()
     with pytest.raises(asyncio.CancelledError):
         await build
@@ -449,3 +457,72 @@ async def test_after_a_restart_a_creating_workspace_is_built_again_and_a_ready_o
         assert (Path(ready.root) / "new.txt").is_file()
     finally:
         await second.runtime.close()
+
+
+# Review fixes: default-excluded paths of the base, and the base of a rebuilt workspace
+
+
+def _base_with_a_tracked_build_file(env: Env) -> None:
+    """Track build/config.py, which a capture outside Git skips, and make it part of the phase 1 base."""
+    (env.root / "build").mkdir()
+    (env.root / "build" / "config.py").write_bytes(b"MODE = 'base'\n")
+    git(env.root, "add", "build/config.py")
+    checkpoint = env.capture_base()
+    board = env.database.board_by_id(env.board_id)
+    env.database.update_phase(board.id, board.revision, 1, {"base_checkpoint": checkpoint})
+    env.checkpoint = checkpoint
+
+
+async def test_a_workspace_capture_keeps_the_base_files_under_a_default_excluded_directory(env: Env) -> None:
+    _base_with_a_tracked_build_file(env)
+    path = await env.manager().prepare(env.board_id, 1)
+    assert (path / "build" / "config.py").read_bytes() == b"MODE = 'base'\n"
+    (path / "build" / "config.py").write_bytes(b"MODE = 'worker'\n")
+    (path / "build" / "new.py").write_bytes(b"NEW = 1\n")
+    (path / "other").mkdir()
+    (path / "other" / "dist").mkdir()
+    (path / "other" / "dist" / "skipped.py").write_text("not in the base\n", encoding="utf-8")
+    workspace = env.database.workspace(env.board_id, 1)
+    assert workspace is not None
+    captured = await capture_workspace(env.database, workspace, env.store, POLICY)
+    entries = load_manifest(env.store, captured.manifest_sha)
+    assert {"build/config.py", "build/new.py"} <= set(entries)
+    assert "other/dist/skipped.py" not in entries
+    stored = (env.store / "objects" / entries["build/config.py"]["sha256"][:2] / entries["build/config.py"]["sha256"]).read_bytes()
+    assert stored == b"MODE = 'worker'\n"
+
+
+async def test_a_handoff_holds_the_edited_base_files_under_a_default_excluded_directory(live: Live) -> None:
+    _base_with_a_tracked_build_file(live.env)
+    first = await live.run()
+    assert first.state == "succeeded", first.result.error
+    workspace = live.runtime.database.workspace(live.env.board_id, 1)
+    assert workspace is not None
+    (Path(workspace.root) / "build" / "config.py").write_bytes(b"MODE = 'worker'\n")
+    (Path(workspace.root) / "build" / "new.py").write_bytes(b"NEW = 1\n")
+    board = live.runtime.database.board_by_id(live.env.board_id)
+    live.runtime.database.set_claims(board.id, board.revision, {1: ["build"]}, casefold=False)
+    board = live.runtime.database.board_by_id(live.env.board_id)
+    result = await handoff(live.runtime.database, board, 1, POLICY, job_id=first.id)
+    entries = load_manifest(live.env.store, result.checkpoint.manifest_sha)
+    assert sorted(entries) == ["build/config.py", "build/new.py"]
+    assert result.outside_claims == ()
+
+
+async def test_a_rebuilt_workspace_records_the_new_base_checkpoint(env: Env) -> None:
+    manager = env.manager()
+    await manager.prepare(env.board_id, 1)
+    workspace = env.database.workspace(env.board_id, 1)
+    assert workspace is not None and workspace.base_checkpoint == env.checkpoint
+    env.database.set_workspace_state(workspace.id, "failed")
+    (env.root / "later.txt").write_text("in the new base\n", encoding="utf-8")
+    newer = env.capture_base()
+    board = env.database.board_by_id(env.board_id)
+    env.database.update_phase(board.id, board.revision, 1, {"base_checkpoint": newer})
+    path = await manager.prepare(env.board_id, 1)
+    rebuilt = env.database.workspace(env.board_id, 1)
+    assert rebuilt is not None and rebuilt.state == "ready"
+    assert rebuilt.id == workspace.id
+    assert rebuilt.base_checkpoint == newer
+    assert newer != env.checkpoint
+    assert (path / "later.txt").is_file()

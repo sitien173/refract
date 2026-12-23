@@ -139,6 +139,9 @@ class BoardMethods:
     def set_workspace_state(self, workspace_id: str, state: WorkspaceState) -> None:
         workspaces.set_state(self._connection, workspace_id, state)
 
+    def set_workspace_base(self, workspace_id: str, base_checkpoint: str) -> None:
+        workspaces.set_base(self._connection, workspace_id, base_checkpoint)
+
     def add_pull(
         self, board_id: str, consumer_phase: int, producer_phase: int, checkpoint_id: str,
     ) -> None:

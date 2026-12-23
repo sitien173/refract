@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,8 @@ from typing import Any
 from refract.api.mcp.checkpoint_patch import write_patch
 from refract.checkpoints import (
     _MANIFEST_VERSION,  # pyright: ignore[reportPrivateUsage]
+    CASEFOLD_PATHS,
+    Capture,
     ChangedPath,
     CheckpointConflict,
     CheckpointError,
@@ -38,7 +39,7 @@ from refract.store.pool import run_db, run_sync
 from refract.store.workspaces import WorkspaceView
 
 # Claims compare case-insensitive paths on the platforms whose default file systems ignore case.
-CASEFOLD_CLAIMS = sys.platform in ("win32", "darwin")
+CASEFOLD_CLAIMS = CASEFOLD_PATHS
 HANDOFF_LABEL = "handoff"
 MAX_LISTED_PATHS = 20
 _BODY_PATHS = 50
@@ -118,9 +119,21 @@ def _claim_keys(claims: Sequence[str]) -> list[str]:
     return [claim_key(item.rstrip("/"), casefold=CASEFOLD_CLAIMS) for item in claims]
 
 
-def _capture_workspace(workspace: WorkspaceView, store: Path, policy: CheckpointPolicy) -> str:
+async def capture_workspace(
+    database: Database, workspace: WorkspaceView, store: Path, policy: CheckpointPolicy,
+) -> Capture:
+    """Capture a phase workspace with the file selection of its base.
+
+    A Git checkout lists tracked files under default-excluded directories such as build/. The workspace is not a Git
+    root, so the capture walks each such directory of the base too. Without it, an edited base file would look deleted.
+    """
+    base = await run_db(database.checkpoint, workspace.base_checkpoint)
+    base_paths = () if base is None else await run_sync(load_manifest, store, base.manifest_sha)
     # The stat cache is keyed by path only, so each workspace root keeps its own file.
-    return capture(Path(workspace.root), store, policy, cache_name=f"stat-cache-{workspace.id}.json").manifest_sha
+    return await run_sync(
+        capture, Path(workspace.root), store, policy,
+        cache_name=f"stat-cache-{workspace.id}.json", base_paths=base_paths,
+    )
 
 
 def _claimed_manifest(store: Path, manifest_sha: str, keys: Sequence[str]) -> tuple[str, int, int]:
@@ -165,7 +178,7 @@ async def handoff(
     store = checkpoint_store(database, board.project_id)
     claims = board.claims.get(phase, ())
     try:
-        full_sha = await run_sync(_capture_workspace, workspace, store, policy)
+        full_sha = (await capture_workspace(database, workspace, store, policy)).manifest_sha
         sha, files, size = await run_sync(_claimed_manifest, store, full_sha, _claim_keys(claims))
         outside = await _outside_claims(database, store, workspace, full_sha, claims, policy)
     except CheckpointError as exc:
@@ -235,6 +248,7 @@ async def pull(
     try:
         written = await run_sync(
             pull_paths, store, Path(workspace.root), source.manifest_sha, board.claims.get(from_phase, ()), exclude=policy.exclude,
+            casefold=CASEFOLD_CLAIMS,
         )
     except (CheckpointError, ValueError) as exc:
         raise checkpoint_failure(exc, "pull") from exc
@@ -257,7 +271,7 @@ async def diff_phase(
         if of_phase is None:
             workspace = await ready_workspace(database, board, phase)
             base_id = workspace.base_checkpoint
-            target_sha = await run_sync(_capture_workspace, workspace, store, policy)
+            target_sha = (await capture_workspace(database, workspace, store, policy)).manifest_sha
         else:
             view = _phase(board, of_phase)
             if view is None:
