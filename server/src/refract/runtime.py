@@ -100,10 +100,7 @@ class Runtime:
             environment_resolver=self.catalogs.resolve_target_environment,
             quota_reader=self.quotas.read,
         )
-        self.workspaces = WorkspaceManager(
-            self.database, self.database.results_dir.parent,
-            lambda root: self.catalogs.for_root(root).workspace_setup,
-        )
+        self.workspaces = WorkspaceManager(self.database, self.database.results_dir.parent)
         self.runner = JobRunner(
             self.database,
             self.target_executor,

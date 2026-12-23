@@ -183,3 +183,10 @@ Tests use the fake CLIs through `server/tests/launchers.py` and run in CI on Lin
 - Dependents build on handoffs that have not passed review. The stale-pull refresh and the checkout validation reduce this risk.
 - Inference: wave implement jobs of one plan run one at a time today, because the scheduler key is `(project_id, session, agent)` (`server/src/refract/runtime.py:279`) and each phase job uses the plan slug as `session` (`server/src/refract/runner/submission.py:188`). The session key change makes them parallel. Confirm this effect before release.
 - With more than 4 active jobs, a worker question can expire before the Coordinator answers it. The 4-job limit keeps the current ask-timeout rule.
+
+## Amendment 2026-12-23
+
+Two changes replace parts of the design above.
+
+- **No global setup config.** The `[[workspace_setup]]` table is removed. The daemon no longer copies paths or runs setup commands. A workspace holds only the files of the phase base checkpoint, and the worker installs dependencies from the project's lockfile in the workspace and reports the install as evidence. Why: workspace mode needs zero configuration, the lockfile is shared with the plan, and the host permission model already covers the commands that a worker runs. An ignored file such as `.env` stays in the checkout, and a validation command that needs it runs there at integration. A file above `max_file_bytes` fails the build with `invalid_state`.
+- **Removal at board DONE.** Setting the board to `DONE` removes every workspace of the board that is not `removed`, and the daemon start also removes the workspaces of `DONE` boards. Why: a workspace that stays after the board ends only uses disk space, and this makes the cleanup independent of the order of the phase writes. Setting a phase `done` still removes its workspace.

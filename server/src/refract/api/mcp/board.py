@@ -238,9 +238,17 @@ async def board_read(
     return _fit(payload, ("posts", "debt"), _spill_dir(runtime), f"board-{board.id}")
 
 
-async def _remove_workspaces(runtime: Runtime, board_id: str, done_phase: int | None) -> None:
-    """Remove the workspace of a phase that was set to done, and retry the removals that an earlier write left blocked."""
+async def _remove_workspaces(runtime: Runtime, board_id: str, done_phase: int | None, *, board_done: bool = False) -> None:
+    """Remove the workspace of a phase that was set to done, and retry the removals that an earlier write left blocked.
+
+    When the board is DONE, every workspace of the board that is not `removed` goes too.
+    """
     numbers: set[int] = {item.phase for item in await run_db(runtime.database.workspaces, "removing") if item.board_id == board_id}
+    if board_done:
+        numbers |= {
+            item.phase for item in await run_db(runtime.database.workspaces)
+            if item.board_id == board_id and item.state != "removed"
+        }
     if done_phase is not None:
         numbers.add(done_phase)
     for number in sorted(numbers):
@@ -324,7 +332,7 @@ async def board_write(
         else:
             number = _phase_number(data.get("phase"), "data.phase")
             board = await run_db(database.release_claims, current.id, expected_revision, number)
-        await _remove_workspaces(runtime, board.id, done_phase)
+        await _remove_workspaces(runtime, board.id, done_phase, board_done=board.status == "DONE")
     return _render_payload(
         {"board": _summary(board)},
         applied=("Board write", board.id, "Read the board with board_read; do not repeat the write."),

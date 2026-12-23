@@ -1,17 +1,12 @@
-"""Workspace manager: build, setup commands, job working directory, removal, and recovery."""
+"""Workspace manager: build from the base checkpoint, job working directory, removal, and recovery."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
 import shutil
-import subprocess
 import sys
-import threading
 import time
-from collections.abc import Sequence
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,9 +14,9 @@ import pytest_asyncio
 
 from refract.checkpoints import CheckpointPolicy, capture
 from refract.config import TargetConfig
-from refract.config.workspace_setup import SetupCommand, WorkspaceSetup
 from refract.models import OrchestrationError
-from refract.runner.workspaces import WorkspaceManager, WorkspaceSetupError
+from refract.runner import workspaces as workspaces_module
+from refract.runner.workspaces import WorkspaceManager
 from refract.runtime import Runtime
 from refract.store.database import Database
 from tests.cli_stub import stub_cli
@@ -56,32 +51,23 @@ class Env:
         board = self.database.update_phase(board.id, board.revision, 1, {"base_checkpoint": self.checkpoint})
         self.board_id = board.id
 
-    def capture_base(self) -> str:
-        captured = capture(self.root, self.store, POLICY)
+    def capture_base(self, policy: CheckpointPolicy = POLICY) -> str:
+        captured = capture(self.root, self.store, policy)
         row = self.database.add_checkpoint(
             self.database.board(self.project.id, "plan").id, phase=1, label="base",
             manifest_sha=captured.manifest_sha, files=captured.files, bytes_=captured.bytes,
         )
         return row.id
 
-    def manager(self, *setups: WorkspaceSetup, **options: float) -> WorkspaceManager:
-        def setup_for(_root: Path) -> Sequence[WorkspaceSetup]:
-            return setups
+    def use_base_with_a_large_file(self) -> None:
+        """Capture a new phase 1 base in which `big.bin` is above max_file_bytes, so it has no stored content."""
+        (self.root / "big.bin").write_bytes(b"x" * 5000)
+        checkpoint = self.capture_base(CheckpointPolicy(max_bytes=10_000_000, max_file_bytes=1000, exclude=()))
+        board = self.database.board_by_id(self.board_id)
+        self.database.update_phase(board.id, board.revision, 1, {"base_checkpoint": checkpoint})
 
-        return WorkspaceManager(self.database, self.home, setup_for, **options)
-
-    def setup(self, *commands: Sequence[str], copy: Sequence[str] = (), timeout_s: int = 60, root: Path | None = None) -> WorkspaceSetup:
-        return WorkspaceSetup(
-            root=(root or self.root).as_posix(), copy=tuple(copy),
-            commands=tuple(SetupCommand(cwd=".", argv=tuple(argv)) for argv in commands), timeout_s=timeout_s,
-        )
-
-
-def py(code: str) -> list[str]:
-    return [sys.executable, "-c", code]
-
-
-APPEND = "from pathlib import Path; Path('setup-runs.txt').open('a').write('{}\\n')"
+    def manager(self, **options: float) -> WorkspaceManager:
+        return WorkspaceManager(self.database, self.home, **options)
 
 
 @pytest.fixture
@@ -94,178 +80,93 @@ def env(tmp_path: Path):
 # Task 1: prepare
 
 
-async def test_prepare_builds_the_phase_base_without_secrets_and_runs_each_command_once(env: Env) -> None:
-    manager = env.manager(env.setup(py(APPEND.format("one")), py(APPEND.format("two"))))
-    path = await manager.prepare(env.board_id, 1, env.root)
+async def test_prepare_builds_the_phase_base_without_secrets_or_ignored_files(env: Env) -> None:
+    path = await env.manager().prepare(env.board_id, 1)
     assert path.parent == env.home / "ws"
     assert len(path.name) == 12 and int(path.name, 16) >= 0
     assert (path / "README.md").read_text(encoding="utf-8") == "edited, not committed\n"
     assert (path / "new.txt").read_text(encoding="utf-8") == "untracked\n"
     assert not (path / ".env").exists()
     assert not (path / "local").exists()
-    assert (path / "setup-runs.txt").read_text(encoding="utf-8").split() == ["one", "two"]
     workspace = env.database.workspace(env.board_id, 1)
     assert workspace is not None and workspace.state == "ready" and workspace.root == str(path)
     assert workspace.base_checkpoint == env.checkpoint
-
-
-async def test_prepare_copies_only_the_configured_paths_from_the_checkout(env: Env) -> None:
-    manager = env.manager(env.setup(copy=[".env", "local"]))
-    path = await manager.prepare(env.board_id, 1, env.root)
-    assert path != env.root
-    assert (path / ".env").read_text(encoding="utf-8") == "TOKEN=secret\n"
-    assert (path / "local" / "data.txt").read_text(encoding="utf-8") == "ignored data\n"
     assert (env.root / ".env").read_text(encoding="utf-8") == "TOKEN=secret\n"
 
 
-async def test_a_ready_workspace_is_reused_and_its_commands_do_not_run_again(env: Env) -> None:
-    manager = env.manager(env.setup(py(APPEND.format("once"))))
-    first = await manager.prepare(env.board_id, 1, env.root)
+async def test_a_ready_workspace_is_reused_and_keeps_the_worker_edits(env: Env) -> None:
+    manager = env.manager()
+    first = await manager.prepare(env.board_id, 1)
     (first / "worker-edit.txt").write_text("kept\n", encoding="utf-8")
-    second = await manager.prepare(env.board_id, 1, env.root)
+    second = await manager.prepare(env.board_id, 1)
     assert second == first
     assert (first / "worker-edit.txt").read_text(encoding="utf-8") == "kept\n"
-    assert (first / "setup-runs.txt").read_text(encoding="utf-8").split() == ["once"]
 
 
 async def test_concurrent_prepares_of_one_phase_build_one_workspace(env: Env) -> None:
-    manager = env.manager(env.setup(py(APPEND.format("once"))))
-    paths = await asyncio.gather(*(manager.prepare(env.board_id, 1, env.root) for _ in range(3)))
+    manager = env.manager()
+    paths = await asyncio.gather(*(manager.prepare(env.board_id, 1) for _ in range(3)))
     assert len(set(paths)) == 1
-    assert (paths[0] / "setup-runs.txt").read_text(encoding="utf-8").split() == ["once"]
+    assert len(env.database.workspaces()) == 1
 
 
-async def test_setup_entries_match_the_project_root_after_normalization(env: Env) -> None:
-    other = env.setup(py(APPEND.format("other")), root=env.root.parent / "elsewhere")
-    spelled = env.setup(py(APPEND.format("mine")), root=env.root / "." / ".." / env.root.name)
-    manager = env.manager(other, spelled)
-    path = await manager.prepare(env.board_id, 1, env.root)
-    assert (path / "setup-runs.txt").read_text(encoding="utf-8").split() == ["mine"]
-
-
-async def test_a_phase_without_a_setup_entry_is_built_from_the_checkpoint_alone(env: Env) -> None:
-    path = await env.manager().prepare(env.board_id, 1, env.root)
-    assert (path / "new.txt").is_file()
-    workspace = env.database.workspace(env.board_id, 1)
-    assert workspace is not None and workspace.state == "ready"
-
-
-async def test_a_failing_command_fails_the_build_and_names_command_code_and_log(env: Env) -> None:
-    failing = py("import sys; print('boom output'); sys.exit(3)")
-    skipped = py(APPEND.format("never"))
-    manager = env.manager(env.setup(py(APPEND.format("first")), failing, skipped))
-    with pytest.raises(WorkspaceSetupError) as caught:
-        await manager.prepare(env.board_id, 1, env.root)
-    error = caught.value
-    assert error.command == tuple(failing)
-    assert error.exit_code == 3
-    assert error.log_path.is_file() and error.log_path.parent == env.home / "ws"
-    assert "boom output" in error.log_path.read_text(encoding="utf-8")
-    assert str(error.log_path) in str(error) and "3" in str(error) and failing[0] in str(error)
-    workspace = env.database.workspace(env.board_id, 1)
-    assert workspace is not None and workspace.state == "failed"
-    assert (Path(workspace.root) / "setup-runs.txt").read_text(encoding="utf-8").split() == ["first"]
-
-
-async def test_a_command_over_its_timeout_is_stopped_and_fails_the_build(env: Env) -> None:
-    slow = py("import time; time.sleep(60)")
-    manager = env.manager(env.setup(slow, timeout_s=1))
-    started = time.monotonic()
-    with pytest.raises(WorkspaceSetupError) as caught:
-        await manager.prepare(env.board_id, 1, env.root)
-    assert time.monotonic() - started < 30
-    assert caught.value.command == tuple(slow)
-    assert caught.value.exit_code is None
-    assert "timed out" in str(caught.value)
-    workspace = env.database.workspace(env.board_id, 1)
-    assert workspace is not None and workspace.state == "failed"
-
-
-async def test_a_cancel_event_stops_a_running_command_and_fails_the_build(env: Env) -> None:
-    cancel = threading.Event()
-    manager = env.manager(env.setup(py("import time; time.sleep(60)")))
-    build = asyncio.create_task(manager.prepare(env.board_id, 1, env.root, cancel))
-    await asyncio.sleep(1.0)
-    started = time.monotonic()
-    cancel.set()
+async def test_a_base_with_a_file_above_max_file_bytes_fails_the_build_and_names_the_fix(env: Env) -> None:
+    env.use_base_with_a_large_file()
     with pytest.raises(OrchestrationError) as caught:
-        await asyncio.wait_for(build, 30)
-    assert time.monotonic() - started < 15
-    assert "was cancelled" in str(caught.value)
+        await env.manager().prepare(env.board_id, 1)
+    assert caught.value.code == "invalid_state"
+    assert "big.bin" in str(caught.value)
+    assert "[checkpoint] exclude" in caught.value.next_action
+    assert "max_file_bytes" in caught.value.next_action
+    assert "capture a new phase base checkpoint" in caught.value.next_action
     workspace = env.database.workspace(env.board_id, 1)
     assert workspace is not None and workspace.state == "failed"
 
 
-def _files(root: Path, files: dict[str, str]) -> Path:
-    for name, text in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    return root
+async def test_a_failed_workspace_is_built_again_at_the_same_path(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = workspaces_module.materialize
+    calls: list[Path] = []
 
+    def flaky(store: Path, manifest_sha: str, dest: Path) -> int:
+        calls.append(dest)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(store, manifest_sha, dest)
 
-def _link_dir(link: Path, target: Path) -> None:
-    """A directory symlink on POSIX, and a junction on Windows, which needs no privilege."""
-    if os.name != "nt":
-        link.symlink_to(target, target_is_directory=True)
-    else:
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
-
-
-async def test_the_copy_replaces_a_linked_destination_and_leaves_its_target_alone(tmp_path: Path) -> None:
-    checkout = _files(tmp_path / "checkout", {"cache/a.txt": "new\n", "deps/sub/b.txt": "new\n"})
-    outside = _files(tmp_path / "outside", {"a.txt": "keep\n", "b.txt": "keep\n"})
-    workspace = tmp_path / "workspace"
-    (workspace / "deps").mkdir(parents=True)
-    _link_dir(workspace / "cache", outside)
-    _link_dir(workspace / "deps" / "sub", outside)
-    WorkspaceManager._copy(checkout, workspace, ["cache", "deps"])
-    for path in (workspace / "cache", workspace / "deps" / "sub"):
-        assert not path.is_symlink() and not os.path.isjunction(path)
-    assert (workspace / "cache" / "a.txt").read_text(encoding="utf-8") == "new\n"
-    assert (workspace / "deps" / "sub" / "b.txt").read_text(encoding="utf-8") == "new\n"
-    assert sorted(path.name for path in outside.iterdir()) == ["a.txt", "b.txt"]
-    assert (outside / "a.txt").read_text(encoding="utf-8") == "keep\n"
-    assert (outside / "b.txt").read_text(encoding="utf-8") == "keep\n"
-
-
-async def test_the_copy_refuses_a_path_under_a_linked_workspace_directory(tmp_path: Path) -> None:
-    checkout = _files(tmp_path / "checkout", {"vendor/lib/c.txt": "new\n"})
-    outside = _files(tmp_path / "outside", {"lib/c.txt": "keep\n"})
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    _link_dir(workspace / "vendor", outside)
-    with pytest.raises(OSError, match="under a symlink or junction: vendor"):
-        WorkspaceManager._copy(checkout, workspace, ["vendor/lib"])
-    assert (outside / "lib" / "c.txt").read_text(encoding="utf-8") == "keep\n"
-
-
-async def test_a_command_that_does_not_exist_fails_the_build_with_a_log(env: Env) -> None:
-    manager = env.manager(env.setup(["refract-no-such-command-xyz", "install"]))
-    with pytest.raises(WorkspaceSetupError) as caught:
-        await manager.prepare(env.board_id, 1, env.root)
-    assert caught.value.exit_code is None
-    assert "not found" in str(caught.value)
-    assert env.database.workspace(env.board_id, 1).state == "failed"
-
-
-async def test_a_failed_workspace_is_built_again_at_the_same_path_after_the_fix(env: Env) -> None:
-    broken = env.manager(env.setup(py("import sys; sys.exit(1)")))
-    with pytest.raises(WorkspaceSetupError):
-        await broken.prepare(env.board_id, 1, env.root)
+    monkeypatch.setattr(workspaces_module, "materialize", flaky)
+    manager = env.manager()
+    with pytest.raises(OrchestrationError, match="disk full") as caught:
+        await manager.prepare(env.board_id, 1)
+    assert caught.value.code == "invalid_state"
     failed = env.database.workspace(env.board_id, 1)
-    assert failed is not None
-    fixed = env.manager(env.setup(py(APPEND.format("fixed"))))
-    path = await fixed.prepare(env.board_id, 1, env.root)
+    assert failed is not None and failed.state == "failed"
+    path = await manager.prepare(env.board_id, 1)
     assert str(path) == failed.root
-    assert (path / "setup-runs.txt").read_text(encoding="utf-8").split() == ["fixed"]
+    assert (path / "new.txt").is_file()
     assert env.database.workspace(env.board_id, 1).state == "ready"
     assert len(env.database.workspaces()) == 1
 
 
+async def test_cancelling_a_build_marks_the_workspace_failed(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = workspaces_module.materialize
+
+    def slow(store: Path, manifest_sha: str, dest: Path) -> int:
+        time.sleep(0.5)
+        return real(store, manifest_sha, dest)
+
+    monkeypatch.setattr(workspaces_module, "materialize", slow)
+    build = asyncio.create_task(env.manager().prepare(env.board_id, 1))
+    await asyncio.sleep(0.1)
+    build.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await build
+    workspace = env.database.workspace(env.board_id, 1)
+    assert workspace is not None and workspace.state == "failed"
+
+
 async def test_a_phase_without_a_base_checkpoint_is_refused(env: Env) -> None:
     with pytest.raises(Exception, match="base_checkpoint") as caught:
-        await env.manager().prepare(env.board_id, 2, env.root)
+        await env.manager().prepare(env.board_id, 2)
     assert getattr(caught.value, "code", "") == "invalid_request"
     assert env.database.workspace(env.board_id, 2) is None
 
@@ -278,17 +179,10 @@ RESULT = json.dumps({"type": "result", "subtype": "success", "result": "worker f
 class Live:
     """A runtime with a claude fake CLI that records its working directory, and a board in the same database."""
 
-    def __init__(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, commands: Sequence[Sequence[str]] = (), *, parallel: bool = True,
-    ) -> None:
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, parallel: bool = True) -> None:
         self.record = tmp_path / "record.json"
         stub_cli(monkeypatch, tmp_path, "claude", [RESULT], record=self.record)
-        root = (tmp_path / "project").resolve()
-        entry = WorkspaceSetup(
-            root=root.as_posix(), commands=tuple(SetupCommand(cwd=".", argv=tuple(argv)) for argv in commands), timeout_s=60,
-        )
-        base = make_config(tmp_path / "home", (TargetConfig(id="primary", backend="claude"),))
-        self.runtime = Runtime(replace(base, workspace_setup=(entry,) if commands else ()))
+        self.runtime = Runtime(make_config(tmp_path / "home", (TargetConfig(id="primary", backend="claude"),)))
         self.env = Env(tmp_path, parallel=parallel, database=self.runtime.database)
 
     async def run(self, phase: int | None = 1, session: str = "plan"):
@@ -301,7 +195,7 @@ class Live:
 
 @pytest_asyncio.fixture
 async def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    value = Live(tmp_path, monkeypatch, [py(APPEND.format("setup"))])
+    value = Live(tmp_path, monkeypatch)
     await value.runtime.start()
     yield value
     await value.runtime.close()
@@ -315,31 +209,34 @@ async def test_a_phase_job_of_a_workspaces_board_runs_in_the_workspace(live: Liv
     assert workspace is not None and workspace.state == "ready" and root == workspace.root
     assert live.recorded_cwd() == Path(root).resolve()
     assert live.recorded_cwd() != live.env.root
-    assert (Path(root) / "setup-runs.txt").read_text(encoding="utf-8").split() == ["setup"]
-    assert not (live.env.root / "setup-runs.txt").exists()
+    assert (Path(root) / "new.txt").read_text(encoding="utf-8") == "untracked\n"
+    assert not (Path(root) / ".env").exists()
+    assert not (Path(root) / "local").exists()
+    assert (live.env.root / ".env").is_file()
 
 
-async def test_a_second_job_of_the_phase_keeps_the_workspace_and_skips_setup(live: Live) -> None:
+async def test_a_second_job_of_the_phase_keeps_the_workspace(live: Live) -> None:
     first = await live.run()
     second = await live.run()
     roots = {live.runtime.database.job_record(job.id)["workspace_root"] for job in (first, second)}
     assert len(roots) == 1 and None not in roots
-    assert (Path(roots.pop()) / "setup-runs.txt").read_text(encoding="utf-8").split() == ["setup"]
+    assert (Path(roots.pop()) / "new.txt").is_file()
+    assert len(live.runtime.database.workspaces()) == 1
 
 
-async def test_a_failed_setup_fails_the_job_before_any_worker_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    failing = py("import sys; print('install broke'); sys.exit(7)")
-    value = Live(tmp_path, monkeypatch, [failing])
+async def test_a_base_with_a_file_above_max_file_bytes_fails_the_job_before_any_worker_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = Live(tmp_path, monkeypatch)
     await value.runtime.start()
     try:
+        value.env.use_base_with_a_large_file()
         job = await value.run()
         assert job.state == "failed"
         assert job.result.failure_kind == "request_fatal"
+        assert "big.bin" in job.result.error
         workspace = value.runtime.database.workspace(value.env.board_id, 1)
         assert workspace is not None and workspace.state == "failed"
-        log_path = Path(workspace.root).with_name(Path(workspace.root).name + ".setup.log")
-        assert failing[0] in job.result.error and "7" in job.result.error and str(log_path) in job.result.error
-        assert "install broke" in log_path.read_text(encoding="utf-8")
         # A capability probe may run the CLI; the worker never got the prompt.
         assert not value.record.exists() or "do the work" not in json.loads(value.record.read_text(encoding="utf-8"))["stdin"]
         assert value.runtime.database.job_record(job.id)["workspace_root"] is None
@@ -393,10 +290,10 @@ async def test_open_host_job_and_unbased_submit_still_work_on_a_wave_board(tmp_p
 
 async def _ready(env: Env, **options: float) -> tuple[WorkspaceManager, Path]:
     manager = env.manager(**{"remove_delay_s": 0.0, **options})
-    return manager, await manager.prepare(env.board_id, 1, env.root)
+    return manager, await manager.prepare(env.board_id, 1)
 
 
-async def test_remove_deletes_the_workspace_and_its_log_and_sets_removed(env: Env) -> None:
+async def test_remove_deletes_the_workspace_and_sets_removed(env: Env) -> None:
     manager, path = await _ready(env)
     (path / "ro.txt").write_text("read only\n", encoding="utf-8")
     (path / "ro.txt").chmod(0o444)
@@ -485,10 +382,43 @@ async def test_recover_fails_unfinished_builds_and_finishes_blocked_removals(env
     assert env.database.workspace(env.board_id, 1).state == "removed" and not ready.exists()
 
 
+def _second_board(env: Env) -> str:
+    """A second active board of the project, with a base checkpoint on phase 1."""
+    board = env.database.create_board(
+        env.project.id, "other", [{"number": 1, "title": "P1", "files": [], "depends_on": []}],
+    )
+    captured = capture(env.root, env.store, POLICY)
+    row = env.database.add_checkpoint(
+        board.id, phase=1, label="base", manifest_sha=captured.manifest_sha, files=captured.files, bytes_=captured.bytes,
+    )
+    env.database.update_phase(board.id, board.revision, 1, {"base_checkpoint": row.id})
+    return board.id
+
+
+async def test_recover_removes_the_workspaces_of_a_done_board_and_keeps_those_of_an_active_board(env: Env) -> None:
+    manager = env.manager(remove_delay_s=0.0)
+    other_id = _second_board(env)
+    done_ready = await manager.prepare(env.board_id, 1)
+    done_failed = env.home / "ws" / "abcdef012345"
+    done_failed.mkdir(parents=True)
+    (done_failed / "partial.txt").write_text("half built\n", encoding="utf-8")
+    row = env.database.create_workspace(env.board_id, 2, str(done_failed), env.checkpoint)
+    env.database.set_workspace_state(row.id, "failed")
+    active = await manager.prepare(other_id, 1)
+    board = env.database.board_by_id(env.board_id)
+    env.database.write_board_state(board.id, board.revision, status="DONE")
+
+    manager.recover()
+
+    assert env.database.workspace(env.board_id, 1).state == "removed" and not done_ready.exists()
+    assert env.database.workspace(env.board_id, 2).state == "removed" and not done_failed.exists()
+    assert env.database.workspace(other_id, 1).state == "ready" and active.is_dir()
+
+
 async def test_after_a_restart_a_creating_workspace_is_built_again_and_a_ready_one_keeps_its_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    first = Live(tmp_path, monkeypatch, [py(APPEND.format("setup"))])
+    first = Live(tmp_path, monkeypatch)
     await first.runtime.start()
     kept = await first.run(phase=1)
     assert kept.state == "succeeded", kept.result.error
@@ -512,10 +442,10 @@ async def test_after_a_restart_a_creating_workspace_is_built_again_and_a_ready_o
         assert again.state == "succeeded", again.result.error
         rebuilt = second.runtime.database.workspace(first.env.board_id, 2)
         assert rebuilt.state == "ready" and rebuilt.root == str(half)
-        assert (half / "setup-runs.txt").read_text(encoding="utf-8").split() == ["setup"]
+        assert (half / "new.txt").is_file()
         same = await second.run(phase=1)
         assert same.state == "succeeded", same.result.error
         assert second.runtime.database.job_record(same.id)["workspace_root"] == ready.root
-        assert (Path(ready.root) / "setup-runs.txt").read_text(encoding="utf-8").split() == ["setup"]
+        assert (Path(ready.root) / "new.txt").is_file()
     finally:
         await second.runtime.close()

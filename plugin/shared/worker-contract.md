@@ -102,6 +102,13 @@ When the phase request says that you run in a workspace, your working directory 
 your own copy of the project, and other workers cannot see your files:
 
 - Run only the checks in `Done When`, and edit only your claimed paths.
+- A workspace holds only the base checkpoint files, so it has no installed
+  dependencies. This is the exception to the Waves rule against dependency
+  installs: when the workspace has none, first run the install that the project's
+  lockfile names (for example `pnpm install --frozen-lockfile`, `npm ci`, or
+  `uv sync`) and report it as evidence. Run no repository-wide formatter or full
+  test suite. When a check needs an ignored file such as `.env`, say so in your
+  notes: the Coordinator runs it in the checkout.
 - `refract board handoff` publishes a snapshot of your claimed paths. Run it when
   a dependent phase can use your files. It prints the checkpoint, the post ID,
   and the changed paths outside your claims, which are not in the snapshot. The

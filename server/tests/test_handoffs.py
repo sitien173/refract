@@ -428,7 +428,7 @@ async def test_no_final_handoff_for_a_reviewer_a_failed_job_or_a_wave_board(tmp_
 
 async def _workspace(runtime, base: dict, phase: int, files: dict[str, bytes], state: str = "ready") -> Path:
     board = runtime.database.board(runtime.resolve_project(base["path"]).id, base["slug"])
-    root = tree(runtime.database.results_dir.parent / "ws" / f"p{phase}", files)
+    root = tree(runtime.database.results_dir.parent / "ws" / f"{base['slug']}-p{phase}", files)
     created = runtime.database.create_workspace(board.id, phase, str(root), "base-checkpoint")
     runtime.database.set_workspace_state(created.id, state)
     return root
@@ -473,10 +473,8 @@ async def test_setting_a_phase_done_removes_its_workspace_and_leaves_the_others(
         _project, base = await _plan(client, tmp_path)
         roots = {phase: await _workspace(runtime, base, phase, PROJECT_FILES) for phase in (1, 2)}
         board_id = runtime.database.board(runtime.resolve_project(base["path"]).id, SLUG).id
-        log = roots[1].with_name(roots[1].name + ".setup.log")
-        log.write_text("setup\n", encoding="utf-8")
         assert "error" not in await _done(client, base, 1)
-        assert not roots[1].exists() and not log.exists() and roots[2].is_dir()
+        assert not roots[1].exists() and roots[2].is_dir()
         assert [runtime.database.workspace(board_id, phase).state for phase in (1, 2)] == ["removed", "ready"]
 
 
@@ -499,6 +497,28 @@ async def test_a_blocked_removal_leaves_removing_and_the_next_board_write_retrie
         revision = (await _call(client, "board_read", base))["board"]["revision"]
         await _call(client, "board_write", {**base, "op": "phase", "expected_revision": revision, "data": {"number": 2, "summary": "next write"}})
         assert runtime.database.workspace(board_id, 1).state == "removed" and not root.exists()
+
+
+@pytest.mark.asyncio
+async def test_setting_the_board_done_removes_every_remaining_workspace_and_leaves_other_boards_alone(tmp_path, monkeypatch):
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        _project, base = await _plan(client, tmp_path)
+        other = {**base, "slug": "other-plan"}
+        await _call(client, "board_write", {
+            **other, "op": "create", "data": {"phases": [{"number": 1, "title": "Other", "files": ["src"], "depends_on": []}]},
+        })
+        ready = await _workspace(runtime, base, 1, PROJECT_FILES)
+        failed = await _workspace(runtime, base, 2, PROJECT_FILES, state="failed")
+        kept = await _workspace(runtime, other, 1, PROJECT_FILES)
+        project_id = runtime.resolve_project(base["path"]).id
+        board_id = runtime.database.board(project_id, SLUG).id
+        other_id = runtime.database.board(project_id, "other-plan").id
+        revision = (await _call(client, "board_read", base))["board"]["revision"]
+        written = await _call(client, "board_write", {**base, "op": "state", "expected_revision": revision, "data": {"status": "DONE"}})
+        assert "error" not in written
+        assert not ready.exists() and not failed.exists() and kept.is_dir()
+        assert [runtime.database.workspace(board_id, phase).state for phase in (1, 2)] == ["removed", "removed"]
+        assert runtime.database.workspace(other_id, 1).state == "ready"
 
 
 @pytest.mark.asyncio

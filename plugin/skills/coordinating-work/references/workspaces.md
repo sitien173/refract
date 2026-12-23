@@ -24,13 +24,13 @@ A plan runs in workspace mode when its `PLAN.md` header has
 
 ## Model
 
-Each board phase gets its own copy of the project in
-`REFRACT_HOME/ws/<12-hex>/`. The server builds it from the phase `base`
-checkpoint before the first job of the phase, copies the `copy` paths of the
-matching global `[[workspace_setup]]` entry, and runs its setup commands. Every
-job bound to the phase, worker or review, runs in that workspace. `board_read`
-lists each workspace as `{phase, state, root, base_checkpoint}`, and `state` is
-`creating`, `ready`, `failed`, `removing`, or `removed`.
+Each board phase gets its own copy of the project in `REFRACT_HOME/ws/<12-hex>/`.
+The server builds it from the phase `base` checkpoint before the first job of
+the phase. It copies no path and runs no setup command, so the workspace holds
+only the base checkpoint files: no installed dependencies, no ignored files such
+as `.env`. Every job bound to the phase, worker or review, runs there.
+`board_read` lists each workspace as `{phase, state, root, base_checkpoint}`, and
+`state` is `creating`, `ready`, `failed`, `removing`, or `removed`.
 
 - A workspace is not a Git checkout, and nothing here uses Git. Tools that read
   Git state can behave differently in it.
@@ -51,8 +51,11 @@ lists each workspace as `{phase, state, root, base_checkpoint}`, and `state` is
 Add these rules to every phase prompt of a `workspaces` plan, and the contracts
 in `worker-contract.md` apply:
 
-- You run in your own workspace. Run only the phase `Worker Checks`, and no
-  repository-wide formatter, dependency install, or full test suite.
+- You run in your own workspace. Run only the phase `Worker Checks`. If the
+  workspace has no installed dependencies, first run the install that the
+  project's lockfile names (for example `pnpm install --frozen-lockfile`, `npm ci`,
+  or `uv sync`) and report it as evidence. Run no repository-wide formatter or
+  full test suite.
 - Edit only the claimed paths of your phase.
 - Do the tasks that need no dependency first. Then run
   `refract board pull --phase <M>` for each dependency M. It returns
@@ -84,11 +87,12 @@ in `worker-contract.md` apply:
    finish." Set the phase `implementing`.
 5. **Gate.** When a job ends with `TASK_COMPLETE`, capture a `candidate` with
    `source=workspace`. Apply the Gate 2 table and run phase validation in the
-   workspace `root` from `board_read`. Then run Gate 3 for `phase=<N>`: its
-   review and `FIX:` jobs run in the same workspace, and each `FIX:` job gets a
-   `candidate` capture before and after it. When both gates pass, capture
-   `accepted` with `source=workspace`, record it as `impl_checkpoint`, and set the
-   phase `accepted`.
+   workspace `root` from `board_read`. A validation command that needs an ignored
+   file such as `.env` runs in the checkout at step 7 instead. Then run Gate 3
+   for `phase=<N>`: its review and `FIX:` jobs run in the same workspace, and
+   each `FIX:` job gets a `candidate` capture before and after it. When both
+   gates pass, capture `accepted` with `source=workspace`, record it as
+   `impl_checkpoint`, and set the phase `accepted`.
 6. **Refresh.** When `board_read` lists a `stale_pulls` row for phase N, a
    dependency published a newer handoff. With no job of phase N active, call
    `checkpoint op=pull` with `phase=N` and `from_phase=M`, then run the phase
@@ -131,7 +135,7 @@ holds no job slot: a full set of waiting phases cannot deadlock.
 
 | Case | Handling |
 |---|---|
-| A setup command fails or exceeds its `timeout_s` | The job fails with `request_fatal`. The error names the command, the exit code, and the log path, and the workspace becomes `failed`. Report it: the user fixes the global config. Then `submit(from_job)` builds the workspace again. |
+| A workspace build fails | The job fails with `request_fatal`, and the workspace becomes `failed`. For a file above `max_file_bytes`, the error names the paths: exclude them in `[checkpoint] exclude` or raise `max_file_bytes`, capture a new base, and submit again. |
 | The daemon restarts while a workspace is `creating` | The daemon deletes it and sets `failed`. The next job builds it again. A `ready` workspace stays. |
 | A worker pulls a phase with no handoff | `invalid_state`. The worker ends with `NEXT: WAITING phase:<M>`. |
 | A worker pulls a phase that is not a dependency, or a job outside a workspace runs `refract board handoff` | `invalid_request`. |
@@ -143,4 +147,4 @@ holds no job slot: a full set of waiting phases cannot deadlock.
 | The restore refuses because a user changed a claimed path | List the paths and ask the user. Do not widen the paths. |
 | The restore refuses because a checkout job is queued or running | A phase job counts until its workspace is built. Wait for it to start or end, then restore again. |
 | A locked file stops a removal on Windows | The workspace becomes `removing`. The daemon tries again at start and at the next board write, and `board_read` lists the path. |
-| A phase fails or is blocked | Its workspace stays for inspection until the board is `DONE`. |
+| A phase fails or is blocked | Its workspace stays for inspection. Setting the board `DONE` removes it. |

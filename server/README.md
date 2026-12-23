@@ -124,30 +124,6 @@ A changed path that matches `patch_exclude` stays in `checkpoint op=diff` `chang
 patch_exclude = ["server/src/refract/dashboard_static/app/"]
 ```
 
-### `[[workspace_setup]]`
-
-A board phase of a plan with `**Parallel:** workspaces` runs in its own copy of the project under `REFRACT_HOME/ws/<12-hex>/`. Before the first job of the phase, the daemon builds the copy from the phase `base` checkpoint, then applies the `[[workspace_setup]]` entry whose `root` is the project root. Only `~/.refract/config.toml` accepts this table: a project `.refract/config.toml` that sets it fails validation. The `copy` paths and the commands never go into a job record.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `root` | required | The project root that the entry applies to. |
-| `copy` | `[]` | Project-relative files or directories that the daemon copies from the checkout into the workspace, such as an ignored `.env.example`. A missing path is skipped. A path that is absolute or has `..` fails validation. |
-| `commands` | `[]` | Setup commands run in order after the copy. Each has `cwd`, a project-relative directory, and `argv`, a list of strings. A command runs with `shell=False`; its output goes to `REFRACT_HOME/ws/<12-hex>.setup.log`. |
-| `timeout_s` | `900` | Seconds that each command may run. Setup runs before the first attempt, so it does not count against the job timeout. |
-
-A command that exits with a non-zero code, times out, or does not start fails the job with `request_fatal`. The error names the command, the exit code, and the log path, and the workspace becomes `failed`. After the global config is fixed, `submit(from_job)` builds the workspace again.
-
-```toml
-[[workspace_setup]]
-root = "/path/to/example-project"
-copy = [".env.example"]
-timeout_s = 900
-
-[[workspace_setup.commands]]
-cwd = "."
-argv = ["replace-me", "install"]
-```
-
 ### `[telegram]`
 
 Set `user_id` to a positive Telegram user ID to allow that user to answer session questions. The bot also needs `REFRACT_TELEGRAM_BOT_TOKEN` at daemon startup.
@@ -360,7 +336,7 @@ The server sets each post author from the worker token or the MCP caller, never 
 
 ### Phase workspaces
 
-A board whose state key `parallel` is `workspaces` runs each phase job, worker or review, in its own workspace. This mode needs Executor `external`: `open_host_job` returns `invalid_request` on such a board, and `submit(phase=N)` returns it for a phase with no `base_checkpoint`. The workspace states are `creating`, `ready`, `failed`, `removing`, and `removed`. A workspace holds the uncommitted files of the `base` checkpoint and uses no Git. A daemon restart deletes a `creating` workspace and sets `failed`, and keeps a `ready` one. `board_write op=phase` with `status=done` removes the workspace of the phase. A locked file sets `removing`, and the daemon tries again at start and at the next board write.
+A board whose state key `parallel` is `workspaces` runs each phase job, worker or review, in its own workspace. This mode needs Executor `external`: `open_host_job` returns `invalid_request` on such a board, and `submit(phase=N)` returns it for a phase with no `base_checkpoint`. The workspace states are `creating`, `ready`, `failed`, `removing`, and `removed`. A workspace lives in `REFRACT_HOME/ws/<12-hex>/`, needs no configuration, and holds only the files of the phase `base` checkpoint. The checkpoint follows the rules of a capture: in Git, the files that `git ls-files --cached --others --exclude-standard` lists, else the default excludes, and never a secret file such as `.env`. So a workspace has no installed dependencies, build output, or ignored files, and it uses no Git. The worker installs dependencies from the lockfile in the workspace. A file above `max_file_bytes` fails the build with `invalid_state`: add the path to `[checkpoint] exclude` or raise `max_file_bytes`, capture a new phase `base` checkpoint, then submit again. A daemon restart deletes a `creating` workspace and sets `failed`, and keeps a `ready` one. `board_write op=phase` with `status=done` removes the workspace of the phase, `board_write op=state` with `status=DONE` removes every workspace of the board, and the daemon start also removes the workspaces of `DONE` boards. A locked file sets `removing`, and the daemon tries again at start and at the next board write.
 
 `board_read` lists each workspace as `{phase, state, root, base_checkpoint}` in `workspaces`, and each pull that a newer handoff of its producer made stale as `{consumer_phase, producer_phase, pulled_checkpoint, latest_handoff}` in `stale_pulls`. `checkpoint op=capture` with `source=workspace` captures the workspace of `phase`. `checkpoint op=pull` with `phase` and `from_phase` pulls as `refract board pull` does, for the Coordinator. A `checkpoint op=restore` into the checkout refuses only while a queued or running job has no workspace, and a job that runs in a workspace does not block it. A phase job blocks a restore until the daemon has built its workspace. Pulls, handoffs, and workspace builds write only under `REFRACT_HOME`. The worker ends with `NEXT: WAITING phase:<N>` when a dependency has no handoff, and the Coordinator resumes it later; the plugin's `workspaces.md` owns that procedure.
 ### Host jobs

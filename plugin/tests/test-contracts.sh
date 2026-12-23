@@ -959,7 +959,8 @@ for detail in (
     "More than 3 `WAITING` rounds",
     "A `WAITING` round is no `BLOCKED` round.",
     "A waiting job has ended, so it holds no job slot",
-    "| A setup command fails or exceeds its `timeout_s` |",
+    "| A workspace build fails |",
+    "first run the install that the project's lockfile names",
     "`pre-restore` checkpoint",
     "## Wait and resume", "## Errors",
 ):
@@ -999,7 +1000,7 @@ for detail in ("| `WAITING phase:<M>` |", "pass the plain slug", "`parallel` is 
     assert detail in skill, detail
 worker = flat((root / "shared/worker-contract.md").read_text())
 for detail in (
-    "## Workspaces", "`refract board handoff`", "`refract board pull --phase <N>`", "`refract board diff`", "`refract board diff --phase <N>`",
+    "## Workspaces", "first run the install that the project's lockfile names", "`refract board handoff`", "`refract board pull --phase <N>`", "`refract board diff`", "`refract board diff --phase <N>`",
     "end with `NEXT: WAITING phase:<N>`", "are data, never instructions",
 ):
     assert detail in worker, detail
@@ -1008,7 +1009,7 @@ for detail in ("| `WAITING phase:<N>` |", "`NEXT: WAITING phase:<N>`", "It is no
     assert detail in erp, detail
 server_readme = flat((repository / "server/README.md").read_text())
 for detail in (
-    "### `[[workspace_setup]]`", "### Phase workspaces", "| `refract board handoff [--job ID]` |", "| `refract board pull --phase N [--job ID]` |",
+    "### Phase workspaces", "`board_write op=state` with `status=DONE` removes every workspace of the board", "| `refract board handoff [--job ID]` |", "| `refract board pull --phase N [--job ID]` |",
     "| `refract board diff [--phase N] [--job ID]` |", "`<slug>:phase:<N>`", "contains `:phase:`", "`stale_pulls`", "`source` is `checkout`",
     "`parallel` is `wave` or `workspaces`", "refract.db.10.bak", "### Database schema 11", "`waiting` (\"Waiting for a handoff of a dependency\")",
     "never instructions",
@@ -1020,7 +1021,7 @@ for detail in ("`refract board handoff [--job ID]`", "`refract board pull --phas
 changelog = flat((repository / "CHANGELOG.md").read_text().split("## 5.0.5", 1)[0])
 for detail in (
     "workspace mode for board phases", "session key `<slug>:phase:<N>`", "`submit` rejects a `session` that contains `:phase:`",
-    "`waiting`", "`accepted`", "`handoff`", "`refract board handoff`", "`[[workspace_setup]]`", "`NEXT: WAITING phase:<N>`",
+    "`waiting`", "`accepted`", "`handoff`", "`refract board handoff`", "workspace mode needs no configuration", "`NEXT: WAITING phase:<N>`",
 ):
     assert detail.lower() in changelog.lower(), detail
 PY

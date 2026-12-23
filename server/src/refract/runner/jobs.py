@@ -20,7 +20,7 @@ from refract.runner.drivers import DriverResult
 from refract.runner.outcomes import attempt_outcome
 from refract.runner.planning import parse_execution_plan
 from refract.runner.session_scope import phase_session
-from refract.runner.workspaces import WorkspaceManager, WorkspaceSetupError
+from refract.runner.workspaces import WorkspaceManager
 from refract.scheduling.cancel import CancelEvent
 from refract.store.database import Database
 from refract.store.pool import run_db, run_on, run_sync
@@ -136,13 +136,13 @@ class JobRunner:
             self._started(job_id)
             await self._notify(job_id)
             try:
-                cwd = await self._job_cwd(job_id, record, root, cancel_event)
-            except (WorkspaceSetupError, OrchestrationError) as exc:
-                # Setup runs before the first attempt, so no attempt row exists; the failure is the request's.
+                cwd = await self._job_cwd(job_id, record, root)
+            except OrchestrationError as exc:
+                # The workspace build runs before the first attempt, so no attempt row exists; the failure is the request's.
                 committed_state = self._failure_state(cancel_event)
                 fatal = (
                     DriverResult("CANCELLED", "", "", "cancelled", "cancelled") if cancel_event.is_set()
-                    else DriverResult("REQUEST_FATAL", "", "", str(exc), "workspace_setup")
+                    else DriverResult("REQUEST_FATAL", "", "", str(exc), "workspace_build")
                 )
                 changed = await self._commit(job_id, self.database.finish_job, job_id, committed_state, error=str(exc), **attempt_outcome(fatal, None, None))
                 await session_scope.aclose()
@@ -188,7 +188,7 @@ class JobRunner:
             completed = await run_db(self.database.job, job_id)
             log.info("Job finished", extra={"event": "job.finished", "job_id": job_id, "project_id": project_id, "state": completed.state if completed else "unknown", "duration_ms": round((time.monotonic() - started_at) * 1000, 2)})
 
-    async def _job_cwd(self, job_id: str, record: dict[str, Any], root: Path, cancel_event: CancelEvent) -> Path:
+    async def _job_cwd(self, job_id: str, record: dict[str, Any], root: Path) -> Path:
         """The ready workspace of a phase job on a `workspaces` board, recorded on the job; else the checkout."""
         board_id, phase = record.get("board_id"), record.get("phase")
         if self.workspaces is None or not board_id or phase is None:
@@ -196,7 +196,7 @@ class JobRunner:
         board = await run_db(self.database.board_by_id, board_id)
         if board is None or board.state.get("parallel") != "workspaces":
             return root
-        path = await self.workspaces.prepare(board_id, int(phase), root, cancel_event)
+        path = await self.workspaces.prepare(board_id, int(phase))
         await run_db(self.database.set_job_workspace_root, job_id, str(path))
         return path
 

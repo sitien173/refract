@@ -22,13 +22,6 @@ from pydantic_core import PydanticCustomError
 
 from refract.config.inspection import ConfigIssue
 from refract.config.reasoning import ALL_REASONING_VALUES
-from refract.config.workspace_setup import (  # noqa: F401  # The setup names stay importable from here.
-    DEFAULT_WORKSPACE_SETUP_TIMEOUT_S,
-    SetupCommand,
-    SetupCommandFile,
-    WorkspaceSetup,
-    WorkspaceSetupFile,
-)
 from refract.logging_setup import is_log_file_disabled
 
 DEFAULT_PORT = 8765
@@ -158,7 +151,6 @@ class DaemonConfig:
     session_ask_timeout_s: int = DEFAULT_SESSION_ASK_TIMEOUT_S
     host_job_lease_s: int = DEFAULT_HOST_JOB_LEASE_S
     telegram_user_id: int | None = None
-    workspace_setup: tuple[WorkspaceSetup, ...] = ()
 
     @property
     def database_path(self) -> Path:
@@ -470,7 +462,6 @@ class ConfigFile(_Model):
     notifications: NotificationsFile = NotificationsFile()
     checkpoint: CheckpointFile = CheckpointFile()
     telegram: TelegramFile | None = None
-    workspace_setup: list[WorkspaceSetupFile] = []
     targets: Annotated[list[TargetFile], Field(min_length=1)]
     profiles: Annotated[dict[str, ProfileFile], Field(min_length=1)]
 
