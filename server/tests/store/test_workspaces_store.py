@@ -123,6 +123,23 @@ def test_add_checkpoint_defaults_source_to_checkout_persists_workspace_and_rejec
     assert raised.value.code == "invalid_request"
 
 
+def test_add_checkpoint_stores_the_path_scope_and_reads_a_missing_scope_as_none(db: Database) -> None:
+    board = db.create_board("p1", "plan", PHASES)
+    scoped = db.add_checkpoint(
+        board.id, phase=1, label="handoff", manifest_sha="a" * 64, files=1, bytes_=1, source="workspace",
+        paths=["src", "docs/guide.md"],
+    )
+    empty = db.add_checkpoint(
+        board.id, phase=1, label="handoff", manifest_sha="b" * 64, files=0, bytes_=0, source="workspace", paths=[],
+    )
+    unscoped = db.add_checkpoint(board.id, phase=1, label="base", manifest_sha="c" * 64, files=1, bytes_=1)
+
+    assert scoped.paths == ("src", "docs/guide.md")
+    assert empty.paths == ()
+    assert unscoped.paths is None
+    assert [db.checkpoint(item.id).paths for item in (scoped, empty, unscoped)] == [("src", "docs/guide.md"), (), None]
+
+
 def test_stale_pulls_reports_only_pulls_with_a_newer_handoff_for_the_same_board_and_producer(
     db: Database, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

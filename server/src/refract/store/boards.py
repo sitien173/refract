@@ -446,14 +446,14 @@ def _checkpoint_view(row: sqlite3.Row) -> CheckpointView:
     return CheckpointView(
         id=row["id"], board_id=row["board_id"], phase=row["phase"], label=row["label"],
         manifest_sha=row["manifest_sha"], files=row["files"], bytes=row["bytes"], created_at=row["created_at"],
-        source=row["source"],
+        source=row["source"], paths=None if row["paths"] is None else tuple(json.loads(row["paths"])),
     )
 
 
 @writes
 def add_checkpoint(
     conn: sqlite3.Connection, board_id: str, *, phase: int | None, label: str, manifest_sha: str, files: int, bytes_: int,
-    source: CheckpointSource = "checkout",
+    source: CheckpointSource = "checkout", paths: Sequence[str] | None = None,
 ) -> CheckpointView:
     if source not in CHECKPOINT_SOURCES:
         raise _invalid(
@@ -462,9 +462,12 @@ def add_checkpoint(
         )
     checkpoint_id = str(uuid.uuid4())
     conn.execute(
-        "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (checkpoint_id, board_id, phase, label, manifest_sha, files, bytes_, utc_now(), source),
+        "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source, paths) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            checkpoint_id, board_id, phase, label, manifest_sha, files, bytes_, utc_now(), source,
+            None if paths is None else json.dumps(list(paths)),
+        ),
     )
     row = conn.execute("SELECT * FROM checkpoints WHERE id=?", (checkpoint_id,)).fetchone()
     return _checkpoint_view(row)

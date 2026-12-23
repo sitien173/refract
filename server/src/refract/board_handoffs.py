@@ -173,7 +173,8 @@ async def handoff(
 ) -> HandoffResult:
     """Capture the claimed paths of the phase workspace as a `handoff` checkpoint and write the `handoff` post.
 
-    The checkpoint holds only the paths under the claims of the phase. The post mentions each phase that
+    The checkpoint holds only the paths under the claims of the phase, and the row keeps those claims as its scope, so a
+    pull or a diff still works after the phase releases its claims. The post mentions each phase that
     depends on this one and `role:coordinator`, and lists the changed paths outside the claims.
     """
     workspace = await ready_workspace(database, board, phase)
@@ -190,7 +191,7 @@ async def handoff(
         raise checkpoint_failure(exc, "capture") from exc
     row = await run_db(
         database.add_checkpoint, board.id, phase=phase, label=HANDOFF_LABEL, manifest_sha=sha, files=files, bytes_=size,
-        source="workspace",
+        source="workspace", paths=list(claims),
     )
     mentions = [f"phase:{item.number}" for item in board.phases if phase in item.depends_on] + ["role:coordinator"]
     post = await run_db(
@@ -227,6 +228,17 @@ async def latest_handoff(database: Database, board: BoardView, phase: int, *, wo
     return rows[-1]
 
 
+def handoff_scope(source: CheckpointView, phase: int) -> tuple[str, ...]:
+    """The paths that a handoff covers; refuse a handoff that has no recorded scope."""
+    if source.paths is None:
+        raise _state(
+            f"The handoff of phase {phase} has no recorded path scope, so Refract cannot tell which paths it covers.",
+            f"Capture a new handoff of phase {phase} (a job of the phase, or checkpoint op=capture source=workspace "
+            f"label=handoff), then try again.",
+        )
+    return source.paths
+
+
 @dataclasses.dataclass(frozen=True)
 class PullResult:
     checkpoint: str
@@ -236,7 +248,10 @@ class PullResult:
 async def pull(
     database: Database, board: BoardView, phase: int, from_phase: int, policy: CheckpointPolicy, *, worker: bool = False,
 ) -> PullResult:
-    """Write the claimed paths of a dependency from its latest handoff into the workspace of `phase`, and record the pull."""
+    """Write the paths of the latest handoff of a dependency into the workspace of `phase`, and record the pull.
+
+    The paths are the scope stored with the handoff, not the claims of the producer now, which the producer may have released.
+    """
     consumer = _phase(board, phase)
     if consumer is None:
         raise _invalid(f"Phase {phase} does not exist on board {board.slug!r}.", "Pass a phase number from board_read.")
@@ -249,11 +264,15 @@ async def pull(
         )
     workspace = await ready_workspace(database, board, phase)
     source = await latest_handoff(database, board, from_phase, worker=worker)
+    scope = handoff_scope(source, from_phase)
+    if not scope:
+        # A handoff of a phase with no claims holds no files, so nothing is pulled and no pull is recorded.
+        return PullResult(source.id, [])
     store = checkpoint_store(database, board.project_id)
     try:
         # The consumer base lists the tracked files under default-excluded directories, which a pull then keeps in view.
         written = await run_sync(
-            pull_paths, store, Path(workspace.root), source.manifest_sha, board.claims.get(from_phase, ()), exclude=policy.exclude,
+            pull_paths, store, Path(workspace.root), source.manifest_sha, scope, exclude=policy.exclude,
             casefold=CASEFOLD_CLAIMS, base_paths=await base_paths_of(database, workspace, store),
         )
     except (CheckpointError, ValueError) as exc:
@@ -273,6 +292,7 @@ async def diff_phase(
 ) -> DiffOutcome:
     """Write the patch from a phase base to the current workspace of `phase`, or to the latest handoff of `of_phase`."""
     store = checkpoint_store(database, board.project_id)
+    scope: tuple[str, ...] | None = None
     try:
         if of_phase is None:
             workspace = await ready_workspace(database, board, phase)
@@ -283,16 +303,20 @@ async def diff_phase(
             if view is None:
                 raise _invalid(f"Phase {of_phase} does not exist on board {board.slug!r}.", "Pass a phase number from board_read.")
             base_id = view.base_checkpoint
-            target_sha = (await latest_handoff(database, board, of_phase)).manifest_sha
+            handoff_row = await latest_handoff(database, board, of_phase)
+            target_sha = handoff_row.manifest_sha
+            scope = handoff_scope(handoff_row, of_phase)
         base = await run_db(database.checkpoint, base_id) if base_id else None
         if base is None or base.board_id != board.id:
             raise _state(
                 f"Phase {of_phase or phase} has no base checkpoint to compare with.",
                 "Ask the Coordinator to set base_checkpoint of the phase.",
             )
-        # A handoff holds only the claimed paths, so the patch of a handoff covers only those.
-        paths = None if of_phase is None else list(board.claims.get(of_phase, ()))
-        result = await run_sync(diff, store, base.manifest_sha, target_sha, paths, policy.patch_exclude)
+        # A handoff holds only the paths of its stored scope, so the patch of a handoff covers only those.
+        result = await run_sync(
+            diff, store, base.manifest_sha, target_sha, None if scope is None else list(scope), policy.patch_exclude,
+            casefold=CASEFOLD_CLAIMS,
+        )
     except (CheckpointError, ValueError) as exc:
         raise checkpoint_failure(exc, "diff") from exc
     path = await run_sync(write_patch, database.results_dir.parent / "diffs", result.patch)

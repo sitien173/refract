@@ -252,6 +252,8 @@ def _fs_ignores_case(tmp_path: Path) -> bool:
 
 
 def test_pull_paths_with_a_claim_in_another_case_writes_the_manifest_spelling_and_deletes_nothing(tmp_path: Path) -> None:
+    if not _fs_ignores_case(tmp_path):
+        pytest.skip("The file system tells src and SRC apart, so the claim SRC names no directory.")
     store, consumer, producer = _pair(tmp_path)
     (producer / "src" / "a.py").write_bytes(b"a = 2\n")
     handoff = capture(producer, store, POLICY)
@@ -595,6 +597,46 @@ async def test_pull_writes_the_producer_claims_from_the_latest_handoff_deletes_r
         assert [(item.consumer_phase, item.producer_phase, item.pulled_checkpoint, item.latest_handoff) for item in stale] == [
             (2, 1, latest["id"], newer["id"]),
         ]
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_capture_stores_the_claims_of_its_phase_and_a_pull_still_works_after_they_are_released(
+    tmp_path, monkeypatch,
+):
+    project = _tree(tmp_path / "project", BASE_FILES)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        base = await _board(client, project)
+        producer = await _workspace(runtime, base, 1, BASE_FILES)
+        consumer = await _workspace(runtime, base, 2, BASE_FILES)
+        (producer / "src" / "a.py").write_bytes(b"two\n")
+        (producer / "src" / "gone.py").unlink()
+        latest = (await _capture(client, base, "handoff", phase=1, source="workspace"))["checkpoint"]
+        assert runtime.database.checkpoint(latest["id"]).paths == ("src",)
+        checkout = (await _capture(client, base, "base", phase=None))["checkpoint"]
+        assert runtime.database.checkpoint(checkout["id"]).paths is None
+        board = runtime.database.board_by_id(_board_id(runtime, base))
+        runtime.database.set_claims(board.id, board.revision, {1: []}, casefold=False)
+        pulled = await _call(client, "checkpoint", _pull(base, phase=2, from_phase=1))
+        assert pulled["written"] == ["src/a.py", "src/gone.py"]
+        assert (consumer / "src" / "a.py").read_bytes() == b"two\n"
+        assert not (consumer / "src" / "gone.py").exists()
+        assert _pull_rows(runtime) == [(2, 1, latest["id"])]
+
+
+@pytest.mark.asyncio
+async def test_pull_of_a_handoff_without_a_stored_scope_returns_invalid_state_and_records_nothing(tmp_path, monkeypatch):
+    project = _tree(tmp_path / "project", BASE_FILES)
+    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+        base = await _board(client, project)
+        await _workspace(runtime, base, 1, BASE_FILES)
+        consumer = await _workspace(runtime, base, 2, BASE_FILES)
+        await _capture(client, base, "handoff", phase=1)
+        refused = await _call(client, "checkpoint", _pull(base, phase=2, from_phase=1))
+        assert refused["error"]["code"] == "invalid_state"
+        assert "scope" in refused["error"]["message"]
+        assert "handoff" in refused["error"]["next_action"]
+        assert (consumer / "src" / "a.py").read_bytes() == b"one\n"
+        assert _pull_rows(runtime) == []
 
 
 @pytest.mark.asyncio

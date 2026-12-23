@@ -147,6 +147,13 @@ def add_pull(
     )
 
 
+def phase_has_active_job(conn: sqlite3.Connection, board_id: str, phase: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM jobs WHERE board_id=? AND phase=? AND state IN ('queued', 'running') LIMIT 1", (board_id, phase),
+    ).fetchone()
+    return row is not None
+
+
 def stale_pulls(conn: sqlite3.Connection, board_id: str) -> list[StalePull]:
     """Return pulls whose producer phase has a newer checkpoint labeled `handoff`."""
     rows = conn.execute(

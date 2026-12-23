@@ -401,14 +401,18 @@ def _text(store: Path, entry: dict[str, Any] | None) -> list[str] | None:
 
 def diff(
     store: Path, base_sha: str, target_sha: str, paths: Sequence[str] | None = None, patch_exclude: Sequence[str] = (),
+    *, casefold: bool = False,
 ) -> DiffResult:
-    """Compare two manifests. A path that matches `patch_exclude` stays in `changed` and has one marker line in the patch."""
+    """Compare two manifests. A path that matches `patch_exclude` stays in `changed` and has one marker line in the patch.
+
+    With `casefold`, `paths` match in lower case, as claims do on a file system that ignores case.
+    """
     base = load_manifest(store, base_sha)
     target = load_manifest(store, target_sha)
     changed: list[ChangedPath] = []
     chunks: list[str] = []
     for path in sorted(set(base) | set(target)):
-        if not _covered(path, paths):
+        if not _covered(path, paths, casefold=casefold):
             continue
         old, new = base.get(path), target.get(path)
         if _same(old, new):

@@ -222,6 +222,69 @@ async def test_pull_writes_the_producer_claims_into_the_workspace_and_records_th
     assert env.pulls() == [(2, 1, handoff.id)]
 
 
+def _release_claims(env: Env, phase: int) -> None:
+    board = env.db.board_by_id(env.board_id)
+    env.db.set_claims(board.id, board.revision, {phase: []}, casefold=False)
+    assert env.db.board_by_id(env.board_id).claims.get(phase, ()) == ()
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_stores_the_claimed_paths_of_the_producer(env: Env) -> None:
+    await env.call("/board/handoff", "job-1")
+    [handoff] = env.handoffs(1)
+    assert handoff.paths == ("src",)
+
+
+@pytest.mark.asyncio
+async def test_pull_after_the_producer_released_its_claims_writes_and_deletes_by_the_stored_scope(env: Env) -> None:
+    _change_producer(env)
+    await env.call("/board/handoff", "job-1")
+    _release_claims(env, 1)
+    consumer = env.roots[2]
+    (consumer / "docs" / "guide.md").write_bytes(b"consumer docs\n")
+    status, body = await env.call("/board/pull", "job-2", phase=1)
+    assert status == 200, body
+    [handoff] = env.handoffs(1)
+    assert body["written"] == ["src/a.py", "src/gone.py", "src/new.py"]
+    assert (consumer / "src" / "a.py").read_bytes() == b"two\n"
+    assert (consumer / "src" / "new.py").read_bytes() == b"new\n"
+    assert not (consumer / "src" / "gone.py").exists()
+    assert (consumer / "docs" / "guide.md").read_bytes() == b"consumer docs\n"
+    assert env.pulls() == [(2, 1, handoff.id)]
+
+
+@pytest.mark.asyncio
+async def test_pull_of_a_handoff_without_a_stored_scope_is_refused_and_records_nothing(env: Env) -> None:
+    _change_producer(env)
+    captured = capture(env.roots[1], env.store, POLICY, base_paths=BASE_FILES)
+    env.db.add_checkpoint(
+        env.board_id, phase=1, label="handoff", manifest_sha=captured.manifest_sha, files=captured.files,
+        bytes_=captured.bytes, source="workspace",
+    )
+    consumer = env.roots[2]
+    status, body = await env.call("/board/pull", "job-2", phase=1)
+    assert (status, body["code"]) == (409, "invalid_state"), body
+    assert "scope" in body["error"]
+    assert "handoff" in body["recovery"]
+    assert (consumer / "src" / "a.py").read_bytes() == b"one\n"
+    assert env.pulls() == []
+
+
+@pytest.mark.asyncio
+async def test_pull_of_a_handoff_with_an_empty_scope_writes_nothing_and_records_no_pull(env: Env) -> None:
+    board = env.db.board_by_id(env.board_id)
+    env.db.set_claims(board.id, board.revision, {1: []}, casefold=False)
+    _change_producer(env)
+    await env.call("/board/handoff", "job-1")
+    [handoff] = env.handoffs(1)
+    assert handoff.paths == ()
+    status, body = await env.call("/board/pull", "job-2", phase=1)
+    assert status == 200, body
+    assert body["written"] == []
+    assert (env.roots[2] / "src" / "a.py").read_bytes() == b"one\n"
+    assert env.pulls() == []
+
+
 @pytest.mark.asyncio
 async def test_pull_deletes_a_base_file_that_the_producer_removed_under_a_default_excluded_directory(tmp_path: Path) -> None:
     files = {**BASE_FILES, "build/keep.py": b"keep\n", "build/old.py": b"old\n"}
@@ -311,6 +374,42 @@ async def test_diff_of_a_phase_writes_the_patch_from_its_base_to_its_latest_hand
     assert status == 200, body
     patch = Path(body["patch_path"]).read_text(encoding="utf-8")
     assert "+two" in patch and "three" not in patch and "guide" not in patch
+    assert [item["path"] for item in body["changed"]] == ["src/a.py", "src/gone.py", "src/new.py"]
+
+
+@pytest.mark.asyncio
+async def test_diff_of_a_phase_after_the_producer_released_its_claims_uses_the_stored_scope(env: Env) -> None:
+    _change_producer(env)
+    await env.call("/board/handoff", "job-1")
+    _release_claims(env, 1)
+    status, body = await env.call("/board/diff", "job-2", phase=1)
+    assert status == 200, body
+    assert [item["path"] for item in body["changed"]] == ["src/a.py", "src/gone.py", "src/new.py"]
+
+
+@pytest.mark.asyncio
+async def test_diff_of_a_handoff_without_a_stored_scope_is_refused(env: Env) -> None:
+    captured = capture(env.roots[1], env.store, POLICY, base_paths=BASE_FILES)
+    env.db.add_checkpoint(
+        env.board_id, phase=1, label="handoff", manifest_sha=captured.manifest_sha, files=captured.files,
+        bytes_=captured.bytes, source="workspace",
+    )
+    status, body = await env.call("/board/diff", "job-2", phase=1)
+    assert (status, body["code"]) == (409, "invalid_state"), body
+    assert "scope" in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_diff_of_a_phase_selects_a_claim_in_another_case_when_claims_fold_case(env: Env, monkeypatch) -> None:
+    monkeypatch.setattr("refract.board_handoffs.CASEFOLD_CLAIMS", True)
+    _change_producer(env)
+    await env.call("/board/handoff", "job-1")
+    # Same spelling rule as the stored claim: the scope SRC reaches src/a.py.
+    [handoff] = env.handoffs(1)
+    env.db._connection.execute("UPDATE checkpoints SET paths='[\"SRC\"]' WHERE id=?", (handoff.id,))
+    env.db._connection.commit()
+    status, body = await env.call("/board/diff", "job-2", phase=1)
+    assert status == 200, body
     assert [item["path"] for item in body["changed"]] == ["src/a.py", "src/gone.py", "src/new.py"]
 
 

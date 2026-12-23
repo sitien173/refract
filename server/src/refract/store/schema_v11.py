@@ -1,4 +1,4 @@
-"""Schema v11 migration: workspaces, pulls, jobs.workspace_root, checkpoints.source, and new post/phase checks."""
+"""Schema v11 migration: workspaces, pulls, jobs.workspace_root, checkpoints.source and paths, and new post/phase checks."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from refract.store.board_schema import (
+    CHECKPOINT_PATHS_COLUMN,
     CHECKPOINT_SOURCE_COLUMN,
     JOB_WORKSPACE_ROOT_COLUMN,
     PHASES_DDL,
@@ -45,6 +46,7 @@ def migrate_v10_to_v11(path: Path) -> None:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(f"ALTER TABLE jobs ADD COLUMN {JOB_WORKSPACE_ROOT_COLUMN}")
             connection.execute(f"ALTER TABLE checkpoints ADD COLUMN {CHECKPOINT_SOURCE_COLUMN}")
+            connection.execute(f"ALTER TABLE checkpoints ADD COLUMN {CHECKPOINT_PATHS_COLUMN}")
             connection.execute(f"CREATE TEMP TABLE phases_v10 AS SELECT {_PHASE_COLUMNS} FROM phases")
             connection.execute("DROP TABLE phases")
             connection.execute(PHASES_DDL)

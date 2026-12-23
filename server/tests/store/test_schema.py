@@ -99,6 +99,10 @@ def test_fresh_database_is_schema_v11_with_foreign_keys(tmp_path):
         assert checkpoint_columns["source"]["type"] == "TEXT"
         assert checkpoint_columns["source"]["notnull"] == 1
         assert checkpoint_columns["source"]["dflt_value"] == "'checkout'"
+        assert list(checkpoint_columns)[-1] == "paths"
+        assert checkpoint_columns["paths"]["type"] == "TEXT"
+        assert checkpoint_columns["paths"]["notnull"] == 0
+        assert checkpoint_columns["paths"]["dflt_value"] is None
         assert list(connection.execute("PRAGMA table_info(workspaces)"))
         assert [row["name"] for row in connection.execute("PRAGMA table_info(workspaces)")] == [
             "id", "board_id", "phase", "root", "base_checkpoint", "state", "created_at", "updated_at",
@@ -1637,7 +1641,7 @@ def test_v8_database_migrates_to_v10_keeping_rows_and_moving_debt_and_completed_
         assert _dump(conn, "SELECT * FROM mentions ORDER BY post_id, target") == old["mentions"]
         assert _dump(conn, "SELECT * FROM board_reads ORDER BY board_id, reader") == old["reads"]
         assert _dump(conn, "SELECT * FROM claims") == old["claims"]
-        assert [row[:-1] for row in _dump(conn, "SELECT * FROM checkpoints")] == old["checkpoints"]
+        assert [row[:-2] for row in _dump(conn, "SELECT * FROM checkpoints")] == old["checkpoints"]
         assert _dump(conn, "SELECT source FROM checkpoints") == [("checkout",)]
         assert [row[:-1] for row in _dump(conn, "SELECT * FROM attempts ORDER BY id")] == old["attempts"]
         assert {row[0] for row in _dump(conn, "SELECT backend_session_id FROM attempts")} == {None}
@@ -1867,8 +1871,9 @@ def test_v10_database_migrates_to_v11_with_backup_keeps_every_row_and_matches_fr
         assert _dump(conn, "SELECT * FROM posts ORDER BY id") == old["posts"]
         assert _dump(conn, "SELECT * FROM mentions ORDER BY post_id, target") == old["mentions"]
         checkpoints = _dump(conn, "SELECT * FROM checkpoints ORDER BY id")
-        assert [row[:-1] for row in checkpoints] == old["checkpoints"]
-        assert [row[-1] for row in checkpoints] == ["checkout"] * len(old["checkpoints"])
+        assert [row[:-2] for row in checkpoints] == old["checkpoints"]
+        assert [row[-2] for row in checkpoints] == ["checkout"] * len(old["checkpoints"])
+        assert [row[-1] for row in checkpoints] == [None] * len(old["checkpoints"])
         assert _dump(conn, "SELECT * FROM board_debt ORDER BY id") == old["board_debt"]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         _assert_matches_fresh_schema(conn, tmp_path)
@@ -1908,7 +1913,7 @@ def test_v10_migration_failure_rolls_back_in_one_transaction_and_names_backup(tm
         assert "workspaces" not in tables(conn)
         assert "pulls" not in tables(conn)
         assert "workspace_root" not in {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
-        assert "source" not in {row[1] for row in conn.execute("PRAGMA table_info(checkpoints)")}
+        assert not {"source", "paths"} & {row[1] for row in conn.execute("PRAGMA table_info(checkpoints)")}
         assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 6
         assert conn.execute("SELECT COUNT(*) FROM mentions").fetchone()[0] == 5
         assert conn.execute("SELECT COUNT(*) FROM board_debt").fetchone()[0] == 2

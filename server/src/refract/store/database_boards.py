@@ -112,11 +112,11 @@ class BoardMethods:
 
     def add_checkpoint(
         self, board_id: str, *, phase: int | None, label: str, manifest_sha: str, files: int, bytes_: int,
-        source: CheckpointSource = "checkout",
+        source: CheckpointSource = "checkout", paths: Sequence[str] | None = None,
     ) -> CheckpointView:
         return boards.add_checkpoint(
             self._connection, board_id, phase=phase, label=label, manifest_sha=manifest_sha, files=files, bytes_=bytes_,
-            source=source,
+            source=source, paths=paths,
         )
 
     def checkpoint(self, checkpoint_id: str) -> CheckpointView | None:
@@ -135,6 +135,10 @@ class BoardMethods:
 
     def workspaces(self, state: WorkspaceState | None = None) -> list[WorkspaceView]:
         return workspaces.list_workspaces(self._connection, state)
+
+    def phase_has_active_job(self, board_id: str, phase: int) -> bool:
+        """True when a queued or running job is bound to the board phase."""
+        return workspaces.phase_has_active_job(self._connection, board_id, phase)
 
     def set_workspace_state(self, workspace_id: str, state: WorkspaceState) -> None:
         workspaces.set_state(self._connection, workspace_id, state)

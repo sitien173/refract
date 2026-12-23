@@ -137,6 +137,8 @@ async def checkpoint(
             row = await run_db(
                 runtime.database.add_checkpoint, board.id, phase=phase, label=label.strip(),
                 manifest_sha=captured.manifest_sha, files=captured.files, bytes_=captured.bytes, source=source,
+                # A workspace capture of a phase covers the claims that the phase holds now, which a later pull keeps.
+                paths=list(board.claims.get(phase or 0, ())) if workspace is not None else None,
             )
             return _render_payload({"checkpoint": {
                 "id": row.id, "label": row.label, "phase": row.phase, "files": row.files, "bytes": row.bytes,

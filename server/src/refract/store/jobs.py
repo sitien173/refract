@@ -296,13 +296,6 @@ def queued(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     return [(row["id"], row["project_id"]) for row in rows]
 
 
-def phase_has_active_job(conn: sqlite3.Connection, board_id: str, phase: int) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM jobs WHERE board_id=? AND phase=? AND state IN ('queued', 'running') LIMIT 1", (board_id, phase),
-    ).fetchone()
-    return row is not None
-
-
 def active_counts(conn: sqlite3.Connection) -> dict[str, int]:
     rows = conn.execute("SELECT state, COUNT(*) FROM jobs WHERE state IN ('queued', 'running') GROUP BY state")
     counts = {row[0]: row[1] for row in rows}

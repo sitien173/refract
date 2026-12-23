@@ -45,7 +45,7 @@ V3_COLUMNS = {
         "impl_job", "review_job", "updated_at", "summary", "spec_status", "quality_status",
     },
     "posts": {"id", "board_id", "phase", "author_kind", "author_job_id", "kind", "body", "created_at"},
-    "checkpoints": {"id", "board_id", "phase", "label", "manifest_sha", "files", "bytes", "created_at", "source"},
+    "checkpoints": {"id", "board_id", "phase", "label", "manifest_sha", "files", "bytes", "created_at", "source", "paths"},
     "board_debt": {"id", "board_id", "phase", "item", "owner", "created_at"},
     "workspaces": {"id", "board_id", "phase", "root", "base_checkpoint", "state", "created_at", "updated_at"},
     "pulls": {"board_id", "consumer_phase", "producer_phase", "checkpoint_id", "created_at"},

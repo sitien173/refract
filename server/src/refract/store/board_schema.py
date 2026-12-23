@@ -22,6 +22,8 @@ JOB_BOARD_COLUMNS = ("board_id TEXT", "phase INTEGER")
 JOB_OWNER_COLUMN = f"owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ({_in(JOB_OWNERS)}))"
 JOB_WORKSPACE_ROOT_COLUMN = "workspace_root TEXT"
 CHECKPOINT_SOURCE_COLUMN = f"source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ({_in(CHECKPOINT_SOURCES)}))"
+# The JSON list of paths that a workspace checkpoint covers; NULL for a checkpoint with no recorded scope.
+CHECKPOINT_PATHS_COLUMN = "paths TEXT"
 PHASE_V9_COLUMNS = (
     "summary TEXT",
     f"spec_status TEXT CHECK (spec_status IS NULL OR spec_status IN ({_in(REVIEW_STATUSES)}))",
@@ -162,7 +164,8 @@ CHECKPOINTS_DDL = f"""CREATE TABLE checkpoints (
     files INTEGER NOT NULL CHECK (files >= 0),
     bytes INTEGER NOT NULL CHECK (bytes >= 0),
     created_at TEXT NOT NULL,
-    {CHECKPOINT_SOURCE_COLUMN}
+    {CHECKPOINT_SOURCE_COLUMN},
+    {CHECKPOINT_PATHS_COLUMN}
 )"""
 WORKSPACES_DDL = f"""CREATE TABLE workspaces (
     id TEXT PRIMARY KEY,
