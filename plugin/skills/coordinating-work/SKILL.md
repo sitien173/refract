@@ -40,6 +40,9 @@ checkpoints, and the plan board. Workers edit files. You judge, record, and repo
 - **Rigor** decides which gates run: `quick`, `reviewed`, `planned`, or `full`.
   Read [references/rigor.md](references/rigor.md) for the gate matrix and the
   status rules.
+- **Session** is `long-lived` (default), one worker session across the phases, or
+  `fresh`, one for each phase. Read [tool-contract.md](references/tool-contract.md#sessions)
+  and [worker-session.md](references/worker-session.md).
 - **Parallel** decides how the phases of a plan run: `wave` by default, or
   `workspaces` when the `PLAN.md` header says `**Parallel:** workspaces` and the
   board key `parallel` is `workspaces`. Executor `external` only. Read
@@ -50,10 +53,12 @@ same gates and checkpoint rules through `executors.md`. Under `subagent` and
 `hybrid`, each sub-agent is a host job: open it with `open_host_job`, close it
 with `close_host_job`, and post no copy of its notes or reply.
 
-To gather facts before a decision, launch the read-only `refract:scout`
-sub-agent. It runs on Haiku and reports facts with their sources. Its report is
-input for you, not a phase result: it opens no host job, binds to no phase, and
-is no submission.
+## Scout Delegation
+
+Keep your own context small. Send gathering, summary, and report work to the
+read-only `refract:scout` sub-agent per [references/scouts.md](references/scouts.md).
+It runs on Haiku. Its report is input for you, not a phase result: it opens no
+host job, binds to no phase, and is no submission.
 
 ## Refract Contract
 

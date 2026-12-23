@@ -19,7 +19,7 @@ from refract.runner.attempts import TargetExecutionResult, TargetExecutor
 from refract.runner.drivers import DriverResult
 from refract.runner.outcomes import attempt_outcome
 from refract.runner.planning import parse_execution_plan
-from refract.runner.session_scope import phase_session
+from refract.runner.session_scope import job_session_key
 from refract.runner.workspaces import WorkspaceManager
 from refract.scheduling.cancel import CancelEvent
 from refract.store.database import Database
@@ -124,7 +124,7 @@ class JobRunner:
         outcome: dict[str, Any] | None = None
         # Held for the whole job and released after the terminal commit, before the terminal signal.
         session_scope = AsyncExitStack()
-        scoped_session = phase_session(record["session"], record.get("phase"))
+        scoped_session = job_session_key(record)
         try:
             hold = self.targets.hold_session(project.id, scoped_session, record["agent"], cancel_event)
             if not await session_scope.enter_async_context(hold):
@@ -161,6 +161,7 @@ class JobRunner:
                 cancel_event=cancel_event,
                 fresh=bool(record.get("fresh", 0)),
                 phase=record.get("phase"),
+                session_key=scoped_session,
             )
             outcome = execution.outcome
             if execution.result.outcome != "SUCCESS" or cancel_event.is_set():
@@ -253,7 +254,7 @@ class JobRunner:
             return await self._commit(job_id, self.database.finish_fresh_job_success,
                 job_id=job_id,
                 project_id=project.id,
-                session=execution.scoped_session or phase_session(record["session"], record.get("phase")),
+                session=execution.scoped_session or job_session_key(record),
                 agent=record["agent"],
                 target=execution.target_id,
                 target_key=execution.session_key or execution.target_key,

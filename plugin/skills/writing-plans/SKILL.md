@@ -24,8 +24,8 @@ This skill owns plan structure. Load `coordinating-work` first.
    active work to keep: stop and offer `executing-plans`, `executing-plans-autonomously`, or a new slug.
 2. **Inputs.** Require a confirmed `DESIGN.md`; without one, offer
    `brainstorming` and stop.
-3. **Scope & Baseline.** Read `DESIGN.md` and only enough code to name exact files and reuse targets. Run the
-   verification commands on the current files, which become the plan `base`, and record their baseline results.
+3. **Scope & Baseline.** Read `DESIGN.md` and only enough code to name exact files and reuse targets. Send `refract:scout` for a wide search.
+   Run the verification commands on the current files, which become the plan `base`, and record their baseline results.
 4. **Phase.** Divide work into outcome-based phases of two to four related
    tasks that one implementation job can safely own; smaller work is one phase.
 5. **Depend.** A missing `Depends on:` line means the phase depends on the previous phase. Mark phases independent
@@ -42,8 +42,8 @@ This skill owns plan structure. Load `coordinating-work` first.
    with the state key `parallel` set to `workspaces` when the header says so.
    In a Git project, record the paths that `git status --porcelain` lists in `base_dirty`.
    Capture the plan `base` checkpoint. Without the daemon, write `PLAN.md` only and tell the user "Start `refract serve`".
-9. **Confirm.** Ask the user to approve the plan before execution, then offer `executing-plans` (phase-by-phase) or
-   `executing-plans-autonomously` (full run).
+9. **Follow up.** Never start execution with an implicit default. Ask the Executor, quality review gate, worker
+   session, and next-step questions per [follow-up.md](references/follow-up.md), then load the chosen skill.
 
 ## Storage
 

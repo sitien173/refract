@@ -24,7 +24,7 @@ debt, and claim write. Workers only read the board and add posts.
   "current_phase": 0,
   "next_action": "Execute Phase 1",
   "executor": "external | subagent | inline | hybrid",
-  "rigor": "planned | full",
+  "rigor": "planned | full", "session": "long-lived | fresh",
   "routes": {"implement": {"agent": "worker", "profile": null}, "review": {"agent": "review", "profile": null}},
   "fix_jobs": [],
   "wave": [],
@@ -41,8 +41,8 @@ debt, and claim write. Workers only read the board and add posts.
 phase, with its `Files` and `Depends on`. Then it writes `status: ACTIVE` and a state
 with `current_phase: 0`, `next_action: "Execute Phase 1"`, and empty lists.
 `current_phase: 0` means no phase has started. It sets `executor` per
-[executors.md](executors.md#selection), `rigor` to `full` or, when the user asked for
-it, `planned`, and `parallel` to `workspaces` when the `PLAN.md` header says so.
+[executors.md](executors.md#selection), `rigor` to `full`, `session` to `long-lived`, and `parallel` to
+`workspaces` when the `PLAN.md` header says so. The follow-up then writes the user's choices.
 
 ## Field rules
 
@@ -52,7 +52,7 @@ it, `planned`, and `parallel` to `workspaces` when the `PLAN.md` header says so.
   the new state, and write again. Never write a state that you did not read.
 - `op=state` replaces the whole `state` object. Send every key each time. It rejects the keys
   `debt` and `completed_phases` with `invalid_request`, because rows hold them. Use `debt_add` and `op=phase`.
-- A missing `executor` key reads as `external`, and a missing `rigor` key reads as `full`.
+- A missing `executor` key reads as `external`, and a missing `rigor` key reads as `full`. A missing `session` key reads as `long-lived`.
 - `current_phase` names the phase that runs gates now.
 - Record each job ID on its phase row right after `submit` returns, before waiting:
   `impl_job` for the implement job and `review_job` for the latest review job.

@@ -75,6 +75,7 @@ you open and close. It shows live steps on the dashboard and counts for
    the sub-agent reads it with `refract board prompt --job <id>`.
    `refract:worker` runs on Sonnet unless you launch it with another model.
    Pass the alias it runs on, such as `sonnet`, as `model` in step 1.
+   Under the board `session` `long-lived`, continue one worker per [worker-session.md](worker-session.md).
 4. Tell a review or advise sub-agent that it is read-only. Give a review
    sub-agent only the `patch_path`, FILES MODIFIED, criteria, and check results,
    never the implementation conversation. A review sub-agent posts nothing.
@@ -139,6 +140,6 @@ A sub-agent launch counts as a submission for the source freeze.
 | Executor | Wave behavior |
 |---|---|
 | `external` | [waves.md](waves.md) unchanged, or [workspaces.md](workspaces.md) |
-| `subagent` | Open one host job and launch one sub-agent for each wave phase on the project directory, each with its own claims and the wave worker rules in its `prompt` post. Skip the round-robin `timeout_s=60` wait, because the host reports completion. Close each job when its sub-agent returns. The barrier and attribution apply unchanged. |
+| `subagent` | Open one host job for each wave phase. Continue the plan worker for the first wave phase under `long-lived`, and launch one new sub-agent for each other wave phase on the project directory, each with its own claims and the wave worker rules in its `prompt` post. Skip the round-robin `timeout_s=60` wait, because the host reports completion. Close each job when its sub-agent returns. The barrier and attribution apply unchanged. |
 | `inline` | Run the wave phases sequentially. |
 | `hybrid` | Implement as `subagent`. Review serially through Refract per [waves.md](waves.md). |

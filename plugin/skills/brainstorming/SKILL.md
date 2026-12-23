@@ -32,8 +32,8 @@ for Refract calls and the plan slug.
 
 Each step ends on its stated completion criterion.
 
-1. **Context.** Read only files that bear on the request. Done when you can
-   name every component, existing contract, and invariant the idea touches.
+1. **Context.** Read only files that bear on the request, or send `refract:scout`.
+   Done when you can name every component, existing contract, and invariant.
 2. **Clarify.** Resolve purpose, users, constraints, preserved invariants,
    non-goals, success criteria, and risks. Done when each has a user-confirmed
    answer or an explicit `n/a`.

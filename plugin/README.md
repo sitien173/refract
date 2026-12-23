@@ -124,9 +124,20 @@ Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to tur
 
 ## Executors and Rigor
 
-The Executor decides who runs implement, review, and advise work. Pass
-`--executor <value>` to the execute commands; the plan board keeps the value for
-later runs. Without it, the Executor is `external`.
+The Executor decides who runs implement, review, and advise work. After
+`writing-plans` writes a plan, it lists the Rigor and Executor values and asks
+for the Executor (`hybrid` recommended, then `subagent`, `external`, and
+`inline`), the quality review gate (`apply` by default, or `disable` for Rigor
+`planned`), the worker session, and the next step. The plan board keeps the
+answers. Pass `--executor <value>` to the execute commands to change the
+Executor later. A board without an `executor` key uses `external`.
+
+The worker session is `long-lived` by default: one worker session for each agent
+across the phases of a plan. Under `subagent` and `hybrid`, the Coordinator
+continues one named `refract:worker` sub-agent with `SendMessage`. Under
+`external`, the server keys the phase jobs of the plan to `<slug>:phase:*`.
+Phases that run at the same time, in a multi-phase wave or in workspaces, keep
+their own sessions. Choose `fresh` for one worker session for each phase.
 
 | Executor | Implement | Review |
 | --- | --- | --- |
@@ -164,6 +175,11 @@ request, and you can name another value.
 
 The rules live in `skills/coordinating-work/references/executors.md` and
 `skills/coordinating-work/references/rigor.md`.
+
+The Coordinator sends the read-only `refract:scout` sub-agent, which runs on
+Haiku, to gather context and to summarize long results, patches, logs, and
+reports. This keeps the main context small. The Coordinator keeps the gate
+decisions, the verification evidence, and every board, checkpoint, and job call.
 
 ## Plan board
 

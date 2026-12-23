@@ -41,12 +41,14 @@ from refract.runner.planning import (
 from refract.runner.stored_plan import plan_target_identities, stored_reasoning, stored_review_of
 from refract.scheduling.waiting import MAX_WAIT_JOBS
 from refract.store.attempts import HOST_TARGET
+from refract.store.board_views import BoardView
 from refract.store.database import Database
+from refract.store.sessions import resolve_session_key
 
 COPYABLE_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 HOST_AGENTS = ("worker", "review")
 HOST_BACKEND = "claude"
-# `store.sessions.phase_session` builds `<session>:phase:<N>`; a caller session with this marker would share that key.
+# `store.sessions` builds `<session>:phase:<N>` and `<session>:phase:*`; a caller session with this marker would share them.
 PHASE_SESSION_MARKER = ":phase:"
 
 
@@ -194,13 +196,17 @@ class Admission:
         self, job_id: str, project_id: str, agent_name: str, prompt: str, *,
         session: str = "", profile: str = "", fresh: bool = False, from_job: str = "", target: str = "", after: str = "",
         review_of: Sequence[str] = (), reasoning: str = "", next_target: str = "", phase: int | None = None,
-        agy_catalog: AgyCatalog | None = None,
+        session_key: str | None = None, agy_catalog: AgyCatalog | None = None,
     ) -> tuple[ProjectView, str, str]:
+        """Write the queued job row; a copy (`from_job`) stores the `session_key` of its source unchanged."""
         project = self._open_project(project_id)
         agent, resolved_prompt = validate_agent_request(agent_name, prompt)
         review_ids = validate_review_of(review_of)
         session = validate_session(session)
-        board_id = None if phase is None else self._board_phase(project.id, session or agent, phase, host=False)
+        board = None if phase is None else self._board_phase(project.id, session or agent, phase, host=False)
+        board_id = None if board is None else board.id
+        if not from_job:
+            session_key = None if board is None else resolve_session_key(board.slug, phase, board.state)
         try:
             with self.lock:
                 catalog = self.catalogs.project_catalog(Path(project.root), self.catalogs.reload_locked())
@@ -237,6 +243,7 @@ class Admission:
             from_job=from_job,
             board_id=board_id,
             phase=phase,
+            session_key=session_key,
         )
         return project, plan.agent, selected_profile
 
@@ -286,14 +293,14 @@ class Admission:
         with self.lock:
             project = self._open_project(project_id)
             slug = session.strip()
-            board_id = self._board_phase(project.id, slug, phase, host=True)
+            board_id = self._board_phase(project.id, slug, phase, host=True).id
             return self.database.open_host_job(
                 job_id=job_id, project_id=project.id, agent=agent, session=slug, prompt=prompt.strip(),
                 plan_json=json.dumps(plan, ensure_ascii=False), board_id=board_id, phase=phase, model=model,
             )
 
-    def _board_phase(self, project_id: str, slug: str, phase: int, *, host: bool) -> str:
-        """Return the ID of the board named by the session slug; raise invalid_request without that board or phase.
+    def _board_phase(self, project_id: str, slug: str, phase: int, *, host: bool) -> BoardView:
+        """Return the board named by the session slug; raise invalid_request without that board or phase.
 
         A `workspaces` board has no host jobs, and each of its phases needs a `base_checkpoint` to build its workspace.
         """
@@ -324,7 +331,7 @@ class Admission:
                     code="invalid_request",
                     next_action="Capture a checkpoint and set base_checkpoint of the phase with board_write op=phase, then call submit again.",
                 )
-        return board.id
+        return board
 
     def prepare_from_job(
         self, new_id: str, job_id: str, project_id: str, target: str, fresh: bool | None,
@@ -363,6 +370,7 @@ class Admission:
             from_job=job_id, target=target.strip(), after=job.target_id,
             next_target=job.result.next_target or "",
             review_of=review_of, reasoning=resolved_reasoning, phase=job.phase,
+            session_key=record.get("session_key"),
         )
 
     def _attempted_identities(self, review_of: tuple[str, ...]) -> set[tuple[str, str]]:

@@ -35,7 +35,7 @@ from refract.runner.jobs import JobNotifier, JobRunner, _noop_notifier
 from refract.runner.notify import notify_job
 from refract.runner.projects import resolve_project
 from refract.runner.recovery import recover_interrupted, recover_workspaces
-from refract.runner.session_scope import phase_session
+from refract.runner.session_scope import job_session_key
 from refract.runner.submission import Admission
 from refract.runner.workspaces import WorkspaceManager
 from refract.scheduling import retention
@@ -283,11 +283,7 @@ class Runtime:
             return
         self.scheduler.enqueue(
             job_id,
-            (
-                str(record["project_id"]),
-                phase_session(str(record["session"]), record.get("phase")),
-                str(record["agent"]),
-            ),
+            (str(record["project_id"]), job_session_key(record), str(record["agent"])),
         )
         self.hub.publish(job_id, "queued")
 

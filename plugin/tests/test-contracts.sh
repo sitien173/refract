@@ -790,7 +790,20 @@ if grep -qF '150,000' skills/coordinating-work/references/tool-contract.md; then
     printf 'fixed 150,000 context threshold found in tool contract\n' >&2
     exit 1
 fi
-grep -q 'Always start every phase with `fresh=true`' skills/coordinating-work/references/tool-contract.md
+grep -qF 'A missing key reads as `long-lived`.' skills/coordinating-work/references/tool-contract.md
+grep -qF 'Pass `fresh=true`, summarizing prior state and including full role contracts plus the phase prompt path.' skills/coordinating-work/references/tool-contract.md
+grep -qF '`<slug>:phase:*`' skills/coordinating-work/references/tool-contract.md
+grep -qF '"session": "long-lived | fresh"' skills/coordinating-work/references/board.md
+grep -qF '## Host Continuation (`SendMessage`)' skills/executing-plans/worker-prompt.md
+grep -qF '(worker-session.md)' skills/coordinating-work/references/executors.md
+grep -qF 'refract-worker-<slug>' skills/coordinating-work/references/worker-session.md
+grep -qF '(references/follow-up.md)' skills/writing-plans/SKILL.md
+grep -qF '| Executor | `hybrid`, `subagent`, `external`, `inline` | `hybrid` |' skills/writing-plans/references/follow-up.md
+grep -qF '| Quality review gate | `apply` (Rigor `full`), `disable` (Rigor `planned`) | `apply` |' skills/writing-plans/references/follow-up.md
+grep -qF '| Worker session | `long-lived`, `fresh` per phase | `long-lived` |' skills/writing-plans/references/follow-up.md
+grep -qF '## Scout Delegation' skills/coordinating-work/SKILL.md
+grep -qF '(references/scouts.md)' skills/coordinating-work/SKILL.md
+grep -qF '## Send a scout' skills/coordinating-work/references/scouts.md
 grep -qF 'For follow-up jobs within the same phase' skills/coordinating-work/references/tool-contract.md
 if grep -q -E 'result\.metadata\.failure_kind|result\.metadata\.context_window_used' skills/coordinating-work/SKILL.md skills/coordinating-work/references/tool-contract.md; then
     printf 'removed legacy metadata field found in coordinator guidance\n' >&2

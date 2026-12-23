@@ -15,7 +15,7 @@ from refract.store import boards, health, questions, sessions
 from refract.store.job_titles import TITLE_COLUMNS, TITLE_JOINS, error_head, with_title
 from refract.store.pool import tx, writes
 from refract.store.schema import utc_now
-from refract.store.sessions import phase_session
+from refract.store.sessions import job_session_key
 
 EMPTY_REPLY = "The job returned an empty reply."
 _TERMINAL = tuple(sorted(TERMINAL_STATES))
@@ -136,15 +136,15 @@ def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def create(
     conn: sqlite3.Connection, *, job_id: str, project_id: str, agent: str, profile: str, prompt: str,
     plan_json: str, session: str, fresh: bool = False, from_job: str = "", target_pin: str = "",
-    board_id: str | None = None, phase: int | None = None,
+    board_id: str | None = None, phase: int | None = None, session_key: str | None = None,
 ) -> None:
     now = utc_now()
     conn.execute(
         """INSERT INTO jobs(id, project_id, agent, profile, target_pin, session, fresh, from_job, prompt,
-           state, plan_json, created_at, updated_at, board_id, phase)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)""",
+           state, plan_json, created_at, updated_at, board_id, phase, session_key)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)""",
         (job_id, project_id, agent, profile, target_pin, session, 1 if fresh else 0, from_job, prompt,
-         plan_json, now, now, board_id, phase),
+         plan_json, now, now, board_id, phase, session_key),
     )
 
 
@@ -249,7 +249,7 @@ def finish(
             row = conn.execute(f"{RECORD} WHERE j.id=?", (job_id,)).fetchone()
             if row["target"]:
                 sessions.set_sticky_target(
-                    conn, row["project_id"], phase_session(row["session"], row["phase"]), row["agent"], row["target"],
+                    conn, row["project_id"], job_session_key(dict(row)), row["agent"], row["target"],
                 )
         return True
 

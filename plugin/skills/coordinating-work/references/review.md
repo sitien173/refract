@@ -23,7 +23,8 @@ Any scope, requirement, or evidence failure blocks quality review and enters the
 ## Independent quality review
 
 Review only what this phase changed. Submit the first `review` job for a plan with `fresh=true` and a full
-reviewer contract. Submit later review jobs prompt-only, scoped to the phase delta with:
+reviewer contract. Under the board `session` `fresh`, each phase has its own review session, so do the same for the
+first `review` job of each phase. Submit later review jobs prompt-only, scoped to the phase delta with:
 
 - the `patch_path` of the phase diff and the two checkpoint IDs of its range,
 - paths in FILES MODIFIED and the phase claims,

@@ -1,6 +1,6 @@
 # Non-interactive backend CLI arguments
 
-Refract 5.0.6 · [Repository](https://github.com/sitien173/refract)
+Refract 5.0.7 · [Repository](https://github.com/sitien173/refract)
 
 Flags were last checked on 2026-10-26 against the versions below. The `agy`
 flags were checked again against 1.5.26 on 2026-12-08:
@@ -262,7 +262,7 @@ the target `args`:
 
 The run folder is `<state>/runs/<job>/<seq>`. Refract removes it when the
 attempt ends. For Agy, the run folder is `<state>/agy-sessions/<key>`, one
-folder for each worker session, and Refract keeps it. A board phase job has the session `<slug>:phase:<N>`, so each phase has its own folder. A resumed Agy
+folder for each worker session, and Refract keeps it. A board phase job runs under the session key that the server stored for it: `<slug>:phase:*` for the sequential phases of a `long-lived` plan, which share one folder, or `<slug>:phase:<N>`, which gives the phase its own folder. A resumed Agy
 conversation keeps its first `--add-dir` as the default command folder. A target whose `args` already set `--append-system-prompt-file`
 for Claude Code, `--append-system-prompt` for Pi, or `developer_instructions`
 for Codex fails as target fatal. A target may pass its own `--add-dir` to Agy.

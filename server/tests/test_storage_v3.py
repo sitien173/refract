@@ -26,7 +26,7 @@ V3_COLUMNS = {
         "id", "project_id", "agent", "profile", "target_pin", "session", "fresh", "from_job", "prompt", "state",
         "failure_kind", "error", "next_target", "result", "events_committed", "content_pruned", "pgid", "plan_json",
         "created_at", "started_at", "finished_at", "updated_at", "dismissed", "board_id", "phase", "owner",
-        "workspace_root",
+        "workspace_root", "session_key",
     },
     "attempts": {
         "id", "job_id", "seq", "reason", "target", "backend", "model", "state", "failure_kind", "replay_safe",

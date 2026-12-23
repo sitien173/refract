@@ -124,10 +124,11 @@ class TargetExecutor(Invocation, TargetPool):
     async def execute(
         self, *, job_id: str, project: ProjectView, agent: str, session: str, plan: ExecutionPlan, prompt: str,
         cwd: Path, cancel_event: CancelEvent, fresh: bool = False, phase: int | None = None,
+        session_key: str | None = None,
     ) -> TargetExecutionResult:
         if not plan.selection.targets:
             return self._unavailable()
-        scoped = phase_session(session, phase)
+        scoped = session_key or phase_session(session, phase)
         sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, scoped, agent)
         order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event)
         if order is None:

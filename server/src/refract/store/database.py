@@ -80,12 +80,12 @@ class Database(BoardMethods):
     def create_job(
         self, *, job_id: str, project_id: str, agent: str, profile: str, prompt: str,
         plan_json: str, session: str, fresh: bool = False, from_job: str = "",
-        board_id: str | None = None, phase: int | None = None,
+        board_id: str | None = None, phase: int | None = None, session_key: str | None = None,
     ) -> None:
         jobs.create(
             self._connection, job_id=job_id, project_id=project_id, agent=agent, profile=profile,
             prompt=prompt, plan_json=plan_json, session=session, fresh=fresh, from_job=from_job,
-            board_id=board_id, phase=phase,
+            board_id=board_id, phase=phase, session_key=session_key,
         )
 
     def open_host_job(

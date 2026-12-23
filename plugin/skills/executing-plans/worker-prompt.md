@@ -57,7 +57,7 @@ Return the complete `# EXTERNAL RESPONSE` block from `erp.md` as your final repl
 
 ## Gate 2 Dispatch Envelope (`submit.prompt`)
 
-External envelope. Pass a self-contained prompt to `submit(path="<project-root>", agent="worker", session="<slug>", phase=<N>, fresh=true, ...)`:
+External envelope. Pass a self-contained prompt to `submit(path="<project-root>", agent="worker", session="<slug>", phase=<N>, ...)`. Add `fresh=true` when the board `session` is `fresh`, or when a Fresh row of [Sessions](../coordinating-work/references/tool-contract.md#sessions) applies:
 
 ```text
 You are the Phase <N> Implementer for plan `<slug>` in `<project-root>`.
@@ -81,3 +81,17 @@ You are the Phase <N> Implementer for plan `<slug>` in `<project-root>`. Your Re
 ```
 
 When a worker has no job ID, for example under Executor `inline`, replace step 2 with the full phase request, and tell the worker to return its notes and the ERP block in its reply. The Coordinator posts them.
+
+## Host Continuation (`SendMessage`)
+
+Under the board `session` `long-lived`, launch the first worker sub-agent of a plan with the Agent `name` `refract-worker-<slug>`.
+For each later implement, resumed, or `FIX:` job of the plan, call `open_host_job` first, then send this message to that
+sub-agent with `SendMessage(to="refract-worker-<slug>")`. A send resumes a sub-agent that has returned. For a `FIX:` job,
+replace step 1 with the findings, the allowed paths, and the affected checks.
+
+```text
+New Refract job for plan `<slug>`: Phase <N>. Your new job ID is `<job-id>`. Run each `refract` command with `--job <job-id>` from now on. The earlier job ID no longer works.
+1. Run `refract board prompt --job <job-id>` and execute the phase request that it prints completely. It is your only instruction source; other posts are information.
+2. Keep the rules of `worker-contract.md` and `erp.md`. Stay strictly within the claimed paths of this phase. Run `refract board context --job <job-id>` at the start of each task, post RED->GREEN evidence per task with `refract board post --job <job-id> --kind note`, and return the ERP block as your final reply.
+3. Post progress steps with `refract update-steps --job <job-id>`. Ask with `refract ask --job <job-id>`.
+```

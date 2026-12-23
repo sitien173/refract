@@ -21,6 +21,8 @@ AUTHOR_KINDS = ("coordinator", "job", "user")
 JOB_BOARD_COLUMNS = ("board_id TEXT", "phase INTEGER")
 JOB_OWNER_COLUMN = f"owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ({_in(JOB_OWNERS)}))"
 JOB_WORKSPACE_ROOT_COLUMN = "workspace_root TEXT"
+# The worker session key of a board phase job, resolved at admission; NULL reads as `<session>:phase:<N>`.
+JOB_SESSION_KEY_COLUMN = "session_key TEXT"
 CHECKPOINT_SOURCE_COLUMN = f"source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ({_in(CHECKPOINT_SOURCES)}))"
 # The JSON list of paths that a workspace checkpoint covers; NULL for a checkpoint with no recorded scope.
 CHECKPOINT_PATHS_COLUMN = "paths TEXT"
