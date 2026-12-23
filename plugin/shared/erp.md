@@ -1,4 +1,4 @@
-<!-- refract-shared-version: 5.0.5 -->
+<!-- refract-shared-version: 5.0.6 -->
 # External Response Protocol (ERP)
 
 Response format for the phase worker. Your final reply is this block. The
