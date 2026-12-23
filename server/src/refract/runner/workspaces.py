@@ -48,6 +48,20 @@ class _Aborted(Exception):
     """The job was cancelled while the workspace was building."""
 
 
+class _Abort:
+    """Set when the build task is cancelled or when the cancel event of the job is set."""
+
+    def __init__(self, cancel: threading.Event | None) -> None:
+        self._own = threading.Event()
+        self._cancel = cancel
+
+    def set(self) -> None:
+        self._own.set()
+
+    def is_set(self) -> bool:
+        return self._own.is_set() or (self._cancel is not None and self._cancel.is_set())
+
+
 def _same_root(left: str, right: Path) -> bool:
     def norm(value: str | Path) -> str:
         return os.path.normcase(os.path.normpath(Path(value).expanduser().resolve()))
@@ -60,6 +74,43 @@ def _inside(path: Path, parent: Path) -> bool:
         return path.resolve().is_relative_to(parent.resolve())
     except OSError:
         return False
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def _remove_link(path: Path) -> None:
+    """Remove a symlink or a junction itself, never the directory that it points to."""
+    try:
+        os.unlink(path)
+    except OSError:
+        os.rmdir(path)
+
+
+def _linked_parent(root: Path, target: Path) -> Path | None:
+    """The first directory between root and target that is a symlink or a junction."""
+    current = root
+    for part in target.relative_to(root).parts[:-1]:
+        current = current / part
+        if _is_link(current):
+            return current
+    return None
+
+
+def _clear_links(source: Path, target: Path) -> None:
+    """Remove each symlink or junction in the workspace at a path that the copy of source writes."""
+    if _is_link(target):
+        _remove_link(target)
+        return
+    if source.is_symlink() or not source.is_dir() or not target.is_dir():
+        return
+    for directory, dirnames, filenames in os.walk(source):
+        relative = Path(directory).relative_to(source)
+        for name in [*dirnames, *filenames]:
+            dest = target / relative / name
+            if _is_link(dest):
+                _remove_link(dest)
 
 
 def _writable_then_retry(function: Callable[[str], object], path: str, _error: BaseException) -> None:
@@ -83,20 +134,26 @@ class WorkspaceManager:
 
     # Build
 
-    async def prepare(self, board_id: str, phase: int, project_root: Path) -> Path:
+    async def prepare(
+        self, board_id: str, phase: int, project_root: Path, cancel: threading.Event | None = None,
+    ) -> Path:
         """Return the ready workspace of a board phase, building it first when it is missing or not ready.
 
         A `ready` workspace keeps its path. A `creating`, `failed`, `removing`, or `removed` one is rebuilt at its
-        recorded path. A setup failure sets `failed` and raises `WorkspaceSetupError`.
+        recorded path. A setup failure sets `failed` and raises `WorkspaceSetupError`. When cancel is set during the
+        build, the running setup command stops, the workspace becomes `failed`, and `OrchestrationError` is raised.
         """
         lock = self._locks.setdefault((board_id, phase), asyncio.Lock())
         async with lock:
             existing = await run_db(self.database.workspace, board_id, phase)
             if existing is not None and existing.state == "ready" and Path(existing.root).is_dir():
                 return Path(existing.root)
-            return await self._build(board_id, phase, project_root, existing)
+            return await self._build(board_id, phase, project_root, existing, cancel)
 
-    async def _build(self, board_id: str, phase: int, project_root: Path, existing: WorkspaceView | None) -> Path:
+    async def _build(
+        self, board_id: str, phase: int, project_root: Path, existing: WorkspaceView | None,
+        cancel: threading.Event | None,
+    ) -> Path:
         board = await run_db(self.database.board_by_id, board_id)
         view = None if board is None else next((item for item in board.phases if item.number == phase), None)
         if board is None or view is None or not view.base_checkpoint:
@@ -119,7 +176,7 @@ class WorkspaceManager:
             root, workspace = Path(existing.root), existing
             await run_db(self.database.set_workspace_state, workspace.id, "creating")
         store = self.home / "checkpoints" / board.project_id
-        abort = threading.Event()
+        abort = _Abort(cancel)
         task = asyncio.ensure_future(
             asyncio.get_running_loop().run_in_executor(
                 None, self._build_files, root, store, base.manifest_sha, project_root, setup, abort,
@@ -132,6 +189,12 @@ class WorkspaceManager:
             await asyncio.gather(task, return_exceptions=True)
             await run_db(self.database.set_workspace_state, workspace.id, "failed")
             raise
+        except _Aborted:
+            await run_db(self.database.set_workspace_state, workspace.id, "failed")
+            raise OrchestrationError(
+                f"The workspace build of phase {phase} was cancelled.", code="invalid_state",
+                next_action="Submit the job again to build the workspace.",
+            ) from None
         except (WorkspaceSetupError, CheckpointError, OSError) as exc:
             await run_db(self.database.set_workspace_state, workspace.id, "failed")
             if isinstance(exc, WorkspaceSetupError):
@@ -145,7 +208,7 @@ class WorkspaceManager:
 
     def _build_files(
         self, root: Path, store: Path, manifest_sha: str, project_root: Path, setup: WorkspaceSetup | None,
-        abort: threading.Event,
+        abort: _Abort,
     ) -> None:
         self._rmtree(root)
         materialize(store, manifest_sha, root)
@@ -161,15 +224,23 @@ class WorkspaceManager:
 
     @staticmethod
     def _copy(project_root: Path, root: Path, paths: Sequence[str]) -> None:
-        """Copy each existing path from the checkout into the workspace; a missing path is skipped."""
+        """Copy each existing path from the checkout into the workspace; a missing path is skipped.
+
+        The copy never writes through a link in the workspace. A path under a linked directory is refused, and a symlink
+        or junction where the copy writes is removed first, so a link from the base checkpoint cannot lead outside.
+        """
         for relative in paths:
             source, target = project_root / relative, root / relative
             if not os.path.lexists(source):
                 log.info("Workspace copy path is missing", extra={"event": "workspace.copy_missing", "path": relative})
                 continue
+            linked = _linked_parent(root, target)
+            if linked is not None:
+                raise OSError(f"Copy path {relative} is under a symlink or junction: {linked.relative_to(root).as_posix()}")
             if not _inside(source, project_root) or not _inside(target.parent, root):
                 raise OSError(f"Copy path {relative} leaves the project")
             target.parent.mkdir(parents=True, exist_ok=True)
+            _clear_links(source, target)
             if source.is_dir() and not source.is_symlink():
                 shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
             else:
@@ -177,7 +248,7 @@ class WorkspaceManager:
 
     @staticmethod
     def _run(
-        root: Path, cwd: str, argv: Sequence[str], timeout_s: int, sink, log_path: Path, abort: threading.Event,
+        root: Path, cwd: str, argv: Sequence[str], timeout_s: int, sink, log_path: Path, abort: _Abort,
     ) -> None:
         """Run one setup argv with `shell=False` in a project-relative directory; output goes to the log."""
         work = root / cwd

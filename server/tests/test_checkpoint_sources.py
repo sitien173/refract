@@ -325,6 +325,15 @@ def test_pull_paths_replaces_a_symlink_at_the_path_and_leaves_its_target_alone(t
     assert (outside / "a.py").read_bytes() == b"outside\n"
 
 
+def test_pull_paths_replaces_a_file_with_a_directory_of_the_same_name(tmp_path: Path) -> None:
+    store, consumer, producer = _pair(tmp_path)
+    (consumer / "pkg").write_bytes(b"old file\n")
+    _tree(producer / "pkg", {"mod.py": b"mod = 1\n"})
+    handoff = capture(producer, store, POLICY)
+    assert pull_paths(store, consumer, handoff.manifest_sha, ["pkg"]) == ["pkg", "pkg/mod.py"]
+    assert (consumer / "pkg" / "mod.py").read_bytes() == b"mod = 1\n"
+
+
 def test_pull_paths_refuses_content_that_the_store_does_not_hold(tmp_path: Path) -> None:
     store = tmp_path / "store"
     policy = CheckpointPolicy(max_bytes=10_000, max_file_bytes=6, exclude=())
@@ -591,14 +600,14 @@ async def test_pull_that_hits_a_conflict_returns_invalid_state_and_records_nothi
         consumer = await _workspace(runtime, base, 2, BASE_FILES)
         (producer / "src" / "a.py").write_bytes(b"two\n")
         await _capture(client, base, "handoff", phase=1, source="workspace")
-        outside = _tree(tmp_path / "outside", {"a.py": b"outside\n"})
-        shutil.rmtree(consumer / "src")
-        _link_dir(consumer / "src", outside)
+        # A secret file is outside every capture, so the pull may not delete it to write src/a.py.
+        (consumer / "src" / "a.py").unlink()
+        _tree(consumer / "src" / "a.py", {".env": b"TOKEN=keep\n"})
         refused = await _call(client, "checkpoint", _pull(base, phase=2, from_phase=1))
         assert refused["error"]["code"] == "invalid_state"
-        assert "symlink or a junction" in refused["error"]["message"]
+        assert "in the way" in refused["error"]["message"]
         assert "pull" in refused["error"]["next_action"]
-        assert (outside / "a.py").read_bytes() == b"outside\n"
+        assert (consumer / "src" / "a.py" / ".env").read_bytes() == b"TOKEN=keep\n"
         assert _pull_rows(runtime) == []
 
 

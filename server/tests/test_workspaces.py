@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -176,6 +179,65 @@ async def test_a_command_over_its_timeout_is_stopped_and_fails_the_build(env: En
     assert "timed out" in str(caught.value)
     workspace = env.database.workspace(env.board_id, 1)
     assert workspace is not None and workspace.state == "failed"
+
+
+async def test_a_cancel_event_stops_a_running_command_and_fails_the_build(env: Env) -> None:
+    cancel = threading.Event()
+    manager = env.manager(env.setup(py("import time; time.sleep(60)")))
+    build = asyncio.create_task(manager.prepare(env.board_id, 1, env.root, cancel))
+    await asyncio.sleep(1.0)
+    started = time.monotonic()
+    cancel.set()
+    with pytest.raises(OrchestrationError) as caught:
+        await asyncio.wait_for(build, 30)
+    assert time.monotonic() - started < 15
+    assert "was cancelled" in str(caught.value)
+    workspace = env.database.workspace(env.board_id, 1)
+    assert workspace is not None and workspace.state == "failed"
+
+
+def _files(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def _link_dir(link: Path, target: Path) -> None:
+    """A directory symlink on POSIX, and a junction on Windows, which needs no privilege."""
+    if os.name != "nt":
+        link.symlink_to(target, target_is_directory=True)
+    else:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+
+
+async def test_the_copy_replaces_a_linked_destination_and_leaves_its_target_alone(tmp_path: Path) -> None:
+    checkout = _files(tmp_path / "checkout", {"cache/a.txt": "new\n", "deps/sub/b.txt": "new\n"})
+    outside = _files(tmp_path / "outside", {"a.txt": "keep\n", "b.txt": "keep\n"})
+    workspace = tmp_path / "workspace"
+    (workspace / "deps").mkdir(parents=True)
+    _link_dir(workspace / "cache", outside)
+    _link_dir(workspace / "deps" / "sub", outside)
+    WorkspaceManager._copy(checkout, workspace, ["cache", "deps"])
+    for path in (workspace / "cache", workspace / "deps" / "sub"):
+        assert not path.is_symlink() and not os.path.isjunction(path)
+    assert (workspace / "cache" / "a.txt").read_text(encoding="utf-8") == "new\n"
+    assert (workspace / "deps" / "sub" / "b.txt").read_text(encoding="utf-8") == "new\n"
+    assert sorted(path.name for path in outside.iterdir()) == ["a.txt", "b.txt"]
+    assert (outside / "a.txt").read_text(encoding="utf-8") == "keep\n"
+    assert (outside / "b.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+async def test_the_copy_refuses_a_path_under_a_linked_workspace_directory(tmp_path: Path) -> None:
+    checkout = _files(tmp_path / "checkout", {"vendor/lib/c.txt": "new\n"})
+    outside = _files(tmp_path / "outside", {"lib/c.txt": "keep\n"})
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _link_dir(workspace / "vendor", outside)
+    with pytest.raises(OSError, match="under a symlink or junction: vendor"):
+        WorkspaceManager._copy(checkout, workspace, ["vendor/lib"])
+    assert (outside / "lib" / "c.txt").read_text(encoding="utf-8") == "keep\n"
 
 
 async def test_a_command_that_does_not_exist_fails_the_build_with_a_log(env: Env) -> None:

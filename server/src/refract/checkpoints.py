@@ -578,13 +578,16 @@ def _present(root: Path, keys: Sequence[str], exclude: Sequence[str]) -> set[str
 
 
 def _current_entry(root: Path, path: str) -> dict[str, Any] | None:
-    """The comparable entry of a file or link at path; None for a missing path, a directory, or a linked parent."""
+    """The comparable entry of a file or link at path; None for a missing path, a directory, or a linked parent.
+
+    A file where path has a parent directory also gives None, so a pull can replace that file with the directory.
+    """
     if _link_parent(root, path) is not None:
         return None
     full = root / path
     try:
         info = os.lstat(full)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     if stat.S_ISLNK(info.st_mode):
         return {"mode": LINK_MODE, "link": os.readlink(full)}
