@@ -240,8 +240,10 @@ async def board_read(
 
 async def _remove_workspaces(runtime: Runtime, board_id: str, done_phase: int | None) -> None:
     """Remove the workspace of a phase that was set to done, and retry the removals that an earlier write left blocked."""
-    blocked = [item.phase for item in await run_db(runtime.database.workspaces, "removing") if item.board_id == board_id]
-    for number in sorted({*blocked, *([] if done_phase is None else [done_phase])}):
+    numbers: set[int] = {item.phase for item in await run_db(runtime.database.workspaces, "removing") if item.board_id == board_id}
+    if done_phase is not None:
+        numbers.add(done_phase)
+    for number in sorted(numbers):
         await run_sync(runtime.workspaces.remove, board_id, number)
 
 
