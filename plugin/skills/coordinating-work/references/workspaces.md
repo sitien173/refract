@@ -147,4 +147,4 @@ holds no job slot: a full set of waiting phases cannot deadlock.
 | The restore refuses because a user changed a claimed path | List the paths and ask the user. Do not widen the paths. |
 | The restore refuses because a checkout job is queued or running | A phase job counts until its workspace is built. Wait for it to start or end, then restore again. |
 | A locked file stops a removal on Windows | The workspace becomes `removing`. The daemon tries again at start and at the next board write, and `board_read` lists the path. |
-| A phase fails or is blocked | Its workspace stays for inspection. Setting the board `DONE` removes it. |
+| A phase fails or is blocked | Its workspace stays for inspection. Setting the board `DONE` removes it; for an abandoned plan, tell the user to run `refract workspace prune`. |

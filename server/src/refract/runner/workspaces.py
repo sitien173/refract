@@ -13,13 +13,15 @@ import stat
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from refract.checkpoints import CheckpointConflict, CheckpointError, materialize
 from refract.logging_setup import get_logger
 from refract.models import OrchestrationError
 from refract.store.database import Database
-from refract.store.pool import run_db
+from refract.store.pool import run_db, run_sync
 from refract.store.workspaces import WorkspaceView
 
 log = get_logger("workspaces")
@@ -40,6 +42,25 @@ def _writable_then_retry(function: Callable[[str], object], path: str, _error: B
     """Clear a read-only flag, then retry once; a file that is still locked raises to the caller."""
     os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
     function(path)
+
+
+@dataclass(frozen=True, slots=True)
+class PruneEntry:
+    """One workspace that `prune` found, and what it did: `would_remove`, `removed`, `skipped`, or `blocked`."""
+
+    project_root: str
+    board: str
+    phase: int
+    state: str
+    root: str
+    board_updated_at: str
+    outcome: str
+    detail: str = ""
+
+
+def _timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 class WorkspaceManager:
@@ -154,6 +175,44 @@ class WorkspaceManager:
             return False
         self.database.set_workspace_state(workspace.id, "removed")
         return True
+
+    async def prune(self, older_than_days: int, *, remove: bool, now: datetime | None = None) -> list[PruneEntry]:
+        """List each workspace, not removed, whose board has not changed for `older_than_days` days; remove them on request.
+
+        A phase with a queued or running job keeps its workspace. A removal goes through `remove`, so a locked file or
+        a root outside the workspace directory leaves the workspace in place and reports `blocked`. The phase lock of
+        `prepare` is held while the job check and the removal run, so no build starts in between.
+        """
+        cutoff = (now or datetime.now(UTC)) - timedelta(days=older_than_days)
+        entries: list[PruneEntry] = []
+        for workspace in await run_db(self.database.workspaces):
+            if workspace.state == "removed":
+                continue
+            board = await run_db(self.database.board_by_id, workspace.board_id)
+            if board is None or _timestamp(board.updated_at) > cutoff:
+                continue
+            project = await run_db(self.database.project, board.project_id)
+            found = PruneEntry(
+                project_root="" if project is None else project.root, board=board.slug, phase=workspace.phase,
+                state=workspace.state, root=workspace.root, board_updated_at=board.updated_at, outcome="would_remove",
+            )
+            async with self._locks.setdefault((workspace.board_id, workspace.phase), asyncio.Lock()):
+                entries.append(await self._prune_one(workspace, found, remove=remove))
+        return entries
+
+    async def _prune_one(self, workspace: WorkspaceView, found: PruneEntry, *, remove: bool) -> PruneEntry:
+        if await run_db(self.database.phase_has_active_job, workspace.board_id, workspace.phase):
+            return replace(found, outcome="skipped", detail="A queued or running job of this phase needs the workspace.")
+        if not remove:
+            return found
+        if await run_sync(self.remove, workspace.board_id, workspace.phase):
+            return replace(found, outcome="removed")
+        current = await run_db(self.database.workspace, workspace.board_id, workspace.phase)
+        if current is not None and current.state == "removing":
+            detail = "A file is locked, so the workspace stays in the removing state. Close the program that holds it and run the command again."
+        else:
+            detail = "The root is outside the workspace directory, so Refract did not remove it."
+        return replace(found, outcome="blocked", detail=detail)
 
     def recover(self) -> None:
         """At daemon start, fail each `creating` workspace, retry each `removing` removal, and remove the rest of a DONE board."""

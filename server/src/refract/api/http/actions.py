@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hmac
 from typing import Any
 
@@ -192,14 +193,50 @@ async def _answer(state: DashboardState, request: Request) -> Response:
         return map_orchestration_error(exc)
 
 
+def _has_daemon_token(state: DashboardState, request: Request) -> bool:
+    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
+    expected = state.shutdown_token
+    return bool(expected) and scheme.lower() == "bearer" and hmac.compare_digest(supplied.encode(), expected.encode())
+
+
+async def _prune_workspaces(state: DashboardState, request: Request) -> Response:
+    """List the workspaces that `refract workspace prune` selects, and remove them when the body says `remove`.
+
+    Bearer token only, as for the stop command. The body is ``{"older_than_days": N, "remove": bool}``.
+    """
+    unchanged = "No workspace was removed."
+    if not _has_daemon_token(state, request):
+        return api_error(
+            "Unauthorized", 401, code="unauthorized", unchanged=unchanged,
+            recovery="Read the token from daemon.json in the Refract home directory.",
+        )
+    body, body_err = await parse_json_body(request, unchanged=unchanged)
+    if body_err is not None:
+        return body_err
+    assert body is not None
+    days, remove = body.get("older_than_days"), body.get("remove")
+    if set(body) != {"older_than_days", "remove"}:
+        return api_error(
+            "The body must hold exactly older_than_days and remove.", 400, code="invalid_request", unchanged=unchanged,
+        )
+    if not isinstance(days, int) or isinstance(days, bool) or days < 0:
+        return api_error("older_than_days must be an integer of 0 or more", 400, code="invalid_request", unchanged=unchanged)
+    if not isinstance(remove, bool):
+        return api_error("remove must be a boolean", 400, code="invalid_request", unchanged=unchanged)
+    try:
+        runtime = runtime_of(state)
+    except RuntimeError:
+        return api_error(RUNTIME_INACTIVE, 503, code="runtime_unavailable", unchanged=unchanged)
+    entries = await runtime.workspaces.prune(days, remove=remove)
+    return api_json_response({"workspaces": [dataclasses.asdict(entry) for entry in entries]})
+
+
 async def _shutdown(state: DashboardState, request: Request) -> Response:
     """Latch the daemon shut for the stop command; bearer token only, no browser CSRF flow.
 
     The optional body ``{"force": true}`` stops the daemon even when jobs are queued or running.
     """
-    scheme, _, supplied = request.headers.get("authorization", "").partition(" ")
-    expected = state.shutdown_token
-    if not expected or scheme.lower() != "bearer" or not hmac.compare_digest(supplied.encode(), expected.encode()):
+    if not _has_daemon_token(state, request):
         return api_error(
             "Unauthorized",
             401,
@@ -245,6 +282,9 @@ def action_routes(state: DashboardState) -> list[Route]:
     async def close_progress(request: Request) -> Response:
         return await _close_progress(state, request)
 
+    async def prune_workspaces(request: Request) -> Response:
+        return await _prune_workspaces(state, request)
+
     return [
         dashboard_route("/dashboard/api/jobs/{job_id}/cancel", cancel, methods=["POST"]),
         dashboard_route("/dashboard/api/jobs/{job_id}/dismiss", dismiss, methods=["POST"]),
@@ -252,4 +292,5 @@ def action_routes(state: DashboardState) -> list[Route]:
         dashboard_route("/dashboard/api/jobs/{job_id}/answer", answer, methods=["POST"]),
         dashboard_route("/dashboard/api/progress/close", close_progress, methods=["POST"]),
         loopback_route("/dashboard/api/shutdown", shutdown, methods=["POST"]),
+        loopback_route("/dashboard/api/workspaces/prune", prune_workspaces, methods=["POST"]),
     ]

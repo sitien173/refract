@@ -506,6 +506,7 @@ _PUBLIC_PATHS = {
 }
 _NEVER_REMOTE_PATHS = {
     "/dashboard/api/shutdown",
+    "/dashboard/api/workspaces/prune",
     "/ask",
     "/steps",
     "/board/prompt",

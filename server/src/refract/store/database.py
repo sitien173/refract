@@ -110,6 +110,10 @@ class Database(BoardMethods):
     def queued_jobs(self) -> list[tuple[str, str]]:
         return jobs.queued(self._connection)
 
+    def phase_has_active_job(self, board_id: str, phase: int) -> bool:
+        """True when a queued or running job is bound to the board phase."""
+        return jobs.phase_has_active_job(self._connection, board_id, phase)
+
     def active_job_counts(self) -> dict[str, int]:
         return jobs.active_counts(self._connection)
 

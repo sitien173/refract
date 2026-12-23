@@ -22,6 +22,21 @@ from refract.logging_setup import get_logger, resolve_config
 log = get_logger("cli")
 
 
+_PRUNE_DAYS = 7
+_PRUNE_TIMEOUT_S = 300.0
+_PRUNE_PATH = "/dashboard/api/workspaces/prune"
+_PRUNE_FIELDS = {
+    "project_root": str, "board": str, "phase": int, "state": str, "root": str, "board_updated_at": str, "outcome": str,
+    "detail": str,
+}
+
+
+def _older_than(value: str) -> int:
+    if not (value.isascii() and value.isdigit()):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number of days, 0 or more")
+    return int(value)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="refract")
     commands = parser.add_subparsers(dest="command")
@@ -66,6 +81,14 @@ def _parser() -> argparse.ArgumentParser:
     board_pull.add_argument("--phase", type=int, required=True, metavar="N", help="The dependency phase to pull")
     board_diff = board_commands.add_parser("diff", parents=[job_option], help="Write a patch file and print its path")
     board_diff.add_argument("--phase", type=int, default=None, metavar="N", help="Patch from the base of phase N to its latest handoff")
+    workspace = commands.add_parser("workspace", help="Manage the phase workspaces of plan boards")
+    workspace_commands = workspace.add_subparsers(dest="workspace_command", required=True)
+    prune = workspace_commands.add_parser("prune", help="Remove the workspaces of abandoned plans")
+    prune.add_argument(
+        "--older-than", type=_older_than, default=_PRUNE_DAYS, metavar="DAYS",
+        help=f"Take boards that were last updated at least DAYS days ago (default {_PRUNE_DAYS})",
+    )
+    prune.add_argument("--yes", action="store_true", help="Remove the workspaces; without it the command only lists them")
     update = commands.add_parser("update", help="Check for Refract updates and print upgrade commands")
     update.add_argument("--check", action="store_true", help="Check for updates and update the cache quietly")
     for name, verb in (("install", "Install"), ("uninstall", "Remove")):
@@ -575,6 +598,79 @@ def _stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prune_entries(raw: bytes) -> list[dict[str, Any]] | None:
+    """The workspace entries of a prune reply, or None when the reply has another shape."""
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        return None
+    entries = reply.get("workspaces") if isinstance(reply, dict) else None
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if not isinstance(entry, dict) or any(not isinstance(entry.get(name), kind) for name, kind in _PRUNE_FIELDS.items()):
+            return None
+    return entries
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+def _prune_line(entry: dict[str, Any]) -> str:
+    fields = [
+        entry["outcome"].replace("_", " "), entry["project_root"], entry["board"], str(entry["phase"]), entry["state"],
+        entry["root"], entry["board_updated_at"],
+    ]
+    return "\t".join([*fields, entry["detail"]] if entry["detail"] else fields)
+
+
+def _workspace(args: argparse.Namespace) -> int:
+    """Run refract workspace prune through the daemon, which owns the database and the workspace locks."""
+    from refract import daemon_control
+
+    info = daemon_control.read_daemon_file()
+    if info is None:
+        sys.stderr.write("The Refract daemon is not running. Start it with refract serve, then run the command again.\n")
+        return 1
+    token, host, port, _pid = info
+    days = args.older_than
+    raw = daemon_control.post_json(
+        token, host, port, _PRUNE_PATH, {"older_than_days": days, "remove": args.yes}, _PRUNE_TIMEOUT_S,
+    )
+    if isinstance(raw, daemon_control.ShutdownFailure):
+        if raw.kind == "http":
+            sys.stderr.write(f"Failed: the daemon rejected the request (HTTP {raw.code}).\n")
+        elif raw.kind == "timeout":
+            sys.stderr.write("Failed: the request timed out. Run the command again to see which workspaces remain.\n")
+        else:
+            sys.stderr.write("Cannot reach the Refract daemon. Start it with refract serve, then run the command again.\n")
+        return 1
+    entries = _prune_entries(raw)
+    if entries is None:
+        sys.stderr.write("Failed: the daemon sent an unreadable reply.\n")
+        return 1
+    if not entries:
+        sys.stdout.write(
+            f"No workspaces to prune. No workspace that is not removed belongs to a board last updated {days} or more days ago.\n"
+        )
+        return 0
+    counts = {outcome: sum(1 for entry in entries if entry["outcome"] == outcome) for outcome in ("would_remove", "removed", "skipped", "blocked")}
+    lines = [_prune_line(entry) for entry in entries]
+    if args.yes:
+        lines.append(
+            f"Removed {_plural(counts['removed'], 'workspace')}, skipped {counts['skipped']}, blocked {counts['blocked']}."
+        )
+    else:
+        lines.insert(0, f"{_plural(counts['would_remove'], 'workspace')} would be removed (boards last updated {days} or more days ago).")
+        lines.append(
+            f"Nothing was removed. Run refract workspace prune --older-than {days} --yes to remove them."
+            if counts["would_remove"] else "Nothing was removed."
+        )
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 1 if counts["blocked"] else 0
+
+
 def _update(args: argparse.Namespace) -> int:
     from refract.updater import run_check, run_update
 
@@ -635,6 +731,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         raise SystemExit(_update_steps(args.job))
     if args.command == "board":
         raise SystemExit(_board(args))
+    if args.command == "workspace":
+        raise SystemExit(_workspace(args))
     if args.command == "doctor":
         raise SystemExit(_doctor())
     if args.command == "status":

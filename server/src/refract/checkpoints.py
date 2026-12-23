@@ -236,15 +236,20 @@ def _kept_excluded_dirs(base_paths: Iterable[str]) -> frozenset[str]:
     return frozenset(kept)
 
 
-def _walk_files(root: Path, excluded: list[int], kept_dirs: frozenset[str] = frozenset()) -> Iterator[str]:
+def _walk_files(
+    root: Path, excluded: list[int], kept_dirs: frozenset[str] = frozenset(), *, prefix: str = "",
+    fold: Callable[[str], str] = str,
+) -> Iterator[str]:
+    """Yield the files under root, relative to root; prefix is the path of root below the project root, for kept_dirs."""
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         relative_dir = Path(directory).relative_to(root).as_posix()
         kept = []
         for name in dirnames:
             full = Path(directory) / name
+            below = name if relative_dir == "." else f"{relative_dir}/{name}"
             if full.is_symlink():
                 filenames.append(name)
-            elif name in DEFAULT_EXCLUDES and (name if relative_dir == "." else f"{relative_dir}/{name}") not in kept_dirs:
+            elif name in DEFAULT_EXCLUDES and fold(f"{prefix}/{below}" if prefix else below) not in kept_dirs:
                 excluded[0] += 1
             else:
                 kept.append(name)
@@ -577,15 +582,21 @@ def materialize(store: Path, manifest_sha: str, dest: Path) -> int:
     return len(entries)
 
 
-def _is_captured(path: str, exclude: Sequence[str]) -> bool:
-    """True when a capture of a root outside Git lists this file path."""
-    return not (
-        _is_secret(path) or _matches_exclude(path, exclude)
-        or any(part in DEFAULT_EXCLUDES for part in _segments(path)[:-1])
+def _is_captured(
+    path: str, exclude: Sequence[str], kept_dirs: frozenset[str] = frozenset(), fold: Callable[[str], str] = str,
+) -> bool:
+    """True when a capture of a root outside Git lists this file path; kept_dirs are the default-excluded directories it walks."""
+    parts = _segments(path)[:-1]
+    skipped = any(
+        name in DEFAULT_EXCLUDES and fold("/".join(parts[: index + 1])) not in kept_dirs for index, name in enumerate(parts)
     )
+    return not (_is_secret(path) or _matches_exclude(path, exclude) or skipped)
 
 
-def _present(root: Path, keys: Sequence[str], exclude: Sequence[str]) -> set[str]:
+def _present(
+    root: Path, keys: Sequence[str], exclude: Sequence[str], kept_dirs: frozenset[str] = frozenset(),
+    fold: Callable[[str], str] = str,
+) -> set[str]:
     """The files and symlinks under the keys that a capture of root would list.
 
     A junction and everything below a junction or a symlinked directory stay out, so a pull never deletes outside root.
@@ -598,9 +609,11 @@ def _present(root: Path, keys: Sequence[str], exclude: Sequence[str]) -> set[str
         if _is_link(start) or not start.is_dir():
             found.add(key)
             continue
-        found.update(f"{key}/{name}" for name in _walk_files(start, [0]))
+        found.update(f"{key}/{name}" for name in _walk_files(start, [0], kept_dirs, prefix=key, fold=fold))
     linked: dict[str, bool] = {}
-    return {path for path in found if _is_captured(path, exclude) and _link_parent(root, path, linked) is None}
+    return {
+        path for path in found if _is_captured(path, exclude, kept_dirs, fold) and _link_parent(root, path, linked) is None
+    }
 
 
 def _current_entry(root: Path, path: str) -> dict[str, Any] | None:
@@ -624,12 +637,14 @@ def _current_entry(root: Path, path: str) -> dict[str, Any] | None:
 
 def pull_paths(
     store: Path, root: Path, manifest_sha: str, paths: Sequence[str], *, exclude: Sequence[str] = (),
-    casefold: bool = CASEFOLD_PATHS,
+    casefold: bool = CASEFOLD_PATHS, base_paths: Iterable[str] = (),
 ) -> list[str]:
     """Make the given paths of root match a manifest, deletes included; return the paths that changed.
 
     A file under the paths that a capture skips stays: secrets, default excludes, and the exclude globs.
     The pull writes only under root and refuses a symlinked or junction parent.
+    base_paths, the paths of the base of a workspace, keeps each default-excluded directory that holds one of them, as
+    capture does, so a pull deletes a base file that the producer removed there and replaces one that it changed.
     With casefold, the paths, the files present, and the manifest paths compare in lower case, as the claims do on a
     file system that ignores case. A present file whose folded path is in the manifest is never deleted, and the
     pull writes each file with the spelling of the manifest.
@@ -645,7 +660,8 @@ def pull_paths(
     linked = [key for key in keys if _link_parent(root, key) is not None]
     if linked:
         raise CheckpointConflict(linked, "A parent directory is a symlink or a junction")
-    present = _present(root, keys, exclude)
+    kept_dirs = frozenset(fold(path) for path in _kept_excluded_dirs(base_paths))
+    present = _present(root, keys, exclude, kept_dirs, fold)
     manifest_keys = {fold(path) for path in target}
     deletes = {path for path in present if fold(path) not in manifest_keys}
     deleted = {fold(path) for path in deletes}

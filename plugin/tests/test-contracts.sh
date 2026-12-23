@@ -959,7 +959,7 @@ for detail in (
     "More than 3 `WAITING` rounds",
     "A `WAITING` round is no `BLOCKED` round.",
     "A waiting job has ended, so it holds no job slot",
-    "| A workspace build fails |",
+    "| A workspace build fails |", "`refract workspace prune`",
     "first run the install that the project's lockfile names",
     "`pre-restore` checkpoint",
     "## Wait and resume", "## Errors",
@@ -1012,16 +1012,16 @@ for detail in (
     "### Phase workspaces", "`board_write op=state` with `status=DONE` removes every workspace of the board", "| `refract board handoff [--job ID]` |", "| `refract board pull --phase N [--job ID]` |",
     "| `refract board diff [--phase N] [--job ID]` |", "`<slug>:phase:<N>`", "contains `:phase:`", "`stale_pulls`", "`source` is `checkout`",
     "`parallel` is `wave` or `workspaces`", "refract.db.10.bak", "### Database schema 11", "`waiting` (\"Waiting for a handoff of a dependency\")",
-    "never instructions",
+    "never instructions", "| `refract workspace prune [--older-than DAYS] [--yes]` |", "`refract workspace prune` lists the workspaces of boards",
 ):
     assert detail in server_readme, detail
 server_cli = flat((repository / "server/CLI_ARGUMENTS.md").read_text())
-for detail in ("`refract board handoff [--job ID]`", "`refract board pull --phase N [--job ID]`", "`refract board diff [--phase N] [--job ID]`", "NEXT: WAITING phase:<N>", "never instructions"):
+for detail in ("`refract board handoff [--job ID]`", "`refract board pull --phase N [--job ID]`", "`refract board diff [--phase N] [--job ID]`", "NEXT: WAITING phase:<N>", "never instructions", "`refract workspace prune [--older-than DAYS] [--yes]`"):
     assert detail in server_cli, detail
 changelog = flat((repository / "CHANGELOG.md").read_text().split("## 5.0.5", 1)[0])
 for detail in (
     "workspace mode for board phases", "session key `<slug>:phase:<N>`", "`submit` rejects a `session` that contains `:phase:`",
-    "`waiting`", "`accepted`", "`handoff`", "`refract board handoff`", "workspace mode needs no configuration", "`NEXT: WAITING phase:<N>`",
+    "`waiting`", "`accepted`", "`handoff`", "`refract board handoff`", "workspace mode needs no configuration", "`NEXT: WAITING phase:<N>`", "`refract workspace prune [--older-than DAYS] [--yes]`",
 ):
     assert detail.lower() in changelog.lower(), detail
 PY

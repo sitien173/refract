@@ -308,6 +308,55 @@ def test_pull_paths_keeps_secret_excluded_and_default_excluded_files(tmp_path: P
         assert (consumer / name).read_bytes() == b"local"
 
 
+def _build_pair(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, bytes]]:
+    """A store, a consumer, and a producer that start from a base with tracked files under build/."""
+    base = {"build/keep.py": b"keep\n", "build/old.py": b"old\n", "src/a.py": b"a\n"}
+    producer = _tree(tmp_path / "producer", base)
+    (producer / "build" / "old.py").unlink()
+    (producer / "build" / "keep.py").write_bytes(b"new keep\n")
+    return tmp_path / "store", _tree(tmp_path / "consumer", base), producer, base
+
+
+def test_pull_paths_with_base_paths_deletes_and_writes_files_under_a_default_excluded_directory(tmp_path: Path) -> None:
+    store, consumer, producer, base = _build_pair(tmp_path)
+    handoff = capture(producer, store, POLICY, base_paths=base)
+    _tree(consumer, {"node_modules/pkg/index.js": b"local", "build/node_modules/x.js": b"local", "build/.env": b"S=1"})
+    changed = pull_paths(store, consumer, handoff.manifest_sha, ["build"], base_paths=base)
+    assert changed == ["build/keep.py", "build/old.py"]
+    assert not (consumer / "build" / "old.py").exists()
+    assert (consumer / "build" / "keep.py").read_bytes() == b"new keep\n"
+    for name in ("node_modules/pkg/index.js", "build/node_modules/x.js", "build/.env"):
+        assert (consumer / name).read_bytes() in (b"local", b"S=1")
+
+
+def test_pull_paths_without_base_paths_leaves_a_default_excluded_directory_alone(tmp_path: Path) -> None:
+    store, consumer, producer, base = _build_pair(tmp_path)
+    (producer / "build" / "keep.py").write_bytes(b"keep\n")
+    handoff = capture(producer, store, POLICY, base_paths=base)
+    assert pull_paths(store, consumer, handoff.manifest_sha, ["build"]) == []
+    assert (consumer / "build" / "old.py").read_bytes() == b"old\n"
+
+
+def test_pull_paths_with_base_paths_keeps_a_file_that_matches_an_exclude_glob(tmp_path: Path) -> None:
+    store, consumer, producer, base = _build_pair(tmp_path)
+    handoff = capture(producer, store, POLICY, base_paths=base)
+    changed = pull_paths(store, consumer, handoff.manifest_sha, ["build"], exclude=("old*",), base_paths=base)
+    assert changed == ["build/keep.py"]
+    assert (consumer / "build" / "old.py").read_bytes() == b"old\n"
+
+
+def test_pull_paths_with_base_paths_reaches_a_default_excluded_directory_below_a_claimed_directory(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    base = {"pkg/dist/old.py": b"old\n", "pkg/dist/keep.py": b"keep\n", "pkg/mod.py": b"mod\n"}
+    producer = _tree(tmp_path / "producer", base)
+    (producer / "pkg" / "dist" / "old.py").unlink()
+    handoff = capture(producer, store, POLICY, base_paths=base)
+    consumer = _tree(tmp_path / "consumer", base)
+    _tree(consumer, {"pkg/dist/node_modules/x.js": b"local"})
+    assert pull_paths(store, consumer, handoff.manifest_sha, ["pkg"], base_paths=base) == ["pkg/dist/old.py"]
+    assert (consumer / "pkg" / "dist" / "node_modules" / "x.js").read_bytes() == b"local"
+
+
 def test_pull_paths_refuses_unsafe_paths_and_writes_nothing(tmp_path: Path) -> None:
     store, consumer, producer = _pair(tmp_path)
     (producer / "src" / "a.py").write_bytes(b"a = 2\n")

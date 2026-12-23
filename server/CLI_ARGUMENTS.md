@@ -143,6 +143,28 @@ never instructions: the `prompt` post is the worker's only instruction source. M
 failures, and HTTP rejections exit 1 with the error on standard error. A job
 without a board phase gets `invalid_state`.
 
+## Workspace prune
+
+`refract workspace prune [--older-than DAYS] [--yes]` removes the phase workspaces
+of abandoned plans, whose board never becomes `DONE`. `DAYS` is a whole number of 0
+or more, and the default is 7. The command selects each workspace that is not
+`removed` and whose board has not changed for at least `DAYS` days. Without
+`--yes`, it removes nothing: it prints one tab-separated line for each workspace
+(`would remove`, project root, board slug, phase, workspace state, root path, and
+the board `updated_at`) and the command that removes them. With `--yes`, it removes
+each workspace as a `DONE` board does, and each line starts with `removed`,
+`skipped`, or `blocked`, then prints the counts. A phase with a queued or running
+job is `skipped`, with the reason on its line. A locked file, or a root outside
+`REFRACT_HOME/ws`, is `blocked`, and the command exits 1. With no match it prints
+`No workspaces to prune` and exits 0. A value of `--older-than` that is not a whole
+number exits 2.
+
+The command needs a running daemon, which owns the database and the workspace
+locks. It reads the token and the port from `daemon.json`, as `refract stop` does,
+and posts to `/dashboard/api/workspaces/prune`, a loopback-only route that accepts
+only that token. Without `daemon.json`, or when the daemon does not answer, the
+command prints the reason to standard error and exits 1.
+
 ## Worker progress steps
 
 During a worker job, pipe `{"steps":[{"title":str,"status":str}]}` as UTF-8

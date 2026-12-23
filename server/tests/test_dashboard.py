@@ -227,6 +227,7 @@ def test_routes_are_dashboard_routes_ask_and_actions():
         "/dashboard/api/mentions",
         "/dashboard/api/progress/close",
         "/dashboard/api/shutdown",
+        "/dashboard/api/workspaces/prune",
         "/dashboard/api/jobs",
         "/dashboard/api/jobs/{job_id}",
         "/dashboard/api/jobs/{job_id}/output",

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +119,12 @@ def _claim_keys(claims: Sequence[str]) -> list[str]:
     return [claim_key(item.rstrip("/"), casefold=CASEFOLD_CLAIMS) for item in claims]
 
 
+async def base_paths_of(database: Database, workspace: WorkspaceView, store: Path) -> Collection[str]:
+    """The paths of the base checkpoint that built a workspace; empty when the base is gone."""
+    base = await run_db(database.checkpoint, workspace.base_checkpoint)
+    return () if base is None else await run_sync(load_manifest, store, base.manifest_sha)
+
+
 async def capture_workspace(
     database: Database, workspace: WorkspaceView, store: Path, policy: CheckpointPolicy,
 ) -> Capture:
@@ -127,8 +133,7 @@ async def capture_workspace(
     A Git checkout lists tracked files under default-excluded directories such as build/. The workspace is not a Git
     root, so the capture walks each such directory of the base too. Without it, an edited base file would look deleted.
     """
-    base = await run_db(database.checkpoint, workspace.base_checkpoint)
-    base_paths = () if base is None else await run_sync(load_manifest, store, base.manifest_sha)
+    base_paths = await base_paths_of(database, workspace, store)
     # The stat cache is keyed by path only, so each workspace root keeps its own file.
     return await run_sync(
         capture, Path(workspace.root), store, policy,
@@ -246,9 +251,10 @@ async def pull(
     source = await latest_handoff(database, board, from_phase, worker=worker)
     store = checkpoint_store(database, board.project_id)
     try:
+        # The consumer base lists the tracked files under default-excluded directories, which a pull then keeps in view.
         written = await run_sync(
             pull_paths, store, Path(workspace.root), source.manifest_sha, board.claims.get(from_phase, ()), exclude=policy.exclude,
-            casefold=CASEFOLD_CLAIMS,
+            casefold=CASEFOLD_CLAIMS, base_paths=await base_paths_of(database, workspace, store),
         )
     except (CheckpointError, ValueError) as exc:
         raise checkpoint_failure(exc, "pull") from exc

@@ -43,7 +43,7 @@ def tree(root: Path, files: dict[str, bytes]) -> Path:
 class Env:
     """A workspaces board with four phases, a base checkpoint, a ready workspace for phases 1 to 3, and one job each."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, base_files: dict[str, bytes] = BASE_FILES) -> None:
         self.db = Database(tmp_path / "refract.db")
         (tmp_path / "project").mkdir()
         self.db.upsert_project(project_id="proj", root=(tmp_path / "project").as_posix())
@@ -52,14 +52,14 @@ class Env:
         self.db.set_claims(board.id, board.revision, CLAIMS, casefold=False)
         self.board_id = board.id
         self.store = self.db.results_dir.parent / "checkpoints" / "proj"
-        base = capture(tree(tmp_path / "base", BASE_FILES), self.store, POLICY)
+        base = capture(tree(tmp_path / "base", base_files), self.store, POLICY, base_paths=base_files)
         row = self.db.add_checkpoint(self.board_id, phase=None, label="base", manifest_sha=base.manifest_sha, files=base.files, bytes_=base.bytes)
         self.base = row.id
         self.roots: dict[int, Path] = {}
         for phase in (1, 2, 3):
             current = self.db.board("proj", "plan")
             self.db.update_phase(current.id, current.revision, phase, {"base_checkpoint": self.base})
-            root = tree(tmp_path / "ws" / f"p{phase}", BASE_FILES)
+            root = tree(tmp_path / "ws" / f"p{phase}", base_files)
             self.roots[phase] = root
             workspace = self.db.create_workspace(self.board_id, phase, str(root), self.base)
             self.db.set_workspace_state(workspace.id, "ready")
@@ -220,6 +220,30 @@ async def test_pull_writes_the_producer_claims_into_the_workspace_and_records_th
     assert (consumer / "docs" / "guide.md").read_bytes() == b"consumer docs\n"
     assert not (consumer / "extra.txt").exists()
     assert env.pulls() == [(2, 1, handoff.id)]
+
+
+@pytest.mark.asyncio
+async def test_pull_deletes_a_base_file_that_the_producer_removed_under_a_default_excluded_directory(tmp_path: Path) -> None:
+    files = {**BASE_FILES, "build/keep.py": b"keep\n", "build/old.py": b"old\n"}
+    env = Env(tmp_path, files)
+    try:
+        board = env.db.board_by_id(env.board_id)
+        env.db.set_claims(board.id, board.revision, {**CLAIMS, 1: ["src", "build"]}, casefold=False)
+        (env.roots[1] / "build" / "old.py").unlink()
+        (env.roots[1] / "build" / "keep.py").write_bytes(b"new keep\n")
+        status, body = await env.call("/board/handoff", "job-1")
+        assert status == 200, body
+        consumer = env.roots[2]
+        (consumer / "node_modules" / "pkg").mkdir(parents=True)
+        (consumer / "node_modules" / "pkg" / "index.js").write_bytes(b"local")
+        status, body = await env.call("/board/pull", "job-2", phase=1)
+        assert status == 200, body
+        assert body["written"] == ["build/keep.py", "build/old.py"]
+        assert not (consumer / "build" / "old.py").exists()
+        assert (consumer / "build" / "keep.py").read_bytes() == b"new keep\n"
+        assert (consumer / "node_modules" / "pkg" / "index.js").read_bytes() == b"local"
+    finally:
+        env.db.close()
 
 
 @pytest.mark.asyncio
