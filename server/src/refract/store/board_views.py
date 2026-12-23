@@ -70,3 +70,6 @@ class CheckpointView:
     files: int
     bytes: int
     created_at: str
+    source: str = "checkout"
+    # The paths that a workspace checkpoint covers; None when no scope was recorded.
+    paths: tuple[str, ...] | None = None

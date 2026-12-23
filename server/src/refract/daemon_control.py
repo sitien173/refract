@@ -153,6 +153,29 @@ def post_shutdown(
         return ShutdownFailure("timeout" if isinstance(reason, TimeoutError) else "unreachable")
 
 
+def post_json(
+    token: str, host: str, port: int, path: str, payload: dict[str, object], timeout: float,
+) -> bytes | ShutdownFailure:
+    """POST a JSON body to a loopback route with the daemon token. Returns the raw reply or the failure.
+
+    The failure type is the one of the shutdown request: `http` with the status code, `timeout`, or `unreachable`.
+    """
+    request = urllib.request.Request(
+        f"http://{netloc(connect_host(host), port)}{path}",
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    try:
+        with open_direct(request, timeout) as response:
+            return response.read(MAX_REPLY_BYTES)
+    except HTTPError as exc:
+        return ShutdownFailure("http", exc.code)
+    except (URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return ShutdownFailure("timeout" if isinstance(reason, TimeoutError) else "unreachable")
+
+
 def shutdown_reply(raw: bytes) -> tuple[bool, int, int] | None:
     """(stopping, running, queued) from the shutdown reply, or None when it is unreadable."""
     try:

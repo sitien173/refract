@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from refract.logging_setup import get_logger
 from refract.runner.processes import kill_stale_group
+from refract.runner.workspaces import WorkspaceManager
 from refract.scheduling.hub import Hub
 from refract.store.database import Database
 from refract.store.pool import run_db, run_sync
@@ -28,3 +29,8 @@ async def recover_interrupted(database: Database, hub: Hub, notify: Callable[[st
         await notify(str(job["id"]))
         hub.publish(str(job["id"]), "terminal")
     return len(interrupted)
+
+
+async def recover_workspaces(workspaces: WorkspaceManager) -> None:
+    """Delete each unfinished workspace build, set it `failed`, and retry each blocked removal."""
+    await run_sync(workspaces.recover)

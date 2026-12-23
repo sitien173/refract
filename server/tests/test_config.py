@@ -1261,3 +1261,13 @@ def test_load_config_records_issue_for_empty_target_list_in_table_form(tmp_path)
     assert [(i.code, i.loc) for i in catalog.profile_issues.values()] == [
         ("too_short", ("profiles", "p", "worker", "targets"))
     ]
+
+
+def test_global_config_rejects_the_removed_workspace_setup_table(tmp_path) -> None:
+    text = _explicit_config() + '\n[[workspace_setup]]\nroot = "/repo/a"\ncopy = [".env"]\n'
+    with pytest.raises(ValueError) as caught:
+        _load_text(tmp_path, text)
+    assert [(issue.code, issue.loc) for issue in caught.value.issues] == [
+        ("extra_forbidden", ("workspace_setup",))
+    ]
+

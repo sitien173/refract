@@ -473,7 +473,9 @@ def test_run_agy_command_runs_fake_agy_cli_end_to_end(
         record=record_path,
     )
 
-    result = agy_catalog.run_agy_command(("usage", "--json"), timeout_s=5.0)
+    # Under 8-worker xdist load on Windows, pwsh.exe + venv Python startup can hit 5.0s
+    # (observed Popen returncode=0 right as TimeoutExpired fired).
+    result = agy_catalog.run_agy_command(("usage", "--json"), timeout_s=30.0)
     assert result is not None
     returncode, stdout, stderr = result
     assert returncode == 0

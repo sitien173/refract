@@ -11,16 +11,26 @@ from typing import Any, Literal, get_args
 
 from refract.models import OrchestrationError
 from refract.store.board_claims import ClaimConflict, claim_key, keys_overlap, normalize_claim
-from refract.store.board_schema import PHASE_STATUSES, REVIEW_STATUSES
+from refract.store.board_schema import (
+    CHECKPOINT_SOURCES,
+    PHASE_STATUSES,
+    POST_KINDS,
+    REVIEW_STATUSES,
+)
 from refract.store.board_views import BoardView, CheckpointView, DebtView, PhaseView, PostView
 from refract.store.pool import writes
 from refract.store.schema import utc_now
 
 BoardStatus = Literal["ACTIVE", "BLOCKED", "DONE"]
+# `PostKind` stays at the 9 MCP-exposed kinds so `board_post`'s tool schema does not change; the store accepts `StorePostKind`.
 PostKind = Literal["prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer"]
+StorePostKind = Literal[
+    "prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer", "handoff",
+]
+CheckpointSource = Literal["checkout", "workspace"]
 AuthorKind = Literal["coordinator", "job", "user"]
 BOARD_STATUS_VALUES: tuple[str, ...] = get_args(BoardStatus)
-POST_KIND_VALUES: tuple[str, ...] = get_args(PostKind)
+POST_KIND_VALUES: tuple[str, ...] = POST_KINDS
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 MAX_SLUG_LENGTH = 64
 MAX_POST_BYTES = 64 * 1024
@@ -317,7 +327,7 @@ def _post_view(conn: sqlite3.Connection, row: sqlite3.Row) -> PostView:
 @writes
 def add_post(
     conn: sqlite3.Connection, board_id: str, *, phase: int | None, author_kind: str, author_job_id: str | None,
-    kind: str, body: str, mentions: Sequence[str],
+    kind: StorePostKind, body: str, mentions: Sequence[str],
 ) -> PostView:
     if kind not in POST_KIND_VALUES:
         raise _invalid(f"Post kind {kind!r} is invalid.", f"Use one of {', '.join(POST_KIND_VALUES)}.")
@@ -436,17 +446,28 @@ def _checkpoint_view(row: sqlite3.Row) -> CheckpointView:
     return CheckpointView(
         id=row["id"], board_id=row["board_id"], phase=row["phase"], label=row["label"],
         manifest_sha=row["manifest_sha"], files=row["files"], bytes=row["bytes"], created_at=row["created_at"],
+        source=row["source"], paths=None if row["paths"] is None else tuple(json.loads(row["paths"])),
     )
 
 
 @writes
 def add_checkpoint(
     conn: sqlite3.Connection, board_id: str, *, phase: int | None, label: str, manifest_sha: str, files: int, bytes_: int,
+    source: CheckpointSource = "checkout", paths: Sequence[str] | None = None,
 ) -> CheckpointView:
+    if source not in CHECKPOINT_SOURCES:
+        raise _invalid(
+            f"Checkpoint source {source!r} is invalid.",
+            f"Use one of {', '.join(CHECKPOINT_SOURCES)}.",
+        )
     checkpoint_id = str(uuid.uuid4())
     conn.execute(
-        "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (checkpoint_id, board_id, phase, label, manifest_sha, files, bytes_, utc_now()),
+        "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source, paths) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            checkpoint_id, board_id, phase, label, manifest_sha, files, bytes_, utc_now(), source,
+            None if paths is None else json.dumps(list(paths)),
+        ),
     )
     row = conn.execute("SELECT * FROM checkpoints WHERE id=?", (checkpoint_id,)).fetchone()
     return _checkpoint_view(row)

@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from refract.api.mcp.checkpoint_patch import write_patch
 from refract.api.mcp.responses import (
     ENVELOPE_MARGIN_BYTES,
     _fits_response,
@@ -20,32 +18,20 @@ from refract.api.mcp.responses import (
     materialize_result,
 )
 from refract.api.mcp.tools import _annotations, _logged_request, _runtime, _tool
-from refract.checkpoints import (
-    CheckpointConflict,
-    CheckpointMissing,
-    CheckpointPolicy,
-    CheckpointTooLarge,
-    capture,
-    diff,
-    restore,
-)
+from refract.board_handoffs import CASEFOLD_CLAIMS, checkpoint_policy
+from refract.checkpoints import CheckpointPolicy
 from refract.logging_setup import redact_text
 from refract.models import OrchestrationError
 from refract.runner.submission import plan_error
 from refract.runtime import Runtime
-from refract.store.boards import MAX_POST_BYTES, BoardView, CheckpointView, PostKind, claim_key
+from refract.store.boards import MAX_POST_BYTES, BoardView, PostKind
 from refract.store.journal import post_header
 from refract.store.pool import run_db, run_sync
 
 MAX_READ_LIMIT = 200
 MAX_POST_IDS = 20
-# Claims compare case-insensitive paths on the platforms whose default file systems ignore case.
-CASEFOLD_CLAIMS = sys.platform in ("win32", "darwin")
 WriteOp = Literal["create", "state", "phase", "claims", "release", "debt_add", "debt_remove"]
 ReadView = Literal["", "journal"]
-CheckpointOp = Literal["capture", "diff", "restore"]
-_MAX_LISTED_PATHS = 20
-_DIFF_NOTE = "Paths that the checkpoint excludes, such as secrets and [checkpoint] exclude globs, do not appear."
 _PATH_DESCRIPTION = "Absolute or home-relative project directory; inside Git, Refract uses the Git root."
 _WRITE_KEYS: dict[str, frozenset[str]] = {
     "create": frozenset({"phases"}),
@@ -60,8 +46,10 @@ _ROW_STATE_KEYS = ("debt", "completed_phases")
 
 _READ_DESCRIPTION = (
     "Read the plan boards of the project that contains path. Without slug, returns {boards}. With slug, returns "
-    "{board, checkpoints, debt, posts, next_after, truncated, result_path}: the board state, phases, claims, and debt "
-    "rows, and up to limit post headers with an ID above after. A header has id, phase, kind, author_kind, "
+    "{board, checkpoints, workspaces, stale_pulls, debt, posts, next_after, truncated, result_path}: the board state, "
+    "phases, claims, and debt rows, and up to limit post headers with an ID above after. workspaces lists {phase, state, "
+    "root, base_checkpoint} of each phase workspace. stale_pulls lists {consumer_phase, producer_phase, pulled_checkpoint, "
+    "latest_handoff} for each pull that a newer handoff of the producer made stale. A header has id, phase, kind, author_kind, "
     "author_job_id, mentions, created_at, size_bytes, and first_line, and no body. phase limits the phases, claims, "
     "checkpoints, debt, and posts to one phase. post_ids lists at most 20 post IDs and returns {posts, truncated, "
     "result_path} with the full body of each; it ignores phase, after, and limit. view=journal with phase returns "
@@ -73,18 +61,10 @@ _WRITE_DESCRIPTION = (
     "expected_revision. op=state takes data {status, state}. op=phase takes data {number} plus the phase fields "
     "to set: title, status, files, depends_on, base_checkpoint, impl_checkpoint, impl_job, review_job, summary, "
     "spec_status, and quality_status, which take PASS, PASS_WITH_DEBT, FAIL, or null. Complete a phase with op=phase, "
-    "status=done, and summary. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each "
+    "status=done, and summary; status=done also removes the workspace of the phase. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each "
     "listed phase. op=release takes data {phase}. op=debt_add takes data {phase, item, owner} and op=debt_remove takes "
     "data {id}; board_read lists the debt rows. op=state rejects the keys debt and completed_phases. Every other op "
     "needs expected_revision from board_read; a stale revision returns invalid_state. Returns {board}."
-)
-_CHECKPOINT_DESCRIPTION = (
-    "Capture, diff, or restore project files for a plan board. op=capture stores a snapshot with label and phase and "
-    "returns {checkpoint}. op=diff compares checkpoint IDs base and target, writes a patch file, and returns "
-    "{changed, unclaimed, patch_path, note}; each changed path names the phase whose claim covers it, or null. "
-    "A changed path that matches [checkpoint] patch_exclude has patch_excluded true and one line, no text, in the patch. "
-    "op=restore makes the paths match checkpoint target, refuses unless they match checkpoint expected now or while "
-    "a project job is queued or running, and returns {pre_restore, written}. paths limits diff and restore."
 )
 _POST_DESCRIPTION = (
     "Append a Coordinator post to a plan board. kind is prompt, note, journal, review, message, decision, or result. "
@@ -92,11 +72,21 @@ _POST_DESCRIPTION = (
 )
 
 
-SERVER_POST_KINDS = frozenset({"question", "answer"})
+SERVER_POST_KINDS = frozenset({"question", "answer", "handoff"})
 
 
 def _invalid(message: str, next_action: str) -> OrchestrationError:
     return OrchestrationError(message, code="invalid_request", next_action=next_action)
+
+
+def server_kind_error(kind: str) -> OrchestrationError:
+    """The refusal of a post kind that only the server writes."""
+    if kind == "handoff":
+        return _invalid(
+            "The server writes handoff posts.",
+            "A worker writes one with `refract board handoff`; read the handoff posts with board_read.",
+        )
+    return _invalid(f"The server writes {kind} posts.", "Answer with the answer tool; do not post question or answer.")
 
 
 def _spill_dir(runtime: Runtime) -> Path:
@@ -124,7 +114,8 @@ def _fit(payload: dict[str, Any], items_keys: tuple[str, ...], spill_dir: Path, 
             items.pop()
     if not _fits(fitted) and "board" in fitted:
         fitted["board"] = _board_summary_from(fitted["board"])
-        fitted["checkpoints"] = []
+        for key in ("checkpoints", "workspaces", "stale_pulls"):
+            fitted[key] = []
     return _render_payload(fitted)
 
 
@@ -219,6 +210,15 @@ async def board_read(
         for item in await run_db(runtime.database.debt, board.id)
         if phase is None or item.phase == phase
     ]
+    workspaces = [
+        {"phase": item.phase, "state": item.state, "root": item.root, "base_checkpoint": item.base_checkpoint}
+        for item in await run_db(runtime.database.workspaces)
+        if item.board_id == board.id and (phase is None or item.phase == phase)
+    ]
+    stale_pulls = [
+        dataclasses.asdict(item) for item in await run_db(runtime.database.stale_pulls, board.id)
+        if phase is None or item.consumer_phase == phase
+    ]
     posts = [post_header(item) for item in await run_db(runtime.database.posts, board.id, phase=phase, after=after, limit=limit)]
     payload = {
         "board": {
@@ -227,6 +227,8 @@ async def board_read(
             "created_at": board.created_at, "updated_at": board.updated_at,
         },
         "checkpoints": checkpoints,
+        "workspaces": workspaces,
+        "stale_pulls": stale_pulls,
         "debt": debt,
         "posts": posts,
         "next_after": posts[-1]["id"] if posts else after,
@@ -234,6 +236,23 @@ async def board_read(
         "result_path": None,
     }
     return _fit(payload, ("posts", "debt"), _spill_dir(runtime), f"board-{board.id}")
+
+
+async def _remove_workspaces(runtime: Runtime, board_id: str, done_phase: int | None, *, board_done: bool = False) -> None:
+    """Remove the workspace of a phase that was set to done, and retry the removals that an earlier write left blocked.
+
+    When the board is DONE, every workspace of the board that is not `removed` goes too.
+    """
+    numbers: set[int] = {item.phase for item in await run_db(runtime.database.workspaces, "removing") if item.board_id == board_id}
+    if board_done:
+        numbers |= {
+            item.phase for item in await run_db(runtime.database.workspaces)
+            if item.board_id == board_id and item.state != "removed"
+        }
+    if done_phase is not None:
+        numbers.add(done_phase)
+    for number in sorted(numbers):
+        await run_sync(runtime.workspaces.remove, board_id, number)
 
 
 @_tool(
@@ -253,6 +272,7 @@ async def board_write(
 ) -> str:
     runtime = _runtime(ctx)
     database = runtime.database
+    done_phase: int | None = None
     if op == "state":
         state_data = data.get("state")
         found = [key for key in _ROW_STATE_KEYS if key in data or (isinstance(state_data, dict) and key in state_data)]
@@ -286,6 +306,7 @@ async def board_write(
             fields = {key: value for key, value in data.items() if key != "number"}
             number = _phase_number(data.get("number"), "data.number")
             board = await run_db(database.update_phase, current.id, expected_revision, number, fields)
+            done_phase = number if fields.get("status") == "done" else None
         elif op == "debt_add":
             if not {"phase", "item", "owner"} <= set(data):
                 raise _invalid("op=debt_add needs data.phase, data.item, and data.owner.", "Pass data {phase, item, owner}.")
@@ -311,6 +332,7 @@ async def board_write(
         else:
             number = _phase_number(data.get("phase"), "data.phase")
             board = await run_db(database.release_claims, current.id, expected_revision, number)
+        await _remove_workspaces(runtime, board.id, done_phase, board_done=board.status == "DONE")
     return _render_payload(
         {"board": _summary(board)},
         applied=("Board write", board.id, "Read the board with board_read; do not repeat the write."),
@@ -337,7 +359,7 @@ async def board_post(
 ) -> str:
     runtime = _runtime(ctx)
     if kind in SERVER_POST_KINDS:
-        raise _invalid(f"The server writes {kind} posts.", "Answer with the answer tool; do not post question or answer.")
+        raise server_kind_error(kind)
     size = len(body.encode("utf-8"))
     if size > MAX_POST_BYTES:
         raise _invalid(f"Post body is {size} bytes; the limit is {MAX_POST_BYTES}.", "Post a shorter summary.")
@@ -354,141 +376,12 @@ async def board_post(
     )
 
 
-def _home(runtime: Runtime) -> Path:
-    return runtime.database.results_dir.parent
-
-
-def _listed(paths: list[str]) -> str:
-    shown = ", ".join(paths[:_MAX_LISTED_PATHS])
-    return shown if len(paths) <= _MAX_LISTED_PATHS else f"{shown}, and {len(paths) - _MAX_LISTED_PATHS} more"
-
-
-def _checkpoint_failure(exc: Exception) -> OrchestrationError:
-    if isinstance(exc, CheckpointTooLarge):
-        largest = ", ".join(f"{path} ({size} bytes)" for path, size in exc.largest)
-        return OrchestrationError(
-            f"Capture needs {exc.total} bytes, above max_bytes {exc.limit}. Largest: {largest}.",
-            code="checkpoint_too_large",
-            next_action="Add the large paths to [checkpoint] exclude in <repo>/.refract/config.toml, then capture again.",
-        )
-    if isinstance(exc, CheckpointConflict):
-        return OrchestrationError(
-            f"{exc.reason}: {_listed(exc.paths)}.", code="invalid_state",
-            next_action="Capture a new checkpoint and pass it as expected, or limit paths to the files to restore.",
-        )
-    if isinstance(exc, CheckpointMissing):
-        return OrchestrationError(str(exc), code="invalid_state", next_action="Capture a new checkpoint.")
-    return _invalid(str(exc), "Pass project-relative paths inside the project.")
-
-
 async def _policy(runtime: Runtime, root: Path) -> CheckpointPolicy:
     try:
         catalog = await run_sync(runtime.catalogs.for_root, root)
     except ValueError as exc:
         raise plan_error(exc) from exc
-    settings = catalog.checkpoint
-    return CheckpointPolicy(settings.max_bytes, settings.max_file_bytes, tuple(settings.exclude), tuple(settings.patch_exclude))
+    return checkpoint_policy(catalog)
 
 
-async def _checkpoint_row(runtime: Runtime, board: BoardView, checkpoint_id: str, label: str) -> CheckpointView:
-    row = await run_db(runtime.database.checkpoint, checkpoint_id) if checkpoint_id else None
-    if row is None or row.board_id != board.id:
-        raise _invalid(f"{label} is not a checkpoint of board {board.slug!r}.", "Pass a checkpoint ID from board_read.")
-    return row
-
-
-def _claim_phase(path: str, claims: dict[int, tuple[str, ...]]) -> int | None:
-    key = claim_key(path, casefold=CASEFOLD_CLAIMS)
-    for phase, paths in sorted(claims.items()):
-        for claimed in paths:
-            claimed_key = claim_key(claimed, casefold=CASEFOLD_CLAIMS)
-            if key == claimed_key or key.startswith(claimed_key + "/"):
-                return phase
-    return None
-
-
-@_tool(
-    title="Checkpoint Project Files",
-    description=_CHECKPOINT_DESCRIPTION,
-    annotations=_annotations("Checkpoint Project Files", read_only=False, destructive=True, idempotent=False, open_world=False),
-    structured_output=False,
-)
-@_logged_request("checkpoint")
-async def checkpoint(
-    path: Annotated[str, Field(description=_PATH_DESCRIPTION, min_length=1)],
-    slug: Annotated[str, Field(description="Plan slug.", min_length=1)],
-    op: Annotated[CheckpointOp, Field(description="capture, diff, or restore.")],
-    ctx: Context,
-    phase: Annotated[int | None, Field(description="Phase number of a capture or a restore; empty for the whole plan.", ge=1)] = None,
-    label: Annotated[str, Field(description="Capture label, such as base, candidate, or accepted.", max_length=64)] = "",
-    base: Annotated[str, Field(description="op=diff: the older checkpoint ID.")] = "",
-    target: Annotated[str, Field(description="op=diff: the newer checkpoint ID. op=restore: the checkpoint to restore.")] = "",
-    expected: Annotated[str, Field(description="op=restore: the checkpoint that the paths must match now.")] = "",
-    paths: Annotated[
-        tuple[str, ...], Field(description="Project-relative files or directories that limit diff and restore.", max_length=256),
-    ] = (),
-) -> str:
-    runtime = _runtime(ctx)
-    project = await run_sync(runtime.resolve_project, path)
-    board = await _board(runtime, project.id, slug)
-    if phase is not None and all(item.number != phase for item in board.phases):
-        raise _invalid(f"Phase {phase} does not exist on board {slug!r}.", "Pass a phase number from board_read.")
-    root = Path(project.root)
-    store = _home(runtime) / "checkpoints" / project.id
-    selected = list(paths) or None
-    try:
-        if op == "capture":
-            if not label.strip():
-                raise _invalid("op=capture needs a label.", "Pass a label such as base, candidate, or accepted.")
-            policy = await _policy(runtime, root)
-            captured = await run_sync(capture, root, store, policy)
-            row = await run_db(
-                runtime.database.add_checkpoint, board.id, phase=phase, label=label.strip(),
-                manifest_sha=captured.manifest_sha, files=captured.files, bytes_=captured.bytes,
-            )
-            return _render_payload({"checkpoint": {
-                "id": row.id, "label": row.label, "phase": row.phase, "files": row.files, "bytes": row.bytes,
-                "excluded": captured.excluded,
-            }})
-        if op == "diff":
-            older = await _checkpoint_row(runtime, board, base, "base")
-            newer = await _checkpoint_row(runtime, board, target, "target")
-            policy = await _policy(runtime, root)
-            result = await run_sync(diff, store, older.manifest_sha, newer.manifest_sha, selected, policy.patch_exclude)
-            patch_path = await run_sync(write_patch, _home(runtime) / "diffs", result.patch)
-            changed = [
-                {
-                    "path": item.path, "status": item.status, "binary": item.binary,
-                    "phase": _claim_phase(item.path, board.claims), **({"patch_excluded": True} if item.patch_excluded else {}),
-                }
-                for item in result.changed
-            ]
-            left_out = sum(item.patch_excluded for item in result.changed)
-            payload = {
-                "changed": changed,
-                "unclaimed": [item["path"] for item in changed if item["phase"] is None],
-                "patch_path": str(patch_path),
-                "note": f"{_DIFF_NOTE} {left_out} changed paths match [checkpoint] patch_exclude; the patch has one line and no text for each.",
-                "truncated": False,
-                "result_path": None,
-            }
-            return _fit(payload, ("changed", "unclaimed"), _spill_dir(runtime), f"diff-{patch_path.stem}")
-        wanted = await _checkpoint_row(runtime, board, target, "target")
-        current = await _checkpoint_row(runtime, board, expected, "expected")
-        policy = await _policy(runtime, root)
-        before, written = await run_sync(
-            runtime.restore_checkpoint, project.id,
-            lambda: restore(
-                root, store, policy, target_sha=wanted.manifest_sha, expected_sha=current.manifest_sha, paths=selected,
-            ),
-        )
-    except (CheckpointTooLarge, CheckpointConflict, CheckpointMissing, ValueError) as exc:
-        if isinstance(exc, OrchestrationError):
-            raise
-        raise _checkpoint_failure(exc) from exc
-    row = await run_db(
-        runtime.database.add_checkpoint, board.id, phase=phase, label="pre-restore",
-        manifest_sha=before.manifest_sha, files=before.files, bytes_=before.bytes,
-    )
-    payload = {"pre_restore": row.id, "written": written, "truncated": False, "result_path": None}
-    return _fit(payload, ("written",), _spill_dir(runtime), f"restore-{row.id}")
+from refract.api.mcp import board_checkpoint as _board_checkpoint  # noqa: F401  # pyright: ignore[reportUnusedImport]  # Registers the checkpoint tool; keep last.

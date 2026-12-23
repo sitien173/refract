@@ -140,6 +140,20 @@ def test_diff_reports_added_modified_deleted_binary_and_filters(plain: Path, tmp
     assert [item.path for item in only_src.changed] == ["src/app.py", "src/new.py"]
 
 
+def test_diff_with_casefold_selects_a_path_in_another_case_and_without_it_does_not(plain: Path, tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    base = capture(plain, store, POLICY)
+    (plain / "src" / "app.py").write_bytes(b"print('b')\n")
+    (plain / "README.md").write_bytes(b"changed\n")
+    target = capture(plain, store, POLICY)
+    assert diff(store, base.manifest_sha, target.manifest_sha, ["SRC"]).changed == ()
+    folded = diff(store, base.manifest_sha, target.manifest_sha, ["SRC"], casefold=True)
+    assert [(item.path, item.status) for item in folded.changed] == [("src/app.py", "modified")]
+    assert "+print('b')" in folded.patch and "changed" not in folded.patch
+    exact = diff(store, base.manifest_sha, target.manifest_sha, ["src"], casefold=True)
+    assert [item.path for item in exact.changed] == ["src/app.py"]
+
+
 def test_diff_patch_exclude_keeps_the_path_in_changed_and_writes_one_marker_line(plain: Path, tmp_path: Path) -> None:
     store = tmp_path / "store"
     _tree(plain, {"gen/old.js": b"old generated\n", "gen/gone.js": b"gone generated\n", "pkg/min.js": b"keep\n"})

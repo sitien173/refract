@@ -32,6 +32,7 @@ from refract.runner.outcomes import attempt_outcome, failure_kind
 from refract.runner.planning import ExecutionPlan, target_execution_key
 from refract.runner.replay import RESUME_PROMPT, Attempt, next_step, replay_safe
 from refract.runner.routing import QuotaReader, Router
+from refract.runner.session_scope import phase_session
 from refract.runner.targets import TargetPool
 from refract.runner.tokens import TokenCounters
 from refract.scheduling.cancel import CancelEvent
@@ -122,15 +123,16 @@ class TargetExecutor(Invocation, TargetPool):
 
     async def execute(
         self, *, job_id: str, project: ProjectView, agent: str, session: str, plan: ExecutionPlan, prompt: str,
-        cwd: Path, cancel_event: CancelEvent, fresh: bool = False,
+        cwd: Path, cancel_event: CancelEvent, fresh: bool = False, phase: int | None = None,
     ) -> TargetExecutionResult:
         if not plan.selection.targets:
             return self._unavailable()
-        sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, session, agent)
+        scoped = phase_session(session, phase)
+        sticky = "" if cancel_event.is_set() else await run_db(self.database.sticky_target, project.id, scoped, agent)
         order = await self.router.route(job_id, plan, agent, sticky, fresh, self.config.quota_threshold_percent, cancel_event)
         if order is None:
             return TargetExecutionResult(_CANCELLED, "", outcome=self._outcome(_CANCELLED, None, None))
-        job = _Job(job_id, project, agent, session, plan, prompt, cwd, cancel_event, fresh, order,
+        job = _Job(job_id, project, agent, scoped, plan, prompt, cwd, cancel_event, fresh, order,
                    time.monotonic(), fresh_used=fresh)
         while True:
             remaining = tuple(target_id for target_id in order if target_id not in job.tried)

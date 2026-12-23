@@ -221,3 +221,106 @@ def test_board_errors_exit_one_without_the_token(monkeypatch, capsys, failure):
     assert out.out == ""
     assert out.err.strip()
     assert TOKEN not in out.err
+
+
+# Task 1: handoff, pull, and diff
+
+
+def test_board_handoff_posts_only_the_token_and_prints_the_summary(monkeypatch, capsys):
+    reply = {
+        "checkpoint": "cp-1", "files": 2, "bytes": 8, "post": 12, "mentions": ["phase:2", "role:coordinator"],
+        "outside_claims": ["docs/guide.md", "extra.txt"], "outside_claims_total": 2,
+    }
+    code, captured = _run(monkeypatch, ["board", "handoff"], reply)
+    assert code == 0
+    assert captured["url"] == "http://127.0.0.1:8765/board/handoff"
+    assert captured["payload"] == {"token": TOKEN}
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == "handoff cp-1 post 12: 2 files, 8 bytes"
+    assert out.splitlines()[1] == "changed outside your claims, not in the handoff: docs/guide.md, extra.txt"
+    assert TOKEN not in out
+
+
+def test_board_handoff_without_other_changes_prints_one_line(monkeypatch, capsys):
+    reply = {"checkpoint": "cp-1", "files": 0, "bytes": 0, "post": 3, "mentions": [], "outside_claims": [], "outside_claims_total": 0}
+    code, _captured = _run(monkeypatch, ["board", "handoff"], reply)
+    assert code == 0
+    assert capsys.readouterr().out == "handoff cp-1 post 3: 0 files, 0 bytes\n"
+
+
+def test_board_handoff_names_the_paths_that_the_list_leaves_out(monkeypatch, capsys):
+    reply = {
+        "checkpoint": "cp-1", "files": 1, "bytes": 1, "post": 3, "mentions": [], "outside_claims": ["a", "b"],
+        "outside_claims_total": 5,
+    }
+    code, _captured = _run(monkeypatch, ["board", "handoff"], reply)
+    assert code == 0
+    assert capsys.readouterr().out.splitlines()[1] == "changed outside your claims, not in the handoff: a, b, and 3 more"
+
+
+def test_board_pull_sends_the_phase_and_prints_the_written_paths(monkeypatch, capsys):
+    reply = {"pull": {"phase": 2, "from_phase": 1, "checkpoint": "cp-1"}, "written": ["src/a.py", "src/gone.py"], "written_total": 2}
+    code, captured = _run(monkeypatch, ["board", "pull", "--phase", "1"], reply)
+    assert code == 0
+    assert captured["url"] == "http://127.0.0.1:8765/board/pull"
+    assert captured["payload"] == {"token": TOKEN, "phase": 1}
+    assert capsys.readouterr().out == "pull phase 1 handoff cp-1: 2 paths written\n  src/a.py\n  src/gone.py\n"
+
+
+def test_board_pull_needs_a_phase_number(monkeypatch):
+    monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:8765/ask")
+    monkeypatch.setenv("REFRACT_ASK_TOKEN", TOKEN)
+    for argv in (["board", "pull"], ["board", "pull", "--phase", "one"]):
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main(argv)
+        assert exit_info.value.code == 2
+
+
+@pytest.mark.parametrize(("argv", "payload"), [
+    (["board", "diff"], {"token": TOKEN}),
+    (["board", "diff", "--phase", "3"], {"token": TOKEN, "phase": 3}),
+])
+def test_board_diff_prints_the_patch_path_and_the_changed_paths(monkeypatch, capsys, argv, payload):
+    reply = {
+        "patch_path": "/home/refract/diffs/x.patch", "changed_total": 2,
+        "changed": [{"path": "src/a.py", "status": "modified", "binary": False}, {"path": "img.png", "status": "added", "binary": True}],
+    }
+    code, captured = _run(monkeypatch, argv, reply)
+    assert code == 0
+    assert captured["url"] == "http://127.0.0.1:8765/board/diff"
+    assert captured["payload"] == payload
+    assert capsys.readouterr().out == (
+        "patch /home/refract/diffs/x.patch\n2 changed paths\n  modified src/a.py\n  added img.png (binary)\n"
+    )
+
+
+@pytest.mark.parametrize("argv", [["board", "handoff"], ["board", "pull", "--phase", "1"], ["board", "diff"]])
+def test_board_worker_exchange_commands_use_the_job_option(monkeypatch, capsys, tmp_path, argv):
+    job = host_job(monkeypatch, tmp_path)
+    reply = {
+        "checkpoint": "cp", "files": 0, "bytes": 0, "post": 1, "mentions": [], "outside_claims": [], "outside_claims_total": 0,
+        "pull": {"phase": 2, "from_phase": 1, "checkpoint": "cp"}, "written": [], "written_total": 0,
+        "patch_path": "p.patch", "changed": [], "changed_total": 0,
+    }
+    code, captured = _run(monkeypatch, [*argv, "--job", job], reply, env=False)
+    assert code == 0
+    assert captured["url"] == f"http://127.0.0.1:9123/board/{argv[1]}"
+    assert captured["payload"]["token"] == HOST_TOKEN
+    assert HOST_TOKEN not in capsys.readouterr().out
+
+
+def test_board_handoff_error_shows_the_message_and_not_the_token(monkeypatch, capsys):
+    def fake_urlopen(request: Any, timeout: float | None = None) -> Any:
+        body = {"error": f"Phase 1 has no handoff checkpoint; end with NEXT: WAITING phase:1. {TOKEN}", "code": "invalid_state"}
+        raise HTTPError(request.full_url, 409, "error", {}, io.BytesIO(json.dumps(body).encode()))
+
+    monkeypatch.setattr(cli, "urlopen", fake_urlopen)
+    monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:8765/ask")
+    monkeypatch.setenv("REFRACT_ASK_TOKEN", TOKEN)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["board", "pull", "--phase", "1"])
+    assert exit_info.value.code == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert TOKEN not in out.err
+    assert out.err.startswith("Board request failed:")

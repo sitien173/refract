@@ -47,7 +47,9 @@ async def test_board_read_lists_boards_and_returns_one_board_outside_git(tmp_pat
         assert [item["id"] for item in listed["boards"]] == [created["id"]]
         assert set(listed["boards"][0]) == {"id", "slug", "status", "revision", "current_phase", "updated_at"}
         read = await _call(client, "board_read", {"path": str(root), "slug": "swarm"})
-        assert set(read) == {"board", "checkpoints", "debt", "posts", "next_after", "truncated", "result_path"}
+        assert set(read) == {
+        "board", "checkpoints", "workspaces", "stale_pulls", "debt", "posts", "next_after", "truncated", "result_path",
+    }
         assert read["debt"] == []
         assert read["board"]["status"] == "ACTIVE"
         assert [item["number"] for item in read["board"]["phases"]] == [1, 2]

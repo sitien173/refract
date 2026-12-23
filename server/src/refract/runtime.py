@@ -34,8 +34,10 @@ from refract.runner.drivers import DriverRegistry
 from refract.runner.jobs import JobNotifier, JobRunner, _noop_notifier
 from refract.runner.notify import notify_job
 from refract.runner.projects import resolve_project
-from refract.runner.recovery import recover_interrupted
+from refract.runner.recovery import recover_interrupted, recover_workspaces
+from refract.runner.session_scope import phase_session
 from refract.runner.submission import Admission
+from refract.runner.workspaces import WorkspaceManager
 from refract.scheduling import retention
 from refract.scheduling.asks import AskRegistry, answer_job
 from refract.scheduling.cancellation import Canceller, CancelStatus
@@ -98,6 +100,7 @@ class Runtime:
             environment_resolver=self.catalogs.resolve_target_environment,
             quota_reader=self.quotas.read,
         )
+        self.workspaces = WorkspaceManager(self.database, self.database.results_dir.parent)
         self.runner = JobRunner(
             self.database,
             self.target_executor,
@@ -105,6 +108,7 @@ class Runtime:
             notifier=self._notify_job,
             on_terminal=self._job_terminal,
             on_started=lambda job_id: self.hub.publish(job_id, "running"),
+            workspaces=self.workspaces,
         )
         self.scheduler = ProjectScheduler(config.max_jobs, self.runner.run, self._publish_terminal)
         self.admission = Admission(
@@ -164,6 +168,7 @@ class Runtime:
         # Host tokens live in memory only, so no token file survives a start.
         await run_sync(purge_tokens, self.config.home)
         interrupted = await recover_interrupted(self.database, self.hub, self._notify_job)
+        await recover_workspaces(self.workspaces)
         for target in self.catalog.targets:
             await self.drivers.supports_structured_streaming(target)
         await self.scheduler.start()
@@ -276,7 +281,14 @@ class Runtime:
         record = await run_db(self.database.job_record, job_id)
         if record is None or record["state"] != "queued":
             return
-        self.scheduler.enqueue(job_id, (str(record["project_id"]), str(record["session"]), str(record["agent"])))
+        self.scheduler.enqueue(
+            job_id,
+            (
+                str(record["project_id"]),
+                phase_session(str(record["session"]), record.get("phase")),
+                str(record["agent"]),
+            ),
+        )
         self.hub.publish(job_id, "queued")
 
     async def _job_terminal(self, job_id: str, state: str, changed: bool = True) -> None:
@@ -402,12 +414,14 @@ class Runtime:
         return SubmissionResult(job_id=job_id, state="queued")
 
     def restore_checkpoint[R](self, project_id: str, restore: Callable[[], R]) -> R:
-        """Run `restore` while the project has no queued or running job; admission refuses the project until it ends."""
+        """Run `restore` while the project has no queued or running checkout job; admission refuses the project until it ends.
+
+        A job that runs in a workspace does not read or write the checkout, so it does not block the restore.
+        """
         with self._lock:
-            active, _recent, _older = self.database.job_overview(project_id, recent_limit=0)
-            if active or project_id in self._restoring:
+            if self.database.checkout_job_active(project_id) or project_id in self._restoring:
                 raise OrchestrationError(
-                    "A job of this project is queued or running, or another restore is running.",
+                    "A checkout job of this project is queued or running, or another restore is running.",
                     code="invalid_state",
                     next_action="Wait for the project jobs to finish or cancel them, then restore again.",
                 )

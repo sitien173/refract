@@ -1,4 +1,4 @@
-"""`BoardMethods`: the board, post, debt, and checkpoint methods of `Database`."""
+"""`BoardMethods`: the board, post, debt, checkpoint, workspace, and pull methods of `Database`."""
 
 from __future__ import annotations
 
@@ -6,16 +6,18 @@ import sqlite3
 from collections.abc import Sequence
 from typing import Any
 
-from refract.store import boards, journal
+from refract.store import boards, journal, workspaces
 from refract.store.boards import (
     AuthorKind,
     BoardStatus,
     BoardView,
+    CheckpointSource,
     CheckpointView,
     DebtView,
-    PostKind,
     PostView,
+    StorePostKind,
 )
+from refract.store.workspaces import StalePull, WorkspaceState, WorkspaceView
 
 
 class BoardMethods:
@@ -63,7 +65,7 @@ class BoardMethods:
 
     def add_post(
         self, board_id: str, *, phase: int | None, author_kind: AuthorKind, author_job_id: str | None,
-        kind: PostKind, body: str, mentions: list[str],
+        kind: StorePostKind, body: str, mentions: list[str],
     ) -> PostView:
         return boards.add_post(
             self._connection, board_id, phase=phase, author_kind=author_kind, author_job_id=author_job_id,
@@ -110,9 +112,11 @@ class BoardMethods:
 
     def add_checkpoint(
         self, board_id: str, *, phase: int | None, label: str, manifest_sha: str, files: int, bytes_: int,
+        source: CheckpointSource = "checkout", paths: Sequence[str] | None = None,
     ) -> CheckpointView:
         return boards.add_checkpoint(
             self._connection, board_id, phase=phase, label=label, manifest_sha=manifest_sha, files=files, bytes_=bytes_,
+            source=source, paths=paths,
         )
 
     def checkpoint(self, checkpoint_id: str) -> CheckpointView | None:
@@ -120,3 +124,32 @@ class BoardMethods:
 
     def checkpoints(self, board_id: str) -> list[CheckpointView]:
         return boards.list_checkpoints(self._connection, board_id)
+
+    def create_workspace(
+        self, board_id: str, phase: int, root: str, base_checkpoint: str,
+    ) -> WorkspaceView:
+        return workspaces.create(self._connection, board_id, phase, root, base_checkpoint)
+
+    def workspace(self, board_id: str, phase: int) -> WorkspaceView | None:
+        return workspaces.get(self._connection, board_id, phase)
+
+    def workspaces(self, state: WorkspaceState | None = None) -> list[WorkspaceView]:
+        return workspaces.list_workspaces(self._connection, state)
+
+    def phase_has_active_job(self, board_id: str, phase: int) -> bool:
+        """True when a queued or running job is bound to the board phase."""
+        return workspaces.phase_has_active_job(self._connection, board_id, phase)
+
+    def set_workspace_state(self, workspace_id: str, state: WorkspaceState) -> None:
+        workspaces.set_state(self._connection, workspace_id, state)
+
+    def set_workspace_base(self, workspace_id: str, base_checkpoint: str) -> None:
+        workspaces.set_base(self._connection, workspace_id, base_checkpoint)
+
+    def add_pull(
+        self, board_id: str, consumer_phase: int, producer_phase: int, checkpoint_id: str,
+    ) -> None:
+        workspaces.add_pull(self._connection, board_id, consumer_phase, producer_phase, checkpoint_id)
+
+    def stale_pulls(self, board_id: str) -> list[StalePull]:
+        return workspaces.stale_pulls(self._connection, board_id)

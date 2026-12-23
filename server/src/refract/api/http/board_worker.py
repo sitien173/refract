@@ -1,4 +1,4 @@
-"""Worker-facing board routes: POST /board/prompt, /board/context, and /board/post.
+"""Worker-facing board routes: POST /board/prompt, /board/context, /board/post, /board/handoff, /board/pull, and /board/diff.
 
 Each request carries the job's ask token. The server derives the board, phase, agent, and author from the job
 that the token belongs to, so a worker reads and posts only on its own board.
@@ -7,6 +7,7 @@ that the token belongs to, so a worker reads and posts only on its own board.
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
@@ -23,14 +24,19 @@ from refract.api.http.common import (
     runtime_error,
     runtime_of,
 )
+from refract.board_handoffs import changed_payload, checkpoint_policy, diff_phase, handoff, pull
+from refract.checkpoints import CheckpointPolicy
 from refract.logging_setup import redact_text
 from refract.models import JobView, OrchestrationError
+from refract.runner.submission import plan_error
 from refract.scheduling.asks import AskAuthError
 from refract.store.boards import MAX_POST_BYTES, BoardView, PostView
-from refract.store.pool import run_db
+from refract.store.pool import run_db, run_sync
 
 WORKER_POST_KINDS = frozenset({"note", "message"})
 CONTEXT_LIMIT = 50
+# A response lists at most this many paths and gives the total, so a large change stays small.
+LISTED_PATHS = 100
 
 
 @dataclasses.dataclass(frozen=True)
@@ -73,6 +79,41 @@ async def _caller(state: DashboardState, request: Request) -> _Caller | Response
     if job is None or board is None or job.phase is None:
         return error("This job is not bound to a board phase.", 409, code="invalid_state")
     return _Caller(runtime, token, job, board, body)
+
+
+def _phase_number(body: dict[str, Any], *, required: bool) -> int | None | Response:
+    value = body.get("phase")
+    if value is None and not required:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        return _invalid("phase must be a phase number from 1")
+    return value
+
+
+async def _in_workspace(caller: _Caller, action: str) -> Response | None:
+    """None when the job runs in a workspace, else the invalid_request response."""
+    record = await run_db(caller.runtime.database.job_record, caller.job.id)
+    if record is not None and record.get("workspace_root"):
+        return None
+    return error(
+        f"This job does not run in a workspace, so it cannot {action}.", 400, code="invalid_request",
+        recovery="Only a phase job of a board that runs its phases in workspaces has a handoff and a pull.",
+    )
+
+
+async def _policy(caller: _Caller) -> CheckpointPolicy:
+    project = await run_db(caller.runtime.database.project, caller.board.project_id)
+    if project is None:
+        raise OrchestrationError("The project of the board was removed.", code="invalid_state", next_action="Register the project again.")
+    try:
+        config = await run_sync(caller.runtime.catalogs.for_root, Path(project.root))
+    except ValueError as exc:
+        raise plan_error(exc) from exc
+    return checkpoint_policy(config)
+
+
+def _capped(items: list[Any]) -> list[Any]:
+    return items[:LISTED_PATHS]
 
 
 def board_worker_routes(state: DashboardState) -> list[Route]:
@@ -133,8 +174,74 @@ def board_worker_routes(state: DashboardState) -> list[Route]:
         caller.runtime.hub.publish("", "board")
         return json_response({"post": {"id": created.id, "phase": created.phase, "kind": created.kind, "mentions": list(created.mentions)}})
 
+    async def handoff_route(request: Request) -> Response:
+        caller = await _caller(state, request)
+        if isinstance(caller, Response):
+            return caller
+        refused = await _in_workspace(caller, "write a handoff")
+        if refused is not None:
+            return refused
+        try:
+            result = await handoff(
+                caller.runtime.database, caller.board, int(caller.job.phase or 0), await _policy(caller), job_id=caller.job.id,
+            )
+        except OrchestrationError as exc:
+            return map_orchestration_error(exc)
+        caller.runtime.hub.publish("", "board")
+        return json_response({
+            "checkpoint": result.checkpoint.id, "files": result.checkpoint.files, "bytes": result.checkpoint.bytes,
+            "post": result.post.id, "mentions": list(result.post.mentions),
+            "outside_claims": _capped(list(result.outside_claims)), "outside_claims_total": len(result.outside_claims),
+        })
+
+    async def pull_route(request: Request) -> Response:
+        caller = await _caller(state, request)
+        if isinstance(caller, Response):
+            return caller
+        from_phase = _phase_number(caller.body, required=True)
+        if isinstance(from_phase, Response):
+            return from_phase
+        refused = await _in_workspace(caller, "pull")
+        if refused is not None:
+            return refused
+        assert from_phase is not None
+        try:
+            result = await pull(
+                caller.runtime.database, caller.board, int(caller.job.phase or 0), from_phase, await _policy(caller), worker=True,
+            )
+        except OrchestrationError as exc:
+            return map_orchestration_error(exc)
+        caller.runtime.hub.publish("", "board")
+        return json_response({
+            "pull": {"phase": caller.job.phase, "from_phase": from_phase, "checkpoint": result.checkpoint},
+            "written": _capped(result.written), "written_total": len(result.written),
+        })
+
+    async def diff_route(request: Request) -> Response:
+        caller = await _caller(state, request)
+        if isinstance(caller, Response):
+            return caller
+        of_phase = _phase_number(caller.body, required=False)
+        if isinstance(of_phase, Response):
+            return of_phase
+        if of_phase is None:
+            refused = await _in_workspace(caller, "diff its workspace")
+            if refused is not None:
+                return refused
+        try:
+            result = await diff_phase(
+                caller.runtime.database, caller.board, int(caller.job.phase or 0), of_phase, await _policy(caller),
+            )
+        except OrchestrationError as exc:
+            return map_orchestration_error(exc)
+        changed = changed_payload(result.changed)
+        return json_response({"patch_path": str(result.patch_path), "changed": _capped(changed), "changed_total": len(changed)})
+
     return [
         loopback_route("/board/prompt", prompt, methods=["POST"]),
         loopback_route("/board/context", context, methods=["POST"]),
         loopback_route("/board/post", post, methods=["POST"]),
+        loopback_route("/board/handoff", handoff_route, methods=["POST"]),
+        loopback_route("/board/pull", pull_route, methods=["POST"]),
+        loopback_route("/board/diff", diff_route, methods=["POST"]),
     ]

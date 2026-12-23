@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import ctypes
 import http.client
 import json
 import os
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -21,6 +24,7 @@ import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from refract.runner.processes import kill_process_tree, process_group_kwargs
 from tests.launchers import install_launcher
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
@@ -110,6 +114,111 @@ general = {{ targets = ["claude-secondary", "claude-primary"], timeout_s = 30 }}
     return content
 
 
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_SET_QUOTA = 0x0100
+_JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
+_LIVE_DAEMONS: set[ContractDaemon] = set()
+
+if sys.platform == "win32":
+    from ctypes import WinDLL, c_void_p, wintypes
+
+    _kernel32 = WinDLL("kernel32", use_last_error=True)
+    _kernel32.CreateJobObjectW.argtypes = (c_void_p, wintypes.LPCWSTR)
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel32.SetInformationJobObject.argtypes = (wintypes.HANDLE, wintypes.INT, c_void_p, wintypes.DWORD)
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _kernel32.TerminateJobObject.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    class _JobObjectBasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_longlong),
+            ("PerJobUserTimeLimit", ctypes.c_longlong),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_ulonglong),
+            ("WriteOperationCount", ctypes.c_ulonglong),
+            ("OtherOperationCount", ctypes.c_ulonglong),
+            ("ReadTransferCount", ctypes.c_ulonglong),
+            ("WriteTransferCount", ctypes.c_ulonglong),
+            ("OtherTransferCount", ctypes.c_ulonglong),
+        ]
+
+    class _JobObjectExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JobObjectBasicLimitInformation),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+
+def _create_kill_on_close_job(process_id: int) -> int | None:
+    """Bind a Windows daemon PID to a KILL_ON_JOB_CLOSE job so worker exits kill the tree."""
+    if sys.platform != "win32":
+        return None
+    job = _kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = _JobObjectExtendedLimitInformation()
+    limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    configured = bool(
+        _kernel32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFO,
+            ctypes.byref(limits),
+            ctypes.sizeof(limits),
+        )
+    )
+    if not configured:
+        _kernel32.CloseHandle(job)
+        return None
+    process = _kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, process_id)
+    assigned = bool(process) and bool(_kernel32.AssignProcessToJobObject(job, process))
+    if process:
+        _kernel32.CloseHandle(process)
+    if not assigned:
+        _kernel32.CloseHandle(job)
+        return None
+    return int(job)
+
+
+def _terminate_and_close_job(job: int) -> None:
+    if sys.platform != "win32":
+        return
+    _kernel32.TerminateJobObject(job, 1)
+    _kernel32.CloseHandle(job)
+
+
+def _stop_live_daemons() -> None:
+    for instance in list(_LIVE_DAEMONS):
+        try:
+            instance.stop(kill=True)
+        except Exception as exc:  # noqa: BLE001 - keep cleaning up remaining daemons at exit
+            sys.stderr.write(f"Failed to stop contract daemon: {exc}\n")
+
+
+atexit.register(_stop_live_daemons)
+
+
 def _wait_for_release(path: Path, timeout_s: float = 10.0) -> None:
     """Wait until no process holds path open.
 
@@ -185,6 +294,7 @@ class ContractDaemon:
         self.config_path = write_config(self.home, port=self.port)
         self.log_file = tmp_path / "daemon.log"
         self.process: subprocess.Popen[bytes] | None = None
+        self._job: int | None = None
 
     @property
     def base_url(self) -> str:
@@ -214,7 +324,9 @@ class ContractDaemon:
         environment["PATH"] = f"{self.bin_dir}{os.pathsep}{environment.get('PATH', '')}"
         return environment
 
-    def start(self, timeout_s: float = 15.0) -> None:
+    def start(self, timeout_s: float = 45.0) -> None:
+        # Solo startup measures ~7.4s (rt.start probes 3 backends via pwsh.exe);
+        # 8 concurrent daemons under xdist all start in 17.0-18.0s on Windows.
         if self.process is not None and self.process.poll() is None:
             return
         log_handle = self.log_file.open("ab")
@@ -236,41 +348,69 @@ class ContractDaemon:
                 env=self.env(),
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
+                **process_group_kwargs(),
             )
         finally:
             log_handle.close()
-        deadline = time.monotonic() + timeout_s
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                output = self.log_file.read_text(encoding="utf-8", errors="replace") if self.log_file.exists() else ""
-                raise RuntimeError(
-                    f"Daemon exited early with code {self.process.returncode}:\n{output}"
-                )
-            try:
-                resp = self.http_request("GET", "/dashboard/api/jobs", timeout=1.0)
-                if resp.status == 200:
-                    return
-            except OSError as exc:
-                last_error = exc
-            time.sleep(0.05)
-        output = self.log_file.read_text(encoding="utf-8", errors="replace") if self.log_file.exists() else ""
-        raise TimeoutError(f"Daemon did not become ready within {timeout_s}s: {last_error}\n{output}")
+        _LIVE_DAEMONS.add(self)
+        try:
+            self._job = _create_kill_on_close_job(self.process.pid)
+            deadline = time.monotonic() + timeout_s
+            last_error: Exception | None = None
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    output = self.log_file.read_text(encoding="utf-8", errors="replace") if self.log_file.exists() else ""
+                    raise RuntimeError(
+                        f"Daemon exited early with code {self.process.returncode}:\n{output}"
+                    )
+                try:
+                    resp = self.http_request("GET", "/dashboard/api/jobs", timeout=1.0)
+                    if resp.status == 200:
+                        return
+                except OSError as exc:
+                    last_error = exc
+                time.sleep(0.05)
+            output = self.log_file.read_text(encoding="utf-8", errors="replace") if self.log_file.exists() else ""
+            raise TimeoutError(f"Daemon did not become ready within {timeout_s}s: {last_error}\n{output}")
+        except BaseException:
+            self.stop(kill=True)
+            raise
 
     def stop(self, *, kill: bool = False, timeout_s: float = 10.0) -> None:
-        if self.process is None:
-            return
-        if self.process.poll() is None:
-            if kill:
-                self.process.kill()
+        _LIVE_DAEMONS.discard(self)
+        process, self.process = self.process, None
+        job, self._job = self._job, None
+        if process is not None:
+            if os.name == "nt":
+                # Kill descendants by parent-child tree before closing the job object,
+                # so even children outside the job (e.g. MSIX pwsh.exe) end.
+                kill_process_tree(process.pid)
+                if job is not None:
+                    _terminate_and_close_job(job)
+                    job = None
+                try:
+                    process.wait(timeout=timeout_s)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
             else:
-                self.process.terminate()
-            try:
-                self.process.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=5)
-        self.process = None
+                if process.poll() is None:
+                    if kill:
+                        kill_process_tree(process.pid)
+                    else:
+                        try:
+                            os.killpg(process.pid, signal.SIGTERM)
+                        except OSError:
+                            process.terminate()
+                    try:
+                        process.wait(timeout=timeout_s)
+                    except subprocess.TimeoutExpired:
+                        kill_process_tree(process.pid)
+                        process.wait(timeout=5)
+                # Reap any child still alive in the daemon's process group after parent exit.
+                kill_process_tree(process.pid)
+        if job is not None:
+            _terminate_and_close_job(job)
         if os.name == "nt":
             _wait_for_release(self.db_path)
 
@@ -376,8 +516,8 @@ def wait_for_file(path: Path, timeout_s: float = 10.0) -> None:
 @pytest.fixture
 def daemon(tmp_path: Path) -> Iterator[ContractDaemon]:
     instance = ContractDaemon(tmp_path)
-    instance.start()
     try:
+        instance.start()
         yield instance
     finally:
         instance.stop()

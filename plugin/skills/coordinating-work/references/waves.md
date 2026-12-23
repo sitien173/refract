@@ -4,7 +4,9 @@ This file owns wave selection, the multi-phase wave procedure, wave waiting,
 wave resume, and wave errors. Every other skill links here instead of
 restating these steps. The board `wave` key and the phase statuses follow
 [board.md](board.md). Executors other than `external` change steps 3 and 4
-per [executors.md](executors.md#waves).
+per [executors.md](executors.md#waves). A plan whose board `parallel` key is
+`workspaces` runs each phase in its own workspace and skips this file: follow
+[workspaces.md](workspaces.md).
 
 ## Wave selection
 

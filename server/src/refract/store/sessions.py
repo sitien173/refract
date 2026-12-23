@@ -8,6 +8,13 @@ from refract.store.pool import writes
 from refract.store.schema import utc_now
 
 
+def phase_session(session: str, phase: int | None) -> str:
+    """Return ``<session>:phase:<phase>`` for board phase jobs, or ``session`` unchanged."""
+    if phase is None:
+        return session
+    return f"{session}:phase:{phase}"
+
+
 def sticky_target(conn: sqlite3.Connection, project_id: str, session: str, agent: str) -> str:
     row = conn.execute(
         "SELECT sticky_target FROM session_routes WHERE project_id=? AND session=? AND agent=?",

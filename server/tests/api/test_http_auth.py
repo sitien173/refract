@@ -506,11 +506,15 @@ _PUBLIC_PATHS = {
 }
 _NEVER_REMOTE_PATHS = {
     "/dashboard/api/shutdown",
+    "/dashboard/api/workspaces/prune",
     "/ask",
     "/steps",
     "/board/prompt",
     "/board/context",
     "/board/post",
+    "/board/handoff",
+    "/board/pull",
+    "/board/diff",
     "/session-ask",
     "/session-ask/close",
     "/session-ask/channel",

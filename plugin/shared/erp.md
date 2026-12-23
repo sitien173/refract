@@ -42,5 +42,9 @@ CLARIFICATIONS: none | <questions>
 | `TASK_COMPLETE` | `SPEC: YES` or `WITH_DEBT`, and `CLARIFICATIONS: none`. |
 | `BLOCKED` | Questions in `CLARIFICATIONS`, or an environment blocker you cannot resolve. |
 | `CONTINUE_CONTEXT` | A clean stop to continue in a follow-up turn. |
+| `WAITING phase:<N>` | Workspace plans only. A dependency phase N has no handoff to pull yet. Use `SPEC: NO - waiting for phase <N>` and `CLARIFICATIONS: none`. List the files that you changed so far. The Coordinator resumes the job after phase N publishes a handoff. |
+
+In a workspace plan, write the value as `NEXT: WAITING phase:<N>` on the `NEXT` line. It is
+no failure and no `BLOCKED` round.
 
 The block has no completion line. End the reply with the block.

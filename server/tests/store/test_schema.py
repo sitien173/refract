@@ -1,4 +1,4 @@
-"""Schema v10 DDL, state CHECKs, in-place v1-v9 migrations, and `.bak` retire for other versions."""
+"""Schema v11 DDL, state CHECKs, in-place v1-v10 migrations, and `.bak` retire for other versions."""
 
 from __future__ import annotations
 
@@ -24,8 +24,11 @@ V3_TABLES = {
     "projects", "jobs", "attempts", "questions", "session_routes", "backend_sessions",
     "target_health",
 }
-BOARD_TABLES = {"boards", "phases", "posts", "mentions", "board_reads", "claims", "checkpoints", "board_debt"}
-V8_BOARD_TABLES = BOARD_TABLES - {"board_debt"}
+BOARD_TABLES = {
+    "boards", "phases", "posts", "mentions", "board_reads", "claims", "checkpoints", "board_debt",
+    "workspaces", "pulls",
+}
+V8_BOARD_TABLES = BOARD_TABLES - {"board_debt", "workspaces", "pulls"}
 CURRENT_TABLES = V3_TABLES | BOARD_TABLES
 _V2_CARD_STATES = ("todo", "in_progress", "in_review", "done", "cancelled")
 # Frozen: schema versions 1 to 4 accept these reasons only; `resume` arrived with schema 5.
@@ -71,11 +74,11 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_fresh_database_is_schema_v10_with_foreign_keys(tmp_path):
+def test_fresh_database_is_schema_v11_with_foreign_keys(tmp_path):
     pool = open_pool(tmp_path)
     try:
         connection = pool.connection
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 11
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert tables(connection) == CURRENT_TABLES
         job_columns = {
@@ -85,6 +88,28 @@ def test_fresh_database_is_schema_v10_with_foreign_keys(tmp_path):
         assert job_columns["dismissed"]["type"] == "INTEGER"
         assert job_columns["dismissed"]["notnull"] == 1
         assert job_columns["dismissed"]["dflt_value"] == "0"
+        assert "workspace_root" in job_columns
+        assert job_columns["workspace_root"]["type"] == "TEXT"
+        assert job_columns["workspace_root"]["notnull"] == 0
+        assert job_columns["workspace_root"]["dflt_value"] is None
+        checkpoint_columns = {
+            row["name"]: row for row in connection.execute("PRAGMA table_info(checkpoints)")
+        }
+        assert "source" in checkpoint_columns
+        assert checkpoint_columns["source"]["type"] == "TEXT"
+        assert checkpoint_columns["source"]["notnull"] == 1
+        assert checkpoint_columns["source"]["dflt_value"] == "'checkout'"
+        assert list(checkpoint_columns)[-1] == "paths"
+        assert checkpoint_columns["paths"]["type"] == "TEXT"
+        assert checkpoint_columns["paths"]["notnull"] == 0
+        assert checkpoint_columns["paths"]["dflt_value"] is None
+        assert list(connection.execute("PRAGMA table_info(workspaces)"))
+        assert [row["name"] for row in connection.execute("PRAGMA table_info(workspaces)")] == [
+            "id", "board_id", "phase", "root", "base_checkpoint", "state", "created_at", "updated_at",
+        ]
+        assert [row["name"] for row in connection.execute("PRAGMA table_info(pulls)")] == [
+            "board_id", "consumer_phase", "producer_phase", "checkpoint_id", "created_at",
+        ]
         attempt_columns = {
             row["name"]: row for row in connection.execute("PRAGMA table_info(attempts)")
         }
@@ -186,7 +211,7 @@ def test_attempts_and_questions_cascade_with_the_job_and_seq_is_unique(tmp_path)
         pool.close()
 
 
-@pytest.mark.parametrize("version", [21, 11, 0])
+@pytest.mark.parametrize("version", [21, 12, 0])
 def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplog):
     path = tmp_path / "refract.db"
     make_legacy(path, version, wal=True)
@@ -197,7 +222,7 @@ def test_other_user_version_is_renamed_with_wal_and_shm(tmp_path, version, caplo
         backup = tmp_path / f"refract.db.{version}.bak"
         for suffix in ("", "-wal", "-shm"):
             assert digest(Path(f"{backup}{suffix}")) == before[suffix]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert tables(pool.connection) == CURRENT_TABLES
     finally:
         pool.close()
@@ -218,7 +243,7 @@ def test_missing_wal_and_shm_are_fine(tmp_path):
         assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("refract.db.21.bak")) == [
             "refract.db.21.bak", "refract.db.21.bak-shm", "refract.db.21.bak-wal",
         ]
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
     finally:
         pool.close()
 
@@ -243,7 +268,7 @@ def test_empty_database_file_is_used_without_a_backup(tmp_path):
     (tmp_path / "refract.db").touch()
     pool = open_pool(tmp_path)
     try:
-        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert pool.connection.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert not [p for p in tmp_path.iterdir() if ".bak" in p.name]
     finally:
         pool.close()
@@ -318,7 +343,7 @@ def test_retire_leaves_a_dangling_symlink_backup_intact_and_uses_the_next_name(t
     with closing(sqlite3.connect(tmp_path / "refract.db.21.bak.1")) as backup:
         assert backup.execute("SELECT note FROM legacy").fetchone()[0] == "kept"
     with closing(sqlite3.connect(path)) as fresh:
-        assert fresh.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert fresh.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
 
 
 def test_retire_retries_the_whole_set_and_removes_partial_copies_when_a_name_is_taken_mid_set(tmp_path, monkeypatch):
@@ -793,7 +818,7 @@ def _schema_snapshot(connection: sqlite3.Connection) -> list[tuple[str, str, str
             row[0],
             row[1],
             row[2],
-            _normalize_sql(row[3], strip_punctuation_ws=(row[0] == "table" and row[1] == "jobs"))
+            _normalize_sql(row[3], strip_punctuation_ws=(row[0] == "table" and row[1] in {"jobs", "checkpoints"}))
             if row[3] is not None
             else None,
         )
@@ -988,7 +1013,7 @@ def test_v6_database_migrates_to_v10_with_backup_keeps_new_session_null_and_matc
         old_questions = _rows(backup_conn, "questions")
 
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         migrated = _rows(conn, "attempts")
         assert [row["new_session"] for row in migrated] == [None, None]
         assert [row["backend_session_id"] for row in migrated] == [None, None]
@@ -1056,7 +1081,9 @@ def test_v7_migration_produces_the_frozen_v8_board_schema_with_backup_and_null_j
         job_columns = [row[1] for row in conn.execute("PRAGMA table_info(jobs)")]
         assert job_columns[-2:] == ["board_id", "phase"]
         assert "owner" not in job_columns
+        assert "workspace_root" not in job_columns
         assert "summary" not in {row[1] for row in conn.execute("PRAGMA table_info(phases)")}
+        assert "source" not in {row[1] for row in conn.execute("PRAGMA table_info(checkpoints)")}
         migrated = _rows(conn, "jobs")
         assert [row.pop("board_id") for row in migrated] == [None]
         assert [row.pop("phase") for row in migrated] == [None]
@@ -1067,9 +1094,15 @@ def test_v7_migration_produces_the_frozen_v8_board_schema_with_backup_and_null_j
             conn.execute(
                 "INSERT INTO posts(board_id, author_kind, kind, body, created_at) VALUES ('b', 'job', 'result', 'x', 'now')"
             )
+        for frozen_status in ("waiting", "accepted"):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+                conn.execute(
+                    "INSERT INTO phases(board_id, number, status, updated_at) VALUES ('b', 1, ?, 'now')",
+                    (frozen_status,),
+                )
 
 
-def test_v7_database_migrates_through_v8_and_v9_to_v10_and_matches_fresh_schema(tmp_path):
+def test_v7_database_migrates_through_v8_v9_and_v10_to_v11_and_matches_fresh_schema(tmp_path):
     path = tmp_path / "refract.db"
     _make_v6_db(path, wal=False)
     schema._migrate_v6_to_v7(path)
@@ -1078,10 +1111,13 @@ def test_v7_database_migrates_through_v8_and_v9_to_v10_and_matches_fresh_schema(
 
     assert (tmp_path / "refract.db.7.bak").exists()
     assert (tmp_path / "refract.db.8.bak").exists()
+    assert (tmp_path / "refract.db.9.bak").exists()
+    assert (tmp_path / "refract.db.10.bak").exists()
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert tables(conn) == CURRENT_TABLES
         assert [row["owner"] for row in _rows(conn, "jobs")] == ["daemon"]
+        assert [row["workspace_root"] for row in _rows(conn, "jobs")] == [None]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         _assert_matches_fresh_schema(conn, tmp_path)
 
@@ -1120,10 +1156,10 @@ def test_v5_database_migrates_to_v10_with_backup_sets_dismissed_zero_and_matches
         old_attempts = _rows(backup_conn, "attempts")
 
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         migrated_jobs = _rows(conn, "jobs")
         assert [row["dismissed"] for row in migrated_jobs] == [0, 0]
-        assert [{k: v for k, v in row.items() if k not in {"dismissed", "board_id", "phase", "owner"}} for row in migrated_jobs] == old_jobs
+        assert [{k: v for k, v in row.items() if k not in {"dismissed", "board_id", "phase", "owner", "workspace_root"}} for row in migrated_jobs] == old_jobs
         migrated_attempts = _rows(conn, "attempts")
         assert {row["new_session"] for row in migrated_attempts} == {None}
         assert [{k: v for k, v in row.items() if k not in _ADDED_ATTEMPT_COLUMNS} for row in migrated_attempts] == old_attempts
@@ -1178,7 +1214,7 @@ def test_v4_database_migrates_to_v10_with_backup_keeps_rows_and_links_and_matche
     assert (tmp_path / "refract.db.5.bak").exists()
 
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert [row["dismissed"] for row in _rows(conn, "jobs")] == [0]
         migrated_attempts = _rows(conn, "attempts")
         assert {row["new_session"] for row in migrated_attempts} == {None}
@@ -1254,7 +1290,7 @@ def test_v3_database_migrates_to_v10_with_backup_preserves_attempt_rows_and_matc
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert [row["dismissed"] for row in _rows(conn, "jobs")] == [0]
         rows = [dict(row) for row in conn.execute("SELECT * FROM attempts ORDER BY seq").fetchall()]
         assert [row["id"] for row in rows] == [10, 11]
@@ -1301,7 +1337,7 @@ def test_v2_database_migrates_to_v10_with_backup_preserves_rows_and_matches_fres
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert tables(conn) == CURRENT_TABLES
         assert conn.execute("SELECT id, root FROM projects").fetchall()[0]["root"] == "/repo"
         assert {row["id"]: row["agent"] for row in conn.execute("SELECT id, agent FROM jobs")} == {
@@ -1370,11 +1406,11 @@ def test_migrate_v1_to_v2_writes_literal_version_2_and_resumes_to_v10(tmp_path):
     assert (tmp_path / "refract.db.5.bak").exists()
     assert (tmp_path / "refract.db.6.bak").exists()
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert tables(conn) == CURRENT_TABLES
 
 
-def test_v1_database_migrates_to_v10_with_mapped_values_backups_and_preserves_rows(tmp_path):
+def test_v1_database_migrates_to_v11_with_mapped_values_backups_and_preserves_rows(tmp_path):
     path = tmp_path / "refract.db"
     _make_v1_db(path, wal=True)
     before = {suffix: digest(Path(f"{path}{suffix}")) for suffix in ("", "-wal", "-shm")}
@@ -1395,7 +1431,7 @@ def test_v1_database_migrates_to_v10_with_mapped_values_backups_and_preserves_ro
 
     with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         assert tables(conn) == CURRENT_TABLES
         expected = {
             "j1": "worker",
@@ -1596,18 +1632,21 @@ def test_v8_database_migrates_to_v10_keeping_rows_and_moving_debt_and_completed_
     schema.initialize(path)
 
     assert digest(tmp_path / "refract.db.8.bak") == before
+    assert (tmp_path / "refract.db.9.bak").exists()
+    assert (tmp_path / "refract.db.10.bak").exists()
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
-        assert _dump(conn, "SELECT owner FROM jobs ORDER BY id") == [("daemon",), ("daemon",)]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
+        assert _dump(conn, "SELECT owner, workspace_root FROM jobs ORDER BY id") == [("daemon", None), ("daemon", None)]
         assert _dump(conn, "SELECT * FROM posts ORDER BY id") == old["posts"]
         assert _dump(conn, "SELECT * FROM mentions ORDER BY post_id, target") == old["mentions"]
         assert _dump(conn, "SELECT * FROM board_reads ORDER BY board_id, reader") == old["reads"]
         assert _dump(conn, "SELECT * FROM claims") == old["claims"]
-        assert _dump(conn, "SELECT * FROM checkpoints") == old["checkpoints"]
+        assert [row[:-2] for row in _dump(conn, "SELECT * FROM checkpoints")] == old["checkpoints"]
+        assert _dump(conn, "SELECT source FROM checkpoints") == [("checkout",)]
         assert [row[:-1] for row in _dump(conn, "SELECT * FROM attempts ORDER BY id")] == old["attempts"]
         assert {row[0] for row in _dump(conn, "SELECT backend_session_id FROM attempts")} == {None}
         jobs = _dump(conn, "SELECT * FROM jobs ORDER BY id")
-        assert [row[:-1] for row in jobs] == old["jobs"]
+        assert [row[:-2] for row in jobs] == old["jobs"]
         assert _dump(
             conn, "SELECT board_id, number, title, status, updated_at FROM phases ORDER BY board_id, number"
         ) == old["phases"]
@@ -1762,33 +1801,175 @@ def test_phase_statuses_check_review_values_and_debt_rows_cascade_with_their_pha
         pool.close()
 
 
-def test_v9_database_migrates_to_v10_with_backup_keeps_rows_and_adds_null_backend_session_ids(tmp_path):
+def test_v9_database_migrates_to_v11_with_backup_keeps_rows_and_adds_null_backend_session_ids(tmp_path):
     path = tmp_path / "refract.db"
-    v9_ddl = schema.DDL.replace(f"    {schema._BACKEND_SESSION_COLUMN},\n", "").replace(
-        f"PRAGMA user_version={schema.SCHEMA_VERSION}", "PRAGMA user_version=9"
-    )
+    _make_v8_db(path)
+    schema.migrate_v8_to_v9(path)
     with closing(sqlite3.connect(path)) as conn:
-        conn.executescript(v9_ddl)
-        conn.execute("INSERT INTO projects(id, root, created_at) VALUES ('p', '/repo', 'now')")
-        conn.execute(
-            "INSERT INTO jobs(id, project_id, agent, profile, session, state, plan_json, created_at, updated_at) "
-            "VALUES ('j1', 'p', 'worker', 'default', 's', 'succeeded', '{}', 'now', 'now')"
-        )
-        conn.execute(
-            "INSERT INTO attempts(job_id, seq, reason, target, state, started_at, new_session) "
-            "VALUES ('j1', 1, 'initial', 't1', 'succeeded', 'now', 1)"
-        )
-        conn.commit()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            conn.execute(
+                "INSERT INTO posts(board_id, phase, author_kind, author_job_id, kind, body, created_at) "
+                "VALUES ('b1', 1, 'job', 'j2', 'handoff', 'h', 't')"
+            )
         old_attempts = _rows(conn, "attempts")
     before = digest(path)
 
     schema.initialize(path)
 
     assert digest(tmp_path / "refract.db.9.bak") == before
+    assert (tmp_path / "refract.db.10.bak").exists()
     with closing(sqlite3.connect(path)) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
         migrated = _rows(conn, "attempts")
-        assert [row["backend_session_id"] for row in migrated] == [None]
+        assert [row["backend_session_id"] for row in migrated] == [None, None]
         assert [{k: v for k, v in row.items() if k != "backend_session_id"} for row in migrated] == old_attempts
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         _assert_matches_fresh_schema(conn, tmp_path)
+
+
+def _make_v10_db(path: Path) -> None:
+    """Create a populated schema 10 database with jobs, boards, phases, posts, mentions, checkpoints, and debt."""
+    _make_v8_db(path)
+    schema.migrate_v8_to_v9(path)
+    schema._migrate_v9_to_v10(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "INSERT INTO posts(id, board_id, phase, author_kind, author_job_id, kind, body, created_at) "
+            "VALUES (25, 'b1', 1, 'job', 'j2', 'result', 'done', 't25')"
+        )
+        conn.execute("INSERT INTO mentions(post_id, target) VALUES (25, 'role:coordinator')")
+        conn.commit()
+
+
+def test_v10_database_migrates_to_v11_with_backup_keeps_every_row_and_matches_fresh_schema(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v10_db(path)
+    before = digest(path)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        old = {
+            "jobs": _dump(conn, "SELECT * FROM jobs ORDER BY id"),
+            "boards": _dump(conn, "SELECT * FROM boards ORDER BY id"),
+            "phases": _dump(conn, "SELECT * FROM phases ORDER BY board_id, number"),
+            "posts": _dump(conn, "SELECT * FROM posts ORDER BY id"),
+            "mentions": _dump(conn, "SELECT * FROM mentions ORDER BY post_id, target"),
+            "checkpoints": _dump(conn, "SELECT * FROM checkpoints ORDER BY id"),
+            "board_debt": _dump(conn, "SELECT * FROM board_debt ORDER BY id"),
+        }
+
+    schema.initialize(path)
+
+    assert digest(tmp_path / "refract.db.10.bak") == before
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 11
+        jobs = _dump(conn, "SELECT * FROM jobs ORDER BY id")
+        assert [row[:-1] for row in jobs] == old["jobs"]
+        assert [row[-1] for row in jobs] == [None] * len(old["jobs"])
+        assert _dump(conn, "SELECT * FROM boards ORDER BY id") == old["boards"]
+        assert _dump(conn, "SELECT * FROM phases ORDER BY board_id, number") == old["phases"]
+        assert _dump(conn, "SELECT * FROM posts ORDER BY id") == old["posts"]
+        assert _dump(conn, "SELECT * FROM mentions ORDER BY post_id, target") == old["mentions"]
+        checkpoints = _dump(conn, "SELECT * FROM checkpoints ORDER BY id")
+        assert [row[:-2] for row in checkpoints] == old["checkpoints"]
+        assert [row[-2] for row in checkpoints] == ["checkout"] * len(old["checkpoints"])
+        assert [row[-1] for row in checkpoints] == [None] * len(old["checkpoints"])
+        assert _dump(conn, "SELECT * FROM board_debt ORDER BY id") == old["board_debt"]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        _assert_matches_fresh_schema(conn, tmp_path)
+        conn.execute(
+            "INSERT INTO posts(board_id, phase, author_kind, author_job_id, kind, body, created_at) "
+            "VALUES ('b1', 1, 'job', 'j2', 'handoff', 'snap', 't26')"
+        )
+        assert conn.execute("SELECT MAX(id) FROM posts").fetchone()[0] == 26
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            conn.execute(
+                "INSERT INTO posts(board_id, phase, author_kind, author_job_id, kind, body, created_at) "
+                "VALUES ('b1', 1, 'job', 'j2', 'result', 'dup', 't27')"
+            )
+        conn.execute("UPDATE phases SET status = 'waiting' WHERE board_id = 'b1' AND number = 2")
+        conn.execute("UPDATE phases SET status = 'accepted' WHERE board_id = 'b1' AND number = 3")
+
+
+def test_v10_migration_failure_rolls_back_in_one_transaction_and_names_backup(tmp_path):
+    path = tmp_path / "refract.db"
+    _make_v10_db(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA ignore_check_constraints = ON")
+        conn.execute(
+            "INSERT INTO posts(id, board_id, phase, author_kind, author_job_id, kind, body, created_at) "
+            "VALUES (99, 'b1', 1, 'job', 'j2', 'bogus', 'bad', 't99')"
+        )
+        conn.commit()
+    before = digest(path)
+
+    with pytest.raises(RuntimeError, match=r"refract\.db\.10\.bak"):
+        schema.initialize(path)
+
+    assert digest(path) == before
+    assert (tmp_path / "refract.db.10.bak").exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert "workspaces" not in tables(conn)
+        assert "pulls" not in tables(conn)
+        assert "workspace_root" not in {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        assert not {"source", "paths"} & {row[1] for row in conn.execute("PRAGMA table_info(checkpoints)")}
+        assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 6
+        assert conn.execute("SELECT COUNT(*) FROM mentions").fetchone()[0] == 5
+        assert conn.execute("SELECT COUNT(*) FROM board_debt").fetchone()[0] == 2
+
+
+def test_v11_checks_accept_handoff_waiting_accepted_workspace_states_and_checkpoint_source(tmp_path):
+    pool = open_pool(tmp_path)
+    try:
+        connection = pool.connection
+        seed_job(connection)
+        _seed_board(connection)
+        _insert_post(connection, "handoff", "j")
+        for status in ("waiting", "accepted"):
+            connection.execute("UPDATE phases SET status = ? WHERE board_id = 'b' AND number = 1", (status,))
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            connection.execute("UPDATE phases SET status = 'bogus' WHERE board_id = 'b' AND number = 1")
+        connection.execute("UPDATE jobs SET workspace_root = '/ws/a' WHERE id = 'j'")
+        assert connection.execute("SELECT workspace_root FROM jobs WHERE id = 'j'").fetchone()[0] == "/ws/a"
+        connection.execute(
+            "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at) "
+            "VALUES ('c0', 'b', 1, 'base', 'sha', 1, 2, 't0')"
+        )
+        assert connection.execute("SELECT source FROM checkpoints WHERE id = 'c0'").fetchone()[0] == "checkout"
+        connection.execute(
+            "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source) "
+            "VALUES ('c1', 'b', 1, 'handoff', 'sha', 1, 2, 't1', 'workspace')"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            connection.execute(
+                "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source) "
+                "VALUES ('c2', 'b', 1, 'handoff', 'sha', 1, 2, 't2', 'other')"
+            )
+        for state in ("creating", "ready", "failed", "removing", "removed"):
+            connection.execute("DELETE FROM workspaces WHERE id = 'w1'")
+            connection.execute(
+                "INSERT INTO workspaces(id, board_id, phase, root, base_checkpoint, state, created_at, updated_at) "
+                "VALUES ('w1', 'b', 1, '/ws/1', 'c0', ?, 't0', 't0')",
+                (state,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+            connection.execute(
+                "INSERT INTO workspaces(id, board_id, phase, root, base_checkpoint, state, created_at, updated_at) "
+                "VALUES ('w2', 'b', 1, '/ws/2', 'c0', 'bogus', 't0', 't0')"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            connection.execute(
+                "INSERT INTO workspaces(id, board_id, phase, root, base_checkpoint, state, created_at, updated_at) "
+                "VALUES ('w2', 'b', 1, '/ws/2', 'c0', 'creating', 't0', 't0')"
+            )
+        connection.execute("INSERT INTO phases(board_id, number, updated_at) VALUES ('b', 2, 'now')")
+        connection.execute(
+            "INSERT INTO pulls(board_id, consumer_phase, producer_phase, checkpoint_id, created_at) "
+            "VALUES ('b', 2, 1, 'c1', 't2')"
+        )
+        connection.execute("DELETE FROM boards WHERE id = 'b'")
+        assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM pulls").fetchone()[0] == 0
+    finally:
+        pool.close()

@@ -15,11 +15,11 @@ so, to host jobs.
 | `hybrid` | `refract:worker` as a host job, or the Coordinator when the host has none | `review` job through Refract | `advise` job through Refract |
 
 `external` is the default and keeps the behavior from before Executors existed.
+Only `external` runs a plan with `**Parallel:** workspaces`, per [workspaces.md](workspaces.md).
 
-Every Executor needs the Refract daemon for Execute and Review, because the
-board and the checkpoints live there. Refract jobs and host jobs read the board
-and post on it as the job. Under `inline`, the Coordinator posts its own
-records.
+Every Executor needs the Refract daemon for Execute and Review, because the board and the
+checkpoints live there. Refract jobs and host jobs read the board and post on it as the job.
+Under `inline`, the Coordinator posts its own records.
 
 ## Selection
 
@@ -138,7 +138,7 @@ A sub-agent launch counts as a submission for the source freeze.
 
 | Executor | Wave behavior |
 |---|---|
-| `external` | [waves.md](waves.md) unchanged |
+| `external` | [waves.md](waves.md) unchanged, or [workspaces.md](workspaces.md) |
 | `subagent` | Open one host job and launch one sub-agent for each wave phase on the project directory, each with its own claims and the wave worker rules in its `prompt` post. Skip the round-robin `timeout_s=60` wait, because the host reports completion. Close each job when its sub-agent returns. The barrier and attribution apply unchanged. |
 | `inline` | Run the wave phases sequentially. |
 | `hybrid` | Implement as `subagent`. Review serially through Refract per [waves.md](waves.md). |
