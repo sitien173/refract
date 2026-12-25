@@ -541,7 +541,8 @@ for id in component kind problem proposal alternatives; do
 done
 old_skill='coordinating-multi-''model-work'
 old_hits="$(git grep -l --full-name "$old_skill" -- ':/' | sort | tr '\n' ' ')"
-if [[ "$old_hits" != "CHANGELOG.md server/tests/fixtures/usage/pi.jsonl " ]]; then
+# pi.rs holds the text that its test expects from the recorded pi.jsonl.
+if [[ "$old_hits" != "CHANGELOG.md server-rs/crates/refract-agent-cli/src/drivers/pi.rs server/tests/fixtures/usage/pi.jsonl " ]]; then
     printf 'old skill name remains in: %s\n' "$old_hits" >&2
     exit 1
 fi
