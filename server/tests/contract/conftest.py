@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import atexit
 import ctypes
+import filecmp
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
@@ -15,7 +17,7 @@ import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Iterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,11 +26,25 @@ import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from refract.runner.processes import kill_process_tree, process_group_kwargs
+from tests.harness import NO_NETWORK_ENV, kill_process_tree, process_group_kwargs, refract_command
 from tests.launchers import install_launcher
+from tests.perf.measure import descendants, process_table
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
 E2E_BACKEND = SERVER_DIR / "tests" / "fixtures" / "fake_cli" / "e2e_backend.py"
+
+
+def _install_refract_launcher(bin_dir: Path, binary: str) -> None:
+    """Put the binary that REFRACT_BIN names first on the daemon PATH, under the name `refract`."""
+    link = bin_dir / ("refract.exe" if sys.platform == "win32" else "refract")
+    if link.exists() and filecmp.cmp(binary, link):
+        # Windows can hold the program of a killed process for a moment, so a restart keeps the file.
+        return
+    link.unlink(missing_ok=True)
+    try:
+        os.link(binary, link)
+    except OSError:  # The binary is on another volume.
+        shutil.copy2(binary, link)
 
 
 def _free_loopback_port() -> int:
@@ -239,7 +255,7 @@ def _wait_for_release(path: Path, timeout_s: float = 10.0) -> None:
 
 
 def doctor_command() -> list[str]:
-    return [sys.executable, "-c", "import sys; from refract.cli import main; sys.exit(main())", "doctor"]
+    return [*refract_command(), "doctor"]
 
 
 def write_config(
@@ -313,12 +329,10 @@ class ContractDaemon:
 
     def env(self) -> dict[str, str]:
         environment = os.environ.copy()
-        for key in ("REFRACT_ASK_URL", "REFRACT_ASK_TOKEN", "REFRACT_ASK_TIMEOUT_S"):
+        for key in ("REFRACT_ASK_URL", "REFRACT_ASK_TOKEN", "REFRACT_ASK_TIMEOUT_S", "REFRACT_TELEGRAM_BOT_TOKEN"):
             environment.pop(key, None)
+        environment.update(NO_NETWORK_ENV)
         environment["REFRACT_HOME"] = str(self.home)
-        environment["DO_NOT_TRACK"] = "1"
-        environment["REFRACT_NO_UPDATE_CHECK"] = "1"
-        environment["REFRACT_QUOTA_PROBE"] = "0"
         environment["E2E_STATE_DIR"] = str(self.state_dir)
         environment["E2E_READY_DIR"] = str(self.ready_dir)
         environment["PATH"] = f"{self.bin_dir}{os.pathsep}{environment.get('PATH', '')}"
@@ -329,13 +343,15 @@ class ContractDaemon:
         # 8 concurrent daemons under xdist all start in 17.0-18.0s on Windows.
         if self.process is not None and self.process.poll() is None:
             return
+        command = refract_command()
+        if os.environ.get("REFRACT_BIN"):
+            # The fake CLIs run "refract ask", which must be the CLI under test and not the one in server/.venv.
+            _install_refract_launcher(self.bin_dir, command[0])
         log_handle = self.log_file.open("ab")
         try:
             self.process = subprocess.Popen(
                 [
-                    sys.executable,
-                    "-c",
-                    "import sys; from refract.cli import main; sys.exit(main())",
+                    *command,
                     "serve",
                     "--host",
                     "127.0.0.1",
@@ -382,9 +398,7 @@ class ContractDaemon:
         job, self._job = self._job, None
         if process is not None:
             if os.name == "nt":
-                # Kill descendants by parent-child tree before closing the job object,
-                # so even children outside the job (e.g. MSIX pwsh.exe) end.
-                kill_process_tree(process.pid)
+                self._end_windows_tree(process.pid)
                 if job is not None:
                     _terminate_and_close_job(job)
                     job = None
@@ -413,6 +427,21 @@ class ContractDaemon:
             _terminate_and_close_job(job)
         if os.name == "nt":
             _wait_for_release(self.db_path)
+
+    def _end_windows_tree(self, root: int) -> None:
+        """End the daemon first, then every process below `root`, also one outside the job (e.g. MSIX pwsh.exe).
+
+        `taskkill /T` ends the workers first. A daemon that still runs then records its job as failed, although a
+        crash leaves the job for the next start.
+        """
+        tree = [*descendants(root, process_table()), root]
+        try:
+            daemon_pid = int(json.loads((self.home / "daemon.json").read_text(encoding="utf-8"))["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            daemon_pid = root
+        for pid in sorted(tree, key=lambda pid: pid != daemon_pid):
+            with suppress(OSError):
+                os.kill(pid, signal.SIGTERM)  # On Windows this is TerminateProcess.
 
     def restart(self, *, kill: bool = False) -> None:
         self.stop(kill=kill)

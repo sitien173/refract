@@ -5,6 +5,10 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.python_only  # reads the Python source tree
+
 REFRACT_SRC = Path(__file__).resolve().parents[2] / "src" / "refract"
 FORBIDDEN_STORE_IMPORTS = (
     "refract.config.load",

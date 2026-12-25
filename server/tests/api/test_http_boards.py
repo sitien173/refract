@@ -13,7 +13,16 @@ from refract.api.http.common import DashboardState
 from refract.api.http.routes import register_dashboard_routes
 from refract.checkpoints import CheckpointPolicy, capture
 from refract.store.database import Database
-from tests.test_dashboard_api import api_request
+from tests.contract import conftest as contract_conftest
+from tests.test_dashboard_api import (
+    api_request,
+    bb_open_host_job,
+    bb_project,
+    bb_seed_board,
+)
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 POLICY = CheckpointPolicy(max_bytes=1 << 20, max_file_bytes=1 << 20, exclude=())
 
@@ -41,6 +50,7 @@ def _setup(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_boards_lists_every_board_with_its_project(tmp_path):
     app, board, _base, _target, root = _setup(tmp_path)
     status, body, headers = await api_request(app, "/dashboard/api/boards", method="GET")
@@ -53,6 +63,7 @@ async def test_boards_lists_every_board_with_its_project(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_returns_state_phases_claims_checkpoints_and_a_post_page(tmp_path):
     app, board, base, target, _root = _setup(tmp_path)
     status, body, _ = await api_request(app, f"/dashboard/api/boards/{board.id}", method="GET")
@@ -74,6 +85,7 @@ async def test_board_returns_state_phases_claims_checkpoints_and_a_post_page(tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_diff_returns_the_patch_and_cuts_it_at_the_limit(tmp_path, monkeypatch):
     app, board, base, target, _root = _setup(tmp_path)
     path = f"/dashboard/api/boards/{board.id}/diff?base={base.id}&target={target.id}"
@@ -91,6 +103,7 @@ async def test_board_diff_returns_the_patch_and_cuts_it_at_the_limit(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_journal_route_returns_the_phase_journal_of_the_database(tmp_path):
     app, board, _base, _target, _root = _setup(tmp_path)
     app.state.database.open_host_job(
@@ -116,6 +129,7 @@ async def test_journal_route_returns_the_phase_journal_of_the_database(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_journal_route_rejects_an_unknown_board_phase_or_a_bad_number(tmp_path):
     app, board, _base, _target, _root = _setup(tmp_path)
     status, body, _ = await api_request(app, "/dashboard/api/boards/missing/phases/1/journal", method="GET")
@@ -133,9 +147,88 @@ async def test_journal_route_rejects_an_unknown_board_phase_or_a_bad_number(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_routes_reject_a_foreign_origin(tmp_path):
     app, board, _base, _target, _root = _setup(tmp_path)
     status, _body, _ = await api_request(
         app, f"/dashboard/api/boards/{board.id}", method="GET", headers=(("Origin", "https://example.invalid"),),
     )
     assert status == 403
+
+
+@pytest.mark.asyncio
+async def test_daemon_boards_list_detail_diff_and_journal(daemon, tmp_path):
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        seeded = await bb_seed_board(session, root)
+        job_id, _token = await bb_open_host_job(daemon, session, root)
+    board_id = seeded["board_id"]
+
+    listing = daemon.http_request("GET", "/dashboard/api/boards")
+    assert listing.status == 200 and listing.headers["cache-control"] == "no-store"
+    (item,) = listing.json()["boards"]
+    assert Path(item.pop("project")).resolve() == root.resolve()
+    assert item == {
+        "id": board_id, "slug": "wave", "status": "ACTIVE", "current_phase": 1, "updated_at": item["updated_at"],
+        "current_phase_title": "One", "phases_done": 0, "phases_total": 2,
+    }
+
+    detail = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}")
+    assert detail.status == 200
+    body = detail.json()
+    assert body["board"]["state"] == {"current_phase": 1, "next_action": "Execute Phase 1"}
+    assert body["board"]["revision"] == 3
+    assert [phase["number"] for phase in body["board"]["phases"]] == [1, 2]
+    assert body["board"]["claims"] == {"1": ["a.txt"]}
+    assert [checkpoint["id"] for checkpoint in body["checkpoints"]] == [seeded["first"], seeded["second"]]
+    assert [post["kind"] for post in body["posts"]] == ["prompt", "note"]
+    assert body["next_after"] == body["posts"][-1]["id"]
+    assert [job["id"] for job in body["jobs"]] == [job_id]
+    page = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}?after={body['posts'][0]['id']}&limit=1").json()
+    assert [post["body"] for post in page["posts"]] == ["Done."]
+    zero = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}?limit=0")
+    assert (zero.status, zero.json()["code"]) == (400, "invalid_request")
+    missing = daemon.http_request("GET", "/dashboard/api/boards/missing")
+    assert (missing.status, missing.json()["code"]) == (404, "not_found")
+
+    path = f"/dashboard/api/boards/{board_id}/diff?base={seeded['first']}&target={seeded['second']}"
+    diff = daemon.http_request("GET", path)
+    assert diff.status == 200
+    changes = diff.json()
+    assert changes["changed"] == [{"path": "a.txt", "status": "modified", "binary": False}]
+    assert "-one" in changes["patch"] and "+two" in changes["patch"] and changes["truncated"] is False
+    unknown = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}/diff?base=missing&target={seeded['second']}")
+    assert (unknown.status, unknown.json()["code"]) == (404, "not_found")
+
+    journal = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}/phases/1/journal")
+    assert journal.status == 200 and journal.headers["cache-control"] == "no-store"
+    stored = journal.json()
+    assert set(stored) == {"phase", "jobs", "posts"}
+    assert stored["phase"]["number"] == 1 and stored["phase"]["claims"] == ["a.txt"]
+    assert [(job["id"], job["agent"], job["state"], job["target"], job["model"]) for job in stored["jobs"]] == [
+        (job_id, "worker", "running", "host", "sonnet"),
+    ]
+    assert [(post["kind"], post["first_line"], post["mentions"]) for post in stored["posts"]] == [
+        ("prompt", "Do **phase one**.", ["phase:1"]),
+        ("note", "Done.", ["phase:1"]),
+    ]
+    assert all("body" not in post for post in stored["posts"])
+
+
+@pytest.mark.asyncio
+async def test_daemon_journal_route_rejects_an_unknown_board_phase_or_a_bad_number(daemon, tmp_path):
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        seeded = await bb_seed_board(session, root)
+    board_id = seeded["board_id"]
+    missing = daemon.http_request("GET", "/dashboard/api/boards/missing/phases/1/journal")
+    assert (missing.status, missing.json()["code"]) == (404, "not_found")
+    unknown = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}/phases/9/journal")
+    assert (unknown.status, unknown.json()["code"]) == (404, "not_found")
+    for number in ("0", "abc", "-1"):
+        bad = daemon.http_request("GET", f"/dashboard/api/boards/{board_id}/phases/{number}/journal")
+        assert (bad.status, bad.json()["code"]) == (400, "invalid_request"), number
+    foreign = {"Origin": "https://example.invalid"}
+    assert daemon.http_request("GET", f"/dashboard/api/boards/{board_id}/phases/1/journal", headers=foreign).status == 403
+    assert daemon.http_request("GET", f"/dashboard/api/boards/{board_id}", headers=foreign).status == 403
+    assert daemon.http_request("GET", "/dashboard/api/boards", headers=foreign).status == 403

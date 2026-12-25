@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import http.client
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -15,7 +16,14 @@ from refract.api.http.common import DashboardState
 from refract.api.http.events import RESYNC, event_stream
 from refract.api.http.routes import register_dashboard_routes
 from refract.scheduling.hub import Hub
+from tests.contract import conftest as contract_conftest
+from tests.contract.conftest import (
+    ContractDaemon,
+)
 from tests.test_dashboard_api import api_request
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 _PATH = "/dashboard/api/events"
 
@@ -31,6 +39,7 @@ async def _until(predicate, timeout_s: float = 2.0) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stream_delivers_terminal_signal_and_ends_on_closing() -> None:
     hub = Hub()
     closing = False
@@ -50,6 +59,7 @@ async def test_stream_delivers_terminal_signal_and_ends_on_closing() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stream_sends_keepalive_when_idle() -> None:
     hub = Hub()
     stream = event_stream(hub.subscribe(), lambda: False, keepalive_s=0.01)
@@ -60,6 +70,7 @@ async def test_stream_sends_keepalive_when_idle() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_asgi_client_disconnect_removes_the_subscriber() -> None:
     hub = Hub()
     runtime = SimpleNamespace(hub=hub, closing=False)
@@ -99,6 +110,7 @@ async def test_asgi_client_disconnect_removes_the_subscriber() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_task_cancellation_removes_the_subscriber() -> None:
     hub = Hub()
     stream = event_stream(hub.subscribe(), lambda: False)
@@ -121,6 +133,7 @@ async def test_task_cancellation_removes_the_subscriber() -> None:
 @pytest.mark.parametrize(
     ("client_host", "host"), [("192.0.2.10", "127.0.0.1:8765"), ("127.0.0.1", "evil.example:8765")]
 )
+@pytest.mark.python_only
 async def test_events_rejects_non_loopback_client_or_host(client_host: str, host: str) -> None:
     hub = Hub()
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(hub=hub, closing=False))))
@@ -153,6 +166,7 @@ def _scope(headers: list[tuple[bytes, bytes]]) -> dict[str, Any]:
         (("Origin", "http://127.0.0.1:8765"), ("Sec-Fetch-Site", "cross-site")),
     ],
 )
+@pytest.mark.python_only
 async def test_events_rejects_foreign_origin_and_cross_site(headers) -> None:
     hub = Hub()
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(hub=hub, closing=False))))
@@ -168,6 +182,7 @@ async def test_events_rejects_foreign_origin_and_cross_site(headers) -> None:
     "headers",
     [(), (("Origin", "http://127.0.0.1:8765"),), (("Sec-Fetch-Site", "same-origin"),)],
 )
+@pytest.mark.python_only
 async def test_events_allows_same_origin_and_absent_headers(headers) -> None:
     hub = Hub()
     runtime = SimpleNamespace(hub=hub, closing=True)
@@ -189,6 +204,7 @@ async def test_events_allows_same_origin_and_absent_headers(headers) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_signal_published_at_response_start_is_not_lost() -> None:
     hub = Hub()
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(hub=hub, closing=False))))
@@ -215,6 +231,7 @@ async def test_signal_published_at_response_start_is_not_lost() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_subscription_is_released_when_the_response_never_starts() -> None:
     hub = Hub()
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=SimpleNamespace(hub=hub, closing=False))))
@@ -231,6 +248,7 @@ async def test_subscription_is_released_when_the_response_never_starts() -> None
     assert hub.subscriber_count == 0
 
 
+@pytest.mark.python_only
 def test_dropped_response_releases_its_subscription() -> None:
     from starlette.requests import Request
 
@@ -250,6 +268,7 @@ def test_dropped_response_releases_its_subscription() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_blocked_consumer_gets_one_resync_after_backlog_overflow() -> None:
     hub = Hub()
     stream = event_stream(hub.subscribe(), lambda: False, keepalive_s=0.5)
@@ -268,3 +287,62 @@ async def test_blocked_consumer_gets_one_resync_after_backlog_overflow() -> None
     assert _frame(frames[0])["job_id"] == "job-476"
     await stream.aclose()
     assert hub.subscriber_count == 0
+
+
+def _browser_headers(daemon: ContractDaemon) -> dict[str, str]:
+    return {
+        "Origin": f"http://127.0.0.1:{daemon.port}",
+        "X-Refract-Dashboard": "1",
+        "Content-Type": "application/json",
+    }
+
+
+_EVENTS = "/dashboard/api/events"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "http://evil.example"},
+        {"Origin": "http://127.0.0.1:9"},
+        {"Origin": "null"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+    ],
+)
+def test_daemon_events_rejects_foreign_origin_and_cross_site(
+    daemon: ContractDaemon, headers: dict[str, str]
+) -> None:
+    response = daemon.http_request("GET", _EVENTS, headers=headers)
+
+    assert response.status == 403
+    assert response.json()["code"] == "csrf_rejected"
+
+
+def test_daemon_events_rejects_a_foreign_host(daemon: ContractDaemon) -> None:
+    response = daemon.http_request("GET", _EVENTS, headers={"Host": "evil.example:8765"})
+
+    assert response.status == 403
+    assert response.json()["code"] == "forbidden"
+
+
+@pytest.mark.parametrize("variant", ["no-headers", "same-origin-fetch", "same-origin-origin"])
+def test_daemon_events_streams_connected_first_with_the_sse_headers(
+    daemon: ContractDaemon, variant: str
+) -> None:
+    headers = {
+        "no-headers": {},
+        "same-origin-fetch": {"Sec-Fetch-Site": "same-origin"},
+        "same-origin-origin": {"Origin": f"http://127.0.0.1:{daemon.port}"},
+    }[variant]
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=10)
+    try:
+        conn.request("GET", _EVENTS, headers=headers)
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.getheader("Content-Type", "").startswith("text/event-stream")
+        assert response.getheader("Cache-Control") == "no-store"
+        assert response.getheader("X-Accel-Buffering") == "no"
+        assert response.read(len(b": connected\n\n")) == b": connected\n\n"
+    finally:
+        conn.close()

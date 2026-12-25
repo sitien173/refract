@@ -1,0 +1,20 @@
+{
+  "kind": "mcp",
+  "name": "027_answer_twice",
+  "request": {
+    "arguments": {
+      "answer": "option-2",
+      "job_id": "<uuid:6>"
+    },
+    "tool": "answer"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_state",
+      "message": "No question is pending for job <uuid:6>, or it expired.",
+      "next_action": "Inspect using wait; use a new job if appropriate."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

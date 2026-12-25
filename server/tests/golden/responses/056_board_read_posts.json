@@ -1,0 +1,139 @@
+{
+  "kind": "mcp",
+  "name": "056_board_read_posts",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "claims": {
+          "1": [
+            "src/a.py"
+          ]
+        },
+        "created_at": "2026-12-24T02:06:12.269014+00:00",
+        "id": "<uuid:7>",
+        "phases": [
+          {
+            "base_checkpoint": null,
+            "depends_on": [],
+            "files": [
+              "src/a.py"
+            ],
+            "impl_checkpoint": null,
+            "impl_job": null,
+            "number": 1,
+            "quality_status": null,
+            "review_job": null,
+            "spec_status": null,
+            "status": "implementing",
+            "summary": null,
+            "title": "Code",
+            "updated_at": "2026-12-24T02:06:12.585017+00:00"
+          }
+        ],
+        "revision": 5,
+        "slug": "golden",
+        "state": {
+          "current_phase": 1
+        },
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:12.714166+00:00"
+      },
+      "checkpoints": [],
+      "debt": [],
+      "next_after": 7,
+      "posts": [
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.797061+00:00",
+          "first_line": "prompt body",
+          "id": 1,
+          "kind": "prompt",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.840276+00:00",
+          "first_line": "note body",
+          "id": 2,
+          "kind": "note",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 9
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.881780+00:00",
+          "first_line": "journal body",
+          "id": 3,
+          "kind": "journal",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 12
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.921606+00:00",
+          "first_line": "review body",
+          "id": 4,
+          "kind": "review",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.962613+00:00",
+          "first_line": "message body",
+          "id": 5,
+          "kind": "message",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 12
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:13.006562+00:00",
+          "first_line": "decision body",
+          "id": 6,
+          "kind": "decision",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 13
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:13.050866+00:00",
+          "first_line": "result body",
+          "id": 7,
+          "kind": "result",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        }
+      ],
+      "result_path": null,
+      "stale_pulls": [],
+      "truncated": false,
+      "workspaces": []
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

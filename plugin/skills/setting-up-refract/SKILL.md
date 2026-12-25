@@ -27,7 +27,7 @@ answers.
 
 Each step ends on its stated completion criterion.
 
-1. **State.** Check for an existing config, a Refract checkout, and a
+1. **State.** Check for an existing config, an installed `refract`, and a
    reachable daemon: the `refract` MCP server's `list(path)` on the current Git root responds. Done when each is
    recorded as present or absent. With an existing config, ask: extend it,
    replace it, or stop.
@@ -50,19 +50,25 @@ Each step ends on its stated completion criterion.
 6. **Write.** Assemble `[daemon]`, `[[targets]]`, and `[profiles.*]`. Keep
    daemon defaults unless the user asked otherwise. Done when the approved
    file is on disk.
-7. **Install.** Skip when step 1 found a checkout. Otherwise confirm Python
-   3.12 or newer and `uv`, then:
+7. **Install.** Skip when `refract --version` succeeds. Otherwise ask before
+   running the install script. On Linux and macOS:
 
    ```bash
-   git clone https://github.com/sitien173/refract
-   cd refract/server && uv sync --all-extras
+   curl -fsSL https://raw.githubusercontent.com/sitien173/refract/main/scripts/install.sh | sh
    ```
 
-   Done when `uv run refract --help` succeeds in `server/`.
-8. **Verify.** Run `uv run refract doctor` in `server/`. Done when it exits 0:
+   On Windows, in PowerShell:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/sitien173/refract/main/scripts/install.ps1 | iex
+   ```
+
+   Done when `refract --version` succeeds. The script puts the binary in
+   `~/.refract/bin`; use that path until a new terminal has it on `PATH`.
+8. **Verify.** Run `refract doctor`. Done when it exits 0:
    home writable and every target executable resolved. On failure, fix the
    named target or path and rerun.
-9. **Serve.** Ask before starting `uv run refract serve` as a background
+9. **Serve.** Ask before starting `refract serve` as a background
    process. For a non-default host or port, the user sets `refract_url` in
    `/plugin configure refract@refract` and restarts the client. Done when
    `list(path)` on the current Git

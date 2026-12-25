@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
-from refract.runner.processes import kill_process_tree, process_group_kwargs
 from tests.contract.conftest import SERVER_DIR, ContractDaemon, write_config
+from tests.harness import kill_process_tree, process_group_kwargs, refract_command
 
 
 def _run_cli(argv: list[str], *, env: dict[str, str], timeout_s: float = 10.0) -> subprocess.CompletedProcess[str]:
@@ -40,11 +39,7 @@ def test_serve_refuses_non_loopback_and_removes_allow_remote(tmp_path: Path) -> 
     env["REFRACT_HOME"] = str(home)
     env["DO_NOT_TRACK"] = "1"
 
-    cli_prefix = [
-        sys.executable,
-        "-c",
-        "import sys; from refract.cli import main; sys.exit(main())",
-    ]
+    cli_prefix = refract_command()
     help_proc = _run_cli([*cli_prefix, "serve", "--help"], env=env)
     assert help_proc.returncode == 0
     assert "--allow-remote" not in help_proc.stdout

@@ -1,0 +1,49 @@
+{
+  "kind": "mcp",
+  "name": "058_board_read_post_ids",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>",
+      "post_ids": [
+        1,
+        2
+      ],
+      "slug": "golden"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "posts": [
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "prompt body",
+          "created_at": "2026-12-24T02:06:12.797061+00:00",
+          "first_line": "prompt body",
+          "id": 1,
+          "kind": "prompt",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "note body",
+          "created_at": "2026-12-24T02:06:12.840276+00:00",
+          "first_line": "note body",
+          "id": 2,
+          "kind": "note",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 9
+        }
+      ],
+      "result_path": null,
+      "truncated": false
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

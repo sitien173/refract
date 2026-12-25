@@ -26,6 +26,13 @@ from refract.api.http.common import (
     loopback_route,
 )
 from refract.api.http.routes import register_dashboard_routes
+from tests.contract import conftest as contract_conftest
+from tests.contract.conftest import (
+    ContractDaemon,
+)
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 TOKEN = "a1" * 32
 REMOTE_CLIENT = ("203.0.113.5", 4000)
@@ -82,6 +89,7 @@ def _probe_app(state: DashboardState | None, *, public: bool = False) -> Starlet
 
 @pytest.mark.parametrize("remote", [False, True], ids=["remote-off", "remote-on"])
 @pytest.mark.parametrize("public", [False, True], ids=["gated", "public"])
+@pytest.mark.python_only
 def test_loopback_client_with_loopback_host_is_allowed_without_a_session(remote: bool, public: bool) -> None:
     app = _probe_app(_state(remote=remote), public=public)
     with _client(app, base=LOOPBACK_BASE, peer=LOOPBACK_CLIENT) as client:
@@ -90,6 +98,7 @@ def test_loopback_client_with_loopback_host_is_allowed_without_a_session(remote:
 
 @pytest.mark.parametrize("remote", [False, True], ids=["remote-off", "remote-on"])
 @pytest.mark.parametrize("public", [False, True], ids=["gated", "public"])
+@pytest.mark.python_only
 def test_loopback_client_with_foreign_host_gets_403_in_every_mode(remote: bool, public: bool) -> None:
     app = _probe_app(_state(remote=remote), public=public)
     with _client(app, base=LOOPBACK_BASE, peer=LOOPBACK_CLIENT) as client:
@@ -99,18 +108,21 @@ def test_loopback_client_with_foreign_host_gets_403_in_every_mode(remote: bool, 
 
 
 @pytest.mark.parametrize("public", [False, True], ids=["gated", "public"])
+@pytest.mark.python_only
 def test_non_loopback_client_gets_403_when_remote_access_is_off(public: bool) -> None:
     app = _probe_app(_state(remote=False), public=public)
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
         assert client.get("/dashboard/probe").status_code == 403
 
 
+@pytest.mark.python_only
 def test_non_loopback_client_reaches_a_public_route_in_remote_mode_without_a_session() -> None:
     app = _probe_app(_state(remote=True), public=True)
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
         assert client.get("/dashboard/probe").status_code == 200
 
 
+@pytest.mark.python_only
 def test_non_loopback_client_without_a_session_gets_401_login_required() -> None:
     app = _probe_app(_state(remote=True))
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -119,6 +131,7 @@ def test_non_loopback_client_without_a_session_gets_401_login_required() -> None
     assert response.json()["code"] == "login_required"
 
 
+@pytest.mark.python_only
 def test_non_loopback_client_with_a_valid_session_reaches_a_gated_route() -> None:
     state = _state(remote=True)
     session_id = state.sessions.create()
@@ -126,6 +139,7 @@ def test_non_loopback_client_with_a_valid_session_reaches_a_gated_route() -> Non
         assert client.get("/dashboard/probe", headers=_cookie(session_id)).status_code == 200
 
 
+@pytest.mark.python_only
 def test_non_loopback_client_with_an_unknown_session_gets_401_login_required() -> None:
     state = _state(remote=True)
     state.sessions.create()
@@ -135,6 +149,7 @@ def test_non_loopback_client_with_an_unknown_session_gets_401_login_required() -
     assert response.json()["code"] == "login_required"
 
 
+@pytest.mark.python_only
 def test_non_loopback_client_with_an_expired_session_gets_401_login_required() -> None:
     state = _state(remote=True)
     now = [1000.0]
@@ -147,6 +162,7 @@ def test_non_loopback_client_with_an_expired_session_gets_401_login_required() -
     assert response.json()["code"] == "login_required"
 
 
+@pytest.mark.python_only
 def test_a_session_is_valid_until_seven_days_pass() -> None:
     sessions = SessionStore()
     now = [50.0]
@@ -159,6 +175,7 @@ def test_a_session_is_valid_until_seven_days_pass() -> None:
     assert not sessions.valid(session_id)
 
 
+@pytest.mark.python_only
 def test_session_ids_are_unique_url_safe_and_long() -> None:
     sessions = SessionStore()
     first, second = sessions.create(), sessions.create()
@@ -167,6 +184,7 @@ def test_session_ids_are_unique_url_safe_and_long() -> None:
     assert all(ch.isalnum() or ch in "-_" for ch in first)
 
 
+@pytest.mark.python_only
 def test_revoked_and_missing_session_ids_are_not_valid() -> None:
     sessions = SessionStore()
     session_id = sessions.create()
@@ -177,6 +195,7 @@ def test_revoked_and_missing_session_ids_are_not_valid() -> None:
     sessions.revoke(None)
 
 
+@pytest.mark.python_only
 def test_session_ids_are_compared_with_hmac_compare_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     sessions = SessionStore()
     session_id = sessions.create()
@@ -193,6 +212,7 @@ def test_session_ids_are_compared_with_hmac_compare_digest(monkeypatch: pytest.M
     assert len(calls) >= 2
 
 
+@pytest.mark.python_only
 def test_non_loopback_client_gets_403_when_the_app_has_no_dashboard_state() -> None:
     with _client(_probe_app(None), base=BASE, peer=REMOTE_CLIENT) as client:
         assert client.get("/dashboard/probe").status_code == 403
@@ -201,6 +221,7 @@ def test_non_loopback_client_gets_403_when_the_app_has_no_dashboard_state() -> N
 # Access rule table: worker, hook, and shutdown rows stay loopback-only.
 
 
+@pytest.mark.python_only
 def test_loopback_route_stays_403_for_a_non_loopback_client_in_remote_mode_even_with_a_session() -> None:
     state = _state(remote=True)
     session_id = state.sessions.create()
@@ -222,6 +243,7 @@ def test_loopback_route_stays_403_for_a_non_loopback_client_in_remote_mode_even_
     ],
     ids=["same-origin", "foreign-host", "other-port", "other-scheme", "other-ip"],
 )
+@pytest.mark.python_only
 def test_remote_mode_accepts_only_an_origin_equal_to_the_request_for_a_non_loopback_client(
     origin: str, accepted: bool
 ) -> None:
@@ -234,6 +256,7 @@ def test_remote_mode_accepts_only_an_origin_equal_to_the_request_for_a_non_loopb
         assert response.json()["code"] == "csrf_rejected"
 
 
+@pytest.mark.python_only
 def test_remote_mode_origin_rule_does_not_relax_for_a_loopback_client() -> None:
     with _client(_probe_app(_state(remote=True)), base=LOOPBACK_BASE, peer=LOOPBACK_CLIENT) as client:
         response = client.post("/dashboard/csrf", content=b"{}", headers=_post_headers("http://203.0.113.9:8765"))
@@ -270,6 +293,7 @@ def _set_cookie(response: Any) -> Any:
     return jar[SESSION_COOKIE]
 
 
+@pytest.mark.python_only
 def test_a_correct_login_returns_204_and_sets_the_session_cookie() -> None:
     app, state = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -285,6 +309,7 @@ def test_a_correct_login_returns_204_and_sets_the_session_cookie() -> None:
     assert not morsel["secure"]
 
 
+@pytest.mark.python_only
 def test_a_login_over_https_sets_a_secure_cookie() -> None:
     app, _ = _daemon()
     with _client(app, base="https://203.0.113.9", peer=REMOTE_CLIENT) as client:
@@ -293,6 +318,7 @@ def test_a_login_over_https_sets_a_secure_cookie() -> None:
     assert _set_cookie(response)["secure"] is True
 
 
+@pytest.mark.python_only
 def test_the_session_cookie_from_a_login_opens_gated_routes() -> None:
     app, _ = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -306,6 +332,7 @@ def test_the_session_cookie_from_a_login_opens_gated_routes() -> None:
     [{"token": "wrong"}, {"token": TOKEN[:-1]}, {"token": TOKEN + "0"}, {"token": ""}, {"token": 7}, {"token": "\u00e9"}, {}],
     ids=["wrong", "truncated", "extended", "empty", "number", "non-ascii", "missing"],
 )
+@pytest.mark.python_only
 def test_a_wrong_token_returns_401_invalid_token_and_creates_no_session(body: dict[str, Any]) -> None:
     app, state = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -316,6 +343,7 @@ def test_a_wrong_token_returns_401_invalid_token_and_creates_no_session(body: di
     assert not state.sessions._expires
 
 
+@pytest.mark.python_only
 def test_an_empty_login_token_setting_never_matches_an_empty_token() -> None:
     state = DashboardState(remote_access=True, login_token="")
     app = _attach(_routes(state), state)
@@ -325,6 +353,7 @@ def test_an_empty_login_token_setting_never_matches_an_empty_token() -> None:
     assert response.json()["code"] == "invalid_token"
 
 
+@pytest.mark.python_only
 def test_a_malformed_login_body_returns_400() -> None:
     app, _ = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -333,6 +362,7 @@ def test_a_malformed_login_body_returns_400() -> None:
     assert response.json()["code"] == "invalid_request"
 
 
+@pytest.mark.python_only
 def test_the_login_token_is_compared_with_hmac_compare_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[Any, Any]] = []
     real = hmac.compare_digest
@@ -362,6 +392,7 @@ def test_the_login_token_is_compared_with_hmac_compare_digest(monkeypatch: pytes
     ],
     ids=["no-origin", "foreign-origin", "no-header", "null-origin", "not-json"],
 )
+@pytest.mark.python_only
 def test_login_and_logout_apply_the_dashboard_csrf_rule(
     path: str, headers: dict[str, str], status: int, code: str
 ) -> None:
@@ -376,6 +407,7 @@ def test_login_and_logout_apply_the_dashboard_csrf_rule(
     assert len(state.sessions._expires) == 1
 
 
+@pytest.mark.python_only
 def test_login_returns_404_for_a_loopback_client_when_remote_access_is_off() -> None:
     app, state = _daemon(remote=False)
     with _client(app, base=LOOPBACK_BASE, peer=LOOPBACK_CLIENT) as client:
@@ -386,6 +418,7 @@ def test_login_returns_404_for_a_loopback_client_when_remote_access_is_off() -> 
 
 
 @pytest.mark.parametrize("path", [LOGIN, LOGOUT, SESSION])
+@pytest.mark.python_only
 def test_login_routes_are_403_for_a_non_loopback_client_when_remote_access_is_off(path: str) -> None:
     app, _ = _daemon(remote=False)
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -399,6 +432,7 @@ def test_login_routes_are_403_for_a_non_loopback_client_when_remote_access_is_of
 
 @pytest.mark.parametrize("remote", [False, True], ids=["remote-off", "remote-on"])
 @pytest.mark.parametrize("path", [LOGIN, LOGOUT, SESSION])
+@pytest.mark.python_only
 def test_login_routes_are_403_for_a_loopback_client_with_a_foreign_host(path: str, remote: bool) -> None:
     app, _ = _daemon(remote=remote)
     host = {"Host": "evil.example:8765"}
@@ -411,6 +445,7 @@ def test_login_routes_are_403_for_a_loopback_client_with_a_foreign_host(path: st
     assert response.json()["code"] == "forbidden"
 
 
+@pytest.mark.python_only
 def test_logout_ends_the_session_and_clears_the_cookie() -> None:
     app, state = _daemon()
     other = state.sessions.create()
@@ -429,6 +464,7 @@ def test_logout_ends_the_session_and_clears_the_cookie() -> None:
     assert again.json()["code"] == "login_required"
 
 
+@pytest.mark.python_only
 def test_logout_without_a_session_still_returns_204() -> None:
     app, _ = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -445,6 +481,7 @@ def test_logout_without_a_session_still_returns_204() -> None:
     ],
     ids=["remote-no-cookie", "remote-cookie", "loopback-remote-on", "loopback-remote-off"],
 )
+@pytest.mark.python_only
 def test_the_session_route_reports_login_state(
     remote: bool, peer: tuple[str, int], base: str, cookie: bool, expected: dict[str, bool]
 ) -> None:
@@ -457,6 +494,7 @@ def test_the_session_route_reports_login_state(
     assert response.headers["cache-control"] == "no-store"
 
 
+@pytest.mark.python_only
 def test_the_session_route_reports_an_expired_session_as_not_authenticated() -> None:
     app, state = _daemon()
     now = [10.0]
@@ -468,6 +506,7 @@ def test_the_session_route_reports_an_expired_session_as_not_authenticated() -> 
     assert response.json() == {"login_required": True, "authenticated": False}
 
 
+@pytest.mark.python_only
 def test_the_session_route_rejects_a_foreign_origin() -> None:
     app, _ = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -476,6 +515,7 @@ def test_the_session_route_rejects_a_foreign_origin() -> None:
     assert response.json()["code"] == "csrf_rejected"
 
 
+@pytest.mark.python_only
 def test_no_log_line_holds_the_token_or_a_session_id(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
     app, _ = _daemon()
@@ -546,12 +586,14 @@ def _call(client: TestClient, method: str, path: str, *, origin: str, **headers:
     return client.post(path, content=b"{}", headers=_post_headers(origin, **headers))
 
 
+@pytest.mark.python_only
 def test_every_worker_hook_and_shutdown_route_is_in_the_loopback_only_list() -> None:
     paths = {route.path for route in _routes(DashboardState())}  # type: ignore[attr-defined]
     assert _NEVER_REMOTE_PATHS <= paths
 
 
 @pytest.mark.parametrize(("group", "method", "path"), ROUTE_CASES)
+@pytest.mark.python_only
 def test_remote_off_gives_a_non_loopback_client_403_on_every_route(group: str, method: str, path: str) -> None:
     app, _ = _daemon(remote=False)
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -560,6 +602,7 @@ def test_remote_off_gives_a_non_loopback_client_403_on_every_route(group: str, m
 
 
 @pytest.mark.parametrize(("group", "method", "path"), ROUTE_CASES)
+@pytest.mark.python_only
 def test_remote_on_without_a_session_reaches_only_the_public_routes(group: str, method: str, path: str) -> None:
     app, _ = _daemon()
     with _client(app, base=BASE, peer=REMOTE_CLIENT) as client:
@@ -575,6 +618,7 @@ def test_remote_on_without_a_session_reaches_only_the_public_routes(group: str, 
 
 
 @pytest.mark.parametrize(("group", "method", "path"), ROUTE_CASES)
+@pytest.mark.python_only
 def test_remote_on_with_a_session_reaches_gated_routes_but_never_worker_routes(
     group: str, method: str, path: str
 ) -> None:
@@ -591,6 +635,7 @@ def test_remote_on_with_a_session_reaches_gated_routes_but_never_worker_routes(
 
 @pytest.mark.parametrize("remote", [False, True], ids=["remote-off", "remote-on"])
 @pytest.mark.parametrize(("group", "method", "path"), ROUTE_CASES)
+@pytest.mark.python_only
 def test_a_loopback_client_with_a_foreign_host_gets_403_on_every_route(
     group: str, method: str, path: str, remote: bool
 ) -> None:
@@ -604,6 +649,7 @@ def test_a_loopback_client_with_a_foreign_host_gets_403_on_every_route(
 
 @pytest.mark.parametrize("remote", [False, True], ids=["remote-off", "remote-on"])
 @pytest.mark.parametrize(("group", "method", "path"), [case for case in ROUTE_CASES if case.values[0] == "gated"])
+@pytest.mark.python_only
 def test_a_loopback_client_with_a_loopback_host_needs_no_session(
     group: str, method: str, path: str, remote: bool
 ) -> None:
@@ -611,3 +657,63 @@ def test_a_loopback_client_with_a_loopback_host_needs_no_session(
     with _client(app, base=LOOPBACK_BASE, peer=LOOPBACK_CLIENT) as client:
         response = _call(client, method, path, origin=LOOPBACK_BASE)
     assert response.status_code not in (401, 403)
+
+
+def _browser_headers(daemon: ContractDaemon) -> dict[str, str]:
+    return {
+        "Origin": f"http://127.0.0.1:{daemon.port}",
+        "X-Refract-Dashboard": "1",
+        "Content-Type": "application/json",
+    }
+
+
+def test_session_status_on_loopback_needs_no_login(daemon: ContractDaemon) -> None:
+    response = daemon.http_request("GET", "/dashboard/api/session")
+
+    assert response.status == 200
+    assert response.json() == {"login_required": False, "authenticated": False}
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_login_is_disabled_without_remote_access(daemon: ContractDaemon) -> None:
+    response = daemon.http_request(
+        "POST", "/dashboard/api/login", body={"token": "x"}, headers=_browser_headers(daemon)
+    )
+
+    assert response.status == 404
+    assert response.json()["code"] == "login_disabled"
+    assert response.json()["error"] == "Login is not enabled"
+    assert "set-cookie" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/dashboard/api/login", "/dashboard/api/logout"])
+def test_login_and_logout_need_the_csrf_headers(daemon: ContractDaemon, path: str) -> None:
+    response = daemon.http_request("POST", path, body={"token": "x"})
+
+    assert response.status == 403
+    assert response.json()["code"] == "csrf_rejected"
+
+
+def test_logout_clears_the_session_cookie(daemon: ContractDaemon) -> None:
+    response = daemon.http_request("POST", "/dashboard/api/logout", body={}, headers=_browser_headers(daemon))
+
+    assert response.status == 204
+    cookie = response.headers["set-cookie"]
+    assert cookie.startswith("refract_session=")
+    for attribute in ("Max-Age=0", "Path=/dashboard", "HttpOnly", "SameSite=strict"):
+        assert attribute.lower() in cookie.lower(), cookie
+
+
+def test_the_dashboard_serves_pages_and_api_to_a_loopback_client_without_a_session(
+    daemon: ContractDaemon,
+) -> None:
+    page = daemon.http_request("GET", "/dashboard")
+    assert page.status == 200
+    assert page.headers["content-type"].startswith("text/html")
+    assert daemon.http_request("GET", "/dashboard/api/jobs").status == 200
+
+
+def test_a_foreign_host_header_is_forbidden(daemon: ContractDaemon) -> None:
+    for path in ("/dashboard/api/jobs", "/dashboard"):
+        response = daemon.http_request("GET", path, headers={"Host": "rebind.example:80"})
+        assert response.status == 403, path

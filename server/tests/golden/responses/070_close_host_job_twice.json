@@ -1,0 +1,21 @@
+{
+  "kind": "mcp",
+  "name": "070_close_host_job_twice",
+  "request": {
+    "arguments": {
+      "job_id": "<uuid:9>",
+      "result": "Again",
+      "state": "succeeded"
+    },
+    "tool": "close_host_job"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_state",
+      "message": "Job <uuid:9> is in state 'succeeded'.",
+      "next_action": "Use the reply that you hold; the job is already closed."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "kind": "mcp",
+  "name": "032_board_read_no_boards",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "boards": [],
+      "result_path": null,
+      "truncated": false
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

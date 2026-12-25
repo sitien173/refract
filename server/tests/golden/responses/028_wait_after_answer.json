@@ -1,0 +1,75 @@
+{
+  "kind": "mcp",
+  "name": "028_wait_after_answer",
+  "request": {
+    "arguments": {
+      "job_ids": [
+        "<uuid:6>"
+      ],
+      "timeout_s": 30
+    },
+    "tool": "wait"
+  },
+  "response": {
+    "body": {
+      "attempts": [
+        {
+          "backend": "claude",
+          "duration_ms": 2365,
+          "failure_kind": null,
+          "finished_at": "2026-12-24T02:06:12.018176+00:00",
+          "model": "fake-claude",
+          "reason": "initial",
+          "reasoning": "",
+          "replay_safe": false,
+          "seq": 1,
+          "started_at": "2026-12-24T02:06:09.649230+00:00",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        }
+      ],
+      "duration_ms": 2365,
+      "error": null,
+      "failure_kind": null,
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:09.634926+00:00",
+        "from_job": "",
+        "id": "<uuid:6>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-ask",
+        "state": "succeeded",
+        "target_id": "claude-primary",
+        "updated_at": "2026-12-24T02:06:12.017855+00:00"
+      },
+      "model": "fake-claude",
+      "next_target": null,
+      "pending_question": null,
+      "result": "option-1",
+      "result_path": null,
+      "steps": null,
+      "tokens": {
+        "cache_read": null,
+        "cache_write": null,
+        "context_used": null,
+        "context_window": null,
+        "input": null,
+        "output": null
+      },
+      "truncated": false
+    },
+    "has_structured": true,
+    "is_error": false
+  }
+}

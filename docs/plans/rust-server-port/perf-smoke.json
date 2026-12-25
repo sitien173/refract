@@ -1,0 +1,58 @@
+{
+  "server": {
+    "kind": "python",
+    "python": "3.14.11",
+    "command": "python -c refract.cli main"
+  },
+  "os": {
+    "system": "Windows",
+    "release": "11",
+    "version": "10.0.26300",
+    "machine": "AMD64",
+    "cpu_count": 8
+  },
+  "recorded_at": "2026-12-24T02:00:16.818911+00:00",
+  "runs": 1,
+  "jobs_per_run": 50,
+  "max_jobs": 8,
+  "idle_s": 60.0,
+  "startup_ms": {
+    "median": 5581.0,
+    "samples": [
+      5581.0
+    ]
+  },
+  "idle_rss_mb": {
+    "median": 87.31,
+    "samples": [
+      87.31
+    ]
+  },
+  "throughput_jobs_per_min": {
+    "median": 72.16,
+    "samples": [
+      72.16
+    ]
+  },
+  "idle_rss_scope": "listening process and its descendants",
+  "idle_rss_includes_child_processes": false,
+  "conditions": {
+    "note": "",
+    "system_cpu_busy_percent_before_run": [
+      39.3
+    ],
+    "throughput_elapsed_s": [
+      41.57
+    ],
+    "idle_rss_processes": [
+      [
+        {
+          "pid": 37964,
+          "name": "python.exe",
+          "rss_mb": 87.31
+        }
+      ]
+    ],
+    "worker_cli": "fake CLI (tests/fixtures/fake_cli/e2e_backend.py) through tests/launchers.py"
+  }
+}

@@ -1,0 +1,12 @@
+[workspace]
+members = ["crates/*"]
+# The spikes are standalone Cargo projects with their own lockfiles.
+exclude = ["spikes"]
+resolver = "3"
+
+[profile.release]
+strip = true
+
+[workspace.package]
+edition = "2024"
+license = "MIT"

@@ -1,0 +1,25 @@
+{
+  "kind": "mcp",
+  "name": "054_board_post_bad_mention",
+  "request": {
+    "arguments": {
+      "body": "x",
+      "kind": "note",
+      "mentions": [
+        "bogus"
+      ],
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_post"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Mention 'bogus' is invalid.",
+      "next_action": "Use phase:<N>, job:<id>, role:<name>, or all."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

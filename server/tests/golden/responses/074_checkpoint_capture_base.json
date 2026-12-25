@@ -1,0 +1,28 @@
+{
+  "kind": "mcp",
+  "name": "074_checkpoint_capture_base",
+  "request": {
+    "arguments": {
+      "label": "base",
+      "op": "capture",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "checkpoint": {
+        "bytes": 4,
+        "excluded": 1,
+        "files": 1,
+        "id": "<uuid:11>",
+        "label": "base",
+        "phase": 1
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

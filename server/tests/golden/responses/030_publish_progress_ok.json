@@ -1,0 +1,28 @@
+{
+  "kind": "mcp",
+  "name": "030_publish_progress_ok",
+  "request": {
+    "arguments": {
+      "path": "<REPO>",
+      "steps": [
+        {
+          "status": "done",
+          "title": "Read the code"
+        },
+        {
+          "status": "in_progress",
+          "title": "Write the test"
+        }
+      ],
+      "title": "Golden progress"
+    },
+    "tool": "publish_progress"
+  },
+  "response": {
+    "body": {
+      "ok": true
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

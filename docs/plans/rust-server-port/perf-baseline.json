@@ -1,0 +1,106 @@
+{
+  "server": {
+    "kind": "python",
+    "python": "3.14.11",
+    "command": "python -c refract.cli main"
+  },
+  "os": {
+    "system": "Windows",
+    "release": "11",
+    "version": "10.0.26300",
+    "machine": "AMD64",
+    "cpu_count": 8
+  },
+  "recorded_at": "2026-12-24T01:30:13.929827+00:00",
+  "runs": 5,
+  "jobs_per_run": 50,
+  "max_jobs": 8,
+  "idle_s": 60.0,
+  "startup_ms": {
+    "median": 6597.9,
+    "samples": [
+      6100.8,
+      7620.7,
+      6611.0,
+      6597.9,
+      6590.8
+    ]
+  },
+  "idle_rss_mb": {
+    "median": 87.08,
+    "samples": [
+      87.67,
+      87.15,
+      86.91,
+      87.08,
+      86.82
+    ]
+  },
+  "throughput_jobs_per_min": {
+    "median": 83.54,
+    "samples": [
+      89.87,
+      75.26,
+      83.54,
+      94.04,
+      75.56
+    ]
+  },
+  "idle_rss_scope": "listening process and its descendants",
+  "idle_rss_includes_child_processes": false,
+  "conditions": {
+    "note": "Windows 11 Home, 8 logical CPUs, Python 3.14 server started with the uv venv python.exe launcher. The Coordinator reports that Windows Defender (MsMpEng) adds CPU load on this machine. Phase 2 ran alone: no Cargo build ran at the same time, but the other agent sessions on this machine were not stopped. Worker CLIs are fake CLIs started through pwsh shims (tests/launchers.py).",
+    "system_cpu_busy_percent_before_run": [
+      53.9,
+      62.2,
+      43.9,
+      52.3,
+      53.7
+    ],
+    "throughput_elapsed_s": [
+      33.38,
+      39.86,
+      35.91,
+      31.9,
+      39.71
+    ],
+    "idle_rss_processes": [
+      [
+        {
+          "pid": 70484,
+          "name": "python.exe",
+          "rss_mb": 87.67
+        }
+      ],
+      [
+        {
+          "pid": 67252,
+          "name": "python.exe",
+          "rss_mb": 87.15
+        }
+      ],
+      [
+        {
+          "pid": 64452,
+          "name": "python.exe",
+          "rss_mb": 86.91
+        }
+      ],
+      [
+        {
+          "pid": 32540,
+          "name": "python.exe",
+          "rss_mb": 87.08
+        }
+      ],
+      [
+        {
+          "pid": 28520,
+          "name": "python.exe",
+          "rss_mb": 86.82
+        }
+      ]
+    ],
+    "worker_cli": "fake CLI (tests/fixtures/fake_cli/e2e_backend.py) through tests/launchers.py"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "kind": "mcp",
+  "name": "080_checkpoint_pull_no_workspace",
+  "request": {
+    "arguments": {
+      "from_phase": 2,
+      "op": "pull",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Phase 2 is not a dependency of phase 1.",
+      "next_action": "Pull only from a phase in depends_on of phase 1: []."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

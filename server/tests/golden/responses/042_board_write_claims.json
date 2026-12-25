@@ -1,0 +1,37 @@
+{
+  "kind": "mcp",
+  "name": "042_board_write_claims",
+  "request": {
+    "arguments": {
+      "data": {
+        "claims": {
+          "1": [
+            "src/a.py"
+          ],
+          "2": [
+            "docs"
+          ]
+        }
+      },
+      "expected_revision": 3,
+      "op": "claims",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "current_phase": 1,
+        "id": "<uuid:7>",
+        "revision": 4,
+        "slug": "golden",
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:12.629168+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

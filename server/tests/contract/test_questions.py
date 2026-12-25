@@ -25,7 +25,7 @@ async def test_question_persisted_and_concurrent_answer_has_one_winner(
             },
         )
         job_id = submitted["job"]["id"]
-        await wait_for_job(session, job_id, timeout_s=10)
+        await wait_for_job(session, job_id, timeout_s=30)
         qrows = daemon.query_db("SELECT state FROM questions WHERE job_id = ?", (job_id,))
         assert [r["state"] for r in qrows] == ["open"]
 
@@ -60,7 +60,7 @@ async def test_open_question_expires_on_restart(daemon: ContractDaemon) -> None:
             },
         )
         job_id = submitted["job"]["id"]
-        await wait_for_job(session, job_id, timeout_s=10)
+        await wait_for_job(session, job_id, timeout_s=30)
         qrows = daemon.query_db("SELECT state FROM questions WHERE job_id = ?", (job_id,))
         assert [r["state"] for r in qrows] == ["open"]
 

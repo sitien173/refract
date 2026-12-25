@@ -1,0 +1,97 @@
+{
+  "kind": "mcp",
+  "name": "012_wait_failed",
+  "request": {
+    "arguments": {
+      "job_ids": [
+        "<uuid:3>"
+      ],
+      "timeout_s": 30
+    },
+    "tool": "wait"
+  },
+  "response": {
+    "body": {
+      "attempts": [
+        {
+          "backend": "claude",
+          "duration_ms": 853,
+          "failure_kind": "context_overflow",
+          "finished_at": "2026-12-24T02:06:06.249171+00:00",
+          "model": "fake-claude",
+          "reason": "initial",
+          "reasoning": "",
+          "replay_safe": true,
+          "seq": 1,
+          "started_at": "2026-12-24T02:06:05.393294+00:00",
+          "state": "failed",
+          "target": "claude-primary",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        },
+        {
+          "backend": "claude",
+          "duration_ms": 828,
+          "failure_kind": "context_overflow",
+          "finished_at": "2026-12-24T02:06:07.080635+00:00",
+          "model": "fake-claude",
+          "reason": "fresh_session",
+          "reasoning": "",
+          "replay_safe": true,
+          "seq": 2,
+          "started_at": "2026-12-24T02:06:06.250245+00:00",
+          "state": "failed",
+          "target": "claude-primary",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        }
+      ],
+      "duration_ms": 1681,
+      "error": "context_length_exceeded",
+      "failure_kind": "context_overflow",
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:05.380513+00:00",
+        "from_job": "",
+        "id": "<uuid:3>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-fail",
+        "state": "failed",
+        "target_id": "claude-primary",
+        "updated_at": "2026-12-24T02:06:07.080081+00:00"
+      },
+      "model": "fake-claude",
+      "next_target": "claude-secondary",
+      "pending_question": null,
+      "result": "",
+      "result_path": null,
+      "steps": null,
+      "tokens": {
+        "cache_read": null,
+        "cache_write": null,
+        "context_used": null,
+        "context_window": null,
+        "input": null,
+        "output": null
+      },
+      "truncated": false
+    },
+    "has_structured": true,
+    "is_error": false
+  }
+}

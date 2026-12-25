@@ -1,0 +1,30 @@
+{
+  "kind": "mcp",
+  "name": "065_board_write_debt_remove",
+  "request": {
+    "arguments": {
+      "data": {
+        "id": 1
+      },
+      "expected_revision": 5,
+      "op": "debt_remove",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "current_phase": 1,
+        "id": "<uuid:7>",
+        "revision": 6,
+        "slug": "golden",
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:14.910289+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "102_job_dismiss_unknown",
+  "request": {
+    "body": {
+      "dismissed": true
+    },
+    "method": "POST",
+    "path": "/dashboard/api/jobs/no-such-job/dismiss"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_job",
+      "error": "Job not found",
+      "recovery": "",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

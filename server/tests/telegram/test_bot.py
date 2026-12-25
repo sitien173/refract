@@ -338,3 +338,13 @@ def test_invalid_base_url_is_rejected(base_url: str) -> None:
 def test_empty_token_is_rejected() -> None:
     with pytest.raises(ValueError, match="token"):
         TelegramBotClient("  ")
+
+
+def test_the_environment_selects_the_bot_api_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(_attempt: int, _request: RecordedRequest) -> ResponseSpec:
+        return 200, {"ok": True, "result": []}, {}
+
+    with _fake_telegram_server(handler, monkeypatch) as server:
+        monkeypatch.setenv("REFRACT_TELEGRAM_API_BASE_URL", server.base_url)
+        assert TelegramBotClient(TEST_TOKEN).get_updates(None, 0) == []
+    assert [request.path for request in server.requests] == [f"/bot{TEST_TOKEN}/getUpdates"]

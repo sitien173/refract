@@ -293,3 +293,17 @@ async def test_a_blocked_notification_does_not_stall_the_sweep(tmp_path, monkeyp
     finally:
         release.set()
         await runtime.close()
+
+
+@pytest.mark.parametrize(("value", "sent"), [("0", 0), (" 0 ", 0), ("1", 3), ("", 3)])
+def test_the_notification_switch_turns_every_notification_off(
+    monkeypatch: pytest.MonkeyPatch, value: str, sent: int
+) -> None:
+    notify = MagicMock()
+    notify.return_value.send.return_value = True
+    monkeypatch.setattr("refract.notifications.Notify", notify)
+    monkeypatch.setenv("REFRACT_DESKTOP_NOTIFICATIONS", value)
+    assert send_job_notification(_make_job(), "alpha") is True
+    assert send_update_notification("9.9.9") is True
+    assert notifications.send_session_ask_notification("question", "alpha") is True
+    assert notify.return_value.send.call_count == sent

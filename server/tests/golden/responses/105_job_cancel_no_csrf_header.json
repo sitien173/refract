@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "105_job_cancel_no_csrf_header",
+  "request": {
+    "body": {},
+    "method": "POST",
+    "path": "/dashboard/api/jobs/<uuid:4>/cancel"
+  },
+  "response": {
+    "body": {
+      "code": "csrf_rejected",
+      "error": "CSRF check failed: missing or invalid dashboard header",
+      "recovery": "",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 403
+  }
+}

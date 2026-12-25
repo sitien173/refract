@@ -1,0 +1,23 @@
+{
+  "kind": "mcp",
+  "name": "079_checkpoint_diff_unknown",
+  "request": {
+    "arguments": {
+      "base": "<uuid:11>",
+      "op": "diff",
+      "path": "<PLAIN>",
+      "slug": "golden",
+      "target": "no-such-checkpoint"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "target is not a checkpoint of board 'golden'.",
+      "next_action": "Pass a checkpoint ID from board_read."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

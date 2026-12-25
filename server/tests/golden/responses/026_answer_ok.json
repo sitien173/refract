@@ -1,0 +1,32 @@
+{
+  "kind": "mcp",
+  "name": "026_answer_ok",
+  "request": {
+    "arguments": {
+      "answer": "option-1",
+      "job_id": "<uuid:6>",
+      "question_id": "1"
+    },
+    "tool": "answer"
+  },
+  "response": {
+    "body": {
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:09.634926+00:00",
+        "from_job": "",
+        "id": "<uuid:6>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-ask",
+        "state": "running",
+        "target_id": "claude-primary",
+        "updated_at": "2026-12-24T02:06:09.641501+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "kind": "mcp",
+  "name": "040_board_write_stale_revision",
+  "request": {
+    "arguments": {
+      "data": {
+        "status": "ACTIVE"
+      },
+      "expected_revision": 1,
+      "op": "state",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_state",
+      "message": "Board revision is 2, not the expected revision.",
+      "next_action": "Read the board again with board_read, then repeat the write with its revision."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

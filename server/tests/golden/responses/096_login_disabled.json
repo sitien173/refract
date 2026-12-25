@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "096_login_disabled",
+  "request": {
+    "body": {
+      "token": "wrong"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/login"
+  },
+  "response": {
+    "body": {
+      "code": "login_disabled",
+      "error": "Login is not enabled",
+      "recovery": "",
+      "unchanged": "No session was created."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

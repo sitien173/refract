@@ -1,0 +1,46 @@
+{
+  "kind": "mcp",
+  "name": "034_board_write_create",
+  "request": {
+    "arguments": {
+      "data": {
+        "phases": [
+          {
+            "depends_on": [],
+            "files": [
+              "src/a.py"
+            ],
+            "number": 1,
+            "title": "Code"
+          },
+          {
+            "depends_on": [],
+            "files": [
+              "docs"
+            ],
+            "number": 2,
+            "title": "Docs"
+          }
+        ]
+      },
+      "op": "create",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "current_phase": null,
+        "id": "<uuid:7>",
+        "revision": 1,
+        "slug": "golden",
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:12.269014+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

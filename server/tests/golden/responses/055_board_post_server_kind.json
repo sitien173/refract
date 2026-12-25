@@ -1,0 +1,23 @@
+{
+  "kind": "mcp",
+  "name": "055_board_post_server_kind",
+  "request": {
+    "arguments": {
+      "body": "x",
+      "kind": "question",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "board_post"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "The server writes question posts.",
+      "next_action": "Answer with the answer tool; do not post question or answer."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

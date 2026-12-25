@@ -25,6 +25,8 @@ from tests.orchestration_helpers import FakeDrivers
 from tests.test_dashboard_api import api_request, valid_headers
 from tests.test_server import _connected_client
 
+pytestmark = pytest.mark.python_only  # runs the Python runtime in process
+
 _CONFIG = """schema_version = 4
 
 [daemon]

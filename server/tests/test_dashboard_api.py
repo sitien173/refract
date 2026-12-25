@@ -19,6 +19,10 @@ from refract.models import ActionResult
 from refract.runtime import OrchestrationError
 from refract.scheduling.hub import Hub
 from refract.store.schema import DDL
+from tests.contract import conftest as contract_conftest
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 
 async def api_request(
@@ -608,6 +612,7 @@ def _stats_test_app() -> tuple[Starlette, sqlite3.Connection]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stats_api_returns_valid_body() -> None:
     app, connection = _stats_test_app()
     try:
@@ -652,6 +657,7 @@ async def test_stats_api_returns_valid_body() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stats_api_uses_state_repos_for_project_duration_without_git(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -707,6 +713,7 @@ async def test_stats_api_uses_state_repos_for_project_duration_without_git(
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stats_api_rejects_days_two() -> None:
     app, connection = _stats_test_app()
     try:
@@ -718,6 +725,7 @@ async def test_stats_api_rejects_days_two() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stats_api_rejects_non_integer_timezone_offset() -> None:
     app, connection = _stats_test_app()
     try:
@@ -731,6 +739,7 @@ async def test_stats_api_rejects_non_integer_timezone_offset() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_stats_api_rejects_out_of_range_timezone_offset() -> None:
     app, connection = _stats_test_app()
     try:
@@ -1509,6 +1518,7 @@ _ASK_BAD_REQUEST = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("body", "message"), _ASK_BAD_REQUEST)
+@pytest.mark.python_only
 async def test_ask_route_rejects_bad_requests(body, message) -> None:
     registry = _AskRegistry()
     status, parsed, _ = await api_request(_ask_app(SimpleNamespace(ask_registry=registry, config=SimpleNamespace())), "/ask", body=body)
@@ -1524,6 +1534,7 @@ async def test_ask_route_rejects_bad_requests(body, message) -> None:
         pytest.param(SimpleNamespace(config=SimpleNamespace()), id="runtime-without-ask-registry"),
     ],
 )
+@pytest.mark.python_only
 async def test_ask_route_reports_inactive_runtime_and_missing_registry(runtime) -> None:
     body = b'{"token":"t","question":"q"}'
     status, parsed, _ = await api_request(_ask_app(runtime), "/ask", body=body)
@@ -1555,6 +1566,7 @@ async def test_ask_route_job_id_sources_and_default_timeout(body, headers, path,
         pytest.param("conflict", 409, "A question is already pending for this job", "conflict", id="conflict-error"),
     ],
 )
+@pytest.mark.python_only
 async def test_ask_route_maps_registry_errors(error, status, message, code) -> None:
     from refract.scheduling.asks import AskAuthError, AskConflictError
 
@@ -1962,6 +1974,7 @@ async def test_get_quotas_refresh_query_param_sets_force_only_when_1() -> None:
 
 def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypatch: Any) -> None:
     from tests.e2e import serve_seeded
+    from tests.harness import refract_command
 
     captured: dict[str, Any] = {}
 
@@ -1991,7 +2004,8 @@ def test_e2e_serve_seeded_disables_quota_probes_before_starting_daemon(monkeypat
 
     serve_seeded.main()
 
-    assert captured["cmd"][:2] == ["refract", "serve"]
+    prefix = refract_command()
+    assert captured["cmd"][: len(prefix) + 1] == [*prefix, "serve"]
     assert captured["quota_probe"] == "0"
 
 
@@ -3902,3 +3916,175 @@ def test_overview_pending_question_expires_at_is_now_plus_the_registry_deadline(
     assert _pending_question(with_deadline, "j", now) == {"question_id": "q-1", "text": "Go?", "expires_at": "2026-01-02T03:05:35+00:00"}
     assert _pending_question(without, "j", now) == {"question_id": "q-2", "text": "Stop?", "expires_at": None}
     assert _pending_question(None, "j", now) is None
+
+
+# ---- black-box helpers and tests: the daemon of tests/contract/conftest.py (Python, or REFRACT_BIN) ----------------------
+
+BB_PHASES = [
+    {"number": 1, "title": "One", "files": ["a.txt"], "depends_on": []},
+    {"number": 2, "title": "Two", "files": ["b.txt"], "depends_on": []},
+]
+
+
+async def bb_call(session: Any, name: str, arguments: dict[str, Any], *, error: bool = False) -> dict[str, Any]:
+    """Call an MCP tool of the daemon and parse its JSON. A tool error fails the test unless error is True."""
+    response = await session.call_tool(name, arguments)
+    payload = json.loads(response.content[0].text)
+    assert bool(response.is_error) is error, payload
+    return payload
+
+
+def bb_project(tmp_path: Any) -> Any:
+    """A plain project directory with the file of phase 1."""
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "a.txt").write_text("one\n", encoding="utf-8")
+    return root
+
+
+def bb_browser_headers(daemon: Any) -> dict[str, str]:
+    """The headers of a dashboard page POST: the same origin and the dashboard header."""
+    return {
+        "Origin": f"http://127.0.0.1:{daemon.port}",
+        DASHBOARD_HEADER: DASHBOARD_HEADER_VALUE,
+        "Content-Type": "application/json",
+    }
+
+
+async def bb_seed_board(session: Any, root: Any, slug: str = "wave") -> dict[str, Any]:
+    """Create a board with two phases, claims, state, a prompt and a note, and two checkpoints around an edit."""
+    base = {"path": str(root), "slug": slug}
+    created = await bb_call(session, "board_write", {**base, "op": "create", "data": {"phases": BB_PHASES}})
+    await bb_call(session, "board_write", {
+        **base, "op": "state", "expected_revision": 1,
+        "data": {"state": {"current_phase": 1, "next_action": "Execute Phase 1"}},
+    })
+    await bb_call(session, "board_write", {
+        **base, "op": "claims", "expected_revision": 2, "data": {"claims": {"1": ["a.txt"]}},
+    })
+    first = (await bb_call(session, "checkpoint", {**base, "op": "capture", "label": "base", "phase": 1}))["checkpoint"]
+    (root / "a.txt").write_text("two\n", encoding="utf-8")
+    second = (await bb_call(session, "checkpoint", {**base, "op": "capture", "label": "accepted", "phase": 1}))["checkpoint"]
+    for kind, body in (("prompt", "Do **phase one**."), ("note", "Done.")):
+        await bb_call(session, "board_post", {**base, "kind": kind, "body": body, "phase": 1, "mentions": ["phase:1"]})
+    return {"base": base, "board_id": created["board"]["id"], "first": first["id"], "second": second["id"]}
+
+
+async def bb_open_host_job(daemon: Any, session: Any, root: Any, slug: str = "wave", phase: int = 1) -> tuple[str, str]:
+    """Open a host job on a phase and return its ID and its token, which sits in the token file of the daemon."""
+    opened = await bb_call(session, "open_host_job", {
+        "path": str(root), "session": slug, "phase": phase, "agent": "worker", "model": "sonnet", "prompt": "go",
+    })
+    job_id = opened["job"]["id"]
+    token = (daemon.home / "host-tokens" / job_id).read_text(encoding="utf-8").strip()
+    return job_id, token
+
+
+def bb_worker_post(daemon: Any, route: str, payload: Any, **kwargs: Any) -> Any:
+    """A POST of a worker: a JSON body and no browser headers."""
+    return daemon.http_request("POST", route, body=payload, **kwargs)
+
+
+def bb_ask_token(daemon: Any) -> str:
+    return str(json.loads((daemon.home / "daemon.json").read_text(encoding="utf-8"))["ask_token"])
+
+
+@pytest.mark.asyncio
+async def test_daemon_stats_has_the_default_window_shape_and_validates_its_query(daemon: Any) -> None:
+    response = daemon.http_request("GET", "/dashboard/api/stats")
+    assert response.status == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert set(body) == {"days", "bucket_s", "series", "work_delegated", "failover_saves", "new_sessions", "tokens"}
+    assert (body["days"], body["bucket_s"]) == (7, 21600)
+    starts = [entry["start_s"] for entry in body["series"]]
+    assert len(starts) in {28, 29} and starts == sorted(starts)
+    assert all(later - earlier == 21600 for earlier, later in pairwise(starts))
+    assert all(entry["new_sessions_unknown"] == 0 and entry["jobs_finished_by_state"] == {} for entry in body["series"])
+    assert body["work_delegated"]["by_state"] == {} and body["work_delegated"]["breakdown"] == []
+    assert body["new_sessions"] == {"total": 0, "unknown_attempts": 0, "by_target": [], "by_agent": {}, "by_project": {}}
+    assert body["tokens"]["total"] == {
+        "input": 0, "uncached_input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "jobs": 0, "cache_hit_ratio": 0.0,
+    }
+    for days, bucket_s in ((1, 3600), (30, 86400), (365, 86400)):
+        window = daemon.http_request("GET", f"/dashboard/api/stats?days={days}&tz_offset_minutes=330").json()
+        assert (window["days"], window["bucket_s"]) == (days, bucket_s)
+        assert all((entry["start_s"] + 330 * 60) % bucket_s == 0 for entry in window["series"])
+    for query in ("days=2", "days=x", "days=0", "days=366", "days="):
+        rejected = daemon.http_request("GET", f"/dashboard/api/stats?{query}")
+        assert (rejected.status, rejected.json()["code"]) == (400, "invalid_request"), query
+        assert rejected.json()["error"] == "days must be one of 1, 7, 30, or 365"
+    for query in ("tz_offset_minutes=x", "tz_offset_minutes=1.5"):
+        rejected = daemon.http_request("GET", f"/dashboard/api/stats?{query}")
+        assert (rejected.status, rejected.json()["error"]) == (400, "tz_offset_minutes must be an integer"), query
+    for query in ("tz_offset_minutes=1441", "tz_offset_minutes=-1441"):
+        rejected = daemon.http_request("GET", f"/dashboard/api/stats?{query}")
+        assert rejected.status == 400 and "between -1440 and 1440" in rejected.json()["error"], query
+
+
+@pytest.mark.asyncio
+async def test_daemon_stats_counts_a_closed_host_job_as_a_job_without_token_data(daemon: Any, tmp_path: Any) -> None:
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        await bb_seed_board(session, root)
+        job_id, _token = await bb_open_host_job(daemon, session, root)
+        await bb_call(session, "close_host_job", {"job_id": job_id, "state": "succeeded", "result": "done"})
+    body = daemon.http_request("GET", "/dashboard/api/stats?days=1&tz_offset_minutes=330").json()
+    assert body["work_delegated"]["by_state"] == {"succeeded": 1}
+    assert body["work_delegated"]["by_agent"] == {"worker": {"succeeded": 1}}
+    assert body["tokens"]["total"]["jobs"] == 0
+    assert body["failover_saves"]["attempts_by_reason"] == {}
+    assert body["new_sessions"]["total"] == 0
+    assert sum(sum(entry["jobs_finished_by_state"].values()) for entry in body["series"]) == 1
+    assert sum(len(entry["attempts_by_reason"]) for entry in body["series"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_daemon_steps_route_stores_steps_of_a_host_job_and_rejects_bad_requests(daemon: Any, tmp_path: Any) -> None:
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        await bb_seed_board(session, root)
+        job_id, token = await bb_open_host_job(daemon, session, root)
+    steps = [{"title": "Edit", "status": "in_progress"}, {"title": "Test", "status": "pending"}]
+    accepted = bb_worker_post(daemon, "/steps", {"token": token, "steps": steps})
+    assert accepted.status == 200, accepted.body
+    detail = daemon.http_request("GET", f"/dashboard/api/jobs/{job_id}").json()
+    assert [(item["title"], item["status"]) for item in detail["steps"]] == [("Edit", "in_progress"), ("Test", "pending")]
+    unknown = bb_worker_post(daemon, "/steps", {"token": "unknown", "steps": steps})
+    assert (unknown.status, unknown.json()["code"]) == (403, "forbidden")
+    for payload in ({"token": token}, {"token": token, "steps": "x"}, {"token": token, "steps": [{"title": "", "status": "done"}]},
+                    {"token": token, "steps": [{"title": "x", "status": "bogus"}]}, {"steps": steps}):
+        rejected = bb_worker_post(daemon, "/steps", payload)
+        assert (rejected.status, rejected.json()["code"]) == (400, "invalid_request"), payload
+    assert token not in json.dumps(rejected.json())
+
+
+@pytest.mark.asyncio
+async def test_daemon_ask_route_rejects_bad_requests_and_returns_the_answer_of_the_coordinator(daemon: Any, tmp_path: Any) -> None:
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        await bb_seed_board(session, root)
+        job_id, token = await bb_open_host_job(daemon, session, root)
+        unknown = bb_worker_post(daemon, "/ask", {"token": "unknown", "question": "Which file?"})
+        assert (unknown.status, unknown.json()["code"]) == (403, "forbidden")
+        for payload in ({"token": token}, {"token": token, "question": ""}, {"token": token, "question": 5}, {"question": "x"}):
+            rejected = bb_worker_post(daemon, "/ask", payload)
+            assert (rejected.status, rejected.json()["code"]) == (400, "invalid_request"), payload
+        results: list[Any] = []
+        asking = threading.Thread(
+            target=lambda: results.append(bb_worker_post(daemon, "/ask", {"token": token, "question": "Which file?"}, timeout=30)),
+        )
+        asking.start()
+        try:
+            waited: dict[str, Any] = {}
+            for _ in range(100):
+                waited = await bb_call(session, "wait", {"job_ids": [job_id], "timeout_s": 1})
+                if waited.get("pending_question"):
+                    break
+            assert waited["pending_question"]["text"] == "Which file?"
+            second = bb_worker_post(daemon, "/ask", {"token": token, "question": "Again?"})
+            assert (second.status, second.json()["code"]) == (409, "conflict")
+            await bb_call(session, "answer", {"job_id": job_id, "answer": "one.py"})
+        finally:
+            asking.join(30)
+    assert (results[0].status, results[0].json()) == (200, {"answer": "one.py"})

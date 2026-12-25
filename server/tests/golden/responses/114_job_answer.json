@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "114_job_answer",
+  "request": {
+    "body": {
+      "answer": "option-http",
+      "question_id": "2"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/jobs/<uuid:19>/answer"
+  },
+  "response": {
+    "body": {
+      "job_id": "<uuid:19>",
+      "state": "running",
+      "success": true
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

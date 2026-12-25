@@ -22,11 +22,16 @@ from refract.api.mcp.responses import (
 from refract.models import ERROR_CODES, FAILURE_KINDS
 from refract.runner.drivers import DriverResult
 from refract.store.database import Database
+from tests.contract import conftest as contract_conftest
 from tests.orchestration_helpers import BlockingDrivers, FakeDrivers, repository
 from tests.test_server import _connected_client
 
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
+
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_argument_guard_uses_registered_input_schema():
     server = create_mcp()
 
@@ -42,6 +47,7 @@ async def test_argument_guard_uses_registered_input_schema():
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_pinned_sdk_tool_error_prefix():
     server = MCPServer("prefix-contract")
 
@@ -131,6 +137,7 @@ class TextDrivers(FakeDrivers):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mcp_surface_is_exactly_twelve_tools_with_exact_input_schemas():
     server = create_mcp()
     tools = {tool.name: tool for tool in await server.list_tools()}
@@ -182,6 +189,7 @@ async def test_mcp_surface_is_exactly_twelve_tools_with_exact_input_schemas():
     assert "publish_progress" in INSTRUCTIONS
 
 
+@pytest.mark.python_only
 def test_failure_kinds_match_design():
     assert set(FAILURE_KINDS) == {
         "cancelled", "circuit_open", "context_overflow", "request_fatal", "target_fatal", "transient",
@@ -189,6 +197,7 @@ def test_failure_kinds_match_design():
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_path, monkeypatch):
     root = repository(tmp_path)
     subdirectory = root / "pkg"
@@ -230,6 +239,7 @@ async def test_list_submit_wait_from_subdirectory_returns_exact_v3_fields(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_list_accepts_a_directory_outside_git_and_a_missing_path_is_invalid_path(tmp_path, monkeypatch):
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -245,6 +255,7 @@ async def test_list_accepts_a_directory_outside_git_and_a_missing_path_is_invali
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_long_result_is_truncated_with_full_text_at_result_path(tmp_path, monkeypatch):
     root = repository(tmp_path)
     full = "x" * 100_000
@@ -262,6 +273,7 @@ async def test_long_result_is_truncated_with_full_text_at_result_path(tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_failed_job_reports_transient_kind_and_submit_from_job_returns_new_job(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -286,6 +298,7 @@ async def test_failed_job_reports_transient_kind_and_submit_from_job_returns_new
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_cancel_and_answer_return_job_or_compact_error(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -303,6 +316,7 @@ async def test_cancel_and_answer_return_job_or_compact_error(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_error_keeps_error_envelope(tmp_path, monkeypatch):
     async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
         response = await client.call_tool("wait", {"job_ids": ["missing"], "timeout_s": 0})
@@ -315,6 +329,7 @@ MODEL_REJECTED = "The 'gpt-x' model is not supported when using Codex with a Cha
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_returns_stored_error_for_target_fatal_job(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -328,6 +343,7 @@ async def test_wait_returns_stored_error_for_target_fatal_job(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_error_is_null_for_a_job_that_is_not_terminal(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -347,6 +363,7 @@ async def test_wait_error_is_null_for_a_job_that_is_not_terminal(tmp_path, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_error_redacts_secrets(tmp_path, monkeypatch):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -363,6 +380,7 @@ async def test_wait_error_redacts_secrets(tmp_path, monkeypatch):
     ids=["ascii", "quote", "two-byte", "three-byte", "control"],
 )
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_error_longer_than_the_cap_is_cut_inside_the_response_limit(tmp_path, monkeypatch, unit):
     root = repository(tmp_path)
     async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
@@ -378,11 +396,13 @@ async def test_wait_error_longer_than_the_cap_is_cut_inside_the_response_limit(t
         assert error.startswith(unit * 10)
 
 
+@pytest.mark.python_only
 def test_cap_error_text_keeps_a_short_error_whole():
     assert cap_error_text("backend said no") == "backend said no"
     assert cap_error_text("e" * 2000) == "e" * 2000
 
 
+@pytest.mark.python_only
 def test_cap_error_text_cuts_at_the_character_cap_and_marks_the_cut():
     capped = cap_error_text("e" * 2001)
     assert len(capped) == 2000
@@ -429,6 +449,7 @@ async def _stored_job_response(
     ids=["quote-heavy-6-attempts", "ascii-16-attempts", "ascii-17-attempts"],
 )
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_error_shrinks_to_fit_a_response_with_many_attempts(tmp_path, unit, attempt_count):
     payload = await _stored_job_response(tmp_path, error=unit * 100_000, attempt_count=attempt_count)
     assert len(payload["attempts"]) == attempt_count
@@ -439,6 +460,7 @@ async def test_wait_error_shrinks_to_fit_a_response_with_many_attempts(tmp_path,
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_still_returns_response_too_large_when_the_attempts_alone_do_not_fit(tmp_path):
     with pytest.raises(RefractError) as raised:
         await _stored_job_response(tmp_path, error="e" * 100_000, attempt_count=18)
@@ -446,12 +468,14 @@ async def test_wait_still_returns_response_too_large_when_the_attempts_alone_do_
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_wait_returns_stored_error_for_an_interrupted_job(tmp_path):
     payload = await _stored_job_response(tmp_path, state="interrupted", error="daemon stopped")
     assert payload["job"]["state"] == "interrupted"
     assert payload["error"] == "daemon stopped"
 
 
+@pytest.mark.python_only
 def test_cap_error_text_redacts_a_secret_that_starts_beyond_twice_the_cap():
     # 8 whole tokens fill 3992 characters, so a 4000-character slice would end in the unredacted prefix "sk-aaaaa".
     capped = cap_error_text(("sk-" + "a" * 495 + " ") * 9)
@@ -460,6 +484,7 @@ def test_cap_error_text_redacts_a_secret_that_starts_beyond_twice_the_cap():
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_publish_progress_updates_board_without_writing_projects_and_validates_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -512,3 +537,103 @@ async def test_publish_progress_updates_board_without_writing_projects_and_valid
         ):
             bad = await _call(client, "publish_progress", bad_args)
             assert bad["error"]["code"] == "invalid_request", bad_args
+
+
+# ---- black-box tests: the daemon of tests/contract/conftest.py runs as a subprocess (Python or REFRACT_BIN) ----------
+
+def _bb_rpc(daemon, method, params=None):
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
+    }
+    headers = {
+        "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method,
+    }
+    if method == "tools/call":
+        headers["Mcp-Name"] = params["name"]
+    response = daemon.http_request("POST", "/mcp", headers=headers, body={
+        "jsonrpc": "2.0", "id": 1, "method": method, "params": {**(params or {}), "_meta": meta},
+    })
+    assert response.status == 200, response.body
+    return response.json()["result"] if not response.headers["content-type"].startswith("text/event-stream") else None
+
+
+def test_blackbox_tool_list_is_byte_identical_to_the_python_tool_list(daemon):
+    async def python_tools():
+        return [
+            tool.model_dump(by_alias=True, mode="json", exclude_none=True) for tool in await create_mcp().list_tools()
+        ]
+
+    expected = asyncio.run(python_tools())
+    served = _bb_rpc(daemon, "tools/list")["tools"]
+    fields = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+    served = [{key: tool[key] for key in fields if key in tool} for tool in served]
+    expected = [{key: tool[key] for key in fields if key in tool} for tool in expected]
+    # The Python list order follows the import order of the tool modules, which differs between processes.
+    served.sort(key=lambda tool: tool["name"])
+    expected.sort(key=lambda tool: tool["name"])
+    assert [tool["name"] for tool in served] == [tool["name"] for tool in expected]
+    assert len(served) == 12
+    for wire, python in zip(served, expected, strict=True):
+        assert wire == python, wire["name"]
+        assert json.dumps(wire, sort_keys=True, ensure_ascii=False).encode("utf-8") == json.dumps(
+            python, sort_keys=True, ensure_ascii=False
+        ).encode("utf-8")
+
+
+def test_blackbox_tool_list_carries_the_cache_hint_and_initialize_the_instructions(daemon):
+    listed = _bb_rpc(daemon, "tools/list")
+    assert listed["ttlMs"] == 300000
+    assert listed["cacheScope"] == "private"
+    body = {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "bb", "version": "1"}},
+    }
+    response = daemon.http_request("POST", "/mcp", body=body, headers={
+        "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
+    })
+    assert response.status == 200
+    text = response.body.decode("utf-8")
+    if response.headers["content-type"].startswith("text/event-stream"):
+        text = next(
+            line.removeprefix("data:").strip() for line in text.splitlines()
+            if line.startswith("data:") and line.removeprefix("data:").strip()
+        )
+    result = json.loads(text)["result"]
+    assert result["instructions"] == INSTRUCTIONS
+    assert result["serverInfo"]["name"] == "refract"
+    assert result["serverInfo"]["title"] == "Refract job queue"
+
+
+@pytest.mark.asyncio
+async def test_blackbox_the_error_boundary_returns_refract_errors_and_keeps_serving(daemon):
+    async with daemon.mcp_session() as session:
+        async def call(name, arguments):
+            response = await session.call_tool(name, arguments)
+            return response.is_error, json.loads(response.content[0].text)
+
+        failed, payload = await call("submit", {"path": str(daemon.repo), "workflow": "x"})
+        assert failed
+        assert payload["code"] == "invalid_request"
+        assert payload["message"] == "submit no longer accepts workflow."
+        assert payload["next_action"] == "Pass agent instead of workflow. Call list for the agent names."
+        for name, arguments in (
+            ("list", {}),
+            ("list", {"path": str(daemon.repo), "extra": 1}),
+            ("list", {"path": 7}),
+            ("wait", {"job_ids": ["a"], "timeout_s": 3601}),
+            ("cancel", {"job_id": ""}),
+        ):
+            failed, payload = await call(name, arguments)
+            assert failed, (name, arguments)
+            assert payload["code"] == "invalid_request", (name, arguments)
+            assert payload["message"] == "Tool arguments are invalid."
+        failed, payload = await call("nope", {})
+        assert failed
+        # Python mcp 2.3.0 words the unknown-tool error so that the boundary reports an internal error.
+        assert payload["code"] == "internal_error"
+        assert payload["message"].startswith("An unexpected internal error occurred. Request ID: ")
+        failed, payload = await call("list", {"path": str(daemon.repo)})
+        assert not failed
+        assert set(payload) == {"active", "recent", "agents", "profiles"}

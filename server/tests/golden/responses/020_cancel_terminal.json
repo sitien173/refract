@@ -1,0 +1,31 @@
+{
+  "kind": "mcp",
+  "name": "020_cancel_terminal",
+  "request": {
+    "arguments": {
+      "job_id": "<uuid:4>"
+    },
+    "tool": "cancel"
+  },
+  "response": {
+    "body": {
+      "cancel_status": "already_terminal",
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:07.140680+00:00",
+        "from_job": "",
+        "id": "<uuid:4>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-serial",
+        "state": "cancelled",
+        "target_id": "claude-primary",
+        "updated_at": "2026-12-24T02:06:09.497102+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

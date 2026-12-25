@@ -1,0 +1,33 @@
+{
+  "kind": "mcp",
+  "name": "013_submit_running",
+  "request": {
+    "arguments": {
+      "agent": "advise",
+      "path": "<REPO>",
+      "prompt": "E2E_MODE=block E2E_READY_NAME=golden-head.ready",
+      "session": "golden-serial"
+    },
+    "tool": "submit"
+  },
+  "response": {
+    "body": {
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:07.140680+00:00",
+        "from_job": "",
+        "id": "<uuid:4>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-serial",
+        "state": "queued",
+        "target_id": "",
+        "updated_at": "2026-12-24T02:06:07.140680+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

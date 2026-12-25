@@ -2,9 +2,20 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
+
+
+def pytest_collection_modifyitems(config, items):
+    """Skip python_only tests when REFRACT_BIN selects another server under test."""
+    if not os.environ.get("REFRACT_BIN"):
+        return
+    skip = pytest.mark.skip(reason="python_only: REFRACT_BIN selects another server")
+    for item in items:
+        if "python_only" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)

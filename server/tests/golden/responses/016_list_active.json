@@ -1,0 +1,109 @@
+{
+  "kind": "mcp",
+  "name": "016_list_active",
+  "request": {
+    "arguments": {
+      "path": "<REPO>"
+    },
+    "tool": "list"
+  },
+  "response": {
+    "body": {
+      "active": [
+        {
+          "agent": "advise",
+          "created_at": "2026-12-24T02:06:08.082119+00:00",
+          "from_job": "",
+          "id": "<uuid:5>",
+          "phase": null,
+          "profile": "contract",
+          "project": "<REPO>",
+          "reasoning": "",
+          "session": "golden-serial",
+          "state": "queued",
+          "steps": null,
+          "target_id": "",
+          "updated_at": "2026-12-24T02:06:08.082119+00:00"
+        },
+        {
+          "agent": "advise",
+          "created_at": "2026-12-24T02:06:07.140680+00:00",
+          "from_job": "",
+          "id": "<uuid:4>",
+          "phase": null,
+          "profile": "contract",
+          "project": "<REPO>",
+          "reasoning": "",
+          "session": "golden-serial",
+          "state": "running",
+          "steps": null,
+          "target_id": "claude-primary",
+          "updated_at": "2026-12-24T02:06:07.147102+00:00"
+        }
+      ],
+      "agents": [
+        "advise",
+        "general",
+        "review",
+        "worker"
+      ],
+      "profiles": {
+        "available": [
+          "codex",
+          "codex-retry",
+          "contract",
+          "fallback",
+          "nonstream"
+        ],
+        "default": "contract",
+        "issues": []
+      },
+      "recent": [
+        {
+          "agent": "advise",
+          "created_at": "2026-12-24T02:06:05.380513+00:00",
+          "from_job": "",
+          "id": "<uuid:3>",
+          "phase": null,
+          "profile": "contract",
+          "project": "<REPO>",
+          "reasoning": "",
+          "session": "golden-fail",
+          "state": "failed",
+          "target_id": "claude-primary",
+          "updated_at": "2026-12-24T02:06:07.080081+00:00"
+        },
+        {
+          "agent": "advise",
+          "created_at": "2026-12-24T02:06:04.290721+00:00",
+          "from_job": "<uuid:1>",
+          "id": "<uuid:2>",
+          "phase": null,
+          "profile": "contract",
+          "project": "<REPO>",
+          "reasoning": "",
+          "session": "golden-ok",
+          "state": "succeeded",
+          "target_id": "claude-secondary",
+          "updated_at": "2026-12-24T02:06:05.329633+00:00"
+        },
+        {
+          "agent": "advise",
+          "created_at": "2026-12-24T02:06:02.910418+00:00",
+          "from_job": "",
+          "id": "<uuid:1>",
+          "phase": null,
+          "profile": "contract",
+          "project": "<REPO>",
+          "reasoning": "",
+          "session": "golden-ok",
+          "state": "succeeded",
+          "target_id": "claude-primary",
+          "updated_at": "2026-12-24T02:06:04.048831+00:00"
+        }
+      ]
+    },
+    "has_structured": true,
+    "is_error": false
+  }
+}

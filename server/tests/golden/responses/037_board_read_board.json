@@ -1,0 +1,71 @@
+{
+  "kind": "mcp",
+  "name": "037_board_read_board",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "claims": {},
+        "created_at": "2026-12-24T02:06:12.269014+00:00",
+        "id": "<uuid:7>",
+        "phases": [
+          {
+            "base_checkpoint": null,
+            "depends_on": [],
+            "files": [
+              "src/a.py"
+            ],
+            "impl_checkpoint": null,
+            "impl_job": null,
+            "number": 1,
+            "quality_status": null,
+            "review_job": null,
+            "spec_status": null,
+            "status": "todo",
+            "summary": null,
+            "title": "Code",
+            "updated_at": "2026-12-24T02:06:12.269014+00:00"
+          },
+          {
+            "base_checkpoint": null,
+            "depends_on": [],
+            "files": [
+              "docs"
+            ],
+            "impl_checkpoint": null,
+            "impl_job": null,
+            "number": 2,
+            "quality_status": null,
+            "review_job": null,
+            "spec_status": null,
+            "status": "todo",
+            "summary": null,
+            "title": "Docs",
+            "updated_at": "2026-12-24T02:06:12.269014+00:00"
+          }
+        ],
+        "revision": 1,
+        "slug": "golden",
+        "state": {},
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:12.269014+00:00"
+      },
+      "checkpoints": [],
+      "debt": [],
+      "next_after": 0,
+      "posts": [],
+      "result_path": null,
+      "stale_pulls": [],
+      "truncated": false,
+      "workspaces": []
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

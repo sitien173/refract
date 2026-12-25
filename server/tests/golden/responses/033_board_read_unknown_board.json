@@ -1,0 +1,20 @@
+{
+  "kind": "mcp",
+  "name": "033_board_read_unknown_board",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Board 'golden' does not exist in this project.",
+      "next_action": "List the boards with board_read and no slug, or create the board with board_write op=create."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

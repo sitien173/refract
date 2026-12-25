@@ -1,0 +1,41 @@
+{
+  "kind": "mcp",
+  "name": "035_board_write_create_twice",
+  "request": {
+    "arguments": {
+      "data": {
+        "phases": [
+          {
+            "depends_on": [],
+            "files": [
+              "src/a.py"
+            ],
+            "number": 1,
+            "title": "Code"
+          },
+          {
+            "depends_on": [],
+            "files": [
+              "docs"
+            ],
+            "number": 2,
+            "title": "Docs"
+          }
+        ]
+      },
+      "op": "create",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_state",
+      "message": "Board 'golden' already exists in this project.",
+      "next_action": "Read it with board_read, or pick another slug."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

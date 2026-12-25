@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "116_session_questions_answer_unknown",
+  "request": {
+    "body": {
+      "reply": "x"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/session-questions/no-such-ask/answer"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_ask",
+      "error": "Session ask not found",
+      "recovery": "",
+      "unchanged": "No session ask was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

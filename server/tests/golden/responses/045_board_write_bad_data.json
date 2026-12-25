@@ -1,0 +1,25 @@
+{
+  "kind": "mcp",
+  "name": "045_board_write_bad_data",
+  "request": {
+    "arguments": {
+      "data": {
+        "phase": 0
+      },
+      "expected_revision": 4,
+      "op": "release",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "data.phase must be a phase number from 1.",
+      "next_action": "Pass a phase number from board_read."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

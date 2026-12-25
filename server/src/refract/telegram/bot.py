@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import ssl
 import threading
 import urllib.error
@@ -17,6 +18,7 @@ from refract.logging_setup import get_logger
 log = get_logger("telegram.bot")
 
 DEFAULT_API_BASE_URL = "https://api.telegram.org"
+API_BASE_URL_ENV = "REFRACT_TELEGRAM_API_BASE_URL"
 DEFAULT_TIMEOUT_S = 10.0
 _CONNECT_TIMEOUT_S = 3.0
 MAX_ATTEMPTS = 3
@@ -159,11 +161,13 @@ def _retry_after(payload: dict[str, Any] | None) -> float:
 class TelegramBotClient:
     """Retry HTTP 429 and, except for sendMessage, one connection failure before sending."""
 
-    def __init__(self, token: str, *, base_url: str = DEFAULT_API_BASE_URL) -> None:
+    def __init__(self, token: str, *, base_url: str | None = None) -> None:
         cleaned = token.strip() if isinstance(token, str) else ""
         if not cleaned:
             raise ValueError("Telegram bot token must not be empty")
         self._token = cleaned
+        if base_url is None:
+            base_url = os.environ.get(API_BASE_URL_ENV, "").strip() or DEFAULT_API_BASE_URL
         self._base_url = _validate_base_url(base_url)
         self._stop: threading.Event | None = None
 
