@@ -19,8 +19,14 @@ TARGETS = [
     "plugin/shared/erp.md",
     "plugin/shared/notes-template.md",
     "plugin/shared/worker-contract.md",
+    "server-rs/crates/refract/Cargo.toml",
+    "server-rs/crates/refract-agent-cli/Cargo.toml",
+    "server-rs/Cargo.lock",
     "CHANGELOG.md",
 ]
+CRATE_MANIFESTS = [rel for rel in TARGETS if rel.startswith("server-rs/crates/")]
+# The lock file holds the version of both crates. Every other target holds the version once.
+VERSIONS = {"server-rs/Cargo.lock": 2}
 TODAY = "2030-01-02"
 PLUGIN_README = "plugin/README.md"
 
@@ -103,11 +109,11 @@ def test_every_target_changes_and_nothing_else(bump, tree, current):
             assert new_len == old_len + 2, rel
             continue
         assert old_len == new_len, rel
-        assert len(changed) == 1, (rel, changed)
-        _, old_line, new_line = changed[0]
-        assert current in old_line
-        assert new in new_line, rel
-        assert old_line.replace(current, new, 1) == new_line, rel
+        assert len(changed) == VERSIONS.get(rel, 1), (rel, changed)
+        for _, old_line, new_line in changed:
+            assert current in old_line
+            assert new in new_line, rel
+            assert old_line.replace(current, new, 1) == new_line, rel
 
 
 def _released(changelog):
@@ -186,9 +192,9 @@ def test_dry_run_lists_every_change_and_writes_nothing(bump, tree, current, caps
     assert bump.main(["minor", "--dry-run"], root=tree, today=TODAY) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[-1] == _next(current, "minor")
-    assert len(lines) - 1 == len(TARGETS)
+    assert len(lines) - 1 == sum(VERSIONS.get(rel, 1) for rel in TARGETS)
     for rel in TARGETS:
-        assert sum(line.startswith(f"{rel}: ") for line in lines[:-1]) == 1, rel
+        assert sum(line.startswith(f"{rel}: ") for line in lines[:-1]) == VERSIONS.get(rel, 1), rel
     assert _snapshot(tree) == before
 
 
@@ -258,6 +264,53 @@ def test_notes_empty_section_exits_nonzero(bump, tree, capsys):
     assert "empty" in capsys.readouterr().err
 
 
+MANIFEST = '''[workspace.package]
+version = "1.1.1"
+
+[package]
+name = "example"
+version = "5.0.7"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1.0.0" }
+version = "2.2.2"
+
+[dependencies.other]
+version = "3.3.3"
+
+[dev-dependencies]
+version = "4.4.4"
+'''
+
+
+@pytest.mark.parametrize("rel", CRATE_MANIFESTS)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_crate_pattern_matches_only_the_package_version(bump, rel, newline):
+    pattern = dict(bump.TARGETS)[rel]
+    matches = list(re.finditer(pattern, MANIFEST.replace("\n", newline), re.MULTILINE))
+    assert [match.group("v") for match in matches] == ["5.0.7"]
+
+
+@pytest.mark.parametrize("rel", CRATE_MANIFESTS)
+@pytest.mark.parametrize(
+    "text",
+    [
+        '[workspace.package]\nversion = "1.1.1"\n',
+        '[package]\nname = "x"\nversion.workspace = true\n\n[dependencies.other]\nversion = "3.3.3"\n',
+        '[dependencies]\nserde = { version = "1.0.0" }\n\n[package.metadata]\nversion = "6.6.6"\n',
+    ],
+    ids=["workspace-package", "package-without-literal-version", "other-tables"],
+)
+def test_crate_pattern_ignores_every_other_version_line(bump, rel, text):
+    assert not re.search(dict(bump.TARGETS)[rel], text, re.MULTILINE)
+
+
+def test_crate_manifests_hold_the_server_version(current):
+    for rel in CRATE_MANIFESTS:
+        assert _holds(REPO, rel, r'^version = "([^"]+)"$') == [current], rel
+
+
 def _holds(root, rel, pattern):
     return re.findall(pattern, (root / rel).read_text(encoding="utf-8"), re.MULTILINE)
 
@@ -275,8 +328,11 @@ def _assert_all_hold(tree, new):
         "plugin/shared/erp.md": r"^<!-- refract-shared-version: (\S+) -->$",
         "plugin/shared/notes-template.md": r"^<!-- refract-shared-version: (\S+) -->$",
         "plugin/shared/worker-contract.md": r"^<!-- refract-shared-version: (\S+) -->$",
+        "server-rs/crates/refract/Cargo.toml": r'^version = "([^"]+)"$',
+        "server-rs/crates/refract-agent-cli/Cargo.toml": r'^version = "([^"]+)"$',
     }
-    assert set(expected) | {"CHANGELOG.md"} == set(TARGETS)
+    assert set(expected) | {"CHANGELOG.md", "server-rs/Cargo.lock"} == set(TARGETS)
+    assert _holds(tree, "server-rs/Cargo.lock", r'^name = "refract(?:-agent-cli)?"\nversion = "([^"]+)"$') == [new, new]
     for rel, pattern in expected.items():
         assert _holds(tree, rel, pattern) == [new], rel
 

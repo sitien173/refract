@@ -1,0 +1,23 @@
+{
+  "kind": "mcp",
+  "name": "062_submit_board_job_unknown_phase",
+  "request": {
+    "arguments": {
+      "agent": "worker",
+      "path": "<PLAIN>",
+      "phase": 9,
+      "prompt": "x",
+      "session": "golden"
+    },
+    "tool": "submit"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Phase 9 does not exist on board 'golden'.",
+      "next_action": "Pass a phase number from board_read."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

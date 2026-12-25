@@ -1,0 +1,35 @@
+{
+  "kind": "mcp",
+  "name": "066_open_host_job_ok",
+  "request": {
+    "arguments": {
+      "agent": "worker",
+      "model": "sonnet",
+      "path": "<PLAIN>",
+      "phase": 2,
+      "prompt": "Do phase 2.",
+      "session": "golden"
+    },
+    "tool": "open_host_job"
+  },
+  "response": {
+    "body": {
+      "job": {
+        "agent": "worker",
+        "created_at": "2026-12-24T02:06:14.966025+00:00",
+        "from_job": "",
+        "id": "<uuid:9>",
+        "phase": 2,
+        "profile": "host",
+        "project": "<PLAIN>",
+        "reasoning": "",
+        "session": "golden",
+        "state": "running",
+        "target_id": "host",
+        "updated_at": "2026-12-24T02:06:14.966025+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

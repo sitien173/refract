@@ -1,0 +1,17 @@
+{
+  "kind": "http",
+  "name": "094_update",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/update"
+  },
+  "response": {
+    "body": {
+      "latest_version": null,
+      "update_available": false
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

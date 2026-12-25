@@ -1,0 +1,20 @@
+{
+  "kind": "mcp",
+  "name": "029_answer_unknown_job",
+  "request": {
+    "arguments": {
+      "answer": "x",
+      "job_id": "no-such-job"
+    },
+    "tool": "answer"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_job",
+      "message": "Job does not exist.",
+      "next_action": "Call list for the project and use a listed job ID."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

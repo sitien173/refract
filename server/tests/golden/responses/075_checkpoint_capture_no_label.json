@@ -1,0 +1,21 @@
+{
+  "kind": "mcp",
+  "name": "075_checkpoint_capture_no_label",
+  "request": {
+    "arguments": {
+      "op": "capture",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "op=capture needs a label.",
+      "next_action": "Pass a label such as base, candidate, or accepted."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

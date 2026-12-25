@@ -1,0 +1,22 @@
+{
+  "kind": "mcp",
+  "name": "006_submit_unknown_profile",
+  "request": {
+    "arguments": {
+      "agent": "advise",
+      "path": "<REPO>",
+      "profile": "nope",
+      "prompt": "x"
+    },
+    "tool": "submit"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_profile",
+      "message": "Invalid configuration",
+      "next_action": "Call list and choose an available profile."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

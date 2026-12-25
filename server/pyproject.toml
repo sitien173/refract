@@ -53,6 +53,7 @@ exclude-newer-package = { coding-agent-cli = false }
 addopts = "-m 'not live'"
 markers = [
     "live: marks tests that require live backend CLIs",
+    "python_only: marks tests that use Python server internals; skipped when REFRACT_BIN selects another server",
 ]
 
 [tool.coverage.run]

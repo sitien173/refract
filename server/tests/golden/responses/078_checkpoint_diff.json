@@ -1,0 +1,47 @@
+{
+  "kind": "mcp",
+  "name": "078_checkpoint_diff",
+  "request": {
+    "arguments": {
+      "base": "<uuid:11>",
+      "op": "diff",
+      "path": "<PLAIN>",
+      "slug": "golden",
+      "target": "<uuid:12>"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "changed": [
+        {
+          "binary": false,
+          "path": "docs/b.md",
+          "phase": 2,
+          "status": "added"
+        },
+        {
+          "binary": false,
+          "path": "other.txt",
+          "phase": null,
+          "status": "added"
+        },
+        {
+          "binary": false,
+          "path": "src/a.py",
+          "phase": 1,
+          "status": "modified"
+        }
+      ],
+      "note": "Paths that the checkpoint excludes, such as secrets and [checkpoint] exclude globs, do not appear. 0 changed paths match [checkpoint] patch_exclude; the patch has one line and no text for each.",
+      "patch_path": "<HOME>\\diffs\\<uuid:13>.patch",
+      "result_path": null,
+      "truncated": false,
+      "unclaimed": [
+        "other.txt"
+      ]
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

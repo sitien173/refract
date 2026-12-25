@@ -1,0 +1,32 @@
+{
+  "kind": "mcp",
+  "name": "044_board_write_debt_add",
+  "request": {
+    "arguments": {
+      "data": {
+        "item": "Follow up on the docs",
+        "owner": "human",
+        "phase": 2
+      },
+      "expected_revision": 4,
+      "op": "debt_add",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "current_phase": 1,
+        "id": "<uuid:7>",
+        "revision": 5,
+        "slug": "golden",
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:12.714166+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

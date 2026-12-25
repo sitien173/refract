@@ -10,6 +10,9 @@ V = r"(?P<v>\d+\.\d+\.\d+)"
 EOL = r"(?=\r?$)"
 SHARED = rf"^<!-- refract-shared-version: {V} -->{EOL}"
 JSON = rf'^\s*"version": "{V}"'
+# The `version` line of the `[package]` table only. The lookahead keeps the match inside that table, so a
+# `[workspace.package]` line, a dependency version, and the version of any other table do not match.
+CARGO = rf'^\[package\]{EOL}\r?\n(?:(?!\[)[^\r\n]*\r?\n)*?version = "{V}"{EOL}'
 
 TARGETS = [
     (SOURCE, rf'^version = "{V}"{EOL}'),
@@ -22,6 +25,11 @@ TARGETS = [
     ("plugin/shared/erp.md", SHARED),
     ("plugin/shared/notes-template.md", SHARED),
     ("plugin/shared/worker-contract.md", SHARED),
+    ("server-rs/crates/refract/Cargo.toml", CARGO),
+    ("server-rs/crates/refract-agent-cli/Cargo.toml", CARGO),
+    # A file with more than one version has one target for each.
+    ("server-rs/Cargo.lock", rf'^name = "refract"\r?\nversion = "{V}"{EOL}'),
+    ("server-rs/Cargo.lock", rf'^name = "refract-agent-cli"\r?\nversion = "{V}"{EOL}'),
 ]
 CHANGELOG = "CHANGELOG.md"
 UNRELEASED = re.compile(r"^## Unreleased(?=\r?$)", re.M)
@@ -74,7 +82,8 @@ def _plan_bump(root: Path, part: str, today: str):
         else:
             text = texts[rel]
             start, end = matches[0].span("v")
-            edits.append((rel, text[:start] + new + text[end:], f"{current} -> {new}"))
+            texts[rel] = text[:start] + new + text[end:]
+            edits.append((rel, texts[rel], f"{current} -> {new}"))
 
     changelog = texts[CHANGELOG]
     headings = list(UNRELEASED.finditer(changelog))

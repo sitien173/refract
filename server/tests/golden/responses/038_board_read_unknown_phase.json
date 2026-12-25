@@ -1,0 +1,21 @@
+{
+  "kind": "mcp",
+  "name": "038_board_read_unknown_phase",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>",
+      "phase": 9,
+      "slug": "golden"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Phase 9 does not exist on board 'golden'.",
+      "next_action": "Pass a phase number from board_read."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

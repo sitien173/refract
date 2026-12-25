@@ -1,0 +1,27 @@
+{
+  "kind": "mcp",
+  "name": "049_board_post_review",
+  "request": {
+    "arguments": {
+      "body": "review body",
+      "kind": "review",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "board_post"
+  },
+  "response": {
+    "body": {
+      "post": {
+        "created_at": "2026-12-24T02:06:12.921606+00:00",
+        "id": 4,
+        "kind": "review",
+        "mentions": [],
+        "phase": 1
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

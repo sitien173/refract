@@ -46,6 +46,7 @@ def _write_config(home: Path, *, daemon_extra: str = "") -> Path:
     return path
 
 
+@pytest.mark.python_only
 def test_mcp_auth_config_defaults_to_false_and_loads_true(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -61,6 +62,7 @@ def test_mcp_auth_config_defaults_to_false_and_loads_true(
 
 
 @pytest.mark.parametrize("raw_value", ['"true"', "1", "0"], ids=["string", "int-one", "int-zero"])
+@pytest.mark.python_only
 def test_mcp_auth_rejects_non_boolean_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_value: str
 ) -> None:
@@ -77,6 +79,7 @@ def test_mcp_auth_rejects_non_boolean_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_daemon_json_omits_mcp_token_and_creates_no_token_file_when_auth_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -94,6 +97,7 @@ async def test_daemon_json_omits_mcp_token_and_creates_no_token_file_when_auth_o
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mcp_auth_creates_private_token_once_reuses_across_restarts_and_publishes_in_daemon_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -137,6 +141,7 @@ async def test_mcp_auth_creates_private_token_once_reuses_across_restarts_and_pu
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mcp_auth_reuses_preexisting_token_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -158,6 +163,7 @@ async def test_mcp_auth_reuses_preexisting_token_file(
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mcp_auth_regenerates_empty_token_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -178,6 +184,7 @@ async def test_mcp_auth_regenerates_empty_token_file(
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mcp_auth_leaves_existing_token_file_alone_when_auth_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -262,6 +269,7 @@ def _mcp_messages(response: Any) -> list[dict[str, Any]]:
         "truncated-token",
     ],
 )
+@pytest.mark.python_only
 def test_mcp_auth_on_rejects_missing_and_invalid_headers_with_401(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, header_builder: Any
 ) -> None:
@@ -283,6 +291,7 @@ def test_mcp_auth_on_rejects_missing_and_invalid_headers_with_401(
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mcp_auth_on_rejects_duplicate_authorization_headers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -324,6 +333,7 @@ async def test_mcp_auth_on_rejects_duplicate_authorization_headers(
         assert start["status"] == 401
 
 
+@pytest.mark.python_only
 def test_mcp_auth_on_accepts_valid_bearer_and_uses_hmac_compare_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -373,6 +383,7 @@ def test_mcp_auth_on_accepts_valid_bearer_and_uses_hmac_compare_digest(
         assert len(_mcp_messages(restarted)[-1]["result"]["tools"]) == 12
 
 
+@pytest.mark.python_only
 def test_mcp_auth_on_leaves_ask_and_dashboard_unaffected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -413,6 +424,7 @@ def test_mcp_auth_on_leaves_ask_and_dashboard_unaffected(
         assert exits == [True]
 
 
+@pytest.mark.python_only
 def test_status_and_daemon_answers_report_running_when_mcp_auth_returns_401(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -446,6 +458,7 @@ def test_status_and_daemon_answers_report_running_when_mcp_auth_returns_401(
     [None, "Bearer ", "Bearer wrong-token", "Basic dXNlcjpwYXNz"],
     ids=["missing", "empty-bearer", "wrong-bearer", "basic"],
 )
+@pytest.mark.python_only
 def test_mcp_auth_off_ignores_authorization_header(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_header: str | None
 ) -> None:
@@ -461,6 +474,7 @@ def test_mcp_auth_off_ignores_authorization_header(
         assert len(_mcp_messages(response)[-1]["result"]["tools"]) == 12
 
 
+@pytest.mark.python_only
 def test_mcp_auth_on_2025_session_round_trip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -506,6 +520,7 @@ def test_mcp_auth_on_2025_session_round_trip(
         assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, headers=unauth_headers).status_code == 401
 
 
+@pytest.mark.python_only
 def test_mcp_auth_on_when_config_loaded_in_lifespan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -546,6 +561,7 @@ def _token(home: Path) -> str:
     [None, "Bearer wrong-token", "Basic dXNlcjpwYXNz"],
     ids=["missing", "wrong", "basic"],
 )
+@pytest.mark.python_only
 def test_remote_mode_requires_the_bearer_token_for_a_client_that_is_not_loopback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auth_header: str | None
 ) -> None:
@@ -559,6 +575,7 @@ def test_remote_mode_requires_the_bearer_token_for_a_client_that_is_not_loopback
         assert len(_mcp_messages(allowed)[-1]["result"]["tools"]) == 12
 
 
+@pytest.mark.python_only
 def test_remote_mode_requires_the_bearer_token_for_a_loopback_client_with_a_foreign_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -571,6 +588,7 @@ def test_remote_mode_requires_the_bearer_token_for_a_loopback_client_with_a_fore
         assert allowed.status_code == 200, allowed.text
 
 
+@pytest.mark.python_only
 def test_remote_mode_keeps_the_mcp_auth_rule_for_a_loopback_client_with_a_loopback_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -579,6 +597,7 @@ def test_remote_mode_keeps_the_mcp_auth_rule_for_a_loopback_client_with_a_loopba
         assert _mcp_post(client).status_code == 200
 
 
+@pytest.mark.python_only
 def test_remote_mode_with_mcp_auth_on_still_requires_the_bearer_for_a_loopback_client(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -590,6 +609,7 @@ def test_remote_mode_with_mcp_auth_on_still_requires_the_bearer_for_a_loopback_c
         assert _mcp_post(client, auth_header=f"Bearer {_token(home)}").status_code == 200
 
 
+@pytest.mark.python_only
 def test_remote_access_off_keeps_the_mcp_rule_for_a_loopback_client_with_a_foreign_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -600,6 +620,7 @@ def test_remote_access_off_keeps_the_mcp_rule_for_a_loopback_client_with_a_forei
         assert _mcp_post(client).status_code == 200
 
 
+@pytest.mark.python_only
 def test_remote_mode_creates_the_token_file_and_keeps_it_out_of_daemon_json_when_mcp_auth_is_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -618,6 +639,7 @@ def test_remote_mode_creates_the_token_file_and_keeps_it_out_of_daemon_json_when
     assert application.state.refract_dashboard.login_token == ""
 
 
+@pytest.mark.python_only
 def test_remote_access_off_leaves_the_dashboard_state_closed_and_creates_no_token_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -629,6 +651,7 @@ def test_remote_access_off_leaves_the_dashboard_state_closed_and_creates_no_toke
         assert not (home / "mcp_token").exists()
 
 
+@pytest.mark.python_only
 def test_the_mcp_token_logs_a_client_in_and_opens_the_dashboard_api(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -652,3 +675,139 @@ def test_the_mcp_token_logs_a_client_in_and_opens_the_dashboard_api(
         assert shutdown.status_code == 403
     assert token not in caplog.text
     assert session_id not in caplog.text
+
+
+# ---- black-box tests: the daemon of tests/contract/conftest.py runs as a subprocess (Python or REFRACT_BIN) ----------
+
+def _bb_daemon(tmp_path: Path, daemon_toml: str = ""):
+    from tests.contract.conftest import ContractDaemon
+
+    instance = ContractDaemon(tmp_path)
+    if daemon_toml:
+        path = instance.config_path
+        path.write_text(path.read_text(encoding="utf-8").replace("[daemon]\n", f"[daemon]\n{daemon_toml}", 1), encoding="utf-8")
+    return instance
+
+
+def _bb_initialize(daemon, headers=None):
+    body = {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "bb", "version": "1"}},
+    }
+    base = {
+        "Host": f"127.0.0.1:{daemon.port}", "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    return daemon.http_request("POST", "/mcp", body=body, headers={**base, **(headers or {})})
+
+
+def _bb_job_count(daemon) -> int:
+    return daemon.query_db("SELECT COUNT(*) AS n FROM jobs")[0]["n"]
+
+
+def test_blackbox_auth_off_publishes_no_mcp_token_and_creates_no_token_file(tmp_path):
+    instance = _bb_daemon(tmp_path)
+    try:
+        instance.start()
+        info = json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))
+        assert {"token", "host", "port", "version", "pid"} <= set(info)
+        assert "mcp_token" not in info
+        assert not (instance.home / "mcp_token").exists()
+        assert _bb_initialize(instance, {"Authorization": "Bearer ignored"}).status == 200
+    finally:
+        instance.stop()
+
+
+def test_blackbox_auth_on_checks_the_bearer_before_any_tool_runs(tmp_path):
+    instance = _bb_daemon(tmp_path, "mcp_auth = true\n")
+    try:
+        instance.start()
+        info = json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))
+        token = info["mcp_token"]
+        assert token == (instance.home / "mcp_token").read_text(encoding="utf-8").strip()
+        if os.name != "nt":
+            assert stat.S_IMODE((instance.home / "mcp_token").stat().st_mode) == 0o600
+            assert stat.S_IMODE((instance.home / "daemon.json").stat().st_mode) == 0o600
+        submit = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "submit", "arguments": {"path": str(instance.repo), "agent": "advise", "prompt": "x"}},
+        }
+        base = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        for headers in (
+            {},
+            {"Authorization": "Bearer wrong"},
+            {"Authorization": "Basic " + token},
+            {"Authorization": token},
+            {"Authorization": "Bearer"},
+        ):
+            denied = instance.http_request("POST", "/mcp", body=submit, headers={**base, **headers})
+            assert denied.status == 401, headers
+            assert denied.json() == {"error": "Unauthorized"}
+            assert denied.headers["www-authenticate"] == "Bearer"
+            assert denied.headers["cache-control"] == "no-store"
+        assert instance.http_request("GET", "/mcp", headers=base).status == 401
+        assert instance.http_request("DELETE", "/mcp", headers=base).status == 401
+        assert _bb_job_count(instance) == 0
+        assert _bb_initialize(instance, {"Authorization": f"bearer {token}"}).status == 200
+        assert _bb_initialize(instance, {"Authorization": f"BEARER {token}"}).status == 200
+    finally:
+        instance.stop()
+
+
+def test_blackbox_auth_on_rejects_a_duplicate_authorization_header(tmp_path):
+    import http.client
+
+    instance = _bb_daemon(tmp_path, "mcp_auth = true\n")
+    try:
+        instance.start()
+        token = json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))["mcp_token"]
+        connection = http.client.HTTPConnection("127.0.0.1", instance.port, timeout=10)
+        try:
+            connection.putrequest("POST", "/mcp")
+            connection.putheader("Content-Type", "application/json")
+            connection.putheader("Accept", "application/json, text/event-stream")
+            connection.putheader("Authorization", f"Bearer {token}")
+            connection.putheader("Authorization", f"Bearer {token}")
+            body = b"{}"
+            connection.putheader("Content-Length", str(len(body)))
+            connection.endheaders(body)
+            assert connection.getresponse().status == 401
+        finally:
+            connection.close()
+    finally:
+        instance.stop()
+
+
+def test_blackbox_the_token_file_survives_a_restart_and_an_empty_file_is_regenerated(tmp_path):
+    instance = _bb_daemon(tmp_path, "mcp_auth = true\n")
+    try:
+        instance.start()
+        first = json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))["mcp_token"]
+        assert len(first) == 64
+        instance.restart()
+        assert json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))["mcp_token"] == first
+        instance.stop()
+        (instance.home / "mcp_token").write_text("", encoding="utf-8")
+        instance.start()
+        second = json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))["mcp_token"]
+        assert second and second != first
+        assert (instance.home / "mcp_token").read_text(encoding="utf-8").strip() == second
+    finally:
+        instance.stop()
+
+
+def test_blackbox_remote_mode_needs_the_bearer_for_a_foreign_host_only(tmp_path):
+    instance = _bb_daemon(tmp_path, "remote_access = true\n")
+    try:
+        instance.start()
+        info = json.loads((instance.home / "daemon.json").read_text(encoding="utf-8"))
+        assert "mcp_token" not in info  # mcp_auth is off: the file holds the token, daemon.json does not
+        token = (instance.home / "mcp_token").read_text(encoding="utf-8").strip()
+        assert len(token) == 64
+        assert _bb_initialize(instance).status == 200
+        foreign = {"Host": f"daemon.example:{instance.port}"}
+        assert _bb_initialize(instance, foreign).status == 401
+        accepted = _bb_initialize(instance, {**foreign, "Authorization": f"Bearer {token}"})
+        assert accepted.status != 401
+    finally:
+        instance.stop()

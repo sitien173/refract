@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import http.client
+import http.server
 import json
 import os
+import re
+import subprocess
+import sys
+import tarfile
 import tempfile
+import threading
+import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Self
 from urllib.error import HTTPError, URLError
@@ -173,8 +183,11 @@ def test_release_cross_host_redirect_fails(monkeypatch: pytest.MonkeyPatch) -> N
 # --- update CLI & check behavior ---------------------------------------
 
 
+SCRIPTS = "https://raw.githubusercontent.com/sitien173/refract/main/scripts"
 EXPECTED_COMMANDS = [
-    'server: uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"',
+    f'server: powershell -ExecutionPolicy Bypass -c "irm {SCRIPTS}/install.ps1 | iex"'
+    if os.name == "nt"
+    else f"server: curl -fsSL {SCRIPTS}/install.sh | sh",
     "claude: claude plugin marketplace update refract && claude plugin update refract@refract",
 ]
 
@@ -833,3 +846,251 @@ def test_run_check_returns_zero_when_is_link_raises_permission_error(
     monkeypatch.setattr(updater, "_is_link", deny)
     assert updater.run_check(now=lambda: 1_700_000_000.0, home=env.refract_home) == 0
     assert seen == []
+
+
+# --- move to the Rust server --------------------------------------------
+
+
+class Move:
+    """A `uv tool` install whose network, programs, daemon, and service are fakes."""
+
+    def __init__(self, env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.monkeypatch = monkeypatch
+        self.calls: list[tuple[str, ...]] = []
+        self.envs: list[dict[str, str]] = []
+        self.requests: list[str] = []
+        self.script: bytes | Exception = b"script body"
+        self.script_code = 0
+        self.version_reply: tuple[int, str] = (0, "refract 2.6.0\n")
+        self.binary = env.home / ".refract" / "bin" / updater._BINARY_NAME
+        prefix = tmp_path / "tools" / "refract"
+        prefix.mkdir(parents=True)
+        self.entry = tmp_path / "bin" / "refract.exe"
+        (prefix / "uv-receipt.toml").write_text(
+            f"[tool]\nentrypoints = [{{ name = 'refract', install-path = '{self.entry}' }}]\n", encoding="utf-8"
+        )
+        monkeypatch.setattr(sys, "prefix", str(prefix))
+        monkeypatch.delenv("REFRACT_INSTALL_DIR", raising=False)
+        monkeypatch.setattr(updater, "_open_release", self.open)
+        monkeypatch.setattr(updater, "_daemon_running", lambda: False)
+        monkeypatch.setattr(updater, "_service_installed", lambda: False)
+        monkeypatch.setattr(updater.shutil, "which", lambda name: f"/bin/{name}")
+        monkeypatch.setattr(updater.subprocess, "run", self.run)
+        monkeypatch.setattr(updater.subprocess, "Popen", self.popen)
+
+    def open(self, request: Request, _timeout: float) -> FakeResponse:
+        self.requests.append(request.full_url)
+        if request.full_url == updater.RELEASE_URL:
+            return FakeResponse(b'{"tag_name": "v2.6.0"}')
+        if isinstance(self.script, Exception):
+            raise self.script
+        return FakeResponse(self.script)
+
+    def run(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if argv[-1] == "--version":
+            self.calls.append(("version", argv[0]))
+            return subprocess.CompletedProcess(argv, *self.version_reply)
+        if argv[1:] == ["tool", "uninstall", "refract"]:
+            self.calls.append(("uninstall", argv[0]))
+            return subprocess.CompletedProcess(argv, 0)
+        assert Path(argv[-1]).read_bytes() == self.script
+        self.calls.append(("script", Path(argv[-1]).name))
+        self.envs.append(options["env"])
+        return subprocess.CompletedProcess(argv, self.script_code)
+
+    def popen(self, argv: list[str], **options: Any) -> None:
+        self.calls.append(("helper", argv[0]))
+        self.envs.append(options["env"])
+
+    def names(self) -> list[str]:
+        return [call[0] for call in self.calls]
+
+
+@pytest.fixture
+def move(env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Move:
+    return Move(env, tmp_path, monkeypatch)
+
+
+REMOVAL = "helper" if os.name == "nt" else "uninstall"
+
+
+def test_update_moves_a_uv_install_to_the_binary(move: Move, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run_cli(["update"]) == 0
+    assert move.calls[:2] == [("script", updater._SCRIPT_NAME), ("version", str(move.binary))]
+    assert move.names() == ["script", "version", REMOVAL]
+    assert move.requests == [updater.RELEASE_URL, f"{updater.SCRIPTS_URL}/v2.6.0/scripts/{updater._SCRIPT_NAME}"]
+    assert move.envs[0]["REFRACT_VERSION"] == "2.6.0"
+    assert move.envs[0]["REFRACT_INSTALL_DIR"] == str(move.binary.parent)
+    out = capsys.readouterr().out
+    assert EXPECTED_COMMANDS[1] in out
+    assert "server:" not in out
+    assert str(move.binary) in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows removes the uv install after the command ends")
+def test_update_gives_the_windows_helper_the_programs_to_wait_for(move: Move) -> None:
+    assert _run_cli(["update"]) == 0
+    helper = move.envs[-1]
+    assert helper["REFRACT_MOVE_PID"] == str(os.getpid())
+    assert helper["REFRACT_MOVE_ENVIRONMENT"] == sys.prefix
+    assert helper["REFRACT_MOVE_ENTRY"] == str(move.entry)
+    assert helper["REFRACT_MOVE_UV"] == "/bin/uv"
+
+
+@pytest.mark.parametrize("reply", [(1, "refract 2.6.0\n"), (0, "refract 2.5.0\n"), (0, "refract 12.6.0\n"), (0, "")])
+def test_update_keeps_the_uv_install_when_the_binary_does_not_run(
+    move: Move, reply: tuple[int, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    move.version_reply = reply
+    assert _run_cli(["update"]) == 1
+    assert move.names() == ["script", "version"]
+    assert "The Python server stays installed." in capsys.readouterr().out
+
+
+def test_update_keeps_the_uv_install_when_the_script_fails(move: Move, capsys: pytest.CaptureFixture[str]) -> None:
+    move.script_code = 1
+    assert _run_cli(["update"]) == 1
+    assert move.names() == ["script"]
+    assert "the install script failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("script", [URLError("offline"), b"x" * (updater.MAX_SCRIPT_BYTES + 1)], ids=["offline", "oversized"])
+def test_update_runs_nothing_without_the_script(move: Move, script: bytes | Exception) -> None:
+    move.script = script
+    assert _run_cli(["update"]) == 1
+    assert move.calls == []
+
+
+def test_update_does_not_move_while_the_daemon_runs(move: Move, capsys: pytest.CaptureFixture[str]) -> None:
+    move.monkeypatch.setattr(updater, "_daemon_running", lambda: True)
+    assert _run_cli(["update"]) == 1
+    assert move.calls == []
+    assert move.requests == [updater.RELEASE_URL]
+    assert "refract stop" in capsys.readouterr().out
+
+
+def test_update_does_not_move_to_an_older_release(
+    move: Move, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(updater.metadata, "version", lambda _name: "2.7.0")
+    assert _run_cli(["update"]) == 0
+    assert move.calls == []
+    assert capsys.readouterr().out.splitlines()[1:] == EXPECTED_COMMANDS
+
+
+def test_update_names_the_uninstall_command_without_uv(move: Move, capsys: pytest.CaptureFixture[str]) -> None:
+    move.monkeypatch.setattr(updater.shutil, "which", lambda _name: None)
+    assert _run_cli(["update"]) == 1
+    assert move.names() == ["script", "version"]
+    assert "uv tool uninstall refract" in capsys.readouterr().out
+
+
+def test_update_names_the_login_service_that_starts_python(move: Move, capsys: pytest.CaptureFixture[str]) -> None:
+    move.monkeypatch.setattr(updater, "_service_installed", lambda: True)
+    assert _run_cli(["update"]) == 0
+    assert "refract service install" in capsys.readouterr().out
+
+
+# --- install scripts ----------------------------------------------------
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        return None
+
+
+class FakeRelease:
+    """A local HTTP server with one release asset. A program that prints its version stands for the binary."""
+
+    def __init__(self, folder: Path, url: str) -> None:
+        self.url = url
+        if os.name == "nt":
+            program = Path(os.environ["SYSTEMROOT"]) / "System32" / "curl.exe"
+            reply = subprocess.run([program, "--version"], capture_output=True, text=True, check=True).stdout
+            found = re.search(r"\d+\.\d+\.\d+", reply)
+            assert found, reply
+            self.version = found[0]
+            self.asset = folder / f"refract-{self.version}-x86_64-pc-windows-msvc.zip"
+            with zipfile.ZipFile(self.asset, "w") as archive:
+                archive.write(program, "refract.exe")
+        else:
+            self.version = "9.8.7"
+            system, machine = os.uname().sysname, os.uname().machine
+            arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
+            vendor = "apple-darwin" if system == "Darwin" else "unknown-linux-gnu"
+            self.asset = folder / f"refract-{self.version}-{arch}-{vendor}.tar.gz"
+            program = folder / "refract"
+            program.write_text("#!/bin/sh\necho refract 9.8.7\n", encoding="utf-8")
+            program.chmod(0o755)
+            with tarfile.open(self.asset, "w:gz") as archive:
+                archive.add(program, "refract")
+        digest = hashlib.sha256(self.asset.read_bytes()).hexdigest()
+        self.checksum = self.asset.with_name(self.asset.name + ".sha256")
+        self.checksum.write_text(f"{digest}  {self.asset.name}\n", encoding="utf-8")
+
+
+@pytest.fixture
+def fake_release(tmp_path: Path) -> Iterator[FakeRelease]:
+    folder = tmp_path / "release"
+    folder.mkdir()
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(_QuietHandler, directory=str(folder))
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield FakeRelease(folder, f"http://127.0.0.1:{server.server_address[1]}")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _install(release: FakeRelease, directory: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+    script = REPOSITORY / "scripts" / updater._SCRIPT_NAME
+    argv = [*updater._POWERSHELL, "-File", str(script)] if os.name == "nt" else ["sh", str(script)]
+    env = updater._child_env(
+        REFRACT_VERSION=release.version,
+        REFRACT_DOWNLOAD_URL=release.url,
+        REFRACT_INSTALL_DIR=str(directory),
+        **{"REFRACT_NO_MODIFY_PATH": "1", "HOME": str(directory.parent), "SHELL": "/bin/sh", **extra},
+    )
+    return subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", timeout=120, check=False)
+
+
+def test_install_script_installs_the_release_binary(fake_release: FakeRelease, tmp_path: Path) -> None:
+    directory = tmp_path / "home" / "bin"
+    reply = _install(fake_release, directory)
+    assert reply.returncode == 0, reply.stdout + reply.stderr
+    binary = directory / updater._BINARY_NAME
+    version = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=True).stdout
+    assert fake_release.version in version
+    assert f"Add {directory} to your PATH." in reply.stdout
+    assert [path.name for path in directory.iterdir()] == [binary.name]
+
+
+@pytest.mark.parametrize("broken", ["checksum", "missing"])
+def test_install_script_keeps_the_old_binary_on_a_bad_download(
+    fake_release: FakeRelease, tmp_path: Path, broken: str
+) -> None:
+    directory = tmp_path / "home" / "bin"
+    directory.mkdir(parents=True)
+    binary = directory / updater._BINARY_NAME
+    binary.write_bytes(b"old")
+    if broken == "checksum":
+        fake_release.checksum.write_text(f"{'0' * 64}  {fake_release.asset.name}\n", encoding="utf-8")
+    else:
+        fake_release.asset.unlink()
+    reply = _install(fake_release, directory)
+    assert reply.returncode != 0
+    assert ("SHA-256" if broken == "checksum" else "cannot download") in reply.stdout + reply.stderr
+    assert binary.read_bytes() == b"old"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Windows script writes the registry of the user")
+def test_install_script_adds_the_directory_to_the_profile_once(fake_release: FakeRelease, tmp_path: Path) -> None:
+    directory = tmp_path / "home" / "bin"
+    for _ in range(2):
+        assert _install(fake_release, directory, REFRACT_NO_MODIFY_PATH="0").returncode == 0
+    profile = (tmp_path / "home" / ".profile").read_text(encoding="utf-8")
+    assert profile.count(f'export PATH="{directory}:$PATH"') == 1

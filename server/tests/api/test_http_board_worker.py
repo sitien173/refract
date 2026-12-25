@@ -17,7 +17,18 @@ from refract.scheduling.asks import AskRegistry
 from refract.scheduling.hub import Hub
 from refract.store.boards import MAX_POST_BYTES
 from refract.store.database import Database
-from tests.test_dashboard_api import api_request
+from tests.contract import conftest as contract_conftest
+from tests.test_dashboard_api import (
+    api_request,
+    bb_call,
+    bb_open_host_job,
+    bb_project,
+    bb_seed_board,
+    bb_worker_post,
+)
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 PHASES = [
     {"number": 1, "title": "One", "files": ["one"], "depends_on": []},
@@ -57,6 +68,7 @@ async def _post(app, route: str, payload: dict, **kwargs):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_prompt_returns_the_latest_prompt_of_the_job_phase(tmp_path):
     app, db, _hub, board, _other, tokens = _setup(tmp_path)
     status, body, _ = await _post(app, "/board/prompt", {"token": tokens["job-1"]})
@@ -72,6 +84,7 @@ async def test_prompt_returns_the_latest_prompt_of_the_job_phase(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_routes_reject_bad_tokens_foreign_clients_and_unbound_jobs(tmp_path):
     app, _db, _hub, _board, _other, tokens = _setup(tmp_path)
     for route in ("/board/prompt", "/board/context", "/board/post"):
@@ -86,6 +99,7 @@ async def test_routes_reject_bad_tokens_foreign_clients_and_unbound_jobs(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_post_limits_kinds_size_and_token_and_redacts_the_body(tmp_path):
     app, db, hub, board, _other, tokens = _setup(tmp_path)
     token = tokens["job-1"]
@@ -123,6 +137,7 @@ def _add(db, board_id: str, phase: int | None, kind: str, body: str, mentions=()
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_context_returns_the_pack_once_then_only_newer_posts(tmp_path):
     app, db, _hub, _board, other, tokens = _setup(tmp_path)
     deps = db.board("proj", "deps")
@@ -163,6 +178,7 @@ async def test_context_returns_the_pack_once_then_only_newer_posts(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_context_pages_at_50_posts_and_reports_more(tmp_path):
     app, db, _hub, _board, _other, tokens = _setup(tmp_path)
     deps = db.board("proj", "deps")
@@ -180,6 +196,7 @@ async def test_context_pages_at_50_posts_and_reports_more(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_read_route_is_removed(tmp_path):
     app, _db, _hub, _board, _other, tokens = _setup(tmp_path)
     status, _body, _ = await _post(app, "/board/read", {"token": tokens["job-1"]})
@@ -187,6 +204,7 @@ async def test_board_read_route_is_removed(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_routes_renew_a_host_token_lease(tmp_path):
     _app, db, hub, board, _other, _tokens = _setup(tmp_path)
     now = [0.0]
@@ -206,6 +224,7 @@ async def test_board_routes_renew_a_host_token_lease(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_mentions_route_starts_at_the_newest_post_and_returns_coordinator_mentions(tmp_path):
     app, db, _hub, board, _other, _tokens = _setup(tmp_path)
     db.add_post(board.id, phase=1, author_kind="job", author_job_id="job-1", kind="note", body="old", mentions=["role:coordinator"])
@@ -235,6 +254,7 @@ async def _eventually(check, timeout_s: float = 5.0) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_registry_writes_question_and_answer_posts_for_a_board_job_only(tmp_path):
     _app, db, hub, board, _other, _tokens = _setup(tmp_path)
     registry = AskRegistry(db, hub)
@@ -267,6 +287,7 @@ async def test_registry_writes_question_and_answer_posts_for_a_board_job_only(tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_registry_redacts_the_job_token_from_the_question_and_its_post(tmp_path):
     _app, db, hub, board, _other, _tokens = _setup(tmp_path)
     registry = AskRegistry(db, hub)
@@ -282,3 +303,100 @@ async def test_registry_redacts_the_job_token_from_the_question_and_its_post(tmp
         assert seen == "Is [redacted] the key? Again [redacted]."
     assert registry.deliver_answer("job-1", "no") is True
     assert await asking == "no"
+
+
+async def _bb_worker(daemon, tmp_path):
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        seeded = await bb_seed_board(session, root)
+        job_id, token = await bb_open_host_job(daemon, session, root)
+    return root, seeded, job_id, token
+
+
+@pytest.mark.asyncio
+async def test_daemon_worker_routes_reject_bad_tokens_and_a_removed_route(daemon, tmp_path):
+    _root, _seeded, _job_id, token = await _bb_worker(daemon, tmp_path)
+    for route in ("/board/prompt", "/board/context", "/board/post"):
+        unknown = bb_worker_post(daemon, route, {"token": "unknown"})
+        assert (unknown.status, unknown.json()["code"]) == (403, "forbidden"), route
+        absent = bb_worker_post(daemon, route, {})
+        assert (absent.status, absent.json()["code"]) == (400, "invalid_request"), route
+        for raw in (b"", b"[]", b"{not json"):
+            malformed = daemon.http_request("POST", route, body=raw, headers={"Content-Type": "application/json"})
+            assert (malformed.status, malformed.json()["code"]) == (400, "invalid_request"), (route, raw)
+    assert bb_worker_post(daemon, "/board/read", {"token": token}).status == 404
+
+
+@pytest.mark.asyncio
+async def test_daemon_prompt_returns_the_latest_prompt_of_the_phase_and_context_then_only_newer_posts(daemon, tmp_path):
+    _root, seeded, _job_id, token = await _bb_worker(daemon, tmp_path)
+    prompt = bb_worker_post(daemon, "/board/prompt", {"token": token})
+    assert prompt.status == 200
+    body = prompt.json()
+    assert (body["board"], body["phase"], body["post"]["body"]) == ("wave", 1, "Do **phase one**.")
+    async with daemon.mcp_session() as session:
+        await bb_call(session, "board_post", {**seeded["base"], "kind": "prompt", "body": "second prompt", "phase": 1})
+        await bb_call(session, "board_post", {**seeded["base"], "kind": "prompt", "body": "phase two", "phase": 2})
+        await bb_call(session, "board_post", {**seeded["base"], "kind": "decision", "body": "global decision"})
+    assert bb_worker_post(daemon, "/board/prompt", {"token": token}).json()["post"]["body"] == "second prompt"
+
+    context = bb_worker_post(daemon, "/board/context", {"token": token})
+    assert context.status == 200
+    pack = context.json()
+    assert pack["board"] == "wave" and pack["more"] is False
+    bodies = [post["body"] for post in pack["posts"]]
+    assert "global decision" in bodies and "Done." in bodies and "phase two" not in bodies
+    again = bb_worker_post(daemon, "/board/context", {"token": token}).json()
+    assert (again["posts"], again["more"]) == ([], False)
+    async with daemon.mcp_session() as session:
+        await bb_call(session, "board_post", {**seeded["base"], "kind": "decision", "body": "later decision"})
+    later = bb_worker_post(daemon, "/board/context", {"token": token}).json()
+    assert [post["body"] for post in later["posts"]] == ["later decision"]
+
+
+@pytest.mark.asyncio
+async def test_daemon_post_limits_kinds_size_and_token_and_redacts_the_body(daemon, tmp_path):
+    _root, seeded, job_id, token = await _bb_worker(daemon, tmp_path)
+    for kind in ("prompt", "review", "decision", "status", "journal", "result", "question", "answer"):
+        rejected = bb_worker_post(daemon, "/board/post", {"token": token, "kind": kind, "body": "x"})
+        assert (rejected.status, rejected.json()["code"]) == (400, "invalid_request"), kind
+    assert bb_worker_post(daemon, "/board/post", {"token": token, "kind": "note", "body": "x" * (MAX_POST_BYTES + 1)}).status == 400
+    leaking = bb_worker_post(daemon, "/board/post", {"token": token, "kind": "note", "body": f"leak {token}"})
+    assert leaking.status == 400 and token not in leaking.body.decode("utf-8")
+    phase = bb_worker_post(daemon, "/board/post", {"token": token, "kind": "note", "body": "x", "mentions": ["phase:9"]})
+    assert phase.status == 400
+    posted = bb_worker_post(daemon, "/board/post", {
+        "token": token, "kind": "message", "body": "api_key=abc123 done", "mentions": ["phase:2"],
+        "author_kind": "coordinator", "phase": 2,
+    })
+    assert posted.status == 200
+    assert posted.json()["post"]["phase"] == 1
+    stored = daemon.http_request("GET", f"/dashboard/api/boards/{seeded['board_id']}").json()["posts"]
+    mine = [post for post in stored if post["kind"] == "message"]
+    assert [(post["author_kind"], post["author_job_id"], post["phase"], post["body"]) for post in mine] == [
+        ("job", job_id, 1, "api_key=[REDACTED] done"),
+    ]
+    assert [post["kind"] for post in stored] == ["prompt", "note", "message"]
+
+
+@pytest.mark.asyncio
+async def test_daemon_mentions_route_starts_at_the_newest_post_and_returns_coordinator_mentions(daemon, tmp_path):
+    root, _seeded, _job_id, token = await _bb_worker(daemon, tmp_path)
+    quoted = quote(root.as_posix(), safe="")
+    first = daemon.http_request("GET", f"/dashboard/api/mentions?root={quoted}")
+    assert first.status == 200
+    newest = first.json()["newest"]
+    assert first.json()["posts"] == [] and newest >= 2
+    assert bb_worker_post(daemon, "/board/post", {"token": token, "kind": "message", "body": "other", "mentions": ["phase:1"]}).status == 200
+    assert bb_worker_post(daemon, "/board/post", {
+        "token": token, "kind": "message", "body": "need\n" + "x" * 200, "mentions": ["role:coordinator"],
+    }).status == 200
+    found = daemon.http_request("GET", f"/dashboard/api/mentions?root={quoted}&after={newest}").json()
+    assert found["newest"] == newest + 2
+    assert [(post["board"], post["phase"], post["kind"], post["head"]) for post in found["posts"]] == [
+        ("wave", 1, "message", "need " + "x" * 115),
+    ]
+    assert found["posts"][0]["author"].startswith("job:")
+    assert daemon.http_request("GET", f"/dashboard/api/mentions?root={quoted}&after=x").status == 400
+    missing = quote((root.parent / "missing").as_posix(), safe="")
+    assert daemon.http_request("GET", f"/dashboard/api/mentions?root={missing}&after=0").json() == {"posts": [], "newest": 0}

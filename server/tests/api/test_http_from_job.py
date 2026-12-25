@@ -11,8 +11,20 @@ from starlette.applications import Starlette
 from refract.api.http.common import DashboardState
 from refract.api.http.routes import register_dashboard_routes
 from refract.models import ERROR_CODES
-from tests.test_dashboard_api import api_request, valid_headers
+from tests.contract import conftest as contract_conftest
+from tests.test_dashboard_api import (
+    api_request,
+    bb_browser_headers,
+    bb_call,
+    bb_open_host_job,
+    bb_project,
+    bb_seed_board,
+    valid_headers,
+)
 from tests.test_runtime_v3 import _open_circuit, _run, _runtime
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 _JOBS = "/dashboard/api/jobs"
 
@@ -22,6 +34,7 @@ async def _post(app: Starlette, payload: object) -> tuple[int, dict, dict[str, s
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_from_job_queues_a_copy_and_reports_the_source(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
@@ -41,6 +54,7 @@ async def test_from_job_queues_a_copy_and_reports_the_source(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_from_job_target_and_fresh_override_the_source(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
@@ -62,6 +76,7 @@ async def test_from_job_target_and_fresh_override_the_source(tmp_path) -> None:
     "payload",
     [{}, {"from_job": ""}, {"from_job": 7}, {"from_job": "x", "target": 3}, {"from_job": "x", "fresh": "yes"}, []],
 )
+@pytest.mark.python_only
 async def test_from_job_rejects_malformed_bodies_without_calling_runtime(payload) -> None:
     class Untouched:
         async def submit_from_job(self, *_args, **_kwargs):
@@ -75,6 +90,7 @@ async def test_from_job_rejects_malformed_bodies_without_calling_runtime(payload
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_from_job_error_codes_match_submit(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
@@ -118,6 +134,7 @@ async def test_from_job_error_codes_match_submit(tmp_path) -> None:
         ({"bogus": 1}, "bogus"),
     ],
 )
+@pytest.mark.python_only
 async def test_from_job_rejects_conflicting_and_unknown_fields(extra, message) -> None:
     class Untouched:
         async def submit_from_job(self, *_args, **_kwargs):
@@ -133,6 +150,7 @@ async def test_from_job_rejects_conflicting_and_unknown_fields(extra, message) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["prompt", "agent", "profile", "session"])
+@pytest.mark.python_only
 async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, field) -> None:
     from starlette.applications import Starlette
 
@@ -165,6 +183,7 @@ async def test_from_job_conflict_rule_matches_mcp_submit(tmp_path, monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_excluded_target(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
@@ -203,6 +222,7 @@ async def test_from_job_retry_keeps_review_of_exclusion_and_rejects_pinned_exclu
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_from_job_rejects_a_host_job_source_in_every_state(tmp_path) -> None:
     runtime, project, _drivers = await _runtime(tmp_path)
     try:
@@ -219,3 +239,24 @@ async def test_from_job_rejects_a_host_job_source_in_every_state(tmp_path) -> No
         assert [job.id for job in runtime.database.jobs(project.id)] == [host.id]
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_daemon_from_job_rejects_malformed_bodies_an_unknown_job_and_a_host_job_source(daemon, tmp_path):
+    root = bb_project(tmp_path)
+    headers = bb_browser_headers(daemon)
+    for payload in ({}, {"from_job": ""}, {"from_job": 7}, {"from_job": "x", "target": 3}, {"from_job": "x", "fresh": "yes"}, []):
+        rejected = daemon.http_request("POST", _JOBS, body=payload, headers=headers)
+        assert (rejected.status, rejected.json()["code"]) == (400, "invalid_request"), payload
+    no_header = daemon.http_request("POST", _JOBS, body={"from_job": "x"}, headers={"Origin": headers["Origin"]})
+    assert no_header.status == 403
+    unknown = daemon.http_request("POST", _JOBS, body={"from_job": "no-such-job"}, headers=headers)
+    assert (unknown.status, unknown.json()["code"]) == (404, "unknown_job")
+    async with daemon.mcp_session() as session:
+        await bb_seed_board(session, root)
+        host_id, _token = await bb_open_host_job(daemon, session, root)
+        running = daemon.http_request("POST", _JOBS, body={"from_job": host_id}, headers=headers)
+        assert (running.status, running.json()["code"]) == (400, "invalid_request")
+        await bb_call(session, "close_host_job", {"job_id": host_id, "state": "failed", "error": "stopped"})
+    closed = daemon.http_request("POST", _JOBS, body={"from_job": host_id}, headers=headers)
+    assert (closed.status, closed.json()["code"]) == (400, "invalid_request")

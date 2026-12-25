@@ -1,0 +1,19 @@
+{
+  "kind": "mcp",
+  "name": "002_list_unknown_path",
+  "request": {
+    "arguments": {
+      "path": "<REPO>\\missing"
+    },
+    "tool": "list"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_path",
+      "message": "Project path is not an existing directory.",
+      "next_action": "Pass an existing project directory."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

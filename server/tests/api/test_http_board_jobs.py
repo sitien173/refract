@@ -6,9 +6,19 @@ import pytest
 
 from refract.store.job_titles import MAX_TITLE_CHARS, error_head, job_title
 from tests.api.test_http_boards import _setup
-from tests.test_dashboard_api import api_request
+from tests.contract import conftest as contract_conftest
+from tests.test_dashboard_api import (
+    api_request,
+    bb_open_host_job,
+    bb_project,
+    bb_seed_board,
+)
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 
+@pytest.mark.python_only
 def test_job_title_names_the_board_phase_else_the_first_prompt_line():
     assert job_title("wave", 2, "Store", "anything") == "wave · Phase 2: Store"
     assert job_title("wave", 3, None, None) == "wave · Phase 3"
@@ -19,6 +29,7 @@ def test_job_title_names_the_board_phase_else_the_first_prompt_line():
     assert long is not None and len(long) == MAX_TITLE_CHARS and long.endswith("…")
 
 
+@pytest.mark.python_only
 def test_error_head_keeps_the_first_line_and_cuts_it():
     assert error_head("\nTarget exited with code 2\ntraceback") == "Target exited with code 2"
     assert error_head("") is None
@@ -26,6 +37,7 @@ def test_error_head_keeps_the_first_line_and_cuts_it():
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_detail_lists_the_board_jobs_and_job_reads_carry_title_and_host(tmp_path):
     app, board, _base, _target, _root = _setup(tmp_path)
     db = app.state.database
@@ -49,6 +61,7 @@ async def test_board_detail_lists_the_board_jobs_and_job_reads_carry_title_and_h
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_board_jobs_and_job_detail_carry_the_newest_recorded_worker_session(tmp_path):
     app, board, _base, _target, _root = _setup(tmp_path)
     db = app.state.database
@@ -68,3 +81,23 @@ async def test_board_jobs_and_job_detail_carry_the_newest_recorded_worker_sessio
     assert detail is not None and detail["backend_session_id"] == "sess-a"
     assert [item["backend_session_id"] for item in detail["attempts"]] == ["sess-a", None]
 
+
+@pytest.mark.asyncio
+async def test_daemon_board_detail_lists_the_host_job_and_job_reads_carry_title_and_host(daemon, tmp_path):
+    root = bb_project(tmp_path)
+    async with daemon.mcp_session() as session:
+        seeded = await bb_seed_board(session, root)
+        job_id, _token = await bb_open_host_job(daemon, session, root)
+    detail = daemon.http_request("GET", f"/dashboard/api/boards/{seeded['board_id']}").json()
+    assert [(job["id"], job["phase"], job["agent"], job["state"]) for job in detail["jobs"]] == [(job_id, 1, "worker", "running")]
+    assert set(detail["jobs"][0]) == {
+        "id", "phase", "agent", "state", "failure_kind", "created_at", "started_at", "finished_at", "updated_at", "target", "model",
+        "title", "backend_session_id",
+    }
+    assert (detail["jobs"][0]["title"], detail["jobs"][0]["backend_session_id"]) == ("wave · Phase 1: One", None)
+
+    listing = daemon.http_request("GET", "/dashboard/api/jobs").json()
+    items = listing["items"] if "items" in listing else listing["jobs"]
+    assert [(item["id"], item["title"], item["host"]) for item in items] == [(job_id, "wave · Phase 1: One", True)]
+    job = daemon.http_request("GET", f"/dashboard/api/jobs/{job_id}").json()
+    assert (job["title"], job["host"]) == ("wave · Phase 1: One", True)

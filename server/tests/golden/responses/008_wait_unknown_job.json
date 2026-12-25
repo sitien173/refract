@@ -1,0 +1,22 @@
+{
+  "kind": "mcp",
+  "name": "008_wait_unknown_job",
+  "request": {
+    "arguments": {
+      "job_ids": [
+        "no-such-job"
+      ],
+      "timeout_s": 0
+    },
+    "tool": "wait"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_job",
+      "message": "Job does not exist.",
+      "next_action": "Call list with the project path and use a listed job ID."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

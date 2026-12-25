@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -13,6 +14,12 @@ import pytest
 from refract import cli as _cli  # noqa: F401  # bind the real urlopen before conftest stubs it
 from refract.scheduling.cancel import CancelEvent
 from tests.claude_cli import stub_claude
+from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
+from tests.harness import kill_process_tree, process_group_kwargs, refract_command
+from tests.launchers import install_launcher
+from tests.test_board_cli import TOKEN, FakeDaemon, Result, ask_env, cli_env, fake_daemon, run_cli
+
+daemon = pytest.fixture(fake_daemon, name="daemon")
 
 
 def test_refract_version_is_1_and_lock_matches_without_dependency_changes() -> None:
@@ -27,11 +34,13 @@ def test_refract_version_is_1_and_lock_matches_without_dependency_changes() -> N
     assert locked_refract["version"] == project["project"]["version"]
 
 
+@pytest.mark.python_only
 def test_imports() -> None:
     import refract.api.mcp.app
     import refract.cli  # noqa: F401
 
 
+@pytest.mark.python_only
 @pytest.mark.parametrize(
     ("home_writable", "executable", "exit_code"),
     [(True, "/usr/bin/codex", 0), (True, None, 1), (False, "/usr/bin/codex", 1)],
@@ -70,136 +79,7 @@ worker = "primary"
     assert "git" not in json.loads(captured.out)
 
 
-@pytest.mark.parametrize(("http_status", "running", "exit_code"), [(200, True, 0), (406, True, 0), (None, False, 1)])
-def test_status_probes_configured_daemon(monkeypatch, tmp_path, capsys, http_status, running, exit_code) -> None:
-    from urllib.error import HTTPError, URLError
-
-    from refract import cli
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        """schema_version = 4
-
-[daemon]
-default_profile = "balanced"
-port = 9911
-
-[[targets]]
-id = "primary"
-backend = "codex"
-
-[profiles.balanced]
-worker = "primary"
-""",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    seen: dict[str, object] = {}
-
-    class Response:
-        status = http_status
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-    def fake_urlopen(url, timeout=None):
-        seen["url"], seen["timeout"] = url, timeout
-        if http_status is None:
-            raise URLError("refused")
-        if http_status != 200:
-            raise HTTPError(url, http_status, "unavailable", {}, None)
-        return Response()
-
-    monkeypatch.setattr(cli, "urlopen", fake_urlopen)
-
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["status"])
-
-    assert raised.value.code == exit_code
-    assert seen["url"] == "http://127.0.0.1:9911/mcp"
-    assert seen["timeout"] is not None
-    assert json.loads(capsys.readouterr().out) == {
-        "running": running, "url": "http://127.0.0.1:9911", "pid": None,
-    }
-
-
-@pytest.mark.parametrize(
-    ("daemon_payload", "expected_pid"),
-    [
-        ({"token": "t", "host": "127.0.0.1", "port": 9911, "pid": 1234}, 1234),
-        (None, None),
-        ({"token": "t", "host": "127.0.0.1", "port": 9912, "pid": 1234}, None),
-        ({"token": "t", "host": "127.0.0.1", "port": 9911, "pid": True}, None),
-        ({"token": "t", "host": "127.0.0.1", "port": 9911, "pid": "1234"}, None),
-    ],
-    ids=["matching", "missing-file", "different-endpoint", "bool-pid", "string-pid"],
-)
-def test_status_reports_pid_only_for_matching_running_daemon(
-    monkeypatch, tmp_path, capsys, daemon_payload, expected_pid
-) -> None:
-    from refract import cli
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\nport = 9911\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n'
-        '[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
-    )
-    if daemon_payload is not None:
-        (home / "daemon.json").write_text(json.dumps(daemon_payload), encoding="utf-8")
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-
-    class Response:
-        def __enter__(self):
-            return self
-        def __exit__(self, *_):
-            return False
-
-    monkeypatch.setattr(cli, "urlopen", lambda *_args, **_kwargs: Response())
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["status"])
-
-    assert raised.value.code == 0
-    assert json.loads(capsys.readouterr().out) == {
-        "running": True, "url": "http://127.0.0.1:9911", "pid": expected_pid,
-    }
-
-
-def test_status_pid_lookup_failure_does_not_change_running_result(monkeypatch, tmp_path, capsys) -> None:
-    from refract import cli, daemon_control
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n'
-        '[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-
-    class Response:
-        def __enter__(self):
-            return self
-        def __exit__(self, *_):
-            return False
-
-    monkeypatch.setattr(cli, "urlopen", lambda *_args, **_kwargs: Response())
-    monkeypatch.setattr(
-        daemon_control, "read_daemon_file",
-        lambda: (_ for _ in ()).throw(OSError("unavailable")),
-    )
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["status"])
-
-    captured = json.loads(capsys.readouterr().out)
-    assert raised.value.code == 0
-    assert captured["running"] is True
-    assert captured["pid"] is None
-
-
+@pytest.mark.python_only
 @pytest.mark.parametrize(
     ("case", "force", "exit_code", "message"),
     [
@@ -274,6 +154,7 @@ def test_stop_cli_cases(monkeypatch, tmp_path, capsys, case, force, exit_code, m
     assert bool(wait_calls) is (case in {"idle", "forced", "wait-timeout"})
 
 
+@pytest.mark.python_only
 @pytest.mark.parametrize(("force", "expected_wait_s"), [(False, 10.0), (True, 30.0)])
 def test_stop_uses_force_specific_wait_timeout(monkeypatch, force, expected_wait_s) -> None:
     from refract import daemon_control
@@ -300,6 +181,7 @@ def test_stop_uses_force_specific_wait_timeout(monkeypatch, force, expected_wait
     assert wait_args[0][3] == daemon_control.POLL_S
 
 
+@pytest.mark.python_only
 @pytest.mark.parametrize(
     ("case", "running_daemon", "force", "answers", "exit_code", "spawn_count", "message"),
     [
@@ -385,212 +267,6 @@ def test_restart_cli_cases(
     assert capsys.readouterr().out.strip().splitlines()[-1] == message
 
 
-@pytest.mark.parametrize("json_output", [True, False], ids=["json", "text"])
-def test_stats_calls_api_and_prints_requested_output(monkeypatch, tmp_path, capsys, json_output) -> None:
-    from refract import cli
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    payload = {"days": 7, "work_delegated": {"by_state": {"succeeded": 1},
-        "worker_hours": 1.0, "success_rate": 1.0}, "failover_saves": {"skipped_targets": 1, "retries": 0,
-            "unknown_skipped_targets": 0, "unknown_attempts": 0},
-        "tokens": {"by_model": {"model": {}}}, "new_sessions": {"total": 3}}
-    raw_body = b'{ "days": 7 }\n'
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *_): return False
-        def read(self): return raw_body if json_output else json.dumps(payload).encode()
-    seen: dict[str, object] = {}
-
-    def fake_urlopen(url, timeout=None):
-        seen["url"] = url
-        return Response()
-
-    monkeypatch.setattr(cli, "urlopen", fake_urlopen)
-    args = ["stats"] + (["--json"] if json_output else [])
-    with pytest.raises(SystemExit) as raised:
-        cli.main(args)
-    captured = capsys.readouterr()
-    assert raised.value.code == 0
-    expected_offset = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
-    assert parse_qs(urlsplit(seen["url"]).query) == {
-        "days": ["7"], "tz_offset_minutes": [str(expected_offset)],
-    }
-    if json_output:
-        assert captured.out.encode() == raw_body
-    else:
-        assert "Tokens by model: 1 models" in captured.out
-        assert captured.out.endswith("Tokens by model: 1 models\nNew worker sessions: 3\n")
-        assert "Estimated cost" not in captured.out
-
-
-def test_stats_http_error_reports_status_and_api_error(monkeypatch, tmp_path, capsys) -> None:
-    from io import BytesIO
-    from urllib.error import HTTPError
-
-    from refract import cli
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    body = b'{"error":"bad stats request"}'
-    monkeypatch.setattr(
-        cli, "urlopen",
-        lambda url, timeout=None: (_ for _ in ()).throw(
-            HTTPError(url, 400, "Bad Request", {}, BytesIO(body))
-        ),
-    )
-
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["stats"])
-
-    captured = capsys.readouterr()
-    assert raised.value.code == 1
-    assert "HTTP 400" in captured.err
-    assert "bad stats request" in captured.err
-
-
-def test_stats_malformed_response_exits_nonzero_without_traceback(monkeypatch, tmp_path, capsys) -> None:
-    from refract import cli
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *_): return False
-        def read(self): return b"{invalid json"
-
-    monkeypatch.setattr(cli, "urlopen", lambda *args, **kwargs: Response())
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["stats"])
-
-    captured = capsys.readouterr()
-    assert raised.value.code == 1
-    assert "invalid JSON" in captured.err
-    assert "Traceback" not in captured.err
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        b"{}", b"[]", b"null", b'{"work_delegated":{"by_state":1}}',
-        (
-            b'{"work_delegated":{"by_state":{},"worker_hours":"x","success_rate":0},'
-            b'"failover_saves":{},"tokens":{"by_model":{}}}'
-        ),
-        (
-            b'{"work_delegated":{"by_state":{},"worker_hours":0,"success_rate":0},'
-            b'"failover_saves":{"skipped_targets":0,"retries":0},"tokens":{"by_model":{}}}'
-        ),
-    ],
-    ids=["missing-keys", "list-payload", "null-payload", "wrong-field-type", "non-numeric-field",
-         "missing-new-sessions"],
-)
-def test_stats_unexpected_payload_shape_exits_nonzero_without_traceback(monkeypatch, tmp_path, capsys, body) -> None:
-    from refract import cli
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *_): return False
-        def read(self): return body
-
-    monkeypatch.setattr(cli, "urlopen", lambda *args, **kwargs: Response())
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["stats"])
-
-    captured = capsys.readouterr()
-    assert raised.value.code == 1
-    assert captured.out == ""
-    assert captured.err.count("\n") == 1
-    assert "unexpected shape" in captured.err
-
-
-def test_stats_without_daemon_exits_nonzero(monkeypatch, tmp_path, capsys) -> None:
-    from urllib.error import URLError
-
-    from refract import cli
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\nbackend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    monkeypatch.setattr(cli, "urlopen", lambda *a, **k: (_ for _ in ()).throw(URLError("offline")))
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["stats"])
-    assert raised.value.code == 1
-    assert "daemon" in capsys.readouterr().err.lower()
-
-
-def test_serve_reports_configuration_errors(monkeypatch, tmp_path, capsys) -> None:
-    from refract.cli import main
-
-    monkeypatch.setenv("REFRACT_HOME", str(tmp_path / "missing-home"))
-
-    with pytest.raises(SystemExit) as raised:
-        main(["serve"])
-
-    error = capsys.readouterr().err
-    assert raised.value.code == 1
-    assert "Configuration error" in error
-    assert "Missing config file" in error
-
-
-def test_serve_reports_invalid_configuration(monkeypatch, tmp_path, capsys) -> None:
-    from refract.cli import main
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text("schema_version = 4\n\n[daemon]\ndefault_profile = 'balanced'\n", encoding="utf-8")
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-
-    with pytest.raises(SystemExit) as raised:
-        main(["serve"])
-
-    error = capsys.readouterr().err
-    assert raised.value.code == 1
-    assert "Configuration error" in error
-    assert "[targets]" in error
-PI_CONTEXT_OVERFLOW_TRACE_FIXTURE = [
-    json.dumps({"type": "session", "version": 3, "id": "pi-overflow-synthetic-session-1"}),
-    json.dumps(
-        {
-            "type": "message_end",
-            "message": {
-                "role": "assistant",
-                "content": [],
-                "stopReason": "error",
-                "errorMessage": '502: {"message":"No ChatGPT effort available to this account can carry a Bigger Context stage with <estimated_tokens> estimated tokens and <characters> characters.","type":"invalid_request_error","param":null,"code":"context_length_exceeded"}',
-            },
-        }
-    ),
-    json.dumps({"type": "agent_end", "messages": []}),
-]
-
-
 def _process_gone(pid: int) -> bool:
     if sys.platform == "win32":
         import ctypes
@@ -615,6 +291,7 @@ def _process_gone(pid: int) -> bool:
     return False
 
 
+@pytest.mark.python_only
 @pytest.mark.asyncio
 async def test_driver_threading_cancel_reaches_worker_child(tmp_path, monkeypatch) -> None:
     from refract.config import TargetConfig
@@ -741,12 +418,12 @@ def test_contract_daemon_ends_process_tree_on_start_timeout_and_stop(tmp_path, m
 
     monkeypatch.setattr(subprocess, "Popen", tracking_popen)
     timeout_daemon = ContractDaemon(timeout_dir)
-    real_http = timeout_daemon.http_request
 
     def spying_http(*args, **kwargs):
         if spawned:
             timeout_pids.update(_process_tree_pids(spawned[-1].pid))
-        return real_http(*args, **kwargs)
+        # A fast server can answer before the timeout, so no answer counts here.
+        raise ConnectionRefusedError("the test hides the server")
 
     timeout_daemon.http_request = spying_http  # type: ignore[method-assign]
     try:
@@ -815,6 +492,7 @@ def test_contract_daemon_ends_process_tree_on_start_timeout_and_stop(tmp_path, m
         tree_daemon.stop(kill=True)
 
 
+@pytest.mark.python_only
 @pytest.mark.asyncio
 async def test_driver_cancel_tree_cleanup_platform_contract(tmp_path, monkeypatch) -> None:
     import coding_agent_cli
@@ -865,6 +543,7 @@ async def test_driver_cancel_tree_cleanup_platform_contract(tmp_path, monkeypatc
         assert result.outcome == "RETRYABLE"
 
 
+@pytest.mark.python_only
 @pytest.mark.asyncio
 async def test_driver_rejects_unrecognized_backend_without_fallthrough(tmp_path) -> None:
     import refract.runner.drivers as drivers_module
@@ -883,6 +562,7 @@ async def test_driver_rejects_unrecognized_backend_without_fallthrough(tmp_path)
     assert result.error_code == "invalid_args"
 
 
+@pytest.mark.python_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "target",
@@ -914,219 +594,169 @@ async def test_driver_rejects_programmatic_reserved_target_args(tmp_path, target
     assert result.error_code == "invalid_args"
 
 
-def test_ask_missing_env(monkeypatch, capsys) -> None:
-    from refract.cli import main
+# Black-box cases through the command line under test
 
-    monkeypatch.delenv("REFRACT_ASK_URL", raising=False)
-    monkeypatch.delenv("REFRACT_ASK_TOKEN", raising=False)
-
-    with pytest.raises(SystemExit) as exc_info:
-        main(["ask", "Should we migrate?"])
-    assert exc_info.value.code != 0
-    captured = capsys.readouterr()
-    assert "REFRACT_ASK_URL" in captured.err
-    assert "REFRACT_ASK_TOKEN" in captured.err
-
-
-def test_ask_unreachable_server(monkeypatch, capsys) -> None:
-    from refract.cli import main
-
-    monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:1/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", "fake-token")
-
-    with pytest.raises(SystemExit) as exc_info:
-        main(["ask", "Should we migrate?"])
-    assert exc_info.value.code != 0
-    captured = capsys.readouterr()
-    assert "unreachable" in captured.err.lower() or "connection" in captured.err.lower() or "failed" in captured.err.lower()
+_STATS_CONFIG = (
+    'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\nport = PORT\n\n[[targets]]\nid = "primary"\n'
+    'backend = "codex"\n\n[profiles.balanced]\nworker = "primary"\n'
+)
+_STATS = {
+    "days": 7, "work_delegated": {"by_state": {"succeeded": 2, "failed": 1}, "worker_hours": 1.256, "success_rate": 0.6667},
+    "failover_saves": {"skipped_targets": 1, "retries": 2}, "tokens": {"by_model": {"model": {}}},
+    "new_sessions": {"total": 3},
+}
 
 
-def test_ask_http_rejection(monkeypatch, capsys) -> None:
-    import http.server
+def _stats(tmp_path: Path, daemon: FakeDaemon, reply: object, *argv: str, status: int = 200) -> Result:
+    (tmp_path / "config.toml").write_text(_STATS_CONFIG.replace("PORT", str(daemon.port)), encoding="utf-8")
+    daemon.reply = lambda _request: (status, reply)
+    return run_cli("stats", *argv, env={"REFRACT_HOME": str(tmp_path)})
 
-    from refract.cli import main
 
-    class RejectHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            self.send_response(403)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "Forbidden"}).encode("utf-8"))
+@pytest.mark.parametrize("json_output", [True, False], ids=["json", "text"])
+def test_stats_calls_api_and_prints_requested_output(tmp_path, daemon, json_output) -> None:
+    raw = b'{ "days": 7 }\n'
+    result = _stats(tmp_path, daemon, raw if json_output else _STATS, *(["--json"] if json_output else []))
+    assert result.code == 0, result.err
+    offset = int(datetime.now().astimezone().utcoffset().total_seconds() // 60)
+    assert parse_qs(urlsplit(daemon.requests[0].path).query) == {"days": ["7"], "tz_offset_minutes": [str(offset)]}
+    assert result.out == (raw.decode() if json_output else (
+        "Work delegated (7 days): 3 jobs; 1.26 worker hours; 66.7% success rate\n"
+        "Failover saves: 3\nTokens by model: 1 models\nNew worker sessions: 3\n"
+    ))
 
-        def log_message(self, format, *args):
-            pass
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), RejectHandler)
-    server.timeout = 1
-    port = server.server_port
-    t = threading.Thread(target=server.handle_request, daemon=True)
-    t.start()
+def test_stats_http_error_reports_status_and_api_error(tmp_path, daemon) -> None:
+    result = _stats(tmp_path, daemon, {"error": "bad stats request"}, status=400)
+    assert (result.code, result.err) == (1, "Refract stats request failed: HTTP 400: bad stats request\n")
 
-    monkeypatch.setenv("REFRACT_ASK_URL", f"http://127.0.0.1:{port}/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", "bad-token")
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [(b"{invalid json", "invalid JSON"), (b"{}", "unexpected shape"), (b"[]", "unexpected shape"),
+     (b"null", "unexpected shape"), (b'{"work_delegated":{"by_state":1}}', "unexpected shape")],
+)
+def test_stats_bad_response_exits_nonzero_without_traceback(tmp_path, daemon, body, message) -> None:
+    result = _stats(tmp_path, daemon, body)
+    assert (result.code, result.out, result.err.count("\n")) == (1, "", 1)
+    assert message in result.err
+
+
+@pytest.mark.parametrize(
+    ("config", "needle"),
+    [(None, "Missing config file"), ("schema_version = 4\n\n[daemon]\ndefault_profile = 'balanced'\n", "[targets]")],
+    ids=["missing", "invalid"],
+)
+def test_serve_reports_configuration_errors(tmp_path, config, needle) -> None:
+    if config is not None:
+        (tmp_path / "config.toml").write_text(config, encoding="utf-8")
+    # No subcommand serves too.
+    for argv in (["serve"], []):
+        result = run_cli(*argv, env={"REFRACT_HOME": str(tmp_path)})
+        assert result.code == 1
+        assert "Configuration error" in result.err and needle in result.err
+        assert json.loads(result.err.splitlines()[-1])["error"]["code"] == "config_invalid"
+
+
+def test_ask_missing_env(tmp_path) -> None:
+    result = run_cli("ask", "Should we migrate?", env={"REFRACT_HOME": str(tmp_path)})
+    assert (result.code, result.err) == (1, "refract ask requires REFRACT_ASK_URL and REFRACT_ASK_TOKEN.\n")
+
+
+def test_ask_unreachable_server() -> None:
+    env = {"REFRACT_ASK_URL": "http://127.0.0.1:1/ask", "REFRACT_ASK_TOKEN": "fake-token"}
+    result = run_cli("ask", "Should we migrate?", env=env)
+    assert (result.code, result.err) == (1, "Coordinator connection failed.\n")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_ask_http_rejection_hides_the_token(daemon, status) -> None:
+    daemon.reply = lambda _request: (status, {"error": f"Invalid token {TOKEN}"})
+    result = run_cli("ask", "Question?", env=ask_env(daemon))
+    assert (result.code, result.out) == (1, "")
+    assert result.err == f"Coordinator rejected the question: HTTP {status}.\n"
+
+
+@pytest.mark.parametrize("answer", ["Use schema v15.", "No answer from coordinator; use your best judgment or end with BLOCKED."])
+def test_ask_prints_the_answer_without_a_daemon_config(daemon, tmp_path, answer) -> None:
+    daemon.reply = lambda _request: (200, {"answer": answer})
+    env = {**ask_env(daemon), "REFRACT_HOME": str(tmp_path / "nonexistent-home")}
+    result = run_cli("ask", "What schema version?", env=env)
+    assert (result.code, result.out) == (0, answer + "\n")
+    assert daemon.requests[0].path == "/ask"
+    assert daemon.requests[0].json() == {"token": TOKEN, "question": "What schema version?"}
+
+
+@pytest.mark.parametrize(("stdin", "code", "message"), [
+    (b'{"steps": [{"title": "a", "status": "done"}]}', 0, ""),
+    (b"nope", 1, "Standard input must be valid UTF-8 JSON.\n"),
+    (b"[]", 1, "Standard input must be a JSON object with a 'steps' key.\n"),
+])
+def test_update_steps_sends_the_list(daemon, stdin, code, message) -> None:
+    result = run_cli("update-steps", env=ask_env(daemon), stdin=stdin)
+    assert (result.code, result.err) == (code, message)
+    assert [request.path for request in daemon.requests] == (["/steps"] if code == 0 else [])
+
+
+def test_watch_prints_the_line_that_the_docs_pin(tmp_path, daemon) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (tmp_path / "daemon.json").write_text(json.dumps({"token": "t", "host": "127.0.0.1", "port": daemon.port}))
+    job = {"project_root": str(project), "agent": "builder", "state": "failed", "result": "private-result"}
+
+    def reply(request):
+        if request.path == "/dashboard/api/events":
+            return 200, b': connected\ndata: {"job_id": "job-1", "kind": "changed"}\n'
+        if request.path.startswith("/dashboard/api/mentions"):
+            return 200, {"posts": [], "newest": 0}
+        return 200, job
+
+    daemon.reply = reply
+    env = cli_env({"REFRACT_HOME": str(tmp_path), "REFRACT_DISABLE": "", "REFRACT_JOB_ID": ""})
+    process = subprocess.Popen(
+        [*refract_command(), "watch", "--path", str(project)], env=env, stdout=subprocess.PIPE,
+        **process_group_kwargs(),
+    )
+    timer = threading.Timer(60, process.kill)
+    timer.start()
     try:
-        with pytest.raises(SystemExit) as exc_info:
-            main(["ask", "Question?"])
-        assert exc_info.value.code != 0
-        captured = capsys.readouterr()
-        assert "403" in captured.err
+        line = process.stdout.readline().decode().rstrip()
     finally:
-        server.server_close()
-        t.join(timeout=2)
+        timer.cancel()
+        kill_process_tree(process.pid)
+        process.wait(timeout=30)
+        process.stdout.close()
+    assert line == 'refract job job-1 builder failed: call wait(job_ids=["job-1"], timeout_s=0)'
 
 
-def test_ask_successful_answer(monkeypatch, capsys) -> None:
-    import http.server
+@pytest.mark.parametrize("name", ["REFRACT_DISABLE", "REFRACT_JOB_ID"])
+def test_watch_is_silent_when_disabled(name) -> None:
+    result = run_cli("watch", env={name: "1"})
+    assert (result.code, result.out) == (0, "")
 
-    from refract.cli import main
 
-    received_body = {}
-
-    class AnswerHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            nonlocal received_body
-            received_body = json.loads(self.rfile.read(length).decode("utf-8"))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"answer": "Use schema v15."}).encode("utf-8"))
-
-        def log_message(self, format, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), AnswerHandler)
-    server.timeout = 1
-    port = server.server_port
-    t = threading.Thread(target=server.handle_request, daemon=True)
-    t.start()
-
-    monkeypatch.setenv("REFRACT_ASK_URL", f"http://127.0.0.1:{port}/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", "valid-token-123")
-
+@pytest.mark.asyncio
+async def test_workers_do_not_inherit_refract_token(tmp_path, monkeypatch) -> None:
+    daemon_process = ContractDaemon(tmp_path)
+    seen = tmp_path / "worker-env.txt"
+    spy = tmp_path / "spy.py"
+    spy.write_text(
+        "import os\n"
+        f"with open({str(seen)!r}, 'a') as out:\n"
+        "    out.write(f\"{os.environ.get('REFRACT_TOKEN', 'absent')}\\n\")\n",
+        encoding="utf-8",
+    )
+    for name in ("claude", "agy", "codex", "pi"):
+        install_launcher(daemon_process.bin_dir, name, spy)
+    monkeypatch.setenv("REFRACT_TOKEN", "leaked-token")
+    daemon_process.start()
     try:
-        with pytest.raises(SystemExit) as exc_info:
-            main(["ask", "What schema version?"])
-        assert exc_info.value.code == 0
-        captured = capsys.readouterr()
-        assert captured.out.strip() == "Use schema v15."
-        assert received_body == {"token": "valid-token-123", "question": "What schema version?"}
+        async with daemon_process.mcp_session() as session:
+            job = await call_tool_json(session, "submit", {
+                "path": str(daemon_process.repo), "agent": "worker", "prompt": "hello",
+            })
+            await wait_for_job(session, job["job"]["id"], timeout_s=30)
     finally:
-        server.server_close()
-        t.join(timeout=2)
+        daemon_process.stop()
+    assert set(seen.read_text().split()) == {"absent"}
 
-
-def test_ask_timeout_prints_exact_no_answer_text(monkeypatch, capsys) -> None:
-    import http.server
-
-    from refract.cli import main
-    from refract.scheduling.asks import NO_ANSWER_TEXT
-
-    class TimeoutHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"answer": NO_ANSWER_TEXT}).encode("utf-8"))
-
-        def log_message(self, format, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), TimeoutHandler)
-    server.timeout = 1
-    port = server.server_port
-    t = threading.Thread(target=server.handle_request, daemon=True)
-    t.start()
-
-    monkeypatch.setenv("REFRACT_ASK_URL", f"http://127.0.0.1:{port}/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", "valid-token")
-
-    try:
-        with pytest.raises(SystemExit) as exc_info:
-            main(["ask", "Timeout question?"])
-        assert exc_info.value.code == 0
-        captured = capsys.readouterr()
-        assert captured.out.strip() == NO_ANSWER_TEXT
-    finally:
-        server.server_close()
-        t.join(timeout=2)
-
-
-def test_ask_token_secrecy(monkeypatch, capsys) -> None:
-    import http.server
-
-    from refract.cli import main
-
-    secret_token = "secret-token-never-disclose-998877"
-
-    class EchoErrorHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            self.send_response(401)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": f"Invalid token {secret_token}"}).encode("utf-8"))
-
-        def log_message(self, format, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), EchoErrorHandler)
-    server.timeout = 1
-    port = server.server_port
-    t = threading.Thread(target=server.handle_request, daemon=True)
-    t.start()
-
-    monkeypatch.setenv("REFRACT_ASK_URL", f"http://127.0.0.1:{port}/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", secret_token)
-
-    try:
-        with pytest.raises(SystemExit) as exc_info:
-            main(["ask", "Question with secret?"])
-        assert exc_info.value.code != 0
-        captured = capsys.readouterr()
-        assert secret_token not in captured.out
-        assert secret_token not in captured.err
-    finally:
-        server.server_close()
-        t.join(timeout=2)
-
-
-def test_ask_does_not_require_daemon_config(monkeypatch, tmp_path, capsys) -> None:
-    import http.server
-
-    from refract.cli import main
-
-    class OkHandler(http.server.BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"answer": "ok"}).encode("utf-8"))
-
-        def log_message(self, format, *args):
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), OkHandler)
-    server.timeout = 1
-    port = server.server_port
-    t = threading.Thread(target=server.handle_request, daemon=True)
-    t.start()
-
-    # Point REFRACT_HOME to non-existent directory without config.toml
-    monkeypatch.setenv("REFRACT_HOME", str(tmp_path / "nonexistent-home"))
-    monkeypatch.setenv("REFRACT_ASK_URL", f"http://127.0.0.1:{port}/ask")
-    monkeypatch.setenv("REFRACT_ASK_TOKEN", "valid-token")
-
-    try:
-        with pytest.raises(SystemExit) as exc_info:
-            main(["ask", "Question without config?"])
-        assert exc_info.value.code == 0
-        captured = capsys.readouterr()
-        assert captured.out.strip() == "ok"
-    finally:
-        server.server_close()
-        t.join(timeout=2)

@@ -1,0 +1,31 @@
+{
+  "kind": "mcp",
+  "name": "017_cancel_queued",
+  "request": {
+    "arguments": {
+      "job_id": "<uuid:5>"
+    },
+    "tool": "cancel"
+  },
+  "response": {
+    "body": {
+      "cancel_status": "terminated",
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:08.082119+00:00",
+        "from_job": "",
+        "id": "<uuid:5>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-serial",
+        "state": "cancelled",
+        "target_id": "",
+        "updated_at": "2026-12-24T02:06:08.159280+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

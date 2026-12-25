@@ -1,0 +1,33 @@
+{
+  "kind": "mcp",
+  "name": "003_submit_ok",
+  "request": {
+    "arguments": {
+      "agent": "advise",
+      "path": "<REPO>",
+      "prompt": "Golden success job",
+      "session": "golden-ok"
+    },
+    "tool": "submit"
+  },
+  "response": {
+    "body": {
+      "job": {
+        "agent": "advise",
+        "created_at": "2026-12-24T02:06:02.910418+00:00",
+        "from_job": "",
+        "id": "<uuid:1>",
+        "phase": null,
+        "profile": "contract",
+        "project": "<REPO>",
+        "reasoning": "",
+        "session": "golden-ok",
+        "state": "queued",
+        "target_id": "",
+        "updated_at": "2026-12-24T02:06:02.910418+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

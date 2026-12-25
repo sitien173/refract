@@ -8,10 +8,14 @@ from types import SimpleNamespace
 import pytest
 
 from refract.api.mcp import tasks, tools
+from tests.contract import conftest as contract_conftest
 from tests.test_server import (
     _v2026_messages,
     v2026_http,  # noqa: F401
 )
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 TASKS = "io.modelcontextprotocol/tasks"
 
@@ -62,6 +66,7 @@ def _wait(client, *, enabled=True, timeout=5):
     }}, enabled=enabled)
 
 
+@pytest.mark.python_only
 def test_wait_task_completes_with_normal_result(jobs):
     client, job, _ = jobs
     started = time.monotonic()
@@ -84,6 +89,7 @@ def test_wait_task_completes_with_normal_result(jobs):
     assert len(json.dumps(completed, ensure_ascii=False).encode("utf-8")) < 9000
 
 
+@pytest.mark.python_only
 def test_question_and_cancel_tasks(jobs):
     client, job, question = jobs
     task = _wait(client)["result"]
@@ -98,6 +104,7 @@ def test_question_and_cancel_tasks(jobs):
     assert _post(client, "tasks/get", {"taskId": "missing"})["error"]["code"] == -32602
 
 
+@pytest.mark.python_only
 def test_immediate_wait_with_extension_returns_running_job(jobs):
     client, _, _ = jobs
     result = _wait(client, timeout=0)["result"]
@@ -106,6 +113,7 @@ def test_immediate_wait_with_extension_returns_running_job(jobs):
     assert result["content"]
 
 
+@pytest.mark.python_only
 def test_immediate_wait_and_unadvertised_wait_are_normal(jobs):
     client, job, question = jobs
     assert "content" in _wait(client, enabled=False, timeout=0)["result"]
@@ -119,6 +127,7 @@ def test_immediate_wait_and_unadvertised_wait_are_normal(jobs):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["snapshot", "render"])
+@pytest.mark.python_only
 async def test_cancel_wins_over_in_flight_get(stage, monkeypatch):
     extension = tasks.WaitTasks()
     task = tasks._Task(["job"], "created", "updated", time.monotonic() + 100)
@@ -154,6 +163,7 @@ async def test_cancel_wins_over_in_flight_get(stage, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.python_only
 async def test_render_failure_fails_task(monkeypatch):
     extension = tasks.WaitTasks()
     extension._tasks["task"] = tasks._Task(["job"], "created", "updated", time.monotonic() + 100)
@@ -174,6 +184,7 @@ async def test_render_failure_fails_task(monkeypatch):
     assert "private failure" not in result["error"]["message"]
 
 
+@pytest.mark.python_only
 def test_empty_job_id_matches_normal_wait(jobs):
     client, _, _ = jobs
     args = {"name": "wait", "arguments": {"job_ids": [""], "timeout_s": 0}}
@@ -184,12 +195,14 @@ def test_empty_job_id_matches_normal_wait(jobs):
     assert enabled["content"] == normal["content"]
 
 
+@pytest.mark.python_only
 def test_discover_advertises_tasks(jobs):
     client, _, _ = jobs
     result = _post(client, "server/discover")["result"]
     assert TASKS in result["capabilities"]["extensions"]
 
 
+@pytest.mark.python_only
 def test_abandoned_and_finished_tasks_expire():
     extension = tasks.WaitTasks()
     now = time.monotonic()
@@ -202,6 +215,7 @@ def test_abandoned_and_finished_tasks_expire():
     assert set(extension._tasks) == {"retained"}
 
 
+@pytest.mark.python_only
 def test_large_task_result_fits_wire_limit(jobs, tmp_path, monkeypatch):
     from refract.api.mcp.responses import render_result
 
@@ -223,3 +237,113 @@ def test_large_task_result_fits_wire_limit(jobs, tmp_path, monkeypatch):
     normal = _wait(client, enabled=False, timeout=0)["result"]
     assert result["result"]["result"]["content"] == normal["content"]
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) < 9000
+
+
+# ---- black-box tests: the daemon of tests/contract/conftest.py runs as a subprocess (Python or REFRACT_BIN) ----------
+
+def _bb_post(daemon, method, params=None, *, enabled=True):
+    from tests.contract.conftest import HttpResponse  # noqa: F401
+
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS: {}}} if enabled else {},
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
+    }
+    headers = {
+        "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": method,
+    }
+    if method == "tools/call":
+        headers["Mcp-Name"] = params["name"]
+    response = daemon.http_request("POST", "/mcp", headers=headers, body={
+        "jsonrpc": "2.0", "id": 1, "method": method, "params": {**(params or {}), "_meta": meta},
+    })
+    assert response.status in (200, 400), response.body
+    text = response.body.decode("utf-8")
+    if response.headers["content-type"].startswith("text/event-stream"):
+        messages = [
+            json.loads(line.removeprefix("data:").strip())
+            for line in text.splitlines()
+            if line.startswith("data:") and line.removeprefix("data:").strip()
+        ]
+        return messages[-1]
+    return json.loads(text)
+
+
+def _bb_tool(daemon, name, arguments, *, enabled=True):
+    return _bb_post(daemon, "tools/call", {"name": name, "arguments": arguments}, enabled=enabled)["result"]
+
+
+def _bb_submit_blocking(daemon, ready_name):
+    submitted = _bb_tool(daemon, "submit", {
+        "path": str(daemon.repo), "agent": "advise", "prompt": f"E2E_MODE=block E2E_READY_NAME={ready_name}",
+    }, enabled=False)
+    from tests.contract.conftest import wait_for_file
+
+    wait_for_file(daemon.ready_file(ready_name))
+    return json.loads(submitted["content"][0]["text"])["job"]["id"]
+
+
+def test_blackbox_a_running_wait_returns_a_task_that_completes_with_the_normal_result(daemon):
+    job_id = _bb_submit_blocking(daemon, "task_run.ready")
+    started = time.monotonic()
+    task = _bb_tool(daemon, "wait", {"job_ids": [job_id], "timeout_s": 5})
+    assert time.monotonic() - started < 3
+    assert task["resultType"] == "task"
+    assert task["taskId"].startswith("wait-")
+    assert task["status"] == "working"
+    assert task["ttlMs"] == 7200000
+    assert task["pollIntervalMs"] == 10000
+    pending = _bb_post(daemon, "tasks/get", {"taskId": task["taskId"]})["result"]
+    assert pending["status"] == "working"
+    assert "running" in pending["statusMessage"]
+    _bb_tool(daemon, "cancel", {"job_id": job_id}, enabled=False)
+    deadline = time.monotonic() + 15
+    completed = pending
+    while completed["status"] == "working" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        completed = _bb_post(daemon, "tasks/get", {"taskId": task["taskId"]})["result"]
+    normal = _bb_tool(daemon, "wait", {"job_ids": [job_id], "timeout_s": 0}, enabled=False)
+    assert completed["status"] == "completed"
+    assert completed["result"]["content"] == normal["content"]
+    assert completed["result"]["structuredContent"] == normal["structuredContent"]
+    assert len(json.dumps(completed, ensure_ascii=False).encode("utf-8")) < 9000
+
+
+def test_blackbox_cancel_update_and_unknown_task_ids(daemon):
+    job_id = _bb_submit_blocking(daemon, "task_cancel.ready")
+    task = _bb_tool(daemon, "wait", {"job_ids": [job_id], "timeout_s": 5})
+    assert task["resultType"] == "task"
+    cancelled = _bb_post(daemon, "tasks/cancel", {"taskId": task["taskId"]})["result"]
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["taskId"] == task["taskId"]
+    after = _bb_post(daemon, "tasks/get", {"taskId": task["taskId"]})["result"]
+    assert after["status"] == "cancelled"
+    assert "result" not in after and "error" not in after
+    assert _bb_post(daemon, "tasks/update", {"taskId": task["taskId"], "inputResponses": {}})["result"] is not None
+    assert _bb_post(daemon, "tasks/get", {"taskId": "missing"})["error"]["code"] == -32602
+    running = json.loads(_bb_tool(daemon, "wait", {"job_ids": [job_id], "timeout_s": 0}, enabled=False)["content"][0]["text"])
+    assert running["job"]["state"] == "running"
+    _bb_tool(daemon, "cancel", {"job_id": job_id}, enabled=False)
+
+
+def test_blackbox_a_wait_that_cannot_be_a_task_is_a_normal_result(daemon):
+    job_id = _bb_submit_blocking(daemon, "task_normal.ready")
+    immediate = _bb_tool(daemon, "wait", {"job_ids": [job_id], "timeout_s": 0})
+    assert immediate.get("resultType") != "task"
+    assert immediate["structuredContent"]["job"]["state"] == "running"
+    assert immediate["content"]
+    undeclared = _bb_tool(daemon, "wait", {"job_ids": [job_id], "timeout_s": 1}, enabled=False)
+    assert undeclared.get("resultType") != "task"
+    assert "content" in undeclared
+    empty = _bb_tool(daemon, "wait", {"job_ids": [""], "timeout_s": 0})
+    normal = _bb_tool(daemon, "wait", {"job_ids": [""], "timeout_s": 0}, enabled=False)
+    assert empty["isError"] and normal["isError"]
+    assert json.loads(empty["content"][0]["text"])["code"] == "unknown_job"
+    assert empty["content"] == normal["content"]
+    _bb_tool(daemon, "cancel", {"job_id": job_id}, enabled=False)
+
+
+def test_blackbox_discover_advertises_tasks(daemon):
+    result = _bb_post(daemon, "server/discover")["result"]
+    assert TASKS in result["capabilities"]["extensions"]

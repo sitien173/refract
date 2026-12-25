@@ -2,6 +2,9 @@
 
 set -euo pipefail
 
+# Windows Python reads and writes text in the locale code page by default; the files and the asserted phrases are UTF-8.
+export PYTHONUTF8=1
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
@@ -9,9 +12,12 @@ python3 - <<'PY'
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
+sh = shutil.which("sh")
+assert sh, "sh is required to run the job monitor command"
 path = Path("monitors/monitors.json")
 assert path.is_file(), "job monitor missing"
 monitors = json.loads(path.read_text())
@@ -23,12 +29,12 @@ assert monitor["description"] == "Refract job ends and worker questions for this
 assert "${user_config." not in monitor["command"]
 with tempfile.TemporaryDirectory() as directory:
     env = {**os.environ, "PATH": directory}
-    missing = subprocess.run(["/bin/sh", "-c", monitor["command"]], env=env, capture_output=True)
+    missing = subprocess.run([sh, "-c", monitor["command"]], env=env, capture_output=True)
     assert missing.returncode == 0 and not missing.stdout and not missing.stderr
     executable = Path(directory) / "refract"
     executable.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     executable.chmod(0o755)
-    present = subprocess.run(["/bin/sh", "-c", monitor["command"]], env=env, capture_output=True, text=True)
+    present = subprocess.run([sh, "-c", monitor["command"]], env=env, capture_output=True, text=True)
     assert present.returncode == 0 and present.stdout == "watch\n" and not present.stderr
 PY
 

@@ -1,0 +1,35 @@
+{
+  "kind": "mcp",
+  "name": "001_list_empty",
+  "request": {
+    "arguments": {
+      "path": "<REPO>"
+    },
+    "tool": "list"
+  },
+  "response": {
+    "body": {
+      "active": [],
+      "agents": [
+        "advise",
+        "general",
+        "review",
+        "worker"
+      ],
+      "profiles": {
+        "available": [
+          "codex",
+          "codex-retry",
+          "contract",
+          "fallback",
+          "nonstream"
+        ],
+        "default": "contract",
+        "issues": []
+      },
+      "recent": []
+    },
+    "has_structured": true,
+    "is_error": false
+  }
+}

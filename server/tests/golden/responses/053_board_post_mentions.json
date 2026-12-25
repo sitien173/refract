@@ -1,0 +1,35 @@
+{
+  "kind": "mcp",
+  "name": "053_board_post_mentions",
+  "request": {
+    "arguments": {
+      "body": "token=hunter2 for phase two",
+      "kind": "message",
+      "mentions": [
+        "role:review",
+        "phase:2",
+        "all"
+      ],
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_post"
+  },
+  "response": {
+    "body": {
+      "post": {
+        "created_at": "2026-12-24T02:06:13.097164+00:00",
+        "id": 8,
+        "kind": "message",
+        "mentions": [
+          "all",
+          "phase:2",
+          "role:review"
+        ],
+        "phase": null
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

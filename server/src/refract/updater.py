@@ -1,4 +1,8 @@
-"""Check GitHub for the latest Refract release, cache the result, and print upgrade commands."""
+"""Check GitHub for the latest Refract release, cache the result, and move this install to the Rust server.
+
+The Rust server replaces this Python server. `refract update` installs its binary with the install script of the release
+and then removes the `uv tool` install. Another kind of install, such as a checkout, gets the commands to run.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +11,13 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -24,8 +32,9 @@ from refract.config import refract_home
 from refract.installer import _file_lock, _is_link
 
 RELEASE_URL = "https://api.github.com/repos/sitien173/refract/releases/latest"
-RELEASE_HOST = "api.github.com"
+SCRIPTS_URL = "https://raw.githubusercontent.com/sitien173/refract"
 MAX_RELEASE_BYTES = 256 * 1024
+MAX_SCRIPT_BYTES = 256 * 1024
 HTTP_TIMEOUT_S = 10.0
 CHECK_TTL_S = 24 * 60 * 60
 CACHE_MAX_BYTES = 64 * 1024
@@ -38,8 +47,18 @@ _DISABLED_VALUES = frozenset({"1", "true", "yes"})
 _REPLACE_ATTEMPTS = 10
 _REPLACE_RETRY_DELAY_S = 0.05
 
+_WINDOWS = os.name == "nt"
+_BINARY_NAME = "refract.exe" if _WINDOWS else "refract"
+_SCRIPT_NAME = "install.ps1" if _WINDOWS else "install.sh"
+_POWERSHELL = ("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass")
+_INSTALL_COMMAND = (
+    f'powershell -ExecutionPolicy Bypass -c "irm {SCRIPTS_URL}/main/scripts/install.ps1 | iex"'
+    if _WINDOWS
+    else f"curl -fsSL {SCRIPTS_URL}/main/scripts/install.sh | sh"
+)
+
 UPDATE_COMMANDS: tuple[tuple[str, str], ...] = (
-    ("server", 'uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"'),
+    ("server", _INSTALL_COMMAND),
     ("claude", "claude plugin marketplace update refract && claude plugin update refract@refract"),
 )
 
@@ -47,7 +66,7 @@ UPDATE_COMMANDS: tuple[tuple[str, str], ...] = (
 class _SameHostRedirect(HTTPRedirectHandler):
     def redirect_request(self, req: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Request | None:
         parts = urlsplit(newurl)
-        if parts.scheme != "https" or parts.hostname != RELEASE_HOST:
+        if parts.scheme != "https" or parts.hostname != urlsplit(req.full_url).hostname:
             raise URLError("cross-host redirect refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -301,8 +320,147 @@ def run_check(*, now: Callable[[], float] | None = None, home: Path | None = Non
     return 0
 
 
+class _MoveError(Exception):
+    """The Rust server is not installed. The Python server stays."""
+
+
+# Windows cannot delete a program that runs, so this script waits until every process of the uv install ended. The first
+# wait covers this process: its executable is the base Python, which is outside the environment.
+_WINDOWS_REMOVAL = """
+Wait-Process -Id $env:REFRACT_MOVE_PID -Timeout 60 -ErrorAction SilentlyContinue
+$folder = $env:REFRACT_MOVE_ENVIRONMENT + '\\'
+$deadline = (Get-Date).AddSeconds(60)
+do {
+    Start-Sleep -Milliseconds 200
+    $busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and ($_.Path -eq $env:REFRACT_MOVE_ENTRY -or $_.Path.StartsWith($folder, 'OrdinalIgnoreCase'))
+    })
+} while ($busy -and (Get-Date) -lt $deadline)
+if ($busy) { Write-Host ('The Python server still runs in process ' + ($busy.Id -join ', ') + '.') }
+else { & $env:REFRACT_MOVE_UV tool uninstall refract }
+if ($busy -or $LASTEXITCODE -ne 0) { Write-Host 'To remove the Python server, run: uv tool uninstall refract' }
+"""
+
+
+def _uv_receipt() -> Path | None:
+    """Return the receipt that `uv tool install` writes, or None for another kind of install."""
+    receipt = Path(sys.prefix) / "uv-receipt.toml"
+    return receipt if receipt.is_file() else None
+
+
+def _entry_point(receipt: Path) -> str:
+    """Return the path of the `refract` program that uv installed, or an empty string."""
+    try:
+        entries = tomllib.loads(receipt.read_text(encoding="utf-8"))["tool"]["entrypoints"]
+        return next(str(Path(entry["install-path"])) for entry in entries if entry["name"] == "refract")
+    except (OSError, ValueError, KeyError, TypeError, StopIteration):
+        return ""
+
+
+def _daemon_running() -> bool:
+    from refract import daemon_control
+
+    return daemon_control.port_open(*daemon_control.configured_endpoint())
+
+
+def _service_installed() -> bool:
+    from refract import service
+
+    try:
+        return service.is_installed(service.build_spec())
+    except (service.ServiceError, OSError):
+        return False
+
+
+def _child_env(**extra: str) -> dict[str, str]:
+    # PowerShell 7 puts its own modules in PSModulePath, and Windows PowerShell cannot load them.
+    kept = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
+    return kept | extra
+
+
+def _download_script(version: str, target: Path) -> None:
+    url = f"{SCRIPTS_URL}/v{version}/scripts/{_SCRIPT_NAME}"
+    try:
+        with _open_release(Request(url, headers={"User-Agent": "refract-updater"}), HTTP_TIMEOUT_S) as reply:
+            body = reply.read(MAX_SCRIPT_BYTES + 1)
+    except (http.client.HTTPException, OSError, ValueError) as exc:
+        raise _MoveError(f"cannot download {url}: {exc}") from exc
+    if len(body) > MAX_SCRIPT_BYTES:
+        raise _MoveError(f"{url} is too large")
+    target.write_bytes(body)
+
+
+def _install_binary(version: str) -> Path:
+    """Run the install script of the release, then the installed binary. Return the path of the binary."""
+    directory = Path(os.environ.get("REFRACT_INSTALL_DIR") or Path.home() / ".refract" / "bin").absolute()
+    binary = directory / _BINARY_NAME
+    try:
+        with tempfile.TemporaryDirectory(prefix="refract-update-") as folder:
+            script = Path(folder) / _SCRIPT_NAME
+            _download_script(version, script)
+            argv = [*_POWERSHELL, "-File", str(script)] if _WINDOWS else ["sh", str(script)]
+            env = _child_env(REFRACT_VERSION=version, REFRACT_INSTALL_DIR=str(directory))
+            if subprocess.run(argv, env=env, check=False).returncode != 0:
+                raise _MoveError("the install script failed")
+        reply = subprocess.run(
+            [str(binary), "--version"], capture_output=True, text=True, errors="replace", timeout=60, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _MoveError(str(exc)) from exc
+    if reply.returncode != 0 or version not in reply.stdout.split():
+        raise _MoveError(f"{binary} does not report version {version}")
+    return binary
+
+
+def _remove_uv_install(receipt: Path, out: Callable[[str], None]) -> int:
+    """Remove the Python server. Call it only after the Rust binary ran."""
+    uv = shutil.which("uv")
+    if uv is None:
+        out("uv is not on PATH. To remove the Python server, run: uv tool uninstall refract")
+        return 1
+    try:
+        if not _WINDOWS:
+            return subprocess.run([uv, "tool", "uninstall", "refract"], check=False).returncode
+        subprocess.Popen(
+            [*_POWERSHELL, "-Command", _WINDOWS_REMOVAL],
+            stdin=subprocess.DEVNULL,
+            env=_child_env(
+                REFRACT_MOVE_PID=str(os.getpid()),
+                REFRACT_MOVE_ENVIRONMENT=str(receipt.parent),
+                REFRACT_MOVE_ENTRY=_entry_point(receipt),
+                REFRACT_MOVE_UV=uv,
+            ),
+        )
+    except OSError as exc:
+        out(f"Cannot remove the Python server: {exc}. Run: uv tool uninstall refract")
+        return 1
+    out("uv removes the Python server after this command ends.")
+    return 0
+
+
+def _move_to_binary(version: str, receipt: Path, out: Callable[[str], None]) -> int:
+    out(f"The Rust server replaces this Python server. Installing Refract {version}.")
+    if _daemon_running():
+        out("The daemon runs. Run `refract stop`, then run `refract update` again.")
+        return 1
+    sys.stdout.flush()
+    try:
+        binary = _install_binary(version)
+    except _MoveError as exc:
+        out(f"Update failed: {exc}. The Python server stays installed.")
+        return 1
+    if _service_installed():
+        out("The login service still starts the Python server. Run `refract service install` in a new terminal.")
+    out(f"The Rust server is at {binary}.")
+    sys.stdout.flush()
+    return _remove_uv_install(receipt, out)
+
+
 def run_update(*, now: Callable[[], float] | None = None, out: Callable[[str], None] = print) -> int:
-    """Check the latest release, update the cache, and print the per-component upgrade commands."""
+    """Check the latest release, update the cache, and move a `uv tool` install to the Rust server.
+
+    Another kind of install gets the upgrade commands.
+    """
     installed = _installed_version()
     result = check_release(installed)
     with suppress(OSError):
@@ -314,6 +472,11 @@ def run_update(*, now: Callable[[], float] | None = None, out: Callable[[str], N
             else f"Up to date: {result.version or result.detail} (installed {installed})."
         )
     )
+    receipt, latest = _uv_receipt(), result.version
+    moves = receipt is not None and installed is not None and latest is not None and not _is_newer(installed, latest)
     for name, command in UPDATE_COMMANDS:
-        out(f"{name}: {command}")
-    return 0
+        if name != "server" or not moves:
+            out(f"{name}: {command}")
+    if receipt is None or latest is None or not moves:
+        return 0
+    return _move_to_binary(latest, receipt, out)

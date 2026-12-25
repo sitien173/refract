@@ -1,0 +1,28 @@
+{
+  "kind": "mcp",
+  "name": "077_checkpoint_capture_candidate",
+  "request": {
+    "arguments": {
+      "label": "candidate",
+      "op": "capture",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "checkpoint": {
+        "bytes": 14,
+        "excluded": 1,
+        "files": 3,
+        "id": "<uuid:12>",
+        "label": "candidate",
+        "phase": 1
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "kind": "mcp",
+  "name": "043_board_write_claim_conflict",
+  "request": {
+    "arguments": {
+      "data": {
+        "claims": {
+          "2": [
+            "src/a.py"
+          ]
+        }
+      },
+      "expected_revision": 4,
+      "op": "claims",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Claim 'src/a.py' overlaps 'src/a.py', which phase 1 claims.",
+      "next_action": "Run the overlapping phases one after the other, or claim disjoint paths."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

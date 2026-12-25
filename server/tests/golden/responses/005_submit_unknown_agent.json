@@ -1,0 +1,21 @@
+{
+  "kind": "mcp",
+  "name": "005_submit_unknown_agent",
+  "request": {
+    "arguments": {
+      "agent": "nobody",
+      "path": "<REPO>",
+      "prompt": "x"
+    },
+    "tool": "submit"
+  },
+  "response": {
+    "body": {
+      "code": "agent_unrouted",
+      "message": "Profile 'contract' does not map agent 'nobody'",
+      "next_action": "Choose another profile, or add the agent to the profile."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

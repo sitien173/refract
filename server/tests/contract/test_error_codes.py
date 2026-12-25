@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-import typing
-
 import pytest
 
-from refract import models
 from tests.contract.conftest import ContractDaemon, call_tool_json
+from tests.harness import ERROR_CODES
 
 
 def _declared_error_codes() -> set[str]:
-    error_codes = getattr(models, "ERROR_CODES", None)
-    assert error_codes is not None, "models.ERROR_CODES must be declared as a Literal"
-    return set(typing.get_args(error_codes))
+    return set(ERROR_CODES)
 
 
 @pytest.mark.asyncio
 async def test_mcp_emits_only_declared_error_codes(daemon: ContractDaemon) -> None:
-    """Malformed or failing MCP calls emit only error codes declared in refract.models."""
+    """Malformed or failing MCP calls emit only error codes declared in tests.harness.ERROR_CODES."""
     declared = _declared_error_codes()
     async with daemon.mcp_session() as session:
         unknown_wait = await call_tool_json(

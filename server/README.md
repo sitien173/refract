@@ -8,17 +8,53 @@ Claude Code moves an MCP call in the main conversation that runs past 2 minutes 
 
 ## Install
 
+On Linux and macOS:
+
 ```bash
-uv tool install "refract @ git+https://github.com/sitien173/refract#subdirectory=server"
+curl -fsSL https://raw.githubusercontent.com/sitien173/refract/main/scripts/install.sh | sh
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/sitien173/refract/main/scripts/install.ps1 | iex
+```
+
+The script downloads the `refract` binary of the latest release for the platform, compares its SHA-256 with the checksum file of the release, runs it once, and installs it in `~/.refract/bin`. It adds that directory to `PATH`, in the shell profile or in the user environment of Windows. The release has binaries for Windows on x86_64 and for Linux and macOS on x86_64 and arm64. The Linux binary needs glibc 2.35 or newer. The binary needs no Python.
+
+| Variable | Effect on the install script |
+| --- | --- |
+| `REFRACT_VERSION` | Release to install, such as `5.1.0`. Default: the latest release |
+| `REFRACT_INSTALL_DIR` | Directory of the binary. Default: `~/.refract/bin` |
+| `REFRACT_NO_MODIFY_PATH` | Set to `1` to leave `PATH` unchanged |
+| `REFRACT_DOWNLOAD_URL` | Base URL of the release assets, for a mirror. It needs `REFRACT_VERSION` |
 
 From a clone:
 
 ```bash
-cd server
-uv sync --all-extras
-uv run refract --help
+cargo install --locked --path server-rs/crates/refract
 ```
+
+### Move from the Python server
+
+Releases up to 5.0.7 have only the Python server, which `uv tool install` installs. The Rust server uses the same home directory, configuration, and database, and it does not change the database schema.
+
+1. Get the last Python release. Its `refract update` knows the Rust server:
+
+   ```bash
+   uv tool install --force "refract @ git+https://github.com/sitien173/refract#subdirectory=server"
+   ```
+
+2. Stop the daemon and move:
+
+   ```bash
+   refract stop
+   refract update
+   ```
+
+`refract update` runs the install script of the latest release and then the new binary. Only when the binary reports its version does it run `uv tool uninstall refract`. When a step fails, the Python server stays installed. On Windows, uv removes the Python server after the command ends. When the login service is installed, open a new terminal and run `refract service install`, so that the service starts the new binary.
+
+The Python server stays installable with the `uv tool install` command above for this release only.
 
 ## CLI
 
@@ -41,7 +77,7 @@ uv run refract --help
 | `refract board pull --phase N [--job ID]` | Write the claimed paths of the latest handoff of dependency phase N into the job's workspace, delete the paths that the handoff removed, and record the pull. A phase that is not a dependency gets `invalid_request`, and a dependency with no handoff yet gets `invalid_state`. |
 | `refract board diff [--phase N] [--job ID]` | Write a patch file and print its path and the changed paths. Without `--phase`, it compares the job's workspace with its phase `base`. With `--phase N`, it compares the `base` of phase N with its latest handoff; this works for any phase of the board. |
 | `refract update-steps [--job ID]` | Read `{"steps":[{"title":str,"status":str}]}` as UTF-8 JSON from standard input and post the worker job's live checklist to `/steps` using `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. Prints nothing and exits 0 on success; writes the error to standard error and exits 1 on failure. |
-| `refract update [--check]` | Check for the latest Refract release and print the server and per-host update commands (`--check` updates the 24-hour cache quietly). |
+| `refract update [--check]` | Install the latest release of the server when it is newer, and print the update command of the Claude Code plugin. The server that runs keeps its old binary until `refract restart`. `--check` only updates the 24-hour cache and prints nothing. |
 | `refract install -p claude [--scope S] [--dry-run] [--source SOURCE]` | Install the plugin through Claude Code. `-p` accepts `claude` or `all`. Scope is `user`, `project`, or `local`. `--dry-run` prints planned commands. `--source` selects a plugin path or URL. |
 | `refract uninstall -p claude [--scope S] [--dry-run]` | Remove the Claude Code plugin with the same host, scope, and dry-run options. |
 | `refract workspace prune [--older-than DAYS] [--yes]` | List the phase workspaces, not `removed`, of boards that nobody updated for at least DAYS days (default 7), for abandoned plans. With `--yes`, remove them as a `DONE` board does. A phase with a queued or running job keeps its workspace, and a locked workspace exits 1. Needs a running daemon. |
@@ -58,13 +94,13 @@ monitors do not run with `-p`; use `wait` to read job details in either mode.
 
 ### Start at login
 
-`refract service install` installs the daemon as a service of the current user. The service runs `python -m refract serve` with the Python of the installed `refract`.
+`refract service install` installs the daemon as a service of the current user. The service runs `refract serve` with the path of the installed `refract` binary.
 
 | Platform | Service | Restart after a crash | Output |
 | --- | --- | --- | --- |
 | Linux | systemd user unit `~/.config/systemd/user/refract.service` (`$XDG_CONFIG_HOME` when set) | `Restart=on-failure` after 5 seconds, at most 3 starts in 60 seconds | `journalctl --user -u refract` |
 | macOS | launchd agent `~/Library/LaunchAgents/dev.refract.daemon.plist` | `KeepAlive` with `SuccessfulExit = false`, at most once in 30 seconds | `~/.refract/service.log` |
-| Windows | Value `Refract` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which runs `pythonw.exe`. It starts `python.exe -m refract serve` with a hidden console and exits | No | `~/.refract/service.log` |
+| Windows | Value `Refract` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, which runs `refract.exe serve --background`. It starts `refract.exe serve` with a hidden console and exits | No | `~/.refract/service.log` |
 
 - The systemd unit and the launchd agent keep `PATH` and `REFRACT_HOME` from the shell that runs `refract service install`, so the daemon finds the same worker CLIs. They get no other shell variable, such as `REFRACT_TELEGRAM_BOT_TOKEN`. Run `refract service install` again after a change to `PATH` or to the Refract install.
 - On Windows, the daemon reads the user environment variables, not the install shell. Set `REFRACT_HOME` there with `setx` when you use it.
@@ -553,14 +589,20 @@ Schema 11 adds the tables `workspaces` and `pulls`, the nullable column `jobs.wo
 | `REFRACT_LOG_LEVEL`, `REFRACT_LOG_FILE` | Override logging level and path |
 | `REFRACT_LOG_MAX_BYTES`, `REFRACT_LOG_BACKUP_COUNT` | Override log rotation |
 | `REFRACT_DISABLE` | Turns off the plugin session relay hooks and job monitor for the session |
-| `REFRACT_NO_UPDATE_CHECK` | Set to `1`, `true`, or `yes` in any letter case to stop the daemon hourly update check, the dashboard update banner, and the update desktop notification |
+| `REFRACT_NO_UPDATE_CHECK` | Set to `1`, `true`, or `yes` in any letter case to stop the daemon hourly update check, `refract update --check`, the dashboard update banner, and the update desktop notification |
 | `REFRACT_QUOTA_PROBE` | Set to `0` to disable dashboard quota probes on `GET /dashboard/api/quotas` |
+| `REFRACT_DESKTOP_NOTIFICATIONS` | Set to `0` to send no desktop notification, whatever `[notifications]` says |
+| `REFRACT_TELEGRAM_API_BASE_URL` | Base URL of the Telegram Bot API server; default `https://api.telegram.org`. The tests set it to a local address. |
 
 ## Development
+
+The Rust server is in [`server-rs/`](../server-rs). This directory has the Python server, the dashboard, and the black-box tests of both servers. `REFRACT_BIN` selects the binary that the black-box tests run.
 
 ```bash
 uv sync --all-extras
 uv run pytest
+cargo build --manifest-path ../server-rs/Cargo.toml
+REFRACT_BIN="$PWD/../server-rs/target/debug/refract" uv run pytest tests/contract tests/golden
 ```
 
 Tests that call real worker CLIs are marked `live` and skipped by default. Run them with `uv run pytest -m live`.

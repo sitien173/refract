@@ -1,0 +1,32 @@
+{
+  "kind": "mcp",
+  "name": "069_close_host_job_ok",
+  "request": {
+    "arguments": {
+      "job_id": "<uuid:9>",
+      "result": "Phase 2 is implemented.",
+      "state": "succeeded"
+    },
+    "tool": "close_host_job"
+  },
+  "response": {
+    "body": {
+      "job": {
+        "agent": "worker",
+        "created_at": "2026-12-24T02:06:14.966025+00:00",
+        "from_job": "",
+        "id": "<uuid:9>",
+        "phase": 2,
+        "profile": "host",
+        "project": "<PLAIN>",
+        "reasoning": "",
+        "session": "golden",
+        "state": "succeeded",
+        "target_id": "host",
+        "updated_at": "2026-12-24T02:06:15.106981+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

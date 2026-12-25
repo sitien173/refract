@@ -1,0 +1,75 @@
+{
+  "kind": "mcp",
+  "name": "061_wait_board_job",
+  "request": {
+    "arguments": {
+      "job_ids": [
+        "<uuid:8>"
+      ],
+      "timeout_s": 30
+    },
+    "tool": "wait"
+  },
+  "response": {
+    "body": {
+      "attempts": [
+        {
+          "backend": "claude",
+          "duration_ms": 1189,
+          "failure_kind": null,
+          "finished_at": "2026-12-24T02:06:14.637519+00:00",
+          "model": "fake-claude",
+          "reason": "initial",
+          "reasoning": "",
+          "replay_safe": true,
+          "seq": 1,
+          "started_at": "2026-12-24T02:06:13.438692+00:00",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        }
+      ],
+      "duration_ms": 1189,
+      "error": null,
+      "failure_kind": null,
+      "job": {
+        "agent": "worker",
+        "created_at": "2026-12-24T02:06:13.405436+00:00",
+        "from_job": "",
+        "id": "<uuid:8>",
+        "phase": 1,
+        "profile": "contract",
+        "project": "<PLAIN>",
+        "reasoning": "",
+        "session": "golden",
+        "state": "succeeded",
+        "target_id": "claude-primary",
+        "updated_at": "2026-12-24T02:06:14.637130+00:00"
+      },
+      "model": "fake-claude",
+      "next_target": null,
+      "pending_question": null,
+      "result": "E2E backend completed",
+      "result_path": null,
+      "steps": null,
+      "tokens": {
+        "cache_read": null,
+        "cache_write": null,
+        "context_used": null,
+        "context_window": null,
+        "input": null,
+        "output": null
+      },
+      "truncated": false
+    },
+    "has_structured": true,
+    "is_error": false
+  }
+}

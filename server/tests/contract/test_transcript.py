@@ -7,18 +7,16 @@ import json
 import re
 import sqlite3
 import time
-from typing import get_args
 
 import pytest
 
-from refract.models import JobState
-from refract.store import schema
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
+from tests.harness import JOB_STATES, SCHEMA_VERSION
 
 
 def test_schema_v3_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon) -> None:
     """Fresh DB has the current user_version without removed tables; an old DB is renamed to .<ver>.bak."""
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == schema.SCHEMA_VERSION
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == SCHEMA_VERSION
     tables = {
         r["name"]
         for r in daemon.query_db("SELECT name FROM sqlite_master WHERE type='table'")
@@ -43,12 +41,12 @@ def test_schema_v3_user_version_and_old_db_renamed_to_bak(daemon: ContractDaemon
     daemon.start()
     bak_path = daemon.home / "refract.db.21.bak"
     assert bak_path.exists()
-    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == schema.SCHEMA_VERSION
+    assert daemon.query_db("PRAGMA user_version")[0]["user_version"] == SCHEMA_VERSION
 
 
 _REQUIRED_CHECKS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("jobs", "state", get_args(JobState)),
-    ("attempts", "state", get_args(JobState)),
+    ("jobs", "state", JOB_STATES),
+    ("attempts", "state", JOB_STATES),
     ("attempts", "reason", ("initial", "retry", "fresh_session", "fallback", "resume")),
     ("questions", "state", ("open", "answered", "expired")),
 )

@@ -1,0 +1,23 @@
+{
+  "kind": "mcp",
+  "name": "076_checkpoint_capture_unknown_phase",
+  "request": {
+    "arguments": {
+      "label": "x",
+      "op": "capture",
+      "path": "<PLAIN>",
+      "phase": 9,
+      "slug": "golden"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Phase 9 does not exist on board 'golden'.",
+      "next_action": "Pass a phase number from board_read."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

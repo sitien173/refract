@@ -1,0 +1,20 @@
+{
+  "kind": "mcp",
+  "name": "007_submit_missing_prompt",
+  "request": {
+    "arguments": {
+      "agent": "advise",
+      "path": "<REPO>"
+    },
+    "tool": "submit"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "Prompt must contain text",
+      "next_action": "Correct the agent or prompt and call submit again."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

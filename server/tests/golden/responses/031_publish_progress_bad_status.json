@@ -1,0 +1,26 @@
+{
+  "kind": "mcp",
+  "name": "031_publish_progress_bad_status",
+  "request": {
+    "arguments": {
+      "path": "<REPO>",
+      "steps": [
+        {
+          "status": "finished",
+          "title": "x"
+        }
+      ],
+      "title": "Golden progress"
+    },
+    "tool": "publish_progress"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "message": "step 1 status is invalid.",
+      "next_action": "Use pending, in_progress, done, skipped, or failed for each step status."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

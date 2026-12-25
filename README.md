@@ -47,8 +47,7 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 
 ### Requirements
 
-- Python 3.12 or newer
-- [uv](https://docs.astral.sh/uv/)
+- Windows on x86_64, or macOS or Linux on x86_64 or arm64. Linux needs glibc 2.35 or newer.
 - Git is optional. Inside a Git repository, Refract uses its root as the project.
 - At least one worker CLI on `PATH`: `codex`, `claude`, `pi`, or `agy`
 - Claude Code as the plugin host
@@ -57,9 +56,19 @@ Each job moves through six steps: submit, route, queue, run, settle, and collect
 
 ### 1. Install the server
 
+On Linux and macOS:
+
 ```bash
-uv tool install "refract @ git+https://github.com/sitien173/refract#subdirectory=server"
+curl -fsSL https://raw.githubusercontent.com/sitien173/refract/main/scripts/install.sh | sh
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/sitien173/refract/main/scripts/install.ps1 | iex
+```
+
+The script downloads the `refract` binary of the latest release, checks its SHA-256, installs it in `~/.refract/bin`, and adds that directory to `PATH`. Open a new terminal afterwards. To move from the Python server, see [Move from the Python server](server/README.md#move-from-the-python-server).
 
 ### 2. Configure targets and profiles
 
@@ -187,16 +196,20 @@ With `remote_access = true`, a client that is not loopback reaches the dashboard
 
 ```text
 plugin/     host plugin: skills, hooks, contract tests
-server/     daemon, CLI, MCP tools, and dashboard
+server-rs/  daemon, CLI, and MCP tools in Rust; the shipped server
+server/     Python server of the earlier releases, dashboard, and black-box tests
 server/web/ dashboard source; builds into server/src/refract/dashboard_static/app
-scripts/    release tooling
+scripts/    install scripts and release tooling
 docs/       architecture diagrams and design plans
 ```
 
 ## Development
 
 ```bash
-# Server tests
+# Rust server
+cargo test --manifest-path server-rs/Cargo.toml
+
+# Python server and black-box tests
 cd server && uv sync --all-extras && uv run pytest
 
 # Plugin contract tests

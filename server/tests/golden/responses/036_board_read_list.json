@@ -1,0 +1,28 @@
+{
+  "kind": "mcp",
+  "name": "036_board_read_list",
+  "request": {
+    "arguments": {
+      "path": "<PLAIN>"
+    },
+    "tool": "board_read"
+  },
+  "response": {
+    "body": {
+      "boards": [
+        {
+          "current_phase": null,
+          "id": "<uuid:7>",
+          "revision": 1,
+          "slug": "golden",
+          "status": "ACTIVE",
+          "updated_at": "2026-12-24T02:06:12.269014+00:00"
+        }
+      ],
+      "result_path": null,
+      "truncated": false
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

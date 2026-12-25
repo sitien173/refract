@@ -1,0 +1,33 @@
+{
+  "kind": "mcp",
+  "name": "039_board_write_state",
+  "request": {
+    "arguments": {
+      "data": {
+        "state": {
+          "current_phase": 1
+        },
+        "status": "ACTIVE"
+      },
+      "expected_revision": 1,
+      "op": "state",
+      "path": "<PLAIN>",
+      "slug": "golden"
+    },
+    "tool": "board_write"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "current_phase": 1,
+        "id": "<uuid:7>",
+        "revision": 2,
+        "slug": "golden",
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:12.497023+00:00"
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

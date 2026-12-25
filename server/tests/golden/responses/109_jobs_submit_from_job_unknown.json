@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "109_jobs_submit_from_job_unknown",
+  "request": {
+    "body": {
+      "from_job": "no-such-job"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/jobs"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_job",
+      "error": "Job does not exist.",
+      "recovery": "Call list for the project and use a listed job ID.",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

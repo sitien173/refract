@@ -1,0 +1,27 @@
+{
+  "kind": "mcp",
+  "name": "050_board_post_message",
+  "request": {
+    "arguments": {
+      "body": "message body",
+      "kind": "message",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "slug": "golden"
+    },
+    "tool": "board_post"
+  },
+  "response": {
+    "body": {
+      "post": {
+        "created_at": "2026-12-24T02:06:12.962613+00:00",
+        "id": 5,
+        "kind": "message",
+        "mentions": [],
+        "phase": 1
+      }
+    },
+    "has_structured": false,
+    "is_error": false
+  }
+}

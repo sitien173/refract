@@ -19,6 +19,13 @@ from refract.api.http.common import DashboardState
 from refract.api.http.routes import register_dashboard_routes
 from refract.models import ActionResult
 from refract.store.database import Database
+from tests.contract import conftest as contract_conftest
+from tests.contract.conftest import (
+    ContractDaemon,
+)
+
+# Registers the black-box daemon fixture of the contract tests for this module.
+daemon = contract_conftest.daemon
 
 
 class Runtime(SimpleNamespace):
@@ -28,7 +35,7 @@ class Runtime(SimpleNamespace):
 
 
 @pytest.fixture
-def daemon(tmp_path: Path) -> Iterator[tuple[Runtime, int]]:
+def fake_daemon(tmp_path: Path) -> Iterator[tuple[Runtime, int]]:
     db = Database(tmp_path / "refract.db")
     runtime = Runtime(database=db, cancelled=[])
     app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
@@ -77,8 +84,9 @@ def _assert_csrf_rejection(reply: bytes) -> None:
     assert json.loads(payload)["code"] == "csrf_rejected"
 
 
-def test_cross_origin_post_waits_for_its_body_before_the_403(daemon: tuple[Runtime, int]) -> None:
-    runtime, port = daemon
+@pytest.mark.python_only
+def test_cross_origin_post_waits_for_its_body_before_the_403(fake_daemon: tuple[Runtime, int]) -> None:
+    runtime, port = fake_daemon
     body = b"{}"
     with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
         sock.sendall(_raw_cancel_headers(port, len(body)))
@@ -91,10 +99,11 @@ def test_cross_origin_post_waits_for_its_body_before_the_403(daemon: tuple[Runti
     assert runtime.cancelled == []
 
 
+@pytest.mark.python_only
 def test_cross_origin_post_with_a_body_over_the_drain_bound_still_gets_the_403(
-    daemon: tuple[Runtime, int],
+    fake_daemon: tuple[Runtime, int],
 ) -> None:
-    runtime, port = daemon
+    runtime, port = fake_daemon
     declared_length = 4 * MAX_CSRF_DRAIN_BYTES
     with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
         sock.sendall(_raw_cancel_headers(port, declared_length))
@@ -102,3 +111,27 @@ def test_cross_origin_post_with_a_body_over_the_drain_bound_still_gets_the_403(
         sock.sendall(b"x" * MAX_CSRF_DRAIN_BYTES)
         _assert_csrf_rejection(_read_until_close(sock))
     assert runtime.cancelled == []
+
+
+def _raw_cancel_head(port: int, content_length: int) -> bytes:
+    return _raw_cancel_headers(port, content_length)
+
+
+def test_daemon_cross_origin_post_waits_for_its_body_before_the_403(daemon: ContractDaemon) -> None:
+    body = b"{}"
+    with socket.create_connection(("127.0.0.1", daemon.port), timeout=10) as sock:
+        sock.sendall(_raw_cancel_head(daemon.port, len(body)))
+        sock.settimeout(0.3)
+        with pytest.raises(TimeoutError):
+            sock.recv(1)
+        sock.settimeout(10)
+        sock.sendall(body)
+        _assert_csrf_rejection(_read_until_close(sock))
+
+
+def test_daemon_cross_origin_post_over_the_drain_bound_still_gets_the_403(daemon: ContractDaemon) -> None:
+    # 64 KiB is the drain bound of the daemon. Send only the bytes that it reads, so it closes with no unread data.
+    with socket.create_connection(("127.0.0.1", daemon.port), timeout=10) as sock:
+        sock.sendall(_raw_cancel_head(daemon.port, 4 * 64 * 1024))
+        sock.sendall(b"x" * (64 * 1024))
+        _assert_csrf_rejection(_read_until_close(sock))

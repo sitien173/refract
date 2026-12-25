@@ -114,13 +114,13 @@ A fork URL installs through `refract install --source <url>`. Update forks manua
 
 ## Updating
 
-`refract update` checks GitHub for the latest release, writes `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints the status line plus the upgrade commands for the server and Claude Code. It does not apply updates, stop the daemon, or modify host plugin state.
+`refract update` checks GitHub for the latest release, writes `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints the status line plus the upgrade command for Claude Code. When a newer release exists, it downloads the binary for the platform, checks its SHA-256, and replaces itself. It does not stop the daemon or modify host plugin state. Run `refract restart` to run the new version. To move from the Python server, see [Move from the Python server](../server/README.md#move-from-the-python-server).
 
 `refract update --check` runs at most once per 24 hours, skips if another check holds the lock, writes the result to `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints nothing.
 
 While `refract serve` runs, the daemon checks for a newer stable release 15 seconds after start and every hour after that, throttled to at most one automatic release check per 24 hours, shared through `${REFRACT_HOME:-~/.refract}/update-check.json` across the daemon and `refract update --check`. When a newer stable release is cached, the dashboard shows a closable update banner with `Refract <version> is available. Run: refract update`. When `[notifications].enabled = true`, the daemon attempts one desktop notification for each newer version it detects: it records the claimed version in `${REFRACT_HOME:-~/.refract}/update-notified.json` before attempting delivery and does not retry a failed delivery.
 
-Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to turn off the daemon hourly check, the dashboard banner, and the update desktop notification.
+Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to turn off the daemon hourly check, `refract update --check`, the dashboard banner, and the update desktop notification.
 
 ## Executors and Rigor
 
