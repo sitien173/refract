@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.8 - 2026-12-25
+
 - The server is now one Rust binary, which needs no Python and no uv. Install it with `scripts/install.sh` on Linux and macOS or `scripts/install.ps1` on Windows. The scripts check the SHA-256 of the release asset, install `refract` in `~/.refract/bin`, and add that directory to `PATH`. The commands, the MCP tools, the dashboard, the configuration, and the database schema 12 stay the same.
 - Each release has binaries with a `.sha256` file for Windows on x86_64 and for Linux and macOS on x86_64 and arm64.
 - `refract update` of the Python server moves a `uv tool` install to the Rust server. It installs the binary, runs it, and only then runs `uv tool uninstall refract`. It does not start while the daemon runs. From 5.0.7 or older, first run the `uv tool install --force` command in `server/README.md`. After the move, run `refract service install` again when the login service is installed. The Python server stays installable for this release only.
