@@ -349,6 +349,15 @@ fn is_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
 }
 
+/// Whether the error of a kill says that every process of the group already ended and only waits to be reaped.
+///
+/// macOS returns `EPERM` for such a group. A worker runs as the user of the daemon, so `EPERM` has no other cause here.
+#[cfg(unix)]
+fn only_zombies(error: &io::Error) -> bool {
+    cfg!(target_os = "macos")
+        && error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error())
+}
+
 /// The processes of a group, read from `/proc`. Without `/proc` the list is empty.
 #[cfg(unix)]
 fn group_members(group_id: u32) -> Vec<std::path::PathBuf> {
@@ -449,6 +458,21 @@ impl WorkerProcess {
     /// Kill the whole process tree of the worker and wait for the worker to exit.
     ///
     /// A worker that already exited is no error. A grandchild that outlives its parent is still killed.
+    #[cfg(unix)]
+    pub async fn kill(&mut self) -> io::Result<()> {
+        match self.child.start_kill() {
+            Err(error) if is_gone(&error) => return Ok(()),
+            Err(error) if !only_zombies(&error) => return Err(error),
+            _ => {}
+        }
+        // One signal reaches the whole group. A second one can find only zombies, which macOS reports as an error.
+        self.child.wait().await.map(drop)
+    }
+
+    /// Kill the whole process tree of the worker and wait for the worker to exit.
+    ///
+    /// A worker that already exited is no error. A grandchild that outlives its parent is still killed.
+    #[cfg(not(unix))]
     pub async fn kill(&mut self) -> io::Result<()> {
         #[cfg(windows)]
         let leader_runs = matches!(self.child.try_wait(), Ok(None));
