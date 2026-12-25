@@ -13,7 +13,13 @@ from typing import get_args
 import pytest
 
 from tests import harness
-from tests.contract.conftest import SERVER_DIR, ContractDaemon, doctor_command
+from tests.contract.conftest import (
+    SERVER_DIR,
+    ContractDaemon,
+    _install_refract_launcher,
+    doctor_command,
+)
+from tests.perf.measure import descendants, process_table
 
 
 def test_refract_command_is_the_python_launcher_when_refract_bin_is_unset(monkeypatch) -> None:
@@ -81,3 +87,38 @@ def test_literals_equal_the_refract_constants() -> None:
     assert harness.SCHEMA_VERSION == schema.SCHEMA_VERSION
     assert harness.JOB_STATES == get_args(models.JobState)
     assert harness.ERROR_CODES == get_args(models.ERROR_CODES)
+
+
+def test_descendants_skip_a_process_that_is_older_than_its_parent() -> None:
+    # Process 20 has the ID of the dead parent of process 30, which an unrelated program started earlier.
+    table = {10: (1, "root"), 20: (10, "worker"), 21: (20, "tool"), 30: (20, "unrelated"), 31: (30, "unrelated")}
+    created = {10: 100, 20: 110, 21: 120, 30: 50, 31: 130}
+    assert descendants(10, table, created.get) == [20, 21]
+    del created[21]
+    assert descendants(10, table, created.get) == [20]
+
+
+def test_descendants_find_a_real_grandchild() -> None:
+    code = "import subprocess, sys; subprocess.run([sys.executable, '-c', 'print(1, flush=True); input()'])"
+    process = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert process.stdout is not None and process.stdout.readline().strip() == b"1"
+        assert descendants(process.pid, process_table())
+        assert process.pid not in descendants(process.pid, process_table())
+    finally:
+        process.communicate(b"\n", timeout=30)
+
+
+def test_a_restart_keeps_the_launcher_of_the_same_binary(tmp_path: Path) -> None:
+    binary, bin_dir = tmp_path / "server", tmp_path / "bin"
+    bin_dir.mkdir()
+    binary.write_bytes(b"one")
+    _install_refract_launcher(bin_dir, str(binary))
+    [link] = bin_dir.iterdir()
+    before = link.stat()
+    _install_refract_launcher(bin_dir, str(binary))
+    assert (link.stat().st_ino, link.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    other = tmp_path / "other"
+    other.write_bytes(b"another")
+    _install_refract_launcher(bin_dir, str(other))
+    assert link.read_bytes() == b"another"

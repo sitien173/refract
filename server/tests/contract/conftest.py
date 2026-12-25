@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import ctypes
+import filecmp
 import http.client
 import json
 import os
@@ -36,6 +37,9 @@ E2E_BACKEND = SERVER_DIR / "tests" / "fixtures" / "fake_cli" / "e2e_backend.py"
 def _install_refract_launcher(bin_dir: Path, binary: str) -> None:
     """Put the binary that REFRACT_BIN names first on the daemon PATH, under the name `refract`."""
     link = bin_dir / ("refract.exe" if sys.platform == "win32" else "refract")
+    if link.exists() and filecmp.cmp(binary, link):
+        # Windows can hold the program of a killed process for a moment, so a restart keeps the file.
+        return
     link.unlink(missing_ok=True)
     try:
         os.link(binary, link)

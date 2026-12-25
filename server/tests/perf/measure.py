@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -113,6 +114,8 @@ if sys.platform == "win32":
     _kernel32.OpenProcess.restype = wintypes.HANDLE
     _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     _kernel32.CloseHandle.restype = wintypes.BOOL
+    _kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(ctypes.c_ulonglong),) * 4)
+    _kernel32.GetProcessTimes.restype = wintypes.BOOL
     _kernel32.GetSystemTimes.argtypes = (ctypes.POINTER(_FileTime),) * 3
     _kernel32.GetSystemTimes.restype = wintypes.BOOL
     _psapi.GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(_MemoryCounters), wintypes.DWORD)
@@ -144,6 +147,19 @@ def _windows_rss(pid: int) -> int | None:
         if not _psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
             return None
         return int(counters.WorkingSetSize)
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _windows_created(pid: int) -> int | None:
+    """The creation time of a process in 100 ns steps, or None when it is gone or unreadable."""
+    handle = _kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, exited, kernel, user = (ctypes.c_ulonglong() for _ in range(4))
+        times = (ctypes.byref(value) for value in (created, exited, kernel, user))
+        return int(created.value) if _kernel32.GetProcessTimes(handle, *times) else None
     finally:
         _kernel32.CloseHandle(handle)
 
@@ -203,13 +219,29 @@ def process_rss(pid: int) -> int | None:
     return None if row is None else row[2]
 
 
-def descendants(root: int, table: dict[int, tuple[int, str]]) -> list[int]:
+def descendants(
+    root: int, table: dict[int, tuple[int, str]], created: Callable[[int], int | None] | None = None
+) -> list[int]:
+    """The processes below `root`.
+
+    Windows keeps the parent ID of a process after the parent ends, and gives that ID to a new process later. A process
+    that is older than its parent, or whose age is unknown, is therefore no child. `created` returns the creation time.
+    """
+    if created is None and sys.platform == "win32":
+        created = _windows_created
+
+    def is_child(pid: int, parent: int) -> bool:
+        if created is None:
+            return True
+        child_time, parent_time = created(pid), created(parent)
+        return child_time is not None and parent_time is not None and child_time >= parent_time
+
     found: list[int] = []
     frontier = [root]
     while frontier:
         parent = frontier.pop()
         for pid, (ppid, _name) in table.items():
-            if ppid == parent and pid not in found and pid != root:
+            if ppid == parent and pid not in found and pid != root and is_child(pid, parent):
                 found.append(pid)
                 frontier.append(pid)
     return sorted(found)
