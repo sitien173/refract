@@ -1,6 +1,5 @@
-//! Port of the daemon entry of `server/src/refract/service.py` and the lifespan of `api/mcp/app.py`: `serve` starts the
-//! runtime, mounts the MCP router, publishes `daemon.json`, and stops on a signal.
-//! The second half ports the per-user service installer of `service.py`.
+//! The daemon entry: `serve` starts the runtime, mounts the MCP router, publishes `daemon.json`, and stops on a
+//! signal. The second half is the per-user service installer.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -1333,6 +1332,54 @@ mod tests {
             ran.lines
                 .contains(&"$ systemctl --user enable refract.service".to_owned())
         );
+        assert_eq!(ran.lines[1], spec.content.trim_end_matches('\n'));
+        assert!(
+            ran.lines[1]
+                .lines()
+                .any(|line| line == r#"ExecStart="/opt/refract venv/refract" "serve""#)
+        );
+    }
+
+    const CURRENT_SPEC_PROBE: &str = "current-spec-probe";
+
+    /// The child of the XDG test. It writes the unit path of this process environment to the file it names.
+    #[test]
+    fn current_spec_probe() {
+        if !std::env::args().any(|argument| argument == CURRENT_SPEC_PROBE) {
+            return;
+        }
+        let mut input = SpecInput::current().unwrap();
+        input.system = "linux".to_owned();
+        input.env = Vec::new();
+        let spec = build_spec(&input).unwrap();
+        let report = serde_json::json!([spec.location, spec.content]).to_string();
+        std::fs::write(std::env::var("PROBE_REPORT").unwrap(), report).unwrap();
+    }
+
+    #[test]
+    fn the_systemd_unit_path_follows_xdg_config_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = dir.path().join("report.json");
+        let xdg = dir.path().join("xdg");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service::tests::current_spec_probe",
+                CURRENT_SPEC_PROBE,
+            ])
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("PROBE_REPORT", &report)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+        let text = std::fs::read_to_string(&report).unwrap();
+        let (location, content): (String, String) = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            Path::new(&location),
+            xdg.join("systemd").join("user").join(UNIT_NAME)
+        );
+        assert!(!content.contains("Environment="), "{content}");
     }
 
     #[test]

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -13,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job, write_config
+from tests.harness import process_group_kwargs, refract_command
 from tests.launchers import install_launcher
 
 BOT_TOKEN = "123456:CONTRACT-TOKEN"
@@ -168,3 +171,133 @@ async def test_the_bot_token_reaches_only_the_bot_api(tmp_path: Path) -> None:
     written = [path for path in [daemon.log_file, *daemon.home.rglob("*")] if path.is_file()]
     assert daemon.db_path in written
     assert [path for path in written if BOT_TOKEN.encode() in path.read_bytes()] == []
+
+
+def _start_bare(daemon: ContractDaemon) -> None:
+    """Start the daemon as bare `refract`, with no subcommand."""
+    with daemon.log_file.open("ab") as log:
+        daemon.process = subprocess.Popen(
+            refract_command(), cwd=daemon.repo, env=daemon.env(), stdout=log, stderr=subprocess.STDOUT,
+            **process_group_kwargs(),
+        )
+
+    def answers() -> bool:
+        assert daemon.process is not None and daemon.process.poll() is None, daemon.log_file.read_text(errors="replace")
+        try:
+            return daemon.http_request("GET", "/dashboard/api/jobs", timeout=1.0).status == 200
+        except OSError:
+            return False
+
+    _wait_until(answers, timeout_s=45.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["serve", "bare"])
+async def test_the_daemon_keeps_refract_token_from_its_workers(tmp_path: Path, command: str) -> None:
+    daemon = SwitchedDaemon(tmp_path, {
+        "REFRACT_TOKEN": "inherited-coordinator-token",
+        "SYNTHETIC_INHERITED_VALUE": "inherited-marker",
+    })
+    dump = tmp_path / "env_dump_cli.py"
+    dump.write_text(ENV_DUMP_CLI, encoding="utf-8")
+    install_launcher(daemon.bin_dir, "claude", dump)
+    try:
+        if command == "serve":
+            daemon.start()
+        else:
+            _start_bare(daemon)
+        await _run_job(daemon)
+    finally:
+        daemon.stop()
+    worker_env = json.loads((daemon.state_dir / "worker-env.json").read_text(encoding="utf-8"))
+    assert "REFRACT_TOKEN" not in worker_env
+    assert worker_env["SYNTHETIC_INHERITED_VALUE"] == "inherited-marker"
+    assert worker_env["REFRACT_ASK_URL"] == f"{daemon.base_url}/ask"
+    assert worker_env["REFRACT_ASK_TOKEN"]
+
+
+@pytest.fixture
+def coordinator() -> Iterator[tuple[int, list[tuple[str, dict]], list[tuple[int, bytes]]]]:
+    """A loopback coordinator: its port, the requests it got, and the reply that the test puts in the last list."""
+    requests: list[tuple[str, dict]] = []
+    replies: list[tuple[int, bytes]] = []
+
+    class Coordinator(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append((self.path, json.loads(raw)))
+            status, body = replies[0]
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Coordinator)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield server.server_address[1], requests, replies
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _worker_cli(home: Path, arguments: list[str], port: int, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    """Run a worker command whose environment names the coordinator at `port`."""
+    env = {
+        **os.environ, "REFRACT_HOME": str(home), "REFRACT_ASK_URL": f"http://127.0.0.1:{port}/ask",
+        "REFRACT_ASK_TOKEN": "tok-secret",
+    }
+    return subprocess.run(
+        [*refract_command(), *arguments], check=False, env=env, input=stdin, capture_output=True, text=True, encoding="utf-8",
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (400, b'{"error":"steps must be a list of 1 to 12 items","code":"invalid_request"}'),
+        (403, b'{"error":"Forbidden tok-secret","code":"forbidden"}'),
+        None,
+    ],
+    ids=["http_400", "http_403_redacts_token", "connection_failed"],
+)
+def test_update_steps_errors_go_to_stderr_without_the_token(tmp_path: Path, coordinator, reply) -> None:
+    port, requests, replies = coordinator
+    if reply is None:
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+    else:
+        replies.append(reply)
+    result = _worker_cli(tmp_path, ["update-steps"], port, '{"steps":[{"title":"A","status":"done"}]}')
+    assert (result.returncode, result.stdout) == (1, "")
+    assert result.stderr.strip()
+    assert "tok-secret" not in result.stderr
+    assert len(requests) == (0 if reply is None else 1)
+
+
+@pytest.mark.parametrize("command", ["ask", "update-steps"])
+def test_a_host_job_command_uses_daemon_json_and_the_token_file(tmp_path: Path, coordinator, command: str) -> None:
+    port, requests, replies = coordinator
+    replies.append((200, b'{"ok": true, "answer": "use one.py"}'))
+    (tmp_path / "daemon.json").write_text(
+        json.dumps({"token": "daemon-secret", "host": "127.0.0.1", "port": port, "pid": 1}), encoding="utf-8")
+    (tmp_path / "host-tokens").mkdir()
+    (tmp_path / "host-tokens" / "host-job").write_text("host-token", encoding="utf-8")
+    steps = [{"title": "Read files", "status": "in_progress"}]
+    # The environment names a closed port and another token: --job must ignore both.
+    if command == "ask":
+        result = _worker_cli(tmp_path, ["ask", "--job", "host-job", "Which file?"], 1)
+        expected = ("/ask", {"token": "host-token", "question": "Which file?"}), "use one.py\n"
+    else:
+        result = _worker_cli(tmp_path, ["update-steps", "--job", "host-job"], 1, json.dumps({"steps": steps}))
+        expected = ("/steps", {"token": "host-token", "steps": steps}), ""
+    assert (result.returncode, result.stdout) == (0, expected[1]), result.stderr
+    assert requests == [expected[0]]

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/__init__.py`: the dashboard HTTP API: login, read routes, actions, server-sent events, the
+//! The dashboard HTTP API: login, read routes, actions, server-sent events, the
 //! board, steps, insights, ask, and session ask routes, and the embedded dashboard bundle. `routes::dashboard_router` joins
 //! every route.
 
@@ -9,6 +9,7 @@ pub mod board_worker;
 pub mod boards;
 pub mod common;
 pub mod events;
+pub mod host_jobs;
 pub mod insights;
 pub mod overview;
 pub mod repos;
@@ -31,10 +32,11 @@ pub fn additional_routes(state: &DashboardState) -> Router {
         .merge(steps::steps_routes(state))
         .merge(ask::ask_routes(state))
         .merge(session_ask::session_ask_routes(state))
+        .merge(host_jobs::host_job_routes(state))
         .merge(insights::stats_routes(state))
 }
 
-/// Read a required UTF-8 JSON object from a worker POST request. It ports `read_worker_body` of `common.py`.
+/// Read a required UTF-8 JSON object from a worker POST request.
 pub(crate) async fn read_worker_body(request: &mut Req) -> Result<Map<String, Value>, Response> {
     let malformed = || error(MALFORMED_BODY, 400, "invalid_request", "", "");
     let Ok(raw) = request.body_bytes().await else {
@@ -61,6 +63,7 @@ pub(crate) mod test_fixture {
     use crate::api::http::common::{DashboardOptions, DashboardState};
     use crate::api::http::routes::dashboard_router;
     use crate::api::mcp::app::test_http::{Reply, request};
+    use crate::config::Config;
     use crate::runtime::RuntimeOptions;
     use crate::runtime::test_support::{ClosureDrivers, Harness};
     use crate::store::boards::NewPost;
@@ -89,8 +92,25 @@ pub(crate) mod test_fixture {
         }
 
         async fn start_with(options: RuntimeOptions, client: Option<IpAddr>) -> Self {
-            let harness =
-                Harness::build(ClosureDrivers::succeeding(), |_| {}, options, false).await;
+            Self::build(options, |_| {}, client, false).await
+        }
+
+        /// A daemon with a changed config. It is started, so the host lease sweep runs.
+        pub async fn start_tweaked(
+            options: RuntimeOptions,
+            tweak: impl FnOnce(&mut Config),
+            client: Option<IpAddr>,
+        ) -> Self {
+            Self::build(options, tweak, client, true).await
+        }
+
+        async fn build(
+            options: RuntimeOptions,
+            tweak: impl FnOnce(&mut Config),
+            client: Option<IpAddr>,
+            start: bool,
+        ) -> Self {
+            let harness = Harness::build(ClosureDrivers::succeeding(), tweak, options, start).await;
             let state = DashboardState::new(DashboardOptions {
                 runtime: Some(harness.runtime.clone()),
                 ask_token: ASK_TOKEN.to_owned(),

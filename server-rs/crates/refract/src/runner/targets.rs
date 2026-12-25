@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/targets.py`: target capacity, session locks, selection, and the circuit
+//! Target capacity, session locks, selection, and the circuit
 //! breaker.
 
 use std::collections::HashMap;
@@ -590,7 +590,7 @@ mod tests {
             .to_string()
     }
 
-    // test_target_capacity.py: the wait for a slot.
+    // The wait for a slot.
 
     #[tokio::test]
     async fn waiting_capacity_cancellation_preserves_the_permit() {
@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(semaphore.available_permits(), 1);
     }
 
-    // test_target_capacity.py: selection and probes.
+    // Selection and probes.
 
     #[tokio::test]
     async fn a_full_first_target_records_no_fallback_attempt() {
@@ -866,8 +866,6 @@ mod tests {
         }
     }
 
-    // test_session_lock.py
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn same_session_jobs_serialize_across_targets_and_the_second_stays_queued() {
         let gate = Arc::new(Semaphore::new(0));
@@ -990,8 +988,6 @@ mod tests {
         drop(held);
         assert_eq!(pool.session_lock_count(), (0, 0));
     }
-
-    // test_probe_ownership.py
 
     #[tokio::test]
     async fn a_second_job_cannot_claim_the_probe_during_a_retry() {
@@ -1152,7 +1148,7 @@ mod tests {
         );
     }
 
-    // Behavior of targets.py that the tests above use.
+    // Target behavior that the tests above use.
 
     #[test]
     fn a_circuit_is_open_while_a_probe_runs_or_the_cool_down_lasts() {

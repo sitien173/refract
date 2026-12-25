@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "122_board_journal_unknown_phase",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/boards/<uuid:7>/phases/9/journal"
+  },
+  "response": {
+    "body": {
+      "code": "not_found",
+      "error": "Phase does not exist on this board.",
+      "recovery": "",
+      "unchanged": "Nothing was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

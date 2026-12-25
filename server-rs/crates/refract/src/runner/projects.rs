@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/projects.py`: resolve a path to its registered project, which is the Git
+//! Resolve a path to its registered project, which is the Git
 //! root inside Git, else the directory.
 
 use std::ffi::{OsStr, OsString};
@@ -357,6 +357,26 @@ mod tests {
         assert_eq!(first.id, second.id);
         assert_eq!(first.root, posix(&resolve_path(&root)));
         assert_ne!(first.id, fixture.project.id);
+    }
+
+    #[tokio::test]
+    async fn resolve_project_does_not_pass_the_path_through_a_shell() {
+        let fixture = Fixture::new(ScriptedDrivers::of(vec![]), vec![target("a")]).await;
+        let root = repository(fixture.dir.path());
+        let hostile = root.join("x; touch pwned $(touch pwned2)");
+        std::fs::create_dir(&hostile).unwrap();
+
+        let project = resolve_project(fixture.database(), &fixture.config, &text(&hostile))
+            .await
+            .unwrap();
+
+        assert_eq!(project.root, posix(&resolve_path(&root)));
+        // A shell would create the files in the hostile directory, the repository, or the test's own directory.
+        for directory in [&hostile, &root, &std::env::current_dir().unwrap()] {
+            for name in ["pwned", "pwned2"] {
+                assert!(!directory.join(name).exists(), "{directory:?} {name}");
+            }
+        }
     }
 
     #[tokio::test]

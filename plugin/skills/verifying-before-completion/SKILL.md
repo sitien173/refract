@@ -7,49 +7,60 @@ description: "Use before saying work is complete, fixed, passing, reviewed, or r
 
 ## Role
 
-This skill owns evidence and claim discipline. For Rigor other than `quick`,
+This skill owns evidence and claim discipline. Under the full gate,
 the Coordinator chooses the checkpoint, diff ranges, and review sequence.
 
-## Iron Law
+## Evidence Rule
 
-Claim completion only with verification evidence from the pinned revision.
-Stale or assumed results prove nothing about the current code.
+Claim completion only with verification evidence that holds for the pinned revision.
+A run holds until a later edit affects it. Do not run a passing check again before that.
+The other working rules are in [coordinating-work](../coordinating-work/SKILL.md#working-rules).
 
 ## Method
 
-1. **Identify** each claim you intend to make and the evidence the Claim
-   Standard requires. Cover every field of the Output Format.
-2. **Pin the revision.** Rigor `reviewed`, `planned`, or `full`: the current
-   files right after the checkpoint that the Coordinator names. Rigor `quick`:
+1. **Pin the revision.** Full gate: the current
+   files right after the checkpoint that the Coordinator names. Direct work:
    the current files, with `git status` recorded in a Git project.
-3. **Run** each complete command or inspection now, at that revision.
-4. **Read** the full output, exit code, and failure count.
-5. **Compare** the results with every acceptance criterion, one at a time.
-6. **Report** only what the evidence supports.
+2. **Run** each check that has no evidence for that revision.
+3. **Report** only what the evidence supports, for every acceptance criterion
+   and every field of the Output Format.
 
 ## Claim Standard
 
 | Claim | Minimum evidence |
 | --- | --- |
-| Tests pass | Fresh output with zero failures |
-| Build succeeds | Fresh exit code 0 |
+| Tests pass | Output with zero failures |
+| Build succeeds | Exit code 0 |
 | Bug is fixed | Regression test fails without the fix and passes with it |
 | Requirements are met | Criterion-by-criterion evidence |
 | Scope is respected | Changed paths and diffs match the approved scope |
-| Worker finished correctly | Inspected checkpoint diff, fresh checks, and no unexpected changed paths |
+| Worker finished correctly | Inspected checkpoint diff, [worker evidence](#worker-evidence), and no unexpected changed paths |
 
 `FAIL` blocks completion. `PASS_WITH_DEBT` is acceptable only for explicit,
-assigned, non-blocking debt. Worker summaries and prior runs are not proof.
+assigned, non-blocking debt. A worker summary is not proof.
+
+## Worker Evidence
+
+This section is the only statement of when a worker's run counts. The evidence
+for a command is enough when all of these are true:
+
+- the worker note or ERP gives the exact command, the exit code, and the pass, fail, and skip counts;
+- the command is a phase `Worker Checks` command, or an affected check that a `FIX:` prompt lists;
+- the candidate diff shows no edit after that run that affects it.
+
+Then do not run the command. Run it only when the evidence is missing or does not agree with the diff.
+Compare the test names that the diff removes with the ERP. A removed test that the phase request does not
+explain is a specification failure.
 
 ## Edge Cases
 
 - **Check cannot run.** Missing tool, credentials, or service: report
   `not run - <reason>`. An unrun check is never a passed check.
-- **Truncated output.** Rerun with output captured to a file and read the
-  summary lines.
+- **Truncated output.** When the exit code or the counts are lost, run the
+  check again with output captured to a file.
 - **Inconsistent runs.** Report both results and mark the claim unverified.
-- **Revision moved.** The files changed mid-verification: capture a new
-  checkpoint and restart from it.
+- **Revision moved.** The files changed during verification: capture a new
+  checkpoint and run again only the checks that the change affects.
 
 ## Gotchas
 

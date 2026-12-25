@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import stat
@@ -10,11 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from refract.api.mcp import board
-from refract.api.mcp.responses import MAX_RESPONSE_BYTES
-from refract.checkpoints import CheckpointPolicy
-from tests.orchestration_helpers import BlockingDrivers, repository
-from tests.test_server import _connected_client
+from tests.contract.conftest import write_config
+from tests.harness import MAX_RESPONSE_BYTES
+from tests.orchestration_helpers import repository
 
 PHASES = [
     {"number": 1, "title": "Code", "files": ["src/a.py"], "depends_on": []},
@@ -38,16 +35,6 @@ def _plain(tmp_path: Path) -> Path:
     return root
 
 
-async def _board(client, root: Path) -> dict:
-    base = {"path": str(root), "slug": "wave"}
-    await _call(client, "board_write", {**base, "op": "create", "data": {"phases": PHASES}})
-    claims = await _call(client, "board_write", {
-        **base, "op": "claims", "expected_revision": 1, "data": {"claims": {"1": ["src/a.py"], "2": ["docs"]}},
-    })
-    assert claims["board"]["revision"] == 2
-    return base
-
-
 async def _capture(client, base: dict, label: str, phase: int | None = None) -> dict:
     arguments = {**base, "op": "capture", "label": label}
     if phase is not None:
@@ -58,18 +45,17 @@ async def _capture(client, base: dict, label: str, phase: int | None = None) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("git", [True, False])
-@pytest.mark.python_only
-async def test_capture_stores_a_checkpoint_row_in_git_and_plain_directories(tmp_path, monkeypatch, git):
+async def test_capture_stores_a_checkpoint_row_in_git_and_plain_directories(daemon, tmp_path, git):
     root = repository(tmp_path) if git else _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        base = await _board(client, root)
+    async with daemon.mcp_session() as client:
+        base = await _bb_board(client, root)
         captured = await _capture(client, base, "base", phase=1)
         assert set(captured) == {"id", "label", "phase", "files", "bytes", "excluded"}
         assert captured["label"] == "base"
         assert captured["phase"] == 1
         assert captured["files"] == 1
         assert captured["excluded"] == (0 if git else 1)
-        store = runtime.database.results_dir.parent / "checkpoints"
+        store = daemon.home / "checkpoints"
         assert any(store.iterdir())
         read = await _call(client, "board_read", base)
         assert [item["id"] for item in read["checkpoints"]] == [captured["id"]]
@@ -80,16 +66,14 @@ async def test_capture_stores_a_checkpoint_row_in_git_and_plain_directories(tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_capture_above_max_bytes_returns_checkpoint_too_large(tmp_path, monkeypatch):
+async def test_capture_above_max_bytes_returns_checkpoint_too_large(daemon, tmp_path):
     root = _plain(tmp_path)
 
-    async def small(_runtime, _root):
-        return CheckpointPolicy(max_bytes=2, max_file_bytes=2, exclude=())
-
-    monkeypatch.setattr(board, "_policy", small)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        base = await _board(client, root)
+    # The size limits are daemon settings; a project file may set only the exclude lists.
+    write_config(daemon.home, port=daemon.port, extra_toml="[checkpoint]\nmax_bytes = 2\nmax_file_bytes = 2\n")
+    daemon.restart()
+    async with daemon.mcp_session() as client:
+        base = await _bb_board(client, root)
         too_large = await _call(client, "checkpoint", {**base, "op": "capture", "label": "base"})
         assert too_large["error"]["code"] == "checkpoint_too_large"
         assert "src/" in too_large["error"]["message"]
@@ -97,11 +81,10 @@ async def test_capture_above_max_bytes_returns_checkpoint_too_large(tmp_path, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_diff_assigns_each_changed_path_to_its_claim_phase(tmp_path, monkeypatch):
+async def test_diff_assigns_each_changed_path_to_its_claim_phase(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        base = await _board(client, root)
+    async with daemon.mcp_session() as client:
+        base = await _bb_board(client, root)
         start = await _capture(client, base, "wave-base")
         (root / "src" / "a.py").write_text("two\n", encoding="utf-8")
         (root / "docs").mkdir()
@@ -134,13 +117,12 @@ async def test_diff_assigns_each_changed_path_to_its_claim_phase(tmp_path, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_diff_patch_exclude_hides_text_but_not_the_path_or_its_claim(tmp_path, monkeypatch):
+async def test_diff_patch_exclude_hides_text_but_not_the_path_or_its_claim(daemon, tmp_path):
     root = _plain(tmp_path)
     (root / ".refract").mkdir()
     (root / ".refract" / "config.toml").write_text('[checkpoint]\npatch_exclude = ["gen/"]\n', encoding="utf-8")
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        base = await _board(client, root)
+    async with daemon.mcp_session() as client:
+        base = await _bb_board(client, root)
         start = await _capture(client, base, "wave-base")
         (root / "src" / "a.py").write_text("two\n", encoding="utf-8")
         (root / "docs" / "gen").mkdir(parents=True)
@@ -164,11 +146,10 @@ async def test_diff_patch_exclude_hides_text_but_not_the_path_or_its_claim(tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_diff_without_patch_exclude_reports_zero_and_keeps_the_text(tmp_path, monkeypatch):
+async def test_diff_without_patch_exclude_reports_zero_and_keeps_the_text(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        base = await _board(client, root)
+    async with daemon.mcp_session() as client:
+        base = await _bb_board(client, root)
         start = await _capture(client, base, "wave-base")
         (root / "gen").mkdir()
         (root / "gen" / "other.js").write_text("generated stray\n", encoding="utf-8")
@@ -180,42 +161,10 @@ async def test_diff_without_patch_exclude_reports_zero_and_keeps_the_text(tmp_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_restore_is_refused_while_a_project_job_is_active(tmp_path, monkeypatch):
-    root = repository(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        base = await _board(client, root)
-        start = await _capture(client, base, "base")
-        (root / "README.md").write_text("changed\n", encoding="utf-8")
-        end = await _capture(client, base, "candidate")
-        runtime.drivers = BlockingDrivers()
-        job = (await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "block"}))["job"]
-        await asyncio.wait_for(runtime.drivers.started.wait(), timeout=10)
-        refused = await _call(client, "checkpoint", {**base, "op": "restore", "target": start["id"], "expected": end["id"]})
-        assert refused["error"]["code"] == "invalid_state"
-        assert (root / "README.md").read_text(encoding="utf-8") == "changed\n"
-        await _call(client, "cancel", {"job_id": job["id"]})
-        await _call(client, "wait", {"job_ids": [job["id"]], "timeout_s": 10})
-
-
-@pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_submit_is_refused_while_a_restore_runs(tmp_path, monkeypatch):
-    root = repository(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        project = runtime.resolve_project(str(root))
-        runtime._restoring.add(project.id)
-        refused = await _call(client, "submit", {"path": str(root), "agent": "advise", "prompt": "x"})
-        assert refused["error"]["code"] == "invalid_state"
-        assert "restore" in refused["error"]["message"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_restore_refuses_a_conflict_then_restores_and_records_pre_restore(tmp_path, monkeypatch):
+async def test_restore_refuses_a_conflict_then_restores_and_records_pre_restore(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
-        base = await _board(client, root)
+    async with daemon.mcp_session() as client:
+        base = await _bb_board(client, root)
         start = await _capture(client, base, "base", phase=1)
         (root / "src" / "a.py").write_text("two\n", encoding="utf-8")
         (root / "src" / "new.py").write_text("new\n", encoding="utf-8")
@@ -235,7 +184,7 @@ async def test_restore_refuses_a_conflict_then_restores_and_records_pre_restore(
         assert labels[restored["pre_restore"]] == "pre-restore"
 
 
-# ---- black-box tests: the daemon of tests/contract/conftest.py runs as a subprocess (Python or REFRACT_BIN) ----------
+# ---- the daemon of tests/contract/conftest.py runs as a subprocess --------------------------------------------------
 
 async def _bb_board(session, root: Path) -> dict:
     base = {"path": str(root), "slug": "wave"}
@@ -291,7 +240,7 @@ async def test_blackbox_capture_diff_and_restore_a_plain_directory(daemon, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_blackbox_the_checkpoint_tool_validates_phase_source_and_pull_arguments(daemon, tmp_path):
+async def test_blackbox_the_checkpoint_tool_validates_label_phase_and_board(daemon, tmp_path):
     root = _plain(tmp_path)
     async with daemon.mcp_session() as session:
         base = await _bb_board(session, root)
@@ -301,13 +250,5 @@ async def test_blackbox_the_checkpoint_tool_validates_phase_source_and_pull_argu
         unknown_phase = await _call(session, "checkpoint", {**base, "op": "capture", "label": "x", "phase": 9})
         assert unknown_phase["error"]["code"] == "invalid_request"
         assert unknown_phase["error"]["message"] == "Phase 9 does not exist on board 'wave'."
-        no_phase = await _call(session, "checkpoint", {**base, "op": "capture", "label": "x", "source": "workspace"})
-        assert no_phase["error"]["message"] == "source=workspace needs phase."
-        wrong_op = await _call(session, "checkpoint", {**base, "op": "diff", "source": "workspace"})
-        assert wrong_op["error"]["message"] == "source=workspace applies only to op=capture."
-        pull = await _call(session, "checkpoint", {**base, "op": "pull", "phase": 2})
-        assert pull["error"]["message"] == "op=pull needs phase and from_phase."
-        absent = await _call(session, "checkpoint", {**base, "op": "capture", "label": "x", "phase": 1, "source": "workspace"})
-        assert absent["error"]["code"] == "invalid_state"  # phase 1 has no workspace
         missing_board = await _call(session, "checkpoint", {"path": str(root), "slug": "none", "op": "capture", "label": "x"})
         assert missing_board["error"]["code"] == "invalid_request"

@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "120_board_diff_unknown",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/boards/<uuid:7>/diff?base=<uuid:11>&target=no-such-checkpoint"
+  },
+  "response": {
+    "body": {
+      "code": "not_found",
+      "error": "Checkpoint target is not on this board.",
+      "recovery": "",
+      "unchanged": "Nothing was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

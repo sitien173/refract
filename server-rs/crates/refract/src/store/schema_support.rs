@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/schema_support.py`: helpers that the schema module and its migrations share, the UTC clock and exclusive-create database backups.
+//! Helpers that the schema module and its migrations share, the UTC clock and exclusive-create database backups.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -71,8 +71,17 @@ pub(crate) fn backup_files_with(
     };
     if let Some(parent) = path.parent() {
         fsync_directory(parent)?;
+        #[cfg(test)]
+        SYNCED_DIRECTORIES.with_borrow_mut(|synced| synced.push(parent.to_path_buf()));
     }
     Ok((backup, present))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The directories that this thread has passed to `fsync_directory`, so a test can check the order of a backup.
+    pub(crate) static SYNCED_DIRECTORIES: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(unix)]

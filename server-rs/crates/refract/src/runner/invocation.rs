@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/invocation.py`: one driver invocation. Stream events feed the telemetry
+//! One driver invocation. Stream events feed the telemetry
 //! counters and the stream log. Text and thinking deltas are batched into rows.
 
 use std::collections::BTreeMap;
@@ -115,6 +115,7 @@ struct Shared {
     target: TargetConfig,
     attempt_tokens: Arc<StdMutex<Vec<TokenCounters>>>,
     clock: Clock,
+    text_flush: Duration,
     state: Mutex<State>,
 }
 
@@ -225,7 +226,7 @@ impl Shared {
 
     /// Write the pending text when the batch window ends before another event arrives.
     async fn text_deadline(self: Arc<Self>) {
-        tokio::time::sleep(TEXT_FLUSH).await;
+        tokio::time::sleep(self.text_flush).await;
         let mut state = self.state.lock().await;
         // This task is the timer. Drop its handle so that the flush does not abort the task itself.
         drop(state.text_block.timer.take());
@@ -283,7 +284,7 @@ impl Shared {
                     .unwrap_or("")
                     .to_owned(),
             );
-            if self.now() - state.text_block.flushed_at >= TEXT_FLUSH.as_secs_f64() {
+            if self.now() - state.text_block.flushed_at >= self.text_flush.as_secs_f64() {
                 self.flush_text(state, false).await;
             } else if state.text_block.timer.is_none() {
                 state.text_block.timer = Some(tokio::spawn(self.clone().text_deadline()));
@@ -344,6 +345,7 @@ pub struct Invocation {
     pub database: Arc<Database>,
     pub drivers: Arc<dyn Drivers>,
     clock: Clock,
+    text_flush: Duration,
 }
 
 impl Invocation {
@@ -352,6 +354,7 @@ impl Invocation {
             database,
             drivers,
             clock: monotonic_clock(),
+            text_flush: TEXT_FLUSH,
         }
     }
 
@@ -377,6 +380,7 @@ impl Invocation {
             target: params.target.clone(),
             attempt_tokens,
             clock: self.clock.clone(),
+            text_flush: self.text_flush,
             state: Mutex::new(State::default()),
         });
         let supports_streaming = params.supports_streaming;
@@ -436,8 +440,13 @@ impl Invocation {
 mod tests {
     use std::collections::VecDeque;
 
+    use refract_agent_cli::events::{Activity, Event, Evidence, FileChange, ToolStatus};
+    use refract_agent_cli::types::Usage;
+
     use super::*;
-    use crate::runner::drivers::DriverRegistry;
+    use crate::runner::attempts::harness::{self, ScriptedDrivers, Step, target_with};
+    use crate::runner::drivers::{DriverRegistry, event_dict};
+    use crate::runner::test_support::capture_logs;
     use crate::runner::tokens::TokenSnapshot;
     use crate::store::testing::{add_job, db_with_project};
 
@@ -448,6 +457,8 @@ mod tests {
         pid: Option<u32>,
         seen: StdMutex<Vec<AttemptRequest>>,
         cancel_before_return: bool,
+        /// A fake time and the seconds that it advances before each event.
+        time: Option<(Arc<StdMutex<f64>>, f64)>,
     }
 
     impl Scripted {
@@ -458,6 +469,7 @@ mod tests {
                 pid: None,
                 seen: StdMutex::default(),
                 cancel_before_return: false,
+                time: None,
             })
         }
     }
@@ -491,6 +503,9 @@ mod tests {
                     let Some((delay_ms, row)) = step else { break };
                     if delay_ms > 0 {
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    if let Some((time, seconds)) = &self.time {
+                        *time.lock().unwrap() += seconds;
                     }
                     if let Some(on_event) = &hooks.on_event {
                         on_event(row).await;
@@ -855,6 +870,431 @@ mod tests {
 
         let record = fixture.db.job_record("j1").await.unwrap().unwrap();
         assert_eq!(record["pgid"], json!(4242));
+    }
+
+    /// Run one streaming attempt with a fake time. Before each event the time advances by `seconds`, and the
+    /// text deadline never ends, so only the events and the fake time decide the rows.
+    async fn invoke_timed(
+        fixture: &Fixture,
+        attempt: i64,
+        seconds: f64,
+        events: Vec<Value>,
+        result: DriverResult,
+        cancel: bool,
+    ) -> DriverResult {
+        let time = Arc::new(StdMutex::new(0.0));
+        let driver = Arc::new(Scripted {
+            cancel_before_return: cancel,
+            time: Some((time.clone(), seconds)),
+            ..Arc::try_unwrap(Scripted::new(
+                events.into_iter().map(|row| (0, row)).collect(),
+                result,
+            ))
+            .ok()
+            .unwrap()
+        });
+        let mut invocation = Invocation::new(fixture.db.clone(), driver)
+            .with_clock(Arc::new(move || *time.lock().unwrap()));
+        invocation.text_flush = Duration::from_secs(60);
+        let mut params = InvocationParams::new(
+            "j1",
+            attempt,
+            TargetConfig::new("t1", "claude"),
+            "prompt",
+            ".",
+        );
+        params.supports_streaming = true;
+        let tokens = Arc::new(StdMutex::new(Vec::new()));
+        invocation.run_target_invocation(tokens, params).await.0
+    }
+
+    fn thinking_of(text: &str, entity: &str) -> Value {
+        json!({"kind": "assistant.reasoning.delta", "entity_id": entity, "data": {"text": text}})
+    }
+
+    /// The length of the text and the presence of the truncation marker of each row.
+    fn sizes(rows: &[Value]) -> Vec<(usize, bool)> {
+        rows.iter()
+            .map(|row| {
+                (
+                    row["data"]["text"].as_str().unwrap().chars().count(),
+                    row["data"].get("truncated").is_some(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_secret_split_over_two_thinking_deltas_is_redacted_and_the_block_is_capped_once() {
+        let fixture = fixture().await;
+        let secret = format!("sk-ant-api03-{}", "A".repeat(40));
+        let mut events = vec![
+            thinking("key sk-ant-"),
+            thinking(&format!("api03-{}", "A".repeat(40))),
+        ];
+        events.extend((0..60).map(|_| thinking(&format!(" {}", "y".repeat(999)))));
+
+        invoke_timed(&fixture, 1, 0.0, events, success(), false).await;
+
+        let rows = rows(&fixture);
+        assert_eq!(sizes(&rows), [(20_000, true)]);
+        let stored = rows[0]["data"]["text"].as_str().unwrap();
+        assert!(!stored.contains(&secret));
+        assert!(stored.starts_with("key [REDACTED]"), "{}", &stored[..40]);
+    }
+
+    #[tokio::test]
+    async fn thinking_is_one_row_that_a_message_end_a_tool_start_or_a_new_entity_closes() {
+        let fixture = fixture().await;
+        let mut events =
+            vec![json!({"kind": "assistant.message.started", "entity_id": "m1", "data": {}})];
+        events.extend((0..200).map(|_| thinking_of("ab", "m1")));
+        events.extend([
+            json!({"kind": "assistant.message.completed", "entity_id": "m1", "data": {}}),
+            thinking_of("second ", "m2"),
+            thinking_of("block", "m2"),
+            json!({"kind": "tool.started", "entity_id": "t1", "data": {"tool": "Bash"}}),
+            thinking_of("third", "m3"),
+            thinking_of("fourth", "m4"),
+        ]);
+
+        invoke_timed(&fixture, 1, 0.0, events, success(), false).await;
+
+        let rows = rows(&fixture);
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["kind"].as_str().unwrap(),
+                    row["entity_id"].as_str().unwrap(),
+                    row["data"]["text"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        let first = "ab".repeat(200);
+        assert_eq!(
+            seen,
+            [
+                ("assistant.message.started", "m1", ""),
+                ("assistant.reasoning.delta", "m1", first.as_str()),
+                ("assistant.message.completed", "m1", ""),
+                ("assistant.reasoning.delta", "m2", "second block"),
+                ("tool.started", "t1", ""),
+                ("assistant.reasoning.delta", "m3", "third"),
+                ("assistant.reasoning.delta", "m4", "fourth"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn long_thinking_is_written_each_second_and_keeps_all_text() {
+        let fixture = fixture().await;
+        let events = (0..10).map(|i| thinking(&i.to_string())).collect();
+
+        invoke_timed(&fixture, 1, 0.5, events, success(), false).await;
+
+        let rows = rows(&fixture);
+        let texts: Vec<&str> = rows
+            .iter()
+            .map(|row| row["data"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["012", "34", "56", "78", "9"]);
+        assert!(
+            rows.iter()
+                .all(|row| row["data"].get("truncated").is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_thinking_cap_counts_across_writes_with_one_marker() {
+        let fixture = fixture().await;
+        let events = (0..10).map(|_| thinking(&"t".repeat(3_000))).collect();
+
+        invoke_timed(&fixture, 1, 2.0, events, success(), false).await;
+
+        let sizes = sizes(&rows(&fixture));
+        assert_eq!(sizes.iter().map(|size| size.0).sum::<usize>(), 20_000);
+        let marked: Vec<bool> = sizes.iter().map(|size| size.1).collect();
+        assert_eq!(marked, [false, false, false, false, false, true]);
+    }
+
+    #[tokio::test]
+    async fn thinking_at_the_cap_has_no_marker_until_more_arrives() {
+        let exact = fixture().await;
+        let events = vec![thinking(&"a".repeat(20_000))];
+
+        invoke_timed(&exact, 1, 2.0, events, success(), false).await;
+
+        assert_eq!(sizes(&rows(&exact)), [(20_000, false)]);
+
+        let excess = fixture().await;
+        let events = vec![thinking(&"a".repeat(19_999)), thinking("a"), thinking("b")];
+
+        invoke_timed(&excess, 2, 2.0, events, success(), false).await;
+
+        assert_eq!(sizes(&rows(&excess)), [(20_000, false), (0, true)]);
+    }
+
+    #[tokio::test]
+    async fn thinking_over_twice_the_cap_is_held_bounded_and_marked_truncated() {
+        let fixture = fixture().await;
+        let events = vec![thinking(&"h".repeat(500_000)), thinking("dropped")];
+
+        invoke_timed(&fixture, 1, 0.0, events, success(), false).await;
+
+        assert_eq!(sizes(&rows(&fixture)), [(20_000, true)]);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_or_a_failed_result_writes_the_pending_thinking_and_text() {
+        type Delta = fn(&str) -> Value;
+        let deltas: [(&str, Delta); 2] = [
+            ("assistant.reasoning.delta", thinking),
+            ("assistant.text.delta", |part| text(part, None)),
+        ];
+        let failed = DriverResult::new(DriverOutcome::RequestFatal, "", "", "boom", "boom");
+        for (kind, delta) in deltas {
+            let fixture = fixture().await;
+            let events = vec![delta("cancel "), delta("tail")];
+            let cancelled = invoke_timed(&fixture, 1, 0.0, events, success(), true).await;
+            let events = vec![delta("before "), delta("failure")];
+            let result = invoke_timed(&fixture, 2, 0.0, events, failed.clone(), false).await;
+
+            assert_eq!(cancelled.outcome, DriverOutcome::Cancelled);
+            assert_eq!(result, failed);
+            let rows = rows(&fixture);
+            assert_eq!(
+                kinds_and_text(&rows),
+                [pair(kind, "cancel tail"), pair(kind, "before failure")]
+            );
+            assert_eq!(
+                (rows[0]["attempt"].clone(), rows[1]["attempt"].clone()),
+                (json!(1), json!(2))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn alternating_text_and_thinking_keep_their_order_and_telemetry_splits_neither() {
+        let fixture = fixture().await;
+        let usage = |input: i64| json!({"kind": "telemetry.updated", "data": {"input": input}});
+        let events = vec![
+            text("t1a", Some("m1")),
+            usage(10),
+            text("t1b", Some("m1")),
+            thinking_of("r1a", "m1"),
+            usage(20),
+            thinking_of("r1b", "m1"),
+            text("t2", Some("m1")),
+            json!({"kind": "tool.started", "entity_id": "tool-1", "data": {"tool": "Read"}}),
+            text("t3", Some("m2")),
+        ];
+
+        invoke_timed(&fixture, 1, 0.0, events, success(), false).await;
+
+        let rows = rows(&fixture);
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row["kind"].as_str().unwrap(),
+                    row["entity_id"].as_str().unwrap(),
+                    row["data"]["text"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("telemetry.updated", "", None),
+                ("assistant.text.delta", "m1", Some("t1at1b")),
+                ("telemetry.updated", "", None),
+                ("assistant.reasoning.delta", "m1", Some("r1ar1b")),
+                ("assistant.text.delta", "m1", Some("t2")),
+                ("tool.started", "tool-1", None),
+                ("assistant.text.delta", "m2", Some("t3")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_process_group_that_cannot_be_stored_is_logged_and_the_run_succeeds() {
+        let fixture = fixture().await;
+        fixture
+            .db
+            .write(|tx| {
+                tx.execute(
+                    "CREATE TRIGGER no_pgid BEFORE UPDATE OF pgid ON jobs BEGIN SELECT RAISE(FAIL, 'no job row'); END",
+                    [],
+                )
+            })
+            .await
+            .unwrap();
+        let driver = Arc::new(Scripted {
+            pid: Some(1234),
+            ..Arc::try_unwrap(Scripted::new(Vec::new(), success()))
+                .ok()
+                .unwrap()
+        });
+        let (_guard, events) = capture_logs();
+
+        let (result, _, _) = invoke(&fixture, driver, false).await;
+
+        assert_eq!(result, success());
+        assert!(events.lock().unwrap().iter().any(|event| {
+            event.level == tracing::Level::WARN
+                && event.field("message") == "Worker process group not recorded"
+        }));
+    }
+
+    /// The events of one library run that the golden transcript records.
+    fn library_events(secret: &str) -> Vec<Value> {
+        let message = || Some("msg-1".to_owned());
+        let tool = |id: &str| Some(id.to_owned());
+        let mut events = vec![Event::message_started(message())];
+        events.extend((0..12).map(|i| Event::reasoning_delta(format!("step {i}. "), message())));
+        events.extend([
+            Event::reasoning_delta(format!("the key is {secret} "), message()),
+            Event::reasoning_delta("then run it.", message()),
+            Event::text_delta("Reading ", message()),
+            Event::text_delta("the file.", message()),
+            Event::message_completed(message()),
+            Event::tool_started(
+                "Read",
+                Activity::ToolCall,
+                json!({"path": "src/app.py"}),
+                tool("tool-1"),
+            ),
+            Event::tool_completed(
+                "Read",
+                ToolStatus::Completed,
+                json!("print('hi')\n"),
+                tool("tool-1"),
+            ),
+            Event::tool_started(
+                "Cat",
+                Activity::Command,
+                json!({"path": "big.log", "password": "hunter2"}),
+                tool("tool-2"),
+            ),
+            Event::tool_completed(
+                "Cat",
+                ToolStatus::Completed,
+                json!("0123456789".repeat(2_500)),
+                tool("tool-2"),
+            ),
+            Event::tool_started(
+                "Bash",
+                Activity::Command,
+                json!({"command": ["echo", {"env": format!("token={secret}")}]}),
+                None,
+            ),
+            Event::tool_completed(
+                "Bash",
+                ToolStatus::Error,
+                json!({"stderr": format!("denied {secret}"), "code": 1}),
+                None,
+            ),
+            Event::file_changed(
+                "src/app.py",
+                FileChange::Modified,
+                Evidence::Reported,
+                tool("file-1"),
+            ),
+            Event::notice("error", "rate limited, retrying", None),
+            Event::notice("info", "resumed", None),
+            Event::usage_updated(Usage {
+                input: Some(120),
+                output: Some(45),
+                context_used: Some(165),
+                context_window: Some(200_000),
+                ..Usage::default()
+            }),
+        ]);
+        events.iter().filter_map(event_dict).collect()
+    }
+
+    const GOLDEN: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../server/web/src/transcript/fixtures/recorded.jsonl"
+    ));
+
+    /// The rows without their time, after a check that each time is an integer.
+    fn without_time(mut rows: Vec<Value>) -> Vec<Value> {
+        for row in &mut rows {
+            let ts = row.as_object_mut().unwrap().remove("ts");
+            assert!(ts.is_some_and(|ts| ts.is_u64()), "{row}");
+        }
+        rows
+    }
+
+    fn golden_rows() -> Vec<Value> {
+        without_time(
+            GOLDEN
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect(),
+        )
+    }
+
+    fn golden_result() -> DriverResult {
+        let mut result = success();
+        result.cost_usd = Some(0.0123);
+        result.num_turns = Some(3);
+        result
+    }
+
+    /// Every row of the golden transcript except the last one, which the attempt loop writes.
+    #[tokio::test]
+    async fn the_recorded_events_match_the_golden_transcript() {
+        let fixture = fixture().await;
+        let secret = format!("sk-ant-api03-{}", "A".repeat(40));
+        let time = Arc::new(StdMutex::new(0.0));
+        let driver = Scripted::new(
+            library_events(&secret)
+                .into_iter()
+                .map(|row| (0, row))
+                .collect(),
+            golden_result(),
+        );
+        // Each reading of the time is a quarter of a second later than the one before it.
+        let invocation =
+            Invocation::new(fixture.db.clone(), driver).with_clock(Arc::new(move || {
+                let mut time = time.lock().unwrap();
+                *time += 0.25;
+                *time
+            }));
+        let mut params =
+            InvocationParams::new("j1", 1, TargetConfig::new("primary", "codex"), "test", ".");
+        params.supports_streaming = true;
+
+        invocation
+            .run_target_invocation(Arc::new(StdMutex::new(Vec::new())), params)
+            .await;
+
+        let mut golden = golden_rows();
+        assert_eq!(golden.pop().unwrap()["kind"], json!("attempt.finished"));
+        assert_eq!(without_time(rows(&fixture)), golden);
+        assert!(golden.iter().any(|row| row["data"]["truncated"] == true));
+        assert!(!GOLDEN.contains(&secret));
+    }
+
+    #[tokio::test]
+    async fn the_attempt_loop_ends_the_stream_with_the_golden_finished_row() {
+        let drivers = ScriptedDrivers::new(vec![Step::new(golden_result())]);
+        let job = harness::Fixture::new(drivers, vec![target_with("primary", "codex")]).await;
+
+        let ran = job.go().await;
+
+        assert_eq!(ran.state(), "succeeded");
+        let content = std::fs::read_to_string(job.database().stream_path(&ran.job_id)).unwrap();
+        let rows = without_time(
+            content
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect(),
+        );
+        assert_eq!(rows.last(), golden_rows().last());
     }
 
     #[tokio::test]

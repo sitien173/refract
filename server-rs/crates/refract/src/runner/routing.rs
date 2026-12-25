@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/routing.py`: the route order of one job. A strategy picks the base order and
+//! The route order of one job. A strategy picks the base order and
 //! the quota gate demotes full providers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -255,8 +255,6 @@ impl Router {
     }
 
     /// The order the job tries its targets in, or `None` when the job is cancelled before or during the reads.
-    ///
-    /// The arguments follow `route` of `routing.py`.
     #[allow(clippy::too_many_arguments)]
     pub async fn route(
         &self,

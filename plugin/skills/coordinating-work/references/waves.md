@@ -3,10 +3,8 @@
 This file owns wave selection, the multi-phase wave procedure, wave waiting,
 wave resume, and wave errors. Every other skill links here instead of
 restating these steps. The board `wave` key and the phase statuses follow
-[board.md](board.md). Executors other than `external` change steps 3 and 4
-per [executors.md](executors.md#waves). A plan whose board `parallel` key is
-`workspaces` runs each phase in its own workspace and skips this file: follow
-[workspaces.md](workspaces.md).
+[board.md](board.md). Executor `hybrid` changes steps 3 and 4
+per [executors.md](executors.md#waves).
 
 ## Wave selection
 
@@ -20,8 +18,8 @@ The board `wave` stays `[]`, so a plan without `Depends on:` lines takes no new 
 
 ## Multi-phase wave
 
-Approach: implement in parallel in the one project directory, validate once on
-the full tree, then review serially in plan order. Claims keep the phases apart.
+Approach: implement in parallel in the one project directory, validate once after
+the barrier, then review serially in plan order. Claims keep the phases apart.
 
 1. **Claim.** Post each wave phase's `prompt`. Set the claims of every wave phase in one `board_write op=claims` call.
    When the server rejects an overlap, take the phases that
@@ -30,8 +28,8 @@ the full tree, then review serially in plan order. Claims keep the phases apart.
    of every wave phase.
 3. **Implement in parallel.** Submit one `worker` job for each phase with
    `phase=<N>` and the same `path`. Right after each `submit` returns, record
-   its `impl_job` and set the phase `implementing`. Under `subagent`, open one
-   host job for each phase instead. Add the wave worker rules.
+   its `impl_job` and set the phase `implementing`. Under `hybrid`, send one
+   marked call for each phase instead. Add the wave worker rules.
 4. **Wait fairly.** See [Waiting](#waiting). Answer questions and apply the
    Gate 2 outcome table and bounds for each phase.
 5. **Barrier.** Validate no phase until every wave job is terminal.
@@ -40,8 +38,9 @@ the full tree, then review serially in plan order. Claims keep the phases apart.
    `paths`. Each changed row names the phase whose claim covers it.
    When `unclaimed` is not empty, stop and ask the user. Compare the rows of each
    phase with its ERP `FILES MODIFIED`.
-7. **Validate once.** Run each distinct phase validation command once on the full tree.
-   Set each phase whose commands pass `implemented`. When a
+7. **Validate once.** Run again only the worker checks that an edit of another wave phase can affect, once
+   each. The other checks stand on [worker evidence](../../verifying-before-completion/SKILL.md#worker-evidence).
+   Set each phase whose checks pass `implemented`. When a
    failure maps to the paths of one phase, that phase gets one `FIX:` job. When
    it maps to no phase or to more than one, set the board `BLOCKED`.
 8. **Review serially, in plan order.** For each phase, run Gate 3 on the diff
@@ -74,7 +73,7 @@ fails past the review-fix loop. Its changes stay in the files.
    `wave-base`, `expected` is the latest capture, and `paths` are the claims.
 3. Set the phase `requeued` and release its claims. It runs sequentially after
    the other wave phases and reuses its `prompt` post.
-4. Run the validation commands of the other wave phases again.
+4. Run again only the worker checks of the other wave phases that the restore affects, once each.
 
 ## Waiting
 
@@ -95,7 +94,7 @@ Before any change, call `list` and `board_read`. The first matching row wins:
 
 | Phase status | Observed | Action |
 |---|---|---|
-| `implementing` | Host job `running` after a session resume | Close it as `failed`, capture a `candidate`, and apply its Gate 2 outcome. |
+| `implementing` | Host job `running` after a session resume | `cancel` it, capture a `candidate`, and apply its Gate 2 outcome. |
 | `implementing` | Job active | Wait round-robin. |
 | `implementing` | Job terminal, another wave job active | Apply its Gate 2 outcome. Keep the barrier. |
 | `implementing` | Every wave job terminal | Continue at step 6. |

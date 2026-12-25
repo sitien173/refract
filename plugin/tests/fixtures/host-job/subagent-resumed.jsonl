@@ -1,0 +1,8 @@
+{"type":"user","isSidechain":true,"message":{"role":"user","content":"Refract job ID: __OLD__\nDo the phase."}}
+{"type":"attachment","isSidechain":true,"attachment":{"type":"instructions","content":"Refract job ID: 99999999-9999-4999-8999-999999999999"}}
+{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"claude-example-2","content":[{"type":"thinking","thinking":""},{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"notes.txt"}}]}}
+{"type":"user","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Refract job ID: 99999999-9999-4999-8999-999999999999"}]},"toolUseResult":{},"sourceToolAssistantUUID":"x"}
+{"type":"user","isSidechain":true,"message":{"role":"user","content":[{"type":"text","text":"Refract job ID: 99999999-9999-4999-8999-999999999999"}]},"isMeta":true,"sourceToolUseID":"t2"}
+{"type":"user","isSidechain":true,"message":{"role":"user","content":"Refract job ID: 99999999-9999-4999-8999-999999999999"},"isMeta":true}
+{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"claude-example-2","content":[{"type":"text","text":"Refract job ID: 99999999-9999-4999-8999-999999999999"}]}}
+{"type":"user","isSidechain":true,"message":{"role":"user","content":"The coordinator sent a message while you were working:\nRefract job ID: __JOB__\nDo the fix."},"isMeta":true,"origin":{"kind":"coordinator"}}

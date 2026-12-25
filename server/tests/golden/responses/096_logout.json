@@ -1,0 +1,14 @@
+{
+  "kind": "http",
+  "name": "096_logout",
+  "request": {
+    "body": {},
+    "method": "POST",
+    "path": "/dashboard/api/logout"
+  },
+  "response": {
+    "body": null,
+    "content_type": null,
+    "status": 204
+  }
+}

@@ -14,7 +14,7 @@ This skill owns plan structure. Load `coordinating-work` first.
 - Do not call `list` or `submit` while authoring.
 - Do not hard-code a default profile, target, model, or provider. Record a
   profile only when the user pins one.
-- Every path, criterion, and command is exact and checkable. Each `Verification Checks` command must exist today and pass
+- Every path, criterion, and command is exact and checkable. Each `Final Checks` command must exist today and pass
   at the plan `base`. When one fails, the first phase repairs the baseline; otherwise every later evidence gate proves nothing.
   `Worker Checks` have no plan baseline, because they can name files that the phase creates.
 
@@ -25,21 +25,19 @@ This skill owns plan structure. Load `coordinating-work` first.
 2. **Inputs.** Require a confirmed `DESIGN.md`; without one, offer
    `brainstorming` and stop.
 3. **Scope & Baseline.** Read `DESIGN.md` and only enough code to name exact files and reuse targets. Send `refract:scout` for a wide search.
-   Run the verification commands on the current files, which become the plan `base`, and record their baseline results.
+   Run the `Final Checks` commands once on the current files, which become the plan `base`, and record their baseline results.
 4. **Phase.** Divide work into outcome-based phases of two to four related
    tasks that one implementation job can safely own; smaller work is one phase.
 5. **Depend.** A missing `Depends on:` line means the phase depends on the previous phase. Mark phases independent
    only when their `Files:` lists are disjoint and neither needs an API, schema, or fixture the other creates. Shared files such as
    lockfiles or `CHANGELOG.md` force a dependency. Reject cycles and unknown phase numbers.
 6. **Detail.** Fill the plan header and phase template below. Done when each phase
-   has exact files, preserved invariants, observable criteria, reviewer checks, worker checks, and verification checks,
+   has exact files, preserved invariants, observable criteria, reviewer checks, and worker checks, the plan has its `Final Checks`,
    and the draft passes [plan-checks.md](references/plan-checks.md).
 7. **Commit.** Specify one Conventional Commit message for the completed plan, or `none`.
-   The optional end commit is the only Git write of a plan. Add `**Parallel:** workspaces` only when the user asks
-   for it and the Executor is `external`: each phase then runs in its own [workspace](../coordinating-work/references/workspaces.md).
+   The optional end commit is the only Git write of a plan.
 8. **Write.** Create `PLAN.md`. Create the board with `board_write op=create`, one phase for each plan phase
-   with its `Files` and `Depends on`, and write the [initial values](../coordinating-work/references/board.md#initial-values),
-   with the state key `parallel` set to `workspaces` when the header says so.
+   with its `Files` and `Depends on`, and write the [initial values](../coordinating-work/references/board.md#initial-values).
    In a Git project, record the paths that `git status --porcelain` lists in `base_dirty`.
    Capture the plan `base` checkpoint. Without the daemon, write `PLAN.md` only and tell the user "Start `refract serve`".
 9. **Follow up.** Never start execution with an implicit default. Ask the Executor, quality review gate, worker
@@ -60,7 +58,6 @@ convert it to folder layout before execution.
 **Design:** [DESIGN.md](DESIGN.md)
 **Context key:** `<slug>`
 **Commit:** `type(scope): concise plan outcome` | `none`
-**Parallel:** workspaces (optional; omit for wave mode)
 
 ## Outcome & Scope
 <overall goal, preserved invariants, and out-of-scope boundaries>
@@ -85,6 +82,7 @@ convert it to folder layout before execution.
 - <risk or requirement to inspect>
 **Worker Checks:**
 - `<exact command for the tests of the phase files, or a build whose output the phase keeps in the project>`
-**Verification Checks:**
-- `<exact command, including the full test suite>`
+
+**Final Checks:**
+- `<exact command for each full suite, lint, type, and bundle check of the plan>`
 ```

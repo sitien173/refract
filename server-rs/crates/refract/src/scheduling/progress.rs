@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/progress.py`: in-memory Coordinator progress snapshots per repository.
+//! In-memory Coordinator progress snapshots per repository.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -20,7 +20,7 @@ pub fn now_secs() -> f64 {
 }
 
 /// The comparison key of a repository path. It is pure string work, case normalized on Windows, and it never
-/// touches the file system. It ports `repo_compare_key` of `api/http/repos.py`.
+/// touches the file system.
 pub fn repo_compare_key(path: &str) -> String {
     if path.is_empty() || path == REMOVED_WORKTREES_GROUP {
         return path.to_owned();

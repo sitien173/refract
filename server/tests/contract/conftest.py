@@ -344,9 +344,8 @@ class ContractDaemon:
         if self.process is not None and self.process.poll() is None:
             return
         command = refract_command()
-        if os.environ.get("REFRACT_BIN"):
-            # The fake CLIs run "refract ask", which must be the CLI under test and not the one in server/.venv.
-            _install_refract_launcher(self.bin_dir, command[0])
+        # The fake CLIs run "refract ask", which must be the CLI under test and not an installed one.
+        _install_refract_launcher(self.bin_dir, command[0])
         log_handle = self.log_file.open("ab")
         try:
             self.process = subprocess.Popen(

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/instructions.py`: the progress-steps instruction for one attempt and the
+//! The progress-steps instruction for one attempt and the
 //! run folder that carries it.
 
 use std::path::{Path, PathBuf};
@@ -72,7 +72,7 @@ mod tests {
             .collect()
     }
 
-    /// Port of `test_steps_instruction_meets_size_and_content_contract`.
+    /// The steps instruction meets its size and content contract.
     #[test]
     fn steps_instruction_meets_size_and_content_contract() {
         assert!(!STEPS_INSTRUCTION.is_empty() && STEPS_INSTRUCTION.len() < 1_000);

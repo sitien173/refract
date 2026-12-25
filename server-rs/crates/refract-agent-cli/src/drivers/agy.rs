@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_drivers/agy.py`: the Agy CLI driver. It reads stream-json on stdout, finds the
+//! The Agy CLI driver. It reads stream-json on stdout, finds the
 //! session ID in a temporary log file, and sends the prompt on stdin.
 
 use std::collections::{HashMap, VecDeque};
@@ -546,7 +546,6 @@ mod tests {
     use crate::events::Event;
     use crate::types::Usage;
 
-    /// Port of `test_agy_tool_start_and_completion_map_to_the_same_entity_id` of `test_drivers.py`.
     #[test]
     fn agy_tool_start_and_completion_map_to_the_same_entity_id() {
         let mut parser = AgyParser::new(None);

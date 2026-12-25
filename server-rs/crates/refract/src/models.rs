@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/models.py`: the public structured models of the Refract daemon.
+//! The public structured models of the Refract daemon.
 
 use std::fmt;
 use std::str::FromStr;

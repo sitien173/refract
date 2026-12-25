@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_drivers/__init__.py`: the built-in backend drivers.
+//! The built-in backend drivers.
 
 pub mod agy;
 pub mod claude;

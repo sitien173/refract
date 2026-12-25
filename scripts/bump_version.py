@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-SOURCE = "server/pyproject.toml"
+SOURCE = "server-rs/crates/refract/Cargo.toml"
 V = r"(?P<v>\d+\.\d+\.\d+)"
 EOL = r"(?=\r?$)"
 SHARED = rf"^<!-- refract-shared-version: {V} -->{EOL}"
@@ -15,8 +15,7 @@ JSON = rf'^\s*"version": "{V}"'
 CARGO = rf'^\[package\]{EOL}\r?\n(?:(?!\[)[^\r\n]*\r?\n)*?version = "{V}"{EOL}'
 
 TARGETS = [
-    (SOURCE, rf'^version = "{V}"{EOL}'),
-    ("server/uv.lock", rf'^name = "refract"\r?\nversion = "{V}"{EOL}'),
+    (SOURCE, CARGO),
     (".claude-plugin/marketplace.json", JSON),
     ("plugin/.claude-plugin/plugin.json", JSON),
     ("README.md", rf"^# Refract {V}{EOL}"),
@@ -25,7 +24,6 @@ TARGETS = [
     ("plugin/shared/erp.md", SHARED),
     ("plugin/shared/notes-template.md", SHARED),
     ("plugin/shared/worker-contract.md", SHARED),
-    ("server-rs/crates/refract/Cargo.toml", CARGO),
     ("server-rs/crates/refract-agent-cli/Cargo.toml", CARGO),
     # A file with more than one version has one target for each.
     ("server-rs/Cargo.lock", rf'^name = "refract"\r?\nversion = "{V}"{EOL}'),

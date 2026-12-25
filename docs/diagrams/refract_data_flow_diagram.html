@@ -41,7 +41,7 @@
     <div class="diagram-container">
     <svg viewBox="0 0 840 332" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="refract_data_flow_diagram-title refract_data_flow_diagram-desc">
       <title id="refract_data_flow_diagram-title">Refract job data flow</title>
-      <desc id="refract_data_flow_diagram-desc">The Coordinator posts the phase prompt to the plan board and submits a job with an agent, a prompt, and a phase. The daemon resolves the profile to targets, queues the job, and runs a worker CLI. The worker reads its prompt from the board, posts notes and its journal, and can ask the Coordinator a question. The daemon settles each attempt, retries or falls back to the next target inside the same job when the attempt is replay-safe, and the Coordinator collects the result with wait and reviews a checkpoint diff.</desc>
+      <desc id="refract_data_flow_diagram-desc">The Coordinator posts the phase prompt to the plan board and submits a job with an agent, a prompt, and a phase. The daemon resolves the profile to targets, queues the job, and runs a worker CLI. The worker reads its prompt from the board, posts its notes, and can ask the Coordinator a question. The daemon settles each attempt, retries or falls back to the next target inside the same job when the attempt is replay-safe, and the Coordinator collects the result with wait and reviews a checkpoint diff.</desc>
       <defs>
         <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="11" cy="11" r="0.8" fill="#2d3142" fill-opacity="0.10"/></pattern>
         <marker id="arr-muted" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6 Z" fill="#4f5d75"/></marker>

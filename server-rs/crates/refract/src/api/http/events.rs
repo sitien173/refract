@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/events.py`: `GET /dashboard/api/events`, the hub signals as server-sent events.
+//! `GET /dashboard/api/events`, the hub signals as server-sent events.
 //!
 //! The stream sends `: connected` first, then one `data: {"job_id", "kind"}` frame for each hub signal, and `: keepalive` after 15 seconds
 //! with no signal. A subscriber that fell more than the backlog behind gets one `resync` frame: the client must read

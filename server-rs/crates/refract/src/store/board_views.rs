@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/board_views.py`: read-only views of a plan board: phases, posts, debt rows, and checkpoint rows.
+//! Read-only views of a plan board: phases, posts, debt rows, and checkpoint rows.
 
 use std::collections::BTreeMap;
 
@@ -75,8 +75,4 @@ pub struct CheckpointView {
     pub files: i64,
     pub bytes: i64,
     pub created_at: String,
-    /// `checkout` or `workspace`.
-    pub source: String,
-    /// The paths that a workspace checkpoint covers; None when no scope was recorded.
-    pub paths: Option<Vec<String>>,
 }

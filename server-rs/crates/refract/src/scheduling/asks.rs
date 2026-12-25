@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/asks.py`: the Coordinator ask registry. Per-job tokens stay in memory.
+//! The Coordinator ask registry. Per-job tokens stay in memory.
 //! Question and answer state lives in the database.
 //!
 //! A cancelled `ask` call cannot leave an open question behind: the work runs in its own task, and that task
@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -77,6 +78,20 @@ struct Token {
     attempt_id: Option<i64>,
     /// Above 0 for a host token: each use moves the deadline to now plus `lease_s`.
     lease_s: f64,
+    /// The session transcript of a host job. Its sub-agent transcripts also renew the lease. It stays in memory.
+    transcript: OnceLock<PathBuf>,
+    /// The deadlines for which the transcripts were read: before the end, and at the end.
+    checked: Mutex<(Option<f64>, Option<f64>)>,
+}
+
+/// How long before its end a lease reads the transcripts, at most.
+const LEASE_CHECK_MARGIN_S: f64 = 5.0;
+
+/// A lease whose transcripts are due for a read.
+pub struct LeaseCheck {
+    job_id: String,
+    bound: Arc<Token>,
+    pub transcript: PathBuf,
 }
 
 impl Token {
@@ -186,18 +201,79 @@ impl AskRegistry {
                 deadline: Mutex::new(deadline),
                 attempt_id,
                 lease_s: lease_s.max(0.0),
+                transcript: OnceLock::new(),
+                checked: Mutex::new((None, None)),
             }),
         );
         value
     }
 
-    /// The jobs whose host token lease has run out and that the runtime has not closed yet.
+    /// Let the sub-agent transcripts of the session transcript `path` renew the lease of the job.
+    pub fn watch_transcript(&self, job_id: &str, path: PathBuf) {
+        if let Some(bound) = locked(&self.tokens).get(job_id) {
+            let _ = bound.transcript.set(path);
+        }
+    }
+
+    /// The leases whose transcripts are due for a read: once shortly before the end, and once at the end.
+    pub fn lease_checks(&self) -> Vec<LeaseCheck> {
+        let now = (self.clock)();
+        let mut due = Vec::new();
+        for (job_id, bound) in locked(&self.tokens).iter() {
+            let (Some(transcript), Some(deadline)) = (bound.transcript.get(), bound.deadline())
+            else {
+                continue;
+            };
+            if now < deadline - (bound.lease_s / 4.0).min(LEASE_CHECK_MARGIN_S) {
+                continue;
+            }
+            let mut checked = locked(&bound.checked);
+            let slot = if now >= deadline {
+                &mut checked.1
+            } else {
+                &mut checked.0
+            };
+            if *slot == Some(deadline) {
+                continue;
+            }
+            *slot = Some(deadline);
+            due.push(LeaseCheck {
+                job_id: job_id.clone(),
+                bound: bound.clone(),
+                transcript: transcript.clone(),
+            });
+        }
+        due
+    }
+
+    /// Move the deadline to the lease after an activity that was `age_s` seconds ago. It never moves back.
+    pub fn renew_from_activity(&self, check: &LeaseCheck, age_s: f64) {
+        if !self.token_is(&check.job_id, &check.bound) {
+            return;
+        }
+        let renewed = (self.clock)() - age_s.max(0.0) + check.bound.lease_s;
+        if check
+            .bound
+            .deadline()
+            .is_some_and(|deadline| renewed > deadline)
+        {
+            check.bound.set_deadline(Some(renewed));
+        }
+    }
+
+    /// The jobs whose host token lease has run out and that the runtime has not closed yet. A lease with a transcript
+    /// ends only after [`AskRegistry::lease_checks`] has read it at this end.
     pub fn expired_jobs(&self) -> Vec<String> {
         let now = (self.clock)();
         locked(&self.tokens)
             .iter()
             .filter(|(_, bound)| {
-                bound.lease_s > 0.0 && bound.deadline().is_some_and(|deadline| now >= deadline)
+                bound.lease_s > 0.0
+                    && bound.deadline().is_some_and(|deadline| {
+                        now >= deadline
+                            && (bound.transcript.get().is_none()
+                                || locked(&bound.checked).1 == Some(deadline))
+                    })
             })
             .map(|(job_id, _)| job_id.clone())
             .collect()
@@ -1221,8 +1297,6 @@ mod tests {
             "Job job-a is in terminal state 'succeeded'."
         );
     }
-
-    // ---- tests/scheduling/test_fix_cycle1.py and test_fix_cycle2.py: the registry cases ----
 
     use crate::runtime::test_support::{eventually, park_writer};
 

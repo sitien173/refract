@@ -1,6 +1,6 @@
 # Refract 5.0.8
 
-[![tests](https://github.com/sitien173/refract/actions/workflows/server.yml/badge.svg)](https://github.com/sitien173/refract/actions/workflows/server.yml)
+[![tests](https://github.com/sitien173/refract/actions/workflows/server-rs.yml/badge.svg)](https://github.com/sitien173/refract/actions/workflows/server-rs.yml)
 
 [![Validate](https://github.com/sitien173/refract/actions/workflows/plugin.yml/badge.svg)](https://github.com/sitien173/refract/actions/workflows/plugin.yml)
 
@@ -8,14 +8,14 @@
 
 Plan with one coding agent, implement and review with others.
 
-Refract runs coding work through three gates: **Plan, Execute, Review**. Your interactive agent acts as the Coordinator. It brainstorms and plans with you, hands implementation and independent review to worker CLIs, and keeps ownership of every checkpoint, the optional end commit, and every verification step.
+Refract runs coding work through three gates: **Plan, Execute, Review**. Your interactive agent acts as the Coordinator. It brainstorms and plans with you, hands implementation to a host agent or a worker CLI and independent review to worker CLIs, and keeps ownership of every checkpoint, the optional end commit, and every verification step.
 
 ## Overview
 
 Refract has two parts:
 
 - **Plugin** in [`plugin/`](plugin): skills, slash commands, and hooks for Claude Code.
-- **Server** in [`server/`](server): a local daemon that queues jobs, routes them to worker CLIs, and exposes them over MCP and a web dashboard.
+- **Server** in [`server-rs/`](server-rs): a local daemon that queues jobs, routes them to worker CLIs, and exposes them over MCP and a web dashboard.
 
 ### Architecture
 
@@ -27,11 +27,12 @@ The Coordinator calls the daemon over MCP. The dashboard calls its HTTP API. The
 
 ![Refract data flow](docs/diagrams/refract_data_flow_diagram.svg)
 
-Each job moves through six steps: submit, route, queue, run, settle, and collect. For a plan phase, the Coordinator posts the phase prompt to the board and submits the job with `phase`. The worker reads that prompt with `refract board prompt` and posts its journal to the board. The Coordinator collects the result with `wait` and reviews a checkpoint diff. When a failed attempt is replay-safe, the daemon retries it or falls back to the next target inside the same job.
+Each job moves through six steps: submit, route, queue, run, settle, and collect. For a plan phase, the Coordinator posts the phase prompt to the board and submits the job with `phase`. The worker reads that prompt with `refract board prompt` and posts its notes to the board. The Coordinator collects the result with `wait` and reviews a checkpoint diff. When a failed attempt is replay-safe, the daemon retries it or falls back to the next target inside the same job.
 
 ### Features
 
-- **Three-gate workflow.** Brainstorm a design, write a phase plan, then execute and review each phase.
+- **Three-gate workflow.** Brainstorm a design, write a phase plan, then execute and review each phase. Work that needs no plan runs directly.
+- **Host agents on the board.** By default, a Claude Code teammate or sub-agent implements each phase. The plugin hooks give it a job, so it uses the plan board like a worker CLI.
 - **Four worker backends.** Route jobs to Codex, Claude Code, Pi, or Antigravity CLIs.
 - **Agents.** Name worker roles in your profiles. The Coordinator sends the worker instructions in each prompt.
 - **Profiles with fallback.** Map each agent to an ordered list of targets. A circuit breaker skips unhealthy targets.
@@ -128,13 +129,13 @@ claude plugin marketplace add sitien173/refract
 claude plugin install refract@refract
 ```
 
-Refract applies to a session only after you run `/refract:using-refract`. That skill starts `refract serve` in the background when the daemon is not running.
+Every session then starts as Coordinator. The SessionStart hook starts `refract serve` in the background when the daemon is not running.
 
 ### 5. Run the workflow
 
 | Command | Purpose |
 | --- | --- |
-| `/refract:using-refract` | Start a Refract session: Coordinator role, Rigor routing, and the daemon. |
+| `/refract:using-refract` | Route a request: direct work or the full gate, and the skills that apply. |
 | `/refract:brainstorming <idea>` | Clarify intent and trade-offs, then write a design. |
 | `/refract:writing-plans <design>` | Turn a confirmed design into a phase plan. |
 | `/refract:executing-plans [target]` | Run one wave of phases through all three gates. |
@@ -171,7 +172,7 @@ The Coordinator sends all worker instructions in the prompt. To add an agent, ma
 
 ## Run without Refract
 
-Refract stays off in a session until you run `/refract:using-refract`. Set `REFRACT_DISABLE=1` to also turn off the session relay hooks and the job monitor:
+Set `REFRACT_DISABLE=1` to turn off Refract for a session. The SessionStart hook then tells the model to work directly, and the session relay hooks and the job monitor stay off:
 
 ```bash
 REFRACT_DISABLE=1 claude -p "Summarize this repository"
@@ -197,8 +198,8 @@ With `remote_access = true`, a client that is not loopback reaches the dashboard
 ```text
 plugin/     host plugin: skills, hooks, contract tests
 server-rs/  daemon, CLI, and MCP tools in Rust; the shipped server
-server/     Python server of the earlier releases, dashboard, and black-box tests
-server/web/ dashboard source; builds into server/src/refract/dashboard_static/app
+server/     black-box and repository tests, and the server docs
+server/web/ dashboard source; builds into server-rs/crates/refract/dashboard
 scripts/    install scripts and release tooling
 docs/       architecture diagrams and design plans
 ```
@@ -209,7 +210,8 @@ docs/       architecture diagrams and design plans
 # Rust server
 cargo test --manifest-path server-rs/Cargo.toml
 
-# Python server and black-box tests
+# Black-box and repository tests, after cargo build
+cargo build --manifest-path server-rs/Cargo.toml
 cd server && uv sync --all-extras && uv run pytest
 
 # Plugin contract tests

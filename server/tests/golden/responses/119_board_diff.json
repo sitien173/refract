@@ -1,0 +1,34 @@
+{
+  "kind": "http",
+  "name": "119_board_diff",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/boards/<uuid:7>/diff?base=<uuid:11>&target=<uuid:12>"
+  },
+  "response": {
+    "body": {
+      "changed": [
+        {
+          "binary": false,
+          "path": "docs/b.md",
+          "status": "added"
+        },
+        {
+          "binary": false,
+          "path": "other.txt",
+          "status": "added"
+        },
+        {
+          "binary": false,
+          "path": "src/a.py",
+          "status": "modified"
+        }
+      ],
+      "patch": "--- /dev/null\n+++ b/docs/b.md\n@@ -0,0 +1 @@\n+doc\n--- /dev/null\n+++ b/other.txt\n@@ -0,0 +1 @@\n+stray\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-one\n+two\n",
+      "truncated": false
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

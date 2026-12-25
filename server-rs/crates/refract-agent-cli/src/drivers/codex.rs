@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_drivers/codex.py`: the Codex CLI driver and its JSONL stream parser.
+//! The Codex CLI driver and its JSONL stream parser.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};

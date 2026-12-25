@@ -1,7 +1,7 @@
 # Gate 3 Review Procedure
 
-Executors other than `external` run these jobs per [executors.md](executors.md). Rigor `planned` skips the
-independent quality review, and Rigor `reviewed` uses the range in [rigor.md](rigor.md).
+Both Executors review through Refract `review` jobs, with the fallback of [executors.md](executors.md#fallback). Specification review and
+phase validation always run.
 
 ## Specification and verification
 
@@ -13,9 +13,9 @@ After implementation is terminal and the validated candidate exists:
    here: set the board `BLOCKED`.
 3. Check the changed paths against the claims and ERP `FILES MODIFIED`, and
    check the acceptance criteria.
-4. Apply `verifying-before-completion` to run every declared command fresh.
+4. Apply the [worker evidence](../../verifying-before-completion/SKILL.md#worker-evidence) rule to each worker check.
    Keep each command, exit status, counts, and failing lines for the reviewer.
-5. Capture a new `candidate`. When the checks changed a claimed path, review
+5. When you ran a check, capture a new `candidate`. When the check changed a claimed path, review
    the new candidate and record why in a `review` post.
 
 Any scope, requirement, or evidence failure blocks quality review and enters the review-fix loop as blocking findings.
@@ -23,8 +23,8 @@ Any scope, requirement, or evidence failure blocks quality review and enters the
 ## Independent quality review
 
 Review only what this phase changed. Submit the first `review` job for a plan with `fresh=true` and a full
-reviewer contract. Under the board `session` `fresh`, each phase has its own review session, so do the same for the
-first `review` job of each phase. Submit later review jobs prompt-only, scoped to the phase delta with:
+reviewer contract. Under the board `session` `auto`, decide per [worker-session.md](worker-session.md#modes) whether a later
+`review` job needs `fresh=true` again. Submit later review jobs prompt-only, scoped to the phase delta with:
 
 - the `patch_path` of the phase diff and the two checkpoint IDs of its range,
 - paths in FILES MODIFIED and the phase claims,
@@ -34,7 +34,7 @@ first `review` job of each phase. Submit later review jobs prompt-only, scoped t
 
 Pass `review_of` with the phase implement job ID and the ID of every `FIX:` job of the phase. A host job ID
 counts like an external job ID, and the server compares backend and model exactly. Omit job IDs that do not
-exist, such as an implement step run inline, and omit `review_of` when no job ID remains. On `agent_unrouted` whose message names `review_of`, submit the review without `review_of` and
+exist, such as for a phase that you implemented yourself, and omit `review_of` when no job ID remains. On `agent_unrouted` whose message names `review_of`, submit the review without `review_of` and
 cap Quality at `PASS_WITH_DEBT` with debt "Quality reviewed by the worker's model", owner `user`. For
 any other `agent_unrouted`, follow [tool-contract.md](tool-contract.md) and do not cap Quality.
 
@@ -49,6 +49,12 @@ Gate 3.
 
 Review through a read-only target. Capture again afterwards, confirm an empty diff against the reviewed candidate, and record the triage and the statuses in a `review` post. Post no copy of the reviewer reply: the server stores a succeeded review job reply as its `result` post.
 
+## Disabled quality review
+
+With the board `quality_review` `off`, submit no quality review. Record Quality as `PASS_WITH_DEBT` with debt
+"Quality review disabled by the user", owner `user`. Never record `PASS`, and record the skipped review in a `review` post.
+The review-fix loop stays for specification findings.
+
 ## Review-fix loop
 
 Triage the findings of every review per [review-findings.md](review-findings.md#triage). When triage
@@ -58,7 +64,7 @@ accepts a blocking finding:
 2. Submit one `FIX:` `worker` job on the plan `session` with `phase=<N>`, listing only the findings, allowed paths,
    the tests for the findings as affected checks, and the absolute path of `<plugin-root>/shared/worker-contract.md`.
    Add any build whose output the fix must keep current as the last step, and allow its output paths.
-3. Capture a `candidate` after the job. Run the affected checks fresh.
+3. Capture a `candidate` after the job. Apply the worker evidence rule to the affected checks. Do not run the full suite here.
 4. Read the fix delta, from the `candidate` before the job to the one after it, against each finding and act on the first matching rule:
 
 | Finding or fix | Action |
@@ -86,8 +92,7 @@ workflow requires it.
 
 After both reviews pass and no job is active:
 
-1. When a fix cycle ran, run every declared command fresh once. Post the
-   evidence as a `review` post.
+1. Post the check evidence, with the source of each run, as a `review` post.
 2. Record the last passing candidate as the phase `impl_checkpoint`, and set the
    phase `done` with its `summary` in one `board_write op=phase`.
 3. Release the phase claims with `board_write op=release`.

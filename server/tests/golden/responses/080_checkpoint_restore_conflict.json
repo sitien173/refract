@@ -1,0 +1,23 @@
+{
+  "kind": "mcp",
+  "name": "080_checkpoint_restore_conflict",
+  "request": {
+    "arguments": {
+      "expected": "<uuid:11>",
+      "op": "restore",
+      "path": "<PLAIN>",
+      "slug": "golden",
+      "target": "<uuid:11>"
+    },
+    "tool": "checkpoint"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_state",
+      "message": "Paths changed since the expected checkpoint: docs/b.md, other.txt, src/a.py.",
+      "next_action": "Capture a new checkpoint and pass it as expected, or limit paths to the files to restore."
+    },
+    "has_structured": false,
+    "is_error": true
+  }
+}

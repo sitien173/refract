@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/profile_issues.py`: a bad entry or a broken profile is recorded, not raised.
+//! A bad entry or a broken profile is recorded, not raised.
 //!
 //! An entry issue removes one agent from one profile. A profile issue removes a profile and each profile
 //! that extends it. The loader keeps the rest.
@@ -198,7 +198,6 @@ pub(crate) fn inherit_entry_issues(
         .collect()
 }
 
-/// Translations of the cases of `server/tests/test_profile_issues.py`.
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

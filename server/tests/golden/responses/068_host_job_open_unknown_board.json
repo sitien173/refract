@@ -1,0 +1,29 @@
+{
+  "kind": "http",
+  "name": "068_host_job_open_unknown_board",
+  "request": {
+    "body": {
+      "agent": "worker",
+      "model": "sonnet",
+      "path": "<PLAIN>",
+      "phase": 2,
+      "plan": "no-such-board",
+      "prompt": "Do phase 2.",
+      "role": "worker",
+      "session_id": "",
+      "transcript_path": ""
+    },
+    "method": "POST",
+    "path": "/host-jobs/open"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "error": "No board named 'no-such-board' exists in this project.",
+      "recovery": "Create the board with board_write op=create, then pass its slug as session.",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 400
+  }
+}

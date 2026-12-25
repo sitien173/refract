@@ -113,13 +113,23 @@ it("explains a queued cancellation differently from a running one", async () => 
   expect(screen.getByRole("alertdialog")).toHaveTextContent("A running job may take time to stop.");
 });
 
-it("shows no Cancel or Retry for a host job and says the Coordinator session manages it, while keeping Dismiss and Answer", () => {
-  const { rerender } = render(<JobActions {...props({ state: "running", host: true, pendingQuestion: question })} />);
-  expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
-  expect(screen.getByText(/Coordinator session manages this host sub-agent job/)).toBeInTheDocument();
+it("cancels a running host job after it says that the agent keeps running, and keeps Answer", async () => {
+  const onCancel = vi.fn();
+  render(<JobActions {...props({ state: "running", host: true, pendingQuestion: question, onCancel })} />);
+  expect(screen.getByText(/Cancel closes the job record\. It does not stop the agent/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Answer question" })).toBeEnabled();
-  rerender(<JobActions {...props({ state: "failed", host: true })} />);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+  await settle();
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Stop the agent in the host session.");
+  fireEvent.click(screen.getByRole("button", { name: "Confirm cancellation" }));
+  await settle();
+  expect(onCancel).toHaveBeenCalledOnce();
+});
+
+it("shows no Retry for a finished host job, while keeping Dismiss", () => {
+  render(<JobActions {...props({ state: "failed", host: true })} />);
   expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
 });
 
@@ -130,7 +140,7 @@ it("reads the host flag from the enclosing job detail when no prop is given", ()
     </JobDetailContext.Provider>,
   );
   expect(screen.queryByRole("button", { name: "Run again" })).not.toBeInTheDocument();
-  expect(screen.getByText(/cannot be cancelled or retried here/)).toBeInTheDocument();
+  expect(screen.getByText(/it cannot be retried here/)).toBeInTheDocument();
 });
 
 it("disables every action while a request is active", () => {

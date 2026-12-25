@@ -4,7 +4,7 @@ Run from the server directory:
 
     uv run python -m tests.perf.measure --runs 5 --out ../docs/plans/rust-server-port/perf-baseline.json
 
-REFRACT_BIN selects the server under test, as in tests/harness.py. Without it, the Python server runs.
+REFRACT_BIN selects the server under test, as in tests/harness.py. Without it, the debug build runs.
 Each run starts a fresh server on an empty home with fake worker CLIs (tests/launchers.py), measures it, and
 stops only the process tree that this tool started.
 
@@ -476,9 +476,6 @@ def _summary(samples: list[float]) -> dict[str, Any]:
 
 
 def _server_description() -> dict[str, Any]:
-    configured = os.environ.get("REFRACT_BIN")
-    if not configured:
-        return {"kind": "python", "python": platform.python_version(), "command": "python -c refract.cli main"}
     command = refract_command()[0]
     return {"kind": "binary", "command": command, "size_bytes": Path(command).stat().st_size}
 

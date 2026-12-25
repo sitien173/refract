@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_drivers/_common.py`: small conversion helpers shared by built-in drivers.
+//! Small conversion helpers shared by built-in drivers.
 //!
 //! The helpers read a JSON field that may be absent. They also hold the Python type checks that the
 //! parsers use, such as `isinstance(value, str)`, so the parsers read like the Python code.

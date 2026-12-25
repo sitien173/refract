@@ -1,0 +1,774 @@
+{
+  "instructions": "\nCycle: list(path), then submit(path, agent, prompt), then wait(job_ids), then read result.\n\nRules:\n- Write each prompt so that the worker needs no other context.\n- A wait that returns a running job is normal. Call wait again with the same job_ids.\n- If wait returns pending_question, call answer(job_id, answer).\n- If truncated is true, read the full result at result_path.\n- To run a terminal job again, call submit(path, from_job=job_id). Add target to pin a target, or fresh=true for a new worker session.\n- After failure_kind context_overflow, submit again with fresh=true.\n- For a review job, pass review_of to exclude the backend and model of the reviewed jobs.\n- cancel(job_id) stops a queued or running job.\n- On session resume, call list(path) and reconcile active jobs before you submit.\n- On targets_unavailable, wait retry_after_s seconds. For other errors, follow next_action.\n- For plan state, call board_read, board_write, and board_post with the plan slug. submit(phase=N) binds a job to a board phase.\n- The plugin hooks register host agents, so no tool opens or closes their jobs.\n- checkpoint captures, diffs, and restores project files, inside or outside Git.\n- publish_progress is for the hook only. Do not call it.",
+  "tools": [
+    {
+      "name": "answer",
+      "title": "Answer Job Question",
+      "description": "Send an answer of up to 8192 characters to the pending question of a running job. Returns {job}.",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "description": "Job ID returned by submit.",
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "answer": {
+            "description": "Answer to deliver to the running worker.",
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          },
+          "question_id": {
+            "default": "",
+            "description": "Question ID from the wait result pending_question; a different open question returns invalid_state.",
+            "title": "Question Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "answer"
+        ],
+        "title": "answerArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Answer Job Question",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "board_post",
+      "title": "Post to Board",
+      "description": "Append a Coordinator post to a plan board. kind is prompt, note, journal, review, message, decision, or result. The server writes question and answer posts. mentions lists phase:<N>, job:<id>, role:<name>, or all. body is at most 65536 UTF-8 bytes. Returns {post}.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "slug": {
+            "description": "Plan slug.",
+            "minLength": 1,
+            "title": "Slug",
+            "type": "string"
+          },
+          "kind": {
+            "description": "prompt, note, journal, review, message, decision, or result.",
+            "enum": [
+              "prompt",
+              "note",
+              "journal",
+              "review",
+              "message",
+              "decision",
+              "result",
+              "question",
+              "answer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "body": {
+            "description": "Post text, at most 65536 UTF-8 bytes.",
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Phase number of the post; empty for the whole board.",
+            "title": "Phase"
+          },
+          "mentions": {
+            "default": [],
+            "description": "Mention targets: phase:<N>, job:<id>, role:<name>, or all.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Mentions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "slug",
+          "kind",
+          "body"
+        ],
+        "title": "board_postArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Post to Board",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "board_read",
+      "title": "Read Board",
+      "description": "Read the plan boards of the project that contains path. Without slug, returns {boards}. With slug, returns {board, checkpoints, debt, posts, next_after, truncated, result_path}: the board state, phases, claims, and debt rows, and up to limit post headers with an ID above after. A header has id, phase, kind, author_kind, author_job_id, mentions, created_at, size_bytes, and first_line, and no body. phase limits the phases, claims, checkpoints, debt, and posts to one phase. post_ids lists at most 20 post IDs and returns {posts, truncated, result_path} with the full body of each; it ignores phase, after, and limit. view=journal with phase returns {phase, jobs, posts, truncated, result_path}: the phase row, the jobs of the phase, and the phase post headers. If truncated is true, read the full page at result_path, a .json file. Read the next page with after=next_after.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "slug": {
+            "default": "",
+            "description": "Plan slug; empty lists the boards of the project.",
+            "title": "Slug",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Phase number that limits the response to one phase.",
+            "title": "Phase"
+          },
+          "after": {
+            "default": 0,
+            "description": "Return only posts with an ID above this value.",
+            "minimum": 0,
+            "title": "After",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Maximum number of posts, 1 to 200.",
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "post_ids": {
+            "default": [],
+            "description": "Post IDs to read in full, at most 20. Ignores phase, after, and limit.",
+            "items": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "title": "Post Ids",
+            "type": "array"
+          },
+          "view": {
+            "default": "",
+            "description": "Empty for the board, or journal with phase for the phase journal.",
+            "enum": [
+              "",
+              "journal"
+            ],
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "board_readArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Read Board",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "board_write",
+      "title": "Write Board",
+      "description": "Change a plan board. op=create takes data {phases: [{number, title, files, depends_on}]} and ignores expected_revision. op=state takes data {status, state}. op=phase takes data {number} plus the phase fields to set: title, status, files, depends_on, base_checkpoint, impl_checkpoint, impl_job, review_job, summary, spec_status, and quality_status, which take PASS, PASS_WITH_DEBT, FAIL, or null. Complete a phase with op=phase, status=done, and summary. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each listed phase. op=release takes data {phase}. op=debt_add takes data {phase, item, owner} and op=debt_remove takes data {id}; board_read lists the debt rows. op=state rejects the keys debt and completed_phases. Every other op needs expected_revision from board_read; a stale revision returns invalid_state. Returns {board}.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "slug": {
+            "description": "Plan slug, lowercase kebab-case.",
+            "minLength": 1,
+            "title": "Slug",
+            "type": "string"
+          },
+          "op": {
+            "description": "create, state, phase, claims, release, debt_add, or debt_remove.",
+            "enum": [
+              "create",
+              "state",
+              "phase",
+              "claims",
+              "release",
+              "debt_add",
+              "debt_remove"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": true,
+            "description": "Operation data, as the tool description gives for each op.",
+            "title": "Data",
+            "type": "object"
+          },
+          "expected_revision": {
+            "default": 0,
+            "description": "Board revision from board_read; op=create ignores it.",
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "slug",
+          "op",
+          "data"
+        ],
+        "title": "board_writeArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Write Board",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "cancel",
+      "title": "Cancel Job",
+      "description": "Cancel a queued or running job. Returns {job, cancel_status}. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which stays unchanged.",
+      "inputSchema": {
+        "properties": {
+          "job_id": {
+            "description": "Job ID returned by submit.",
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "cancelArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Cancel Job",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "checkpoint",
+      "title": "Checkpoint Project Files",
+      "description": "Capture, diff, or restore project files for a plan board. op=capture stores a snapshot with label and phase and returns {checkpoint}. op=diff compares checkpoint IDs base and target, writes a patch file, and returns {changed, unclaimed, patch_path, note}; each changed path names the phase whose claim covers it, or null. A changed path that matches [checkpoint] patch_exclude has patch_excluded true and one line, no text, in the patch. op=restore makes the paths match checkpoint target in the checkout, refuses unless they match checkpoint expected now or while a checkout job is queued or running, and returns {pre_restore, written}. paths limits diff and restore.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "slug": {
+            "description": "Plan slug.",
+            "minLength": 1,
+            "title": "Slug",
+            "type": "string"
+          },
+          "op": {
+            "description": "capture, diff, or restore.",
+            "enum": [
+              "capture",
+              "diff",
+              "restore"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Phase number of a capture or a restore; empty for the whole plan.",
+            "title": "Phase"
+          },
+          "label": {
+            "default": "",
+            "description": "Capture label, such as base, candidate, or accepted.",
+            "maxLength": 64,
+            "title": "Label",
+            "type": "string"
+          },
+          "base": {
+            "default": "",
+            "description": "op=diff: the older checkpoint ID.",
+            "title": "Base",
+            "type": "string"
+          },
+          "target": {
+            "default": "",
+            "description": "op=diff: the newer checkpoint ID. op=restore: the checkpoint to restore.",
+            "title": "Target",
+            "type": "string"
+          },
+          "expected": {
+            "default": "",
+            "description": "op=restore: the checkpoint that the paths must match now.",
+            "title": "Expected",
+            "type": "string"
+          },
+          "paths": {
+            "default": [],
+            "description": "Project-relative files or directories that limit diff and restore.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Paths",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "slug",
+          "op"
+        ],
+        "title": "checkpointArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Checkpoint Project Files",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list",
+      "title": "List Jobs",
+      "description": "List the active and recent jobs, the agent names, and the profiles for the project that contains path. agents lists each name that a profile maps. profiles.issues lists each profile entry that the config loader dropped. Returns {active, recent, agents, profiles}.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "list_jobsArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "active": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Active",
+            "type": "array"
+          },
+          "recent": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Recent",
+            "type": "array"
+          },
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "profiles": {
+            "additionalProperties": true,
+            "title": "Profiles",
+            "type": "object"
+          }
+        },
+        "required": [
+          "active",
+          "recent",
+          "agents",
+          "profiles"
+        ],
+        "title": "ListOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List Jobs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "publish_progress",
+      "title": "Publish Coordinator Progress",
+      "description": "Hook only. The Claude Code progress hook calls this tool to publish the Coordinator checklist. Do not call it. Returns {ok}.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "title": {
+            "description": "Non-blank heading without control characters, at most 80 characters.",
+            "title": "Title",
+            "type": "string"
+          },
+          "steps": {
+            "description": "1 to 12 checklist items, each with title and status (pending, in_progress, done, skipped, failed).",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path",
+          "title",
+          "steps"
+        ],
+        "title": "publish_progressArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Publish Coordinator Progress",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "submit",
+      "title": "Submit Job",
+      "description": "Queue a coding job in the project that contains path: its Git root inside Git, else the directory. Pass agent and a self-contained prompt. To run a terminal job again, pass from_job instead, and set only target, fresh, and reasoning. reasoning overrides the reasoning level for every attempt. review_of lists 1 to 16 terminal job IDs whose backend and model this job must not use. phase binds the job to that phase of the board whose slug equals session. Returns {job}.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Absolute or home-relative project directory; inside Git, Refract uses the Git root.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "agent": {
+            "default": "",
+            "description": "Agent name from list. Required without from_job.",
+            "title": "Agent",
+            "type": "string"
+          },
+          "prompt": {
+            "default": "",
+            "description": "Self-contained instructions visible to the worker. Required without from_job.",
+            "title": "Prompt",
+            "type": "string"
+          },
+          "profile": {
+            "default": "",
+            "description": "Profile name; empty uses the project's default.",
+            "title": "Profile",
+            "type": "string"
+          },
+          "session": {
+            "default": "",
+            "description": "Session scope; empty uses the agent name.",
+            "title": "Session",
+            "type": "string"
+          },
+          "fresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Start a new worker session instead of reusing the session. With from_job, empty copies the source job.",
+            "title": "Fresh"
+          },
+          "from_job": {
+            "default": "",
+            "description": "Terminal job ID to copy. Excludes prompt, agent, profile, session, review_of, and phase.",
+            "title": "From Job",
+            "type": "string"
+          },
+          "target": {
+            "default": "",
+            "description": "With from_job, the target to pin; empty uses the target after the source job's last attempt.",
+            "title": "Target",
+            "type": "string"
+          },
+          "review_of": {
+            "default": [],
+            "description": "Terminal job IDs whose attempted backend and model are excluded from this review job; 1 to 16 distinct IDs.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Review Of",
+            "type": "array"
+          },
+          "reasoning": {
+            "default": "",
+            "description": "Reasoning level override for every attempt; empty uses the profile or target default, or copies the source override with from_job.",
+            "title": "Reasoning",
+            "type": "string"
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Board phase number for the job; the board slug must equal session. With from_job, the source phase is copied.",
+            "title": "Phase"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "submitArguments",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Submit Job",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "wait",
+      "title": "Wait for Job",
+      "description": "Wait until one of 1 to 16 jobs finishes or asks a question. timeout_s=0 reads at once. A timeout on a running job is normal; call wait again with the same job_ids. Returns {job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}. If truncated is true, read the full result at result_path.",
+      "inputSchema": {
+        "properties": {
+          "job_ids": {
+            "description": "1 to 16 distinct job IDs returned by submit.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Job Ids",
+            "type": "array"
+          },
+          "timeout_s": {
+            "default": 3600,
+            "description": "Wait duration in seconds; zero reads immediately.",
+            "maximum": 3600,
+            "minimum": 0,
+            "title": "Timeout S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_ids"
+        ],
+        "title": "waitArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "job": {
+            "additionalProperties": true,
+            "title": "Job",
+            "type": "object"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "result_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Path"
+          },
+          "pending_question": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Question"
+          },
+          "failure_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Kind"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "next_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Target"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "tokens": {
+            "additionalProperties": true,
+            "title": "Tokens",
+            "type": "object"
+          },
+          "steps": {
+            "title": "Steps"
+          },
+          "attempts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Attempts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job",
+          "result",
+          "truncated",
+          "result_path",
+          "pending_question",
+          "failure_kind",
+          "error",
+          "next_target",
+          "model",
+          "duration_ms",
+          "tokens",
+          "steps",
+          "attempts"
+        ],
+        "title": "WaitOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Wait for Job",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

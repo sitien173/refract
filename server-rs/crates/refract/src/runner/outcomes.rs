@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/outcomes.py`: failure classification and the terminal-commit fields of one
+//! Failure classification and the terminal-commit fields of one
 //! attempt, shared by the attempt loop and the job runner.
 
 use serde_json::{Map, Value};

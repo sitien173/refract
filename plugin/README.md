@@ -8,7 +8,7 @@ every verification. Git is optional.
 
 ## Prerequisite: Refract
 
-Execute and Review require a running Refract server under every Executor,
+Execute and Review require a running Refract server under both Executors,
 because the plan board and the checkpoints live there. The `.mcp.json` entry
 uses the default endpoint documented in the
 [tool contract](skills/coordinating-work/references/tool-contract.md).
@@ -16,12 +16,14 @@ For another host or port, set `refract_url` in `/plugin configure refract@refrac
 For MCP authentication, set `refract_token` in the same dialog. Restart Claude Code
 to apply changes. Claude Code stores sensitive options in its credential store.
 
-Refract applies to a session only after you run `/refract:using-refract`. That
-skill runs `refract status` and starts `refract serve` in the background when
-the daemon is not running and `refract` is on PATH.
+Every session starts as Coordinator. At session start, resume, clear, and
+compact, the SessionStart hook starts `refract serve` in the background when the
+daemon is down and `refract` is on PATH. It adds a short context with the
+direct-work rule, and it gives the update notice. A worker job session gets
+nothing from the hook.
 
 Without Refract, brainstorming and plan authoring still work; consultation is
-skipped and recorded, and execution offers the next Executor.
+skipped and recorded, and execution offers the other Executor.
 
 In interactive Claude Code sessions, the `refract-jobs` monitor runs
 `refract watch` and notifies Claude when a current-project job ends or asks a
@@ -62,10 +64,10 @@ claude plugin install refract@refract
 
 ### Run without Refract
 
-Refract stays off in a session until you run `/refract:using-refract`. Set
-`REFRACT_DISABLE=1` to also turn off the session relay hooks and the
-`refract-jobs` monitor. `true` and `yes` also work. The skills and MCP
-server stay installed:
+Set `REFRACT_DISABLE=1` for Claude Code; `true` and `yes` also work. The
+SessionStart hook then starts no daemon, makes no update check, and tells the
+agent to ignore Refract. The session relay hooks and the `refract-jobs` monitor
+also turn off. The skills and MCP server stay installed:
 
 ```bash
 REFRACT_DISABLE=1 claude -p "Summarize this repository"
@@ -118,63 +120,64 @@ A fork URL installs through `refract install --source <url>`. Update forks manua
 
 `refract update --check` runs at most once per 24 hours, skips if another check holds the lock, writes the result to `${REFRACT_HOME:-~/.refract}/update-check.json`, and prints nothing.
 
-While `refract serve` runs, the daemon checks for a newer stable release 15 seconds after start and every hour after that, throttled to at most one automatic release check per 24 hours, shared through `${REFRACT_HOME:-~/.refract}/update-check.json` across the daemon and `refract update --check`. When a newer stable release is cached, the dashboard shows a closable update banner with `Refract <version> is available. Run: refract update`. When `[notifications].enabled = true`, the daemon attempts one desktop notification for each newer version it detects: it records the claimed version in `${REFRACT_HOME:-~/.refract}/update-notified.json` before attempting delivery and does not retry a failed delivery.
+The SessionStart hook reads the cached check result and tells you and the model when an update is available. It makes no network call. When the cache is missing or older than 24 hours, it starts a detached `refract update --check` in the background.
 
-Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to turn off the daemon hourly check, `refract update --check`, the dashboard banner, and the update desktop notification.
+While `refract serve` runs, the daemon checks for a newer stable release 15 seconds after start and every hour after that, throttled to at most one automatic release check per 24 hours, shared through `${REFRACT_HOME:-~/.refract}/update-check.json` across the daemon, the SessionStart hook, and `refract update --check`. When a newer stable release is cached, the dashboard shows a closable update banner with `Refract <version> is available. Run: refract update`. When `[notifications].enabled = true`, the daemon attempts one desktop notification for each newer version it detects: it records the claimed version in `${REFRACT_HOME:-~/.refract}/update-notified.json` before attempting delivery and does not retry a failed delivery.
 
-## Executors and Rigor
+Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to turn off the SessionStart notice and background check, the daemon hourly check, `refract update --check`, the dashboard banner, and the update desktop notification.
+
+## Executors and the gate
 
 The Executor decides who runs implement, review, and advise work. After
-`writing-plans` writes a plan, it lists the Rigor and Executor values and asks
-for the Executor (`hybrid` recommended, then `subagent`, `external`, and
-`inline`), the quality review gate (`apply` by default, or `disable` for Rigor
-`planned`), the worker session, and the next step. The plan board keeps the
-answers. Pass `--executor <value>` to the execute commands to change the
-Executor later. A board without an `executor` key uses `external`.
+`writing-plans` writes a plan, it lists the Executor values and asks
+for the Executor (`hybrid` by default, or `external`), the quality review gate (`apply` by default, or
+`disable`), the worker session, and the next step. The plan board keeps the
+answers. Pass `--executor hybrid` or `--executor external` to the execute commands to change the
+Executor later. A board without an `executor` key uses `hybrid`.
 
 The worker session is `long-lived` by default: one worker session for each agent
-across the phases of a plan. Under `subagent` and `hybrid`, the Coordinator
-continues one named `refract:worker` sub-agent with `SendMessage`. Under
-`external`, the server keys the phase jobs of the plan to `<slug>:phase:*`.
-Phases that run at the same time, in a multi-phase wave or in workspaces, keep
-their own sessions. Choose `fresh` for one worker session for each phase.
+across the phases of a plan. A new one starts only after a context overflow, a
+dead session, or in a multi-phase wave. Choose `auto` to let the Coordinator
+decide at each job. It passes `fresh=true`, or launches a new host agent, and
+records the reason. Under `external`, the server keys the phase jobs of the plan
+to `<slug>:phase:*`. Phases that run at the same time, in a multi-phase wave,
+keep their own sessions.
 
-| Executor | Implement | Review |
+| Executor | Implement | Review and advise |
 | --- | --- | --- |
-| `external` | Refract external agent | Refract external agent |
-| `subagent` | `refract:worker` as a host job | Read-only `refract:reviewer` as a host job |
-| `inline` | Coordinator session | Coordinator session, recorded as debt |
-| `hybrid` | `refract:worker` as a host job, or the Coordinator | Refract external agent |
+| `hybrid` (default) | Host agent: a `refract:worker` teammate with Agent Teams, else a sub-agent | External Refract job |
+| `external` | External Refract job | External Refract job |
 
-When the Executor is unavailable, the Coordinator proposes the next one in the
-order `external`, `subagent`, `inline`.
+With no host agent tool, `hybrid` becomes `external`. With no external worker,
+`external` becomes `hybrid`. With no external reviewer, a new read-only
+`refract:reviewer` host agent reviews.
 
-A host job gives a sub-agent the same board access as an external worker. The
-Coordinator calls `open_host_job` before the launch and `close_host_job` with the
-reply when the sub-agent returns. The sub-agent runs `refract board prompt --job <id>`,
+A host job gives a host agent the same board access as an external worker. The
+Coordinator writes the line `[refract-job plan=<slug> phase=<N> role=worker|review]`
+in the launch prompt or in the `SendMessage` text. A plugin hook opens the job,
+replaces that line with `Refract job ID: <id>`, and closes the job when the reply
+of the host agent holds an ERP or review block. The host agent runs `refract board prompt --job <id>`,
 `refract board context --job <id>`, and `refract board post --job <id>`, asks with
 `refract ask --job <id>`, and reports steps with `refract update-steps --job <id>`.
 The Coordinator posts no copy of its notes or reply: the server writes the reply as
 the `result` post. The job token stays in a file under `<REFRACT_HOME>/host-tokens/`
-and never appears in a prompt or a post. A host job past `[daemon] host_job_lease_s`
-(default 3600 s) becomes `interrupted`; every `refract` call renews the lease.
-`cancel` rejects a host job: stop the sub-agent, then close the job as `cancelled`.
+and never appears in a prompt or a post. A host job becomes `interrupted`
+`[daemon] host_job_lease_s` (default 3600 s) after the last `refract` call or the
+last change of a sub-agent transcript of the session. `cancel` closes a host job;
+then stop the agent in the host.
 
 Before the Coordinator answers a question with a path that the phase does not
 claim, it adds the path to `PLAN.md` and the claims, and posts a `decision`.
 
-Rigor decides which gates run. `using-refract` selects it from the risk of the
-request, and you can name another value.
-
-| Rigor | Plan files | Spec check and verification | Quality review |
-| --- | --- | --- | --- |
-| `quick` | No | Verification only | No |
-| `reviewed` | No | Yes | Yes |
-| `planned` | Yes | Yes | No |
-| `full` | Yes | Yes | Yes |
+Work is either direct or full gate. Direct work has no board and no checkpoint.
+It applies only when you ask for it, or when the task stays in one component,
+needs no design decision, and has no security, data-loss, migration,
+concurrency, or public-interface risk. All other work runs the full gate: Plan,
+Execute, the specification check, and the independent quality review. After
+`writing-plans`, you can turn off the quality review.
 
 The rules live in `skills/coordinating-work/references/executors.md` and
-`skills/coordinating-work/references/rigor.md`.
+`skills/coordinating-work/references/review.md`.
 
 The Coordinator sends the read-only `refract:scout` sub-agent, which runs on
 Haiku, to gather context and to summarize long results, patches, logs, and
@@ -183,9 +186,9 @@ decisions, the verification evidence, and every board, checkpoint, and job call.
 
 ## Plan board
 
-Posts have 10 kinds: `prompt`, `note`, `journal`, `review`, `message`, `decision`,
-`result`, `question`, `answer`, and `handoff`. Workers post only `note` and `message`. The
-server writes `result` (one for each succeeded job), `question`, `answer`, and `handoff`. The
+Posts have 9 kinds: `prompt`, `note`, `journal`, `review`, `message`, `decision`,
+`result`, `question`, and `answer`. Workers post only `note` and `message`. The
+server writes `result` (one for each succeeded job), `question`, and `answer`. The
 plugin writes no new `journal` posts. `board_read` returns post headers, the debt
 rows, and, with `view="journal"` and a phase, the phase journal. Debt and completed
 phases are rows: `board_write` has `debt_add` and `debt_remove`, and `op=phase`
@@ -227,8 +230,8 @@ prefilled link that you submit. Turn proposals off with
 
 ## Skills
 
-- `using-refract`: opt-in entry point, run as `/refract:using-refract`. Sets the Coordinator role, selects the Rigor, and starts the daemon.
-- `coordinating-work`: Executor and Rigor, Refract lifecycle, checkpoints, review, and the plan board.
+- `using-refract`: entry skill, also run as `/refract:using-refract`. Holds the routing rules and the direct-work rule.
+- `coordinating-work`: Executor and the gate, Refract lifecycle, checkpoints, review, and the plan board.
 - `brainstorming`, `writing-plans`, `executing-plans`, `executing-plans-autonomously`: the three gates and full-plan autonomous execution.
 - `verifying-before-completion`: process discipline.
 - `reporting-issues`: drafts Refract issues and posts them after your approval.
@@ -239,7 +242,7 @@ prefilled link that you submit. Turn proposals off with
 agents/     worker, read-only reviewer, and read-only scout sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
 shared/     worker contract, response protocol, note post template
-hooks/      session relay hooks and the Refract pane mod in hooks/pane/
+hooks/      SessionStart hook, host job hook, session relay hooks, and the Refract pane mod in hooks/pane/
 tests/      contract tests (`tests/run.sh`)
 ```
 

@@ -1,11 +1,10 @@
-//! Port of `server/src/refract/store/database_boards.py`: the board, post, debt, checkpoint, workspace, and pull methods of `Database`.
+//! The board, post, debt, and checkpoint methods of `Database`.
 
 use serde_json::{Map, Value};
 
 use super::board_views::{BoardView, CheckpointView, DebtView, PostView};
 use super::boards::{self, ContextQuery, NewCheckpoint, NewPost, PostQuery};
 use super::journal;
-use super::workspaces::{self, StalePull, WorkspaceView};
 use super::{Database, Row, StoreError};
 
 impl Database {
@@ -182,73 +181,5 @@ impl Database {
 
     pub async fn checkpoints(&self, board_id: &str) -> Result<Vec<CheckpointView>, StoreError> {
         boards::list_checkpoints(self, board_id).await
-    }
-
-    pub async fn create_workspace(
-        &self,
-        board_id: &str,
-        phase: i64,
-        root: &str,
-        base_checkpoint: &str,
-    ) -> Result<WorkspaceView, StoreError> {
-        workspaces::create(self, board_id, phase, root, base_checkpoint).await
-    }
-
-    pub async fn workspace(
-        &self,
-        board_id: &str,
-        phase: i64,
-    ) -> Result<Option<WorkspaceView>, StoreError> {
-        workspaces::get(self, board_id, phase).await
-    }
-
-    pub async fn workspaces(&self, state: Option<&str>) -> Result<Vec<WorkspaceView>, StoreError> {
-        workspaces::list_workspaces(self, state).await
-    }
-
-    /// True when a queued or running job is bound to the board phase.
-    pub async fn phase_has_active_job(
-        &self,
-        board_id: &str,
-        phase: i64,
-    ) -> Result<bool, StoreError> {
-        workspaces::phase_has_active_job(self, board_id, phase).await
-    }
-
-    pub async fn set_workspace_state(
-        &self,
-        workspace_id: &str,
-        state: &str,
-    ) -> Result<(), StoreError> {
-        workspaces::set_state(self, workspace_id, state).await
-    }
-
-    pub async fn set_workspace_base(
-        &self,
-        workspace_id: &str,
-        base_checkpoint: &str,
-    ) -> Result<(), StoreError> {
-        workspaces::set_base(self, workspace_id, base_checkpoint).await
-    }
-
-    pub async fn add_pull(
-        &self,
-        board_id: &str,
-        consumer_phase: i64,
-        producer_phase: i64,
-        checkpoint_id: &str,
-    ) -> Result<(), StoreError> {
-        workspaces::add_pull(
-            self,
-            board_id,
-            consumer_phase,
-            producer_phase,
-            checkpoint_id,
-        )
-        .await
-    }
-
-    pub async fn stale_pulls(&self, board_id: &str) -> Result<Vec<StalePull>, StoreError> {
-        workspaces::stale_pulls(self, board_id).await
     }
 }

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/inspection.py`: config source metadata and safe error reporting.
+//! Config source metadata and safe error reporting.
 //!
 //! Errors are classified by the error code and the location, never by message text. Messages and hints
 //! come from fixed text, so no configuration value, prompt, or secret reaches health records or MCP errors.
@@ -710,7 +710,6 @@ pub fn as_posix(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Translations of the cases of `server/tests/test_config_inspection.py`.
 #[cfg(test)]
 mod tests {
     use super::*;

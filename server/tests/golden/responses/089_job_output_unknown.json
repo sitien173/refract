@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "089_job_output_unknown",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/jobs/no-such-job/output?after=0"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_job",
+      "error": "Job not found",
+      "recovery": "",
+      "unchanged": "Nothing was modified."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

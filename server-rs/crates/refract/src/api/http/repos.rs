@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/repos.py`: the map from a project root to its repository, its branch, and
+//! The map from a project root to its repository, its branch, and
 //! whether its worktree is gone. A background refresher fills the map from `git worktree list` once a minute, and
 //! when a route finds a root that the map does not know. A lookup reads the map only. It never touches the file system.
 
@@ -362,6 +362,12 @@ impl RepoMap {
         *locked(&self.entries) = Arc::new(final_entries);
     }
 
+    /// Replace the map with `entries`, for a route test that needs no repository on disk.
+    #[cfg(test)]
+    pub fn set_entries(&self, entries: impl IntoIterator<Item = (String, RepoInfo)>) {
+        *locked(&self.entries) = Arc::new(entries.into_iter().collect());
+    }
+
     /// The repository info of `root` from the cached map, without touching the file system.
     pub fn lookup(&self, root: &str) -> Option<RepoInfo> {
         if root.is_empty() {
@@ -448,6 +454,9 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::api::http::common::{DashboardOptions, DashboardState};
+    use crate::runtime::test_support::{ClosureDrivers, Harness};
+    use crate::scheduling::progress::ProgressStep;
 
     fn norm(path: &Path) -> String {
         resolve(path).unwrap().to_string_lossy().replace('\\', "/")
@@ -934,5 +943,57 @@ mod tests {
         let task = refresher.task.abort_handle();
         refresher.stop();
         until(|| task.is_finished()).await;
+    }
+
+    #[tokio::test]
+    async fn the_refresher_of_a_runtime_maps_project_roots_and_progress_only_roots() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let progress_only = norm(harness.dir.path()) + "/progress-only";
+        let steps = [ProgressStep {
+            title: "Step 1".to_owned(),
+            status: "done".to_owned(),
+        }];
+        // Published long ago, so the snapshot is past its expiry. Listing the roots does not prune it.
+        harness
+            .runtime
+            .progress_board
+            .publish(&progress_only, "Phase 1", &steps, 1.0);
+        let expiry = harness.runtime.progress_board.expiry_target(&progress_only);
+        assert!(expiry.is_some());
+
+        let map = Arc::new(RepoMap::default());
+        let refresher = RepoRefresher::start(map.clone(), harness.runtime.clone());
+        let project_root = harness.project.root.clone();
+        until(|| map.lookup(&project_root).is_some() && map.lookup(&progress_only).is_some()).await;
+        assert_eq!(
+            harness.runtime.progress_board.expiry_target(&progress_only),
+            expiry
+        );
+        refresher.stop();
+    }
+
+    #[tokio::test]
+    async fn the_state_starts_one_refresher_and_stops_it() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let state = DashboardState::new(DashboardOptions {
+            runtime: Some(harness.runtime.clone()),
+            ..DashboardOptions::default()
+        });
+        let root = harness.project.root.clone();
+        state.signal_repo_refresh();
+        assert!(state.repos.lookup(&root).is_none(), "no refresher yet");
+
+        state.start_repo_refresher();
+        state.start_repo_refresher();
+        until(|| state.repos.lookup(&root).is_some()).await;
+
+        state.stop_repo_refresher();
+        state.repos.set_entries([]);
+        state.signal_repo_refresh();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            state.repos.lookup(&root).is_none(),
+            "the refresher still runs"
+        );
     }
 }

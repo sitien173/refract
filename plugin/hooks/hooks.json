@@ -1,5 +1,40 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/refract-session-start.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/refract-host-job.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if python3 --version >/dev/null 2>&1; then py=python3; else py=python; fi; \"$py\" \"${CLAUDE_PLUGIN_ROOT}/hooks/refract-host-job.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

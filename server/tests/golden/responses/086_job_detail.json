@@ -1,0 +1,80 @@
+{
+  "kind": "http",
+  "name": "086_job_detail",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/jobs/<uuid:1>"
+  },
+  "response": {
+    "body": {
+      "agent": "advise",
+      "attempts": [
+        {
+          "backend": "claude",
+          "backend_session_id": "e2e-session",
+          "duration_ms": 1101,
+          "failure_kind": null,
+          "finished_at": "2026-12-24T02:06:04.049468+00:00",
+          "model": "fake-claude",
+          "reason": "initial",
+          "reasoning": "",
+          "replay_safe": true,
+          "seq": 1,
+          "started_at": "2026-12-24T02:06:02.943318+00:00",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        }
+      ],
+      "backend_session_id": "e2e-session",
+      "created_at": "2026-12-24T02:06:02.910418+00:00",
+      "dismissed": false,
+      "effective_reasoning": "",
+      "failure_kind": null,
+      "finished_at": "2026-12-24T02:06:04.048831+00:00",
+      "from_job": "",
+      "host": false,
+      "id": "<uuid:1>",
+      "pending_question": null,
+      "profile": "contract",
+      "project_id": "<uuid:16>",
+      "project_root": "<REPO>",
+      "prompt": "Golden success job",
+      "reasoning": "",
+      "result": {
+        "duration_ms": 1101,
+        "error": "",
+        "failure_kind": null,
+        "model": "fake-claude",
+        "text": "E2E backend completed",
+        "tokens": {
+          "cache_read": null,
+          "cache_write": null,
+          "context_used": null,
+          "context_window": null,
+          "input": null,
+          "output": null
+        }
+      },
+      "session": "golden-ok",
+      "started_at": "2026-12-24T02:06:02.937624+00:00",
+      "state": "succeeded",
+      "steps": null,
+      "target": "claude-primary",
+      "target_count": 2,
+      "timeout_s": 30,
+      "title": "Golden success job",
+      "updated_at": "2026-12-24T02:06:04.048831+00:00"
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

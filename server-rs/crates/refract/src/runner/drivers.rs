@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/drivers.py`: the adapter between a Refract target and the `refract-agent-cli`
+//! The adapter between a Refract target and the `refract-agent-cli`
 //! library. It owns the permission flags, the instruction channel, the result mapping, and the stored event rows.
 
 use std::collections::HashMap;
@@ -2439,7 +2439,7 @@ mod tests {
         );
     }
 
-    // runs against the fake CLIs, as in test_driver_boundary.py
+    // runs against the fake CLIs
 
     const BACKENDS: [&str; 4] = ["claude", "codex", "pi", "agy"];
     const AGY_SESSION: &str = "12345678-1234-1234-1234-123456789abc";
@@ -3322,5 +3322,246 @@ mod tests {
             .position(|arg| *arg == "--append-system-prompt-file")
             .expect("flag");
         assert_eq!(std::fs::read_to_string(argv[index + 1]).unwrap(), TEXT);
+    }
+
+    /// Probes of the real worker CLIs. They call paid models, so they run only on request:
+    /// `cargo test -p refract --lib runner::drivers::tests::live -- --ignored`.
+    mod live {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use super::*;
+
+        const BACKENDS: [&str; 4] = ["claude", "codex", "pi", "agy"];
+        const PONG: &str = "Reply with exactly the word PONG and nothing else.";
+
+        async fn run(target: TargetConfig, mut attempt: AttemptRequest) -> DriverResult {
+            attempt.timeout_s = 90;
+            let hooks = ExecuteHooks {
+                cancel: CancelToken::new(),
+                on_event: None,
+                on_spawn: None,
+            };
+            DriverRegistry::new().execute(&target, attempt, hooks).await
+        }
+
+        /// False for a CLI that is not installed. Any other failure fails the test.
+        fn succeeded(label: &str, result: &DriverResult) -> bool {
+            if result.outcome != DriverOutcome::Success {
+                if ["missing_cli", "bad_cwd"].contains(&result.error_code.as_str()) {
+                    eprintln!("skipped: {label}: {}", result.error_code);
+                    return false;
+                }
+                panic!(
+                    "{label}: {:?} ({}): {}",
+                    result.outcome, result.error_code, result.error
+                );
+            }
+            assert!(!result.text.trim().is_empty(), "{label}: empty text");
+            assert!(!result.session_id.trim().is_empty(), "{label}: no session");
+            true
+        }
+
+        #[tokio::test]
+        #[ignore = "live: calls paid models"]
+        async fn each_cli_executes_a_prompt() {
+            for backend in ["agy", "codex", "claude"] {
+                let cwd = std::env::current_dir().unwrap();
+                let result = run(target(backend), AttemptRequest::new(PONG, cwd)).await;
+                if succeeded(backend, &result) {
+                    assert!(result.text.to_uppercase().contains("PONG"), "{backend}");
+                }
+            }
+        }
+
+        /// The marker count of a fresh run and of its resumed run, or None for a CLI that is not installed.
+        async fn marker_counts(
+            backend: &str,
+            cwd: &Path,
+            instructions: &str,
+            prefix: &str,
+        ) -> Option<(usize, usize)> {
+            let run_dir = tempfile::tempdir().unwrap();
+            let mut session_id = String::new();
+            let mut counts = [0; 2];
+            for (count, word) in counts.iter_mut().zip(["READY", "AGAIN"]) {
+                let prompt = format!("{prefix}Reply with the word {word} and nothing else.");
+                let mut attempt = AttemptRequest::new(prompt, cwd);
+                attempt.session_id = session_id.clone();
+                attempt.instructions = instructions.to_owned();
+                attempt.run_dir = Some(run_dir.path().to_path_buf());
+                let result = run(target(backend), attempt).await;
+                if !succeeded(&format!("{backend} {word}"), &result) {
+                    return None;
+                }
+                *count = result.text.matches("RFX-MARK-7").count();
+                session_id = result.session_id;
+            }
+            Some((counts[0], counts[1]))
+        }
+
+        #[tokio::test]
+        #[ignore = "live: calls paid models"]
+        async fn each_cli_obeys_its_instruction_channel_on_fresh_and_resumed_runs() {
+            let instruction = "You must start every reply with the exact token RFX-MARK-7 followed by \
+                               a space. Do not omit it on any turn.";
+            for backend in BACKENDS {
+                let work = tempfile::tempdir().unwrap();
+                let Some(mut counts) = marker_counts(backend, work.path(), instruction, "").await
+                else {
+                    continue;
+                };
+                // Agy can skip the added folder. Its fallback carries the text in the prompt.
+                if backend == "agy" && counts.0 == 0 {
+                    let prefix = format!("{instruction}\n\n");
+                    let fallback = marker_counts(backend, work.path(), "", &prefix).await;
+                    counts = fallback.expect("agy ran before");
+                }
+                assert_eq!(counts, (1, 1), "{backend}");
+            }
+        }
+
+        /// Answer each `/ask` request that holds `token` and the question `probe`, and set `received`.
+        fn serve_ask(
+            listener: TcpListener,
+            token: String,
+            answer: String,
+            received: Arc<AtomicBool>,
+        ) {
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut request, mut header, mut length) = (String::new(), String::new(), 0);
+                    if reader.read_line(&mut request).is_err() {
+                        continue;
+                    }
+                    while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                        let lower = header.to_ascii_lowercase();
+                        if let Some(value) = lower.strip_prefix("content-length:") {
+                            length = value.trim().parse().unwrap_or(0);
+                        }
+                        header.clear();
+                    }
+                    let mut body = vec![0; length];
+                    if reader.read_exact(&mut body).is_err() {
+                        continue;
+                    }
+                    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let valid = request.starts_with("POST /ask ")
+                        && body["token"] == token.as_str()
+                        && body["question"] == "probe";
+                    let (status, payload) = if valid {
+                        received.store(true, Ordering::SeqCst);
+                        ("200 OK", json!({"answer": answer}).to_string())
+                    } else {
+                        ("403 Forbidden", String::new())
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                }
+            });
+        }
+
+        /// The `refract` that the CLI runs is the one that `cargo build` wrote next to the test binary.
+        #[tokio::test]
+        #[ignore = "live: calls paid models"]
+        async fn each_cli_reaches_the_coordinator_with_refract_ask() {
+            let test_binary = std::env::current_exe().unwrap();
+            let binary = format!("refract{}", std::env::consts::EXE_SUFFIX);
+            let bin_dir = test_binary
+                .ancestors()
+                .find(|folder| folder.join(&binary).is_file())
+                .expect("run cargo build first");
+            let search_path = std::env::join_paths(std::iter::once(bin_dir.to_path_buf()).chain(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+            ))
+            .unwrap()
+            .into_string()
+            .unwrap();
+            let prompt = "This is a bounded command reachability probe, not an implementation task. \
+                          Run exactly `refract ask probe` using your shell tool, then reply with exactly its \
+                          stdout. Use the inherited environment without inspecting or printing it. Do not \
+                          read files, modify files, or change permissions. If shell tools are unavailable or \
+                          the command fails, reply with BLOCKED and a short reason. Do not use another tool \
+                          to bypass restrictions.";
+            for backend in BACKENDS {
+                for read_only in [false, true] {
+                    let mode = if read_only { "read_only" } else { "normal" };
+                    let token = uuid::Uuid::new_v4().to_string();
+                    let answer = format!("ASK_OK_{}", uuid::Uuid::new_v4().simple());
+                    let received = Arc::new(AtomicBool::new(false));
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let url = format!("http://{}/ask", listener.local_addr().unwrap());
+                    serve_ask(listener, token.clone(), answer.clone(), received.clone());
+                    let work = tempfile::tempdir().unwrap();
+                    let mut attempt = AttemptRequest::new(prompt, work.path());
+                    attempt.env = [
+                        ("PATH".to_owned(), search_path.clone()),
+                        ("REFRACT_ASK_URL".to_owned(), url),
+                        ("REFRACT_ASK_TOKEN".to_owned(), token),
+                    ]
+                    .into();
+                    let args: &[&str] = match backend {
+                        "claude" if read_only => &["--tools", "Read,Grep,Glob"],
+                        "pi" if read_only => &["--tools", "read,grep,find,ls"],
+                        _ => &[],
+                    };
+                    let target = target_with(backend, |t| t.args = strings(args));
+                    let result = run(target, attempt).await;
+                    // The reports hold no output, environment, or token.
+                    let label = format!("{backend}/{mode}");
+                    if result.error_code == "missing_cli" {
+                        eprintln!("skipped: {label}: missing_cli");
+                        continue;
+                    }
+                    let reached = received.load(Ordering::SeqCst);
+                    let succeeded = result.outcome == DriverOutcome::Success;
+                    if succeeded && !reached && result.text.contains("BLOCKED") {
+                        eprintln!("expected failure: {label}: BLOCKED; listener not reached");
+                        continue;
+                    }
+                    assert!(
+                        succeeded && reached && result.text.trim() == answer,
+                        "{label}: outcome={:?} code={} listener_reached={reached}",
+                        result.outcome,
+                        result.error_code
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        #[ignore = "live: calls paid models"]
+        async fn each_cli_returns_token_counters() {
+            if std::env::var_os("REFRACT_LIVE_TELEMETRY_OPT_IN").is_none() {
+                eprintln!("skipped: set REFRACT_LIVE_TELEMETRY_OPT_IN=1");
+                return;
+            }
+            for backend in BACKENDS {
+                let work = tempfile::tempdir().unwrap();
+                let attempt = AttemptRequest::new("Reply with exactly: PONG", work.path());
+                let result = run(target(backend), attempt).await;
+                assert_eq!(
+                    result.outcome,
+                    DriverOutcome::Success,
+                    "{backend} ({}): {}",
+                    result.error_code,
+                    result.error
+                );
+                let tokens = &result.tokens;
+                assert!(
+                    [tokens.context_used, tokens.input, tokens.output]
+                        .iter()
+                        .any(Option::is_some),
+                    "{backend}: no measured context or consumption"
+                );
+            }
+        }
     }
 }

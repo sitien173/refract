@@ -1,7 +1,7 @@
 """Golden responses: replay the fixed scenario and compare each response structurally with the saved file.
 
-The server under test is the one that `tests.harness.refract_command()` starts, so `REFRACT_BIN` selects it. The saved files come
-from the Python server: `uv run python -m tests.golden.record`.
+The server under test is the one that `tests.harness.refract_command()` starts, so `REFRACT_BIN` selects it. To record the
+saved files again, run `uv run python -m tests.golden.record`.
 
 The comparison checks that each response has the same keys, the same list lengths, and the same JSON types, and that every value
 is equal, except the values of the volatile keys. Volatile keys name identifiers, timestamps, durations, paths of files that
@@ -27,7 +27,7 @@ from tests.golden.scenario import run_scenario
 SERVER_DIR = Path(__file__).resolve().parents[2]
 MCP_TOOLS = (
     "list", "submit", "wait", "cancel", "answer", "board_read", "board_write", "board_post",
-    "checkpoint", "open_host_job", "close_host_job", "publish_progress",
+    "checkpoint", "publish_progress",
 )
 
 # Identifiers (job, project, board, checkpoint, post, and log entries), timestamps, durations, files that the server writes, tokens, ports.

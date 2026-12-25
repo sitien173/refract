@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/listing.py`: the catalog data that `list` returns: the agent names, the step
+//! The catalog data that `list` returns: the agent names, the step
 //! summaries, and the profile issues.
 
 use std::collections::BTreeSet;
@@ -53,7 +53,7 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
         .map(|((profile, agent), issue)| {
             json!({
                 "profile": profile,
-                "agent": agent.clone().unwrap_or_default(),
+                "agent": agent,
                 "loc": loc_text(&issue.loc),
                 "msg": issue.msg,
             })
@@ -88,6 +88,61 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::inspection::{ConfigIssue, Loc, Scope, loc, make_issue};
+    use crate::config::models::ProfileIssueKey;
+
+    fn issue(loc: Loc) -> ConfigIssue {
+        make_issue("unknown_target", loc, Scope::Global, None)
+    }
+
+    fn catalog(issues: impl IntoIterator<Item = (ProfileIssueKey, ConfigIssue)>) -> Config {
+        let mut catalog = Config::new("home");
+        catalog.default_profile = "balanced".to_owned();
+        catalog
+            .profiles
+            .insert("balanced".to_owned(), Default::default());
+        catalog.profile_issues = issues.into_iter().collect();
+        catalog
+    }
+
+    #[test]
+    fn the_profiles_payload_lists_each_issue() {
+        let entry = issue(loc!["profiles", "balanced", "x", "targets", 0usize]);
+        let parent = issue(loc!["profiles", "broken", "extends"]);
+        let catalog = catalog([
+            (("balanced".to_owned(), Some("x".to_owned())), entry.clone()),
+            (("broken".to_owned(), None), parent.clone()),
+        ]);
+        let payload = profiles_payload(Map::new(), &catalog);
+        assert_eq!(
+            payload["profiles"],
+            json!({"default": "balanced", "available": ["balanced"], "issues": [
+                {"profile": "balanced", "agent": "x", "loc": "profiles.balanced.x.targets.0", "msg": entry.msg},
+                {"profile": "broken", "agent": null, "loc": "profiles.broken.extends", "msg": parent.msg},
+            ]})
+        );
+    }
+
+    #[test]
+    fn the_profiles_payload_cuts_many_issues_to_fit_the_response_limit() {
+        let catalog = catalog((0..500).map(|index| {
+            let profile = format!("profile-{index}");
+            let loc = loc!["profiles", profile.clone(), "agent", "targets", 0usize];
+            ((profile, Some("agent".to_owned())), issue(loc))
+        }));
+        let mut payload = Map::new();
+        payload.insert("agents".into(), json!([]));
+        let payload = profiles_payload(payload, &catalog);
+        let shown = payload["profiles"]["issues"].as_array().unwrap().len();
+        assert!(shown > 0 && shown < 500, "{shown}");
+        assert_eq!(payload["profiles"]["issues_omitted"], json!(500 - shown));
+        assert!(fits_response(
+            &json_text(&Value::Object(payload)),
+            false,
+            0,
+            false
+        ));
+    }
 
     #[test]
     fn a_steps_summary_counts_done_and_names_the_first_current_step() {

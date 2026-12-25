@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/__init__.py`: run coding-agent CLIs, stream typed events, and return a
+//! Run coding-agent CLIs, stream typed events, and return a
 //! classified result.
 
 pub mod api;

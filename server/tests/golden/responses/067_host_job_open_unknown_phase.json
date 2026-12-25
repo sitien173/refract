@@ -1,0 +1,29 @@
+{
+  "kind": "http",
+  "name": "067_host_job_open_unknown_phase",
+  "request": {
+    "body": {
+      "agent": "worker",
+      "model": "sonnet",
+      "path": "<PLAIN>",
+      "phase": 9,
+      "plan": "golden",
+      "prompt": "Do phase 2.",
+      "role": "worker",
+      "session_id": "",
+      "transcript_path": ""
+    },
+    "method": "POST",
+    "path": "/host-jobs/open"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_request",
+      "error": "Phase 9 does not exist on board 'golden'.",
+      "recovery": "Pass a phase number from board_read.",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 400
+  }
+}

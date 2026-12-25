@@ -20,7 +20,7 @@ export const JobSummarySchema = z.object({
   updated_at: z.string(),
   /** Short label: "<board> · Phase <N>: <title>" for a board job, else the first prompt line, or null. */
   title: z.string().nullish(),
-  /** True for a host sub-agent job, which the dashboard cannot cancel or retry. */
+  /** True for a host agent job, which the dashboard can cancel and cannot retry. */
   host: z.boolean().nullish(),
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;

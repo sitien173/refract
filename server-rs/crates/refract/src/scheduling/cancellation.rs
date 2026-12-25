@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/cancellation.py`: cancel by compare-and-set. A terminal job is never
+//! Cancel by compare-and-set. A terminal job is never
 //! overwritten.
 
 use std::sync::{Arc, Mutex};
@@ -12,11 +12,12 @@ use crate::runner::api_error;
 use crate::scheduling::asks::AskRegistry;
 use crate::scheduling::hub::Hub;
 use crate::scheduling::scheduler::ProjectScheduler;
+use crate::store::Database;
 use crate::store::jobs::FinishJob;
-use crate::store::{Database, text_of};
 
-pub const HOST_CANCEL_ACTION: &str =
-    "Stop the sub-agent in the host, then call close_host_job with state=cancelled.";
+/// The next action after a cancel of a host job.
+pub const HOST_STOP_ACTION: &str =
+    "Stop the agent of this job in the host; the daemon cannot stop it.";
 
 /// How a cancel ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,18 +69,6 @@ impl Canceller {
     }
 
     pub async fn cancel_job(self: &Arc<Self>, job_id: &str) -> Result<CancelStatus, ApiError> {
-        let record = self.database.job_record(job_id).await.map_err(api_error)?;
-        if let Some(record) = &record
-            && text_of(record, "owner") == "host"
-            && matches!(text_of(record, "state"), "queued" | "running")
-        {
-            // The daemon holds no process of a host job. Only the host can stop it, so the token stays valid.
-            return Err(ApiError::new(
-                ErrorCode::InvalidState,
-                format!("Job {job_id} is a host job."),
-            )
-            .with_next_action(HOST_CANCEL_ACTION));
-        }
         self.asks.revoke_token(job_id);
         let job = self.database.job(job_id).await.map_err(api_error)?;
         let Some(job) = job else {
@@ -172,13 +161,14 @@ impl Canceller {
 
 #[cfg(test)]
 mod tests {
-    //! The cancel cases of tests/scheduling/test_fix_cycle1.py and test_fix_cycle2.py. A parked writer holds the
+    //! The cancel race cases. A parked writer holds the
     //! compare-and-set while the test changes the state around it.
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
+    use crate::runner::test_support::{capture_logs, events_named};
     use crate::runtime::test_support::{eventually, park_writer};
     use crate::scheduling::scheduler::CancelEvent;
     use crate::store::testing::{add_job, db_with_project};
@@ -314,6 +304,34 @@ mod tests {
         assert_eq!(state(&fixture).await, "cancelled");
         assert_eq!(fixture.notices.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.scheduler.current_count(), 0);
+        fixture.scheduler.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_failure_of_a_detached_cancel_is_logged_once() {
+        let (_guard, events) = capture_logs();
+        let fixture = fixture().await;
+        fixture
+            .database
+            .write(|tx| {
+                tx.execute_batch(
+                    "CREATE TRIGGER fail_cancel BEFORE UPDATE OF state ON jobs WHEN NEW.state='cancelled' \
+                     BEGIN SELECT RAISE(FAIL, 'boom'); END",
+                )
+            })
+            .await
+            .unwrap();
+        let parked = park_writer(&fixture.database).await;
+        let canceller = fixture.canceller.clone();
+        let caller = tokio::spawn(async move { canceller.cancel_job("job-1").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        caller.abort();
+        let _ = caller.await;
+        parked.release();
+        fixture.canceller.drain().await;
+        let failed = events_named(&events, "cancel.task_failed");
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].field("error").contains("boom"));
         fixture.scheduler.close().await;
     }
 }

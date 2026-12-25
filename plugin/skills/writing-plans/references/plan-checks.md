@@ -30,8 +30,8 @@ Read the draft against `DESIGN.md` once:
    needed", or "same as Phase N" without the exact content.
 3. **Names.** Each file, symbol, and command has the same name in every phase.
 4. **Checks.** Each `Worker Checks` command runs only the tests for the phase
-   files or a build whose output the phase keeps in the project. Each `Verification Checks`
-   command passed at `base`, or the first phase repairs its recorded failure.
+   files or a build whose output the phase keeps in the project. The full suites are only in `Final Checks`.
+   Each `Final Checks` command passed at `base`, or the first phase repairs its recorded failure.
 
 ## Conflict scan
 

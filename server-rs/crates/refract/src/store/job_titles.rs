@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/job_titles.py`: short dashboard labels for a job and the head of an error.
+//! Short dashboard labels for a job and the head of an error.
 
 use serde_json::Value;
 

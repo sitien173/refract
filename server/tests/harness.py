@@ -1,8 +1,7 @@
 """Binary-agnostic launcher, process helpers, and frozen constants for the black-box contract and e2e tests.
 
-REFRACT_BIN names the server under test. When it is unset, the tests run the Python server in this checkout.
-The tests that stay black-box import nothing from refract. The literals below equal the refract constants,
-and a python_only test (tests/contract/test_harness.py) checks that they still do.
+REFRACT_BIN names the server under test. When it is unset, the tests run the debug build of this checkout,
+`server-rs/target/debug/refract`. Build it first with `cargo build -p refract`.
 """
 
 from __future__ import annotations
@@ -12,13 +11,14 @@ import shutil
 import signal
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
-PYTHON_LAUNCHER = "import sys; from refract.cli import main; sys.exit(main())"
+DEFAULT_BIN = Path(__file__).resolve().parents[2] / "server-rs" / "target" / "debug" / "refract"
 
 MAX_RESPONSE_BYTES = 9_000
 MAX_POST_BYTES = 64 * 1024
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 JOB_STATES = ("queued", "running", "succeeded", "failed", "cancelled", "interrupted")
 ERROR_CODES = (
     "unknown_project", "invalid_path", "unknown_job", "unknown_profile", "invalid_state", "config_invalid",
@@ -45,13 +45,10 @@ _CREATE_NO_WINDOW = 0x08000000
 def refract_command() -> list[str]:
     """Return the argv prefix that runs the refract CLI under test.
 
-    REFRACT_BIN selects another binary. On Windows the `.exe` suffix is added when it is missing.
+    REFRACT_BIN selects another binary than DEFAULT_BIN. On Windows the `.exe` suffix is added when it is missing.
     A REFRACT_BIN that names no file raises RuntimeError, so a daemon start fails with a clear message.
     """
-    configured = os.environ.get("REFRACT_BIN")
-    if not configured:
-        return [sys.executable, "-c", PYTHON_LAUNCHER]
-    candidate = configured
+    candidate = os.environ.get("REFRACT_BIN") or str(DEFAULT_BIN)
     if sys.platform == "win32" and not candidate.lower().endswith(".exe"):
         candidate += ".exe"
     resolved = shutil.which(candidate)
@@ -100,12 +97,12 @@ def kill_process_tree(pid: int) -> None:
 
 
 __all__ = [
+    "DEFAULT_BIN",
     "ERROR_CODES",
     "JOB_STATES",
     "MAX_POST_BYTES",
     "MAX_RESPONSE_BYTES",
     "NO_NETWORK_ENV",
-    "PYTHON_LAUNCHER",
     "SCHEMA_VERSION",
     "kill_process_tree",
     "process_group_kwargs",

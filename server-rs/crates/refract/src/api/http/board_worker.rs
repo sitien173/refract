@@ -1,5 +1,4 @@
-//! Port of `server/src/refract/api/http/board_worker.py`: the worker-facing board routes `POST /board/prompt`,
-//! `/board/context`, `/board/post`, `/board/handoff`, `/board/pull`, and `/board/diff`.
+//! The worker-facing board routes `POST /board/prompt`, `/board/context`, and `/board/post`.
 //!
 //! Each request carries the job's ask token. The server derives the board, phase, agent, and author from the job that the
 //! token belongs to, so a worker reads and posts only on its own board.
@@ -12,14 +11,11 @@ use serde_json::{Map, Value, json};
 
 use crate::api::http::common::{
     DashboardState, Req, error, handler, internal_server_error, json_response, loopback_route,
-    map_orchestration_error, runtime_error, store_failure,
+    runtime_error, store_failure,
 };
 use crate::api::http::read_worker_body;
-use crate::api::mcp::tools::project_catalog;
-use crate::board_handoffs::{changed_payload, checkpoint_policy, diff_phase, handoff, pull};
-use crate::checkpoints::CheckpointPolicy;
 use crate::logging_setup::redact_text;
-use crate::models::{ApiError, ErrorCode, JobView};
+use crate::models::JobView;
 use crate::runtime::Runtime;
 use crate::scheduling::asks::AskError;
 use crate::store::board_views::{BoardView, PostView};
@@ -28,8 +24,6 @@ use crate::store::py_strip;
 
 const WORKER_POST_KINDS: [&str; 2] = ["note", "message"];
 const CONTEXT_LIMIT: usize = 50;
-/// A response lists at most this many paths and gives the total, so a large change stays small.
-const LISTED_PATHS: usize = 100;
 
 struct Caller {
     runtime: Arc<Runtime>,
@@ -103,69 +97,6 @@ async fn caller(state: &DashboardState, request: &mut Req) -> Result<Caller, Res
 }
 
 /// The phase number of the body, or None when it is absent and not required.
-fn phase_number(body: &Map<String, Value>, required: bool) -> Result<Option<i64>, Response> {
-    let value = body.get("phase").unwrap_or(&Value::Null);
-    if value.is_null() && !required {
-        return Ok(None);
-    }
-    match value.as_i64() {
-        Some(number) if number >= 1 => Ok(Some(number)),
-        _ => Err(invalid("phase must be a phase number from 1")),
-    }
-}
-
-/// None when the job runs in a workspace, else the invalid_request response.
-async fn in_workspace(caller: &Caller, action: &str) -> Result<(), Response> {
-    let record = caller
-        .runtime
-        .database
-        .job_record(&caller.job.id)
-        .await
-        .map_err(|failure| store_failure(&failure))?;
-    let in_workspace = record
-        .as_ref()
-        .and_then(|record| record.get("workspace_root"))
-        .and_then(Value::as_str)
-        .is_some_and(|root| !root.is_empty());
-    if in_workspace {
-        return Ok(());
-    }
-    Err(error(
-        &format!("This job does not run in a workspace, so it cannot {action}."),
-        400,
-        "invalid_request",
-        "",
-        "Only a phase job of a board that runs its phases in workspaces has a handoff and a pull.",
-    ))
-}
-
-async fn policy(caller: &Caller) -> Result<CheckpointPolicy, ApiError> {
-    let project = caller
-        .runtime
-        .database
-        .project(&caller.board.project_id)
-        .await
-        .map_err(|failure| {
-            failure
-                .api_error()
-                .cloned()
-                .unwrap_or_else(|| ApiError::internal(failure.to_string()))
-        })?;
-    let Some(project) = project else {
-        return Err(ApiError::new(
-            ErrorCode::InvalidState,
-            "The project of the board was removed.",
-        )
-        .with_next_action("Register the project again."));
-    };
-    let config = project_catalog(&caller.runtime, &project.root).await?;
-    Ok(checkpoint_policy(&config))
-}
-
-fn capped<T: Clone>(items: &[T]) -> Vec<T> {
-    items[..items.len().min(LISTED_PATHS)].to_vec()
-}
-
 fn phase_of(caller: &Caller) -> i64 {
     caller.job.phase.unwrap_or(0)
 }
@@ -215,10 +146,20 @@ async fn context(state: DashboardState, mut request: Req) -> Response {
         .find(|item| item.number == phase)
         .map(|item| item.depends_on.clone())
         .unwrap_or_default();
+    // A host job matches by its role, whatever its agent name is.
+    let record = match database.job_record(&job.id).await {
+        Ok(record) => record,
+        Err(failure) => return store_failure(&failure),
+    };
+    let role = record
+        .as_ref()
+        .and_then(|record| record.get("role"))
+        .and_then(Value::as_str)
+        .unwrap_or(&job.agent);
     let targets = vec![
         reader.clone(),
         format!("phase:{phase}"),
-        format!("role:{}", job.agent),
+        format!("role:{role}"),
         "all".to_owned(),
     ];
     let after = match database.last_read(&caller.board.id, &reader).await {
@@ -319,131 +260,12 @@ async fn post(state: DashboardState, mut request: Req) -> Response {
     )
 }
 
-async fn handoff_route(state: DashboardState, mut request: Req) -> Response {
-    let caller = match caller(&state, &mut request).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    if let Err(response) = in_workspace(&caller, "write a handoff").await {
-        return response;
-    }
-    let result = async {
-        let policy = policy(&caller).await?;
-        handoff(
-            &caller.runtime.database,
-            &caller.board,
-            phase_of(&caller),
-            &policy,
-            &caller.job.id,
-        )
-        .await
-    }
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(failure) => return map_orchestration_error(&failure),
-    };
-    caller.runtime.hub.publish("", "board");
-    json_response(
-        &json!({
-            "checkpoint": result.checkpoint.id, "files": result.checkpoint.files,
-            "bytes": result.checkpoint.bytes, "post": result.post.id, "mentions": result.post.mentions,
-            "outside_claims": capped(&result.outside_claims),
-            "outside_claims_total": result.outside_claims.len(),
-        }),
-        200,
-    )
-}
-
-async fn pull_route(state: DashboardState, mut request: Req) -> Response {
-    let caller = match caller(&state, &mut request).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    let from_phase = match phase_number(&caller.body, true) {
-        Ok(Some(number)) => number,
-        Ok(None) => return invalid("phase must be a phase number from 1"),
-        Err(response) => return response,
-    };
-    if let Err(response) = in_workspace(&caller, "pull").await {
-        return response;
-    }
-    let result = async {
-        let policy = policy(&caller).await?;
-        pull(
-            &caller.runtime.database,
-            &caller.board,
-            phase_of(&caller),
-            from_phase,
-            &policy,
-            true,
-        )
-        .await
-    }
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(failure) => return map_orchestration_error(&failure),
-    };
-    caller.runtime.hub.publish("", "board");
-    json_response(
-        &json!({
-            "pull": {"phase": caller.job.phase, "from_phase": from_phase, "checkpoint": result.checkpoint},
-            "written": capped(&result.written), "written_total": result.written.len(),
-        }),
-        200,
-    )
-}
-
-async fn diff_route(state: DashboardState, mut request: Req) -> Response {
-    let caller = match caller(&state, &mut request).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    let of_phase = match phase_number(&caller.body, false) {
-        Ok(number) => number,
-        Err(response) => return response,
-    };
-    if of_phase.is_none()
-        && let Err(response) = in_workspace(&caller, "diff its workspace").await
-    {
-        return response;
-    }
-    let result = async {
-        let policy = policy(&caller).await?;
-        diff_phase(
-            &caller.runtime.database,
-            &caller.board,
-            phase_of(&caller),
-            of_phase,
-            &policy,
-        )
-        .await
-    }
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(failure) => return map_orchestration_error(&failure),
-    };
-    let changed = changed_payload(&result.changed);
-    json_response(
-        &json!({
-            "patch_path": result.patch_path.to_string_lossy(), "changed": capped(&changed),
-            "changed_total": changed.len(),
-        }),
-        200,
-    )
-}
-
 pub fn board_worker_routes(state: &DashboardState) -> Router {
     let route = |function| loopback_route(state, vec![("POST", function)]);
     Router::new()
         .route("/board/prompt", route(handler(prompt)))
         .route("/board/context", route(handler(context)))
         .route("/board/post", route(handler(post)))
-        .route("/board/handoff", route(handler(handoff_route)))
-        .route("/board/pull", route(handler(pull_route)))
-        .route("/board/diff", route(handler(diff_route)))
 }
 
 #[cfg(test)]
@@ -549,8 +371,6 @@ mod tests {
             .map(|post| post["body"].as_str().unwrap().to_owned())
             .collect()
     }
-
-    // ---- server/tests/api/test_http_board_worker.py ----
 
     #[tokio::test]
     async fn prompt_returns_the_latest_prompt_of_the_job_phase() {
@@ -925,56 +745,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handoff_pull_and_diff_need_a_workspace_job() {
+    async fn board_pull_and_diff_routes_are_removed() {
         let world = world().await;
-        let token = &world.tokens["job-1"];
-        let recovery = "Only a phase job of a board that runs its phases in workspaces has a handoff and a pull.";
-        let cases = [
-            (
-                "/board/handoff",
-                json!({"token": token}),
-                "This job does not run in a workspace, so it cannot write a handoff.",
-            ),
-            (
-                "/board/pull",
-                json!({"token": token, "phase": 2}),
-                "This job does not run in a workspace, so it cannot pull.",
-            ),
-            (
-                "/board/diff",
-                json!({"token": token}),
-                "This job does not run in a workspace, so it cannot diff its workspace.",
-            ),
-        ];
-        for (route, body, message) in cases {
-            let reply = world.fixture.post(route, &body).await;
-            assert_error(&reply, 400, "invalid_request", message);
-            assert_eq!(json_of(&reply)["recovery"], recovery);
+        for route in ["/board/pull", "/board/diff"] {
+            let reply = world
+                .fixture
+                .post(route, &json!({"token": world.tokens["job-1"]}))
+                .await;
+            assert_eq!(reply.status, 404, "{route}");
         }
-        for body in [
-            json!({"token": token}),
-            json!({"token": token, "phase": 0}),
-            json!({"token": token, "phase": true}),
-            json!({"token": token, "phase": "2"}),
-        ] {
-            let reply = world.fixture.post("/board/pull", &body).await;
-            assert_error(
-                &reply,
-                400,
-                "invalid_request",
-                "phase must be a phase number from 1",
-            );
-        }
-        let reply = world
-            .fixture
-            .post("/board/diff", &json!({"token": token, "phase": 0}))
-            .await;
-        assert_error(
-            &reply,
-            400,
-            "invalid_request",
-            "phase must be a phase number from 1",
-        );
     }
 
     fn encoded(root: &str) -> String {

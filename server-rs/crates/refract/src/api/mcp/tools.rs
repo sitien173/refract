@@ -1,8 +1,8 @@
-//! Port of `server/src/refract/api/mcp/tools.py`: the MCP tools submit, wait, cancel, answer, list, and
+//! The MCP tools submit, wait, cancel, answer, list, and
 //! publish_progress, the tool list, and the argument guard of the error boundary.
 //!
 //! The tool list is the Python list, rendered once by `create_mcp().list_tools()`. Each description, schema, and
-//! annotation is therefore the Python text. The handlers of the board and host job tools sit in their own modules.
+//! annotation is therefore the Python text. The handlers of the board tools sit in their own modules.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -31,6 +31,7 @@ use crate::runner::planning::PlanError;
 use crate::runner::projects::project_root;
 use crate::runner::submission::{SubmitRequest, plan_error, validate_review_of};
 use crate::runtime::Runtime;
+use crate::scheduling::cancellation::{CancelStatus, HOST_STOP_ACTION};
 use crate::scheduling::waiting::validate_job_ids;
 use crate::store::attempts::{TOKEN_COLUMNS, parse_steps, serialize as serialize_attempt};
 
@@ -49,7 +50,7 @@ const FROM_JOB_CONFLICTS: [&str; 6] = [
 ];
 
 /// The tool list that Python serves, as compact JSON.
-const TOOLS_JSON: &str = r####"[{"name":"submit","title":"Submit Job","description":"Queue a coding job in the project that contains path: its Git root inside Git, else the directory. Pass agent and a self-contained prompt. To run a terminal job again, pass from_job instead, and set only target, fresh, and reasoning. reasoning overrides the reasoning level for every attempt. review_of lists 1 to 16 terminal job IDs whose backend and model this job must not use. phase binds the job to that phase of the board whose slug equals session. Returns {job}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"agent":{"default":"","description":"Agent name from list. Required without from_job.","title":"Agent","type":"string"},"prompt":{"default":"","description":"Self-contained instructions visible to the worker. Required without from_job.","title":"Prompt","type":"string"},"profile":{"default":"","description":"Profile name; empty uses the project's default.","title":"Profile","type":"string"},"session":{"default":"","description":"Session scope; empty uses the agent name.","title":"Session","type":"string"},"fresh":{"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null,"description":"Start a new worker session instead of reusing the session. With from_job, empty copies the source job.","title":"Fresh"},"from_job":{"default":"","description":"Terminal job ID to copy. Excludes prompt, agent, profile, session, review_of, and phase.","title":"From Job","type":"string"},"target":{"default":"","description":"With from_job, the target to pin; empty uses the target after the source job's last attempt.","title":"Target","type":"string"},"review_of":{"default":[],"description":"Terminal job IDs whose attempted backend and model are excluded from this review job; 1 to 16 distinct IDs.","items":{"type":"string"},"title":"Review Of","type":"array"},"reasoning":{"default":"","description":"Reasoning level override for every attempt; empty uses the profile or target default, or copies the source override with from_job.","title":"Reasoning","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Board phase number for the job; the board slug must equal session. With from_job, the source phase is copied.","title":"Phase"}},"required":["path"],"title":"submitArguments","type":"object"},"annotations":{"title":"Submit Job","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}},{"name":"wait","title":"Wait for Job","description":"Wait until one of 1 to 16 jobs finishes or asks a question. timeout_s=0 reads at once. A timeout on a running job is normal; call wait again with the same job_ids. Returns {job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}. If truncated is true, read the full result at result_path.","inputSchema":{"properties":{"job_ids":{"description":"1 to 16 distinct job IDs returned by submit.","items":{"type":"string"},"title":"Job Ids","type":"array"},"timeout_s":{"default":3600,"description":"Wait duration in seconds; zero reads immediately.","maximum":3600,"minimum":0,"title":"Timeout S","type":"integer"}},"required":["job_ids"],"title":"waitArguments","type":"object"},"outputSchema":{"properties":{"job":{"additionalProperties":true,"title":"Job","type":"object"},"result":{"title":"Result","type":"string"},"truncated":{"title":"Truncated","type":"boolean"},"result_path":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Result Path"},"pending_question":{"anyOf":[{"additionalProperties":true,"type":"object"},{"type":"null"}],"title":"Pending Question"},"failure_kind":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Failure Kind"},"error":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Error"},"next_target":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Next Target"},"model":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Model"},"duration_ms":{"anyOf":[{"type":"integer"},{"type":"null"}],"title":"Duration Ms"},"tokens":{"additionalProperties":true,"title":"Tokens","type":"object"},"steps":{"title":"Steps"},"attempts":{"items":{"additionalProperties":true,"type":"object"},"title":"Attempts","type":"array"}},"required":["job","result","truncated","result_path","pending_question","failure_kind","error","next_target","model","duration_ms","tokens","steps","attempts"],"title":"WaitOutput","type":"object"},"annotations":{"title":"Wait for Job","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"cancel","title":"Cancel Job","description":"Cancel a queued or running job. Returns {job, cancel_status}. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which stays unchanged.","inputSchema":{"properties":{"job_id":{"description":"Job ID returned by submit.","minLength":1,"title":"Job Id","type":"string"}},"required":["job_id"],"title":"cancelArguments","type":"object"},"annotations":{"title":"Cancel Job","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}},{"name":"answer","title":"Answer Job Question","description":"Send an answer of up to 8192 characters to the pending question of a running job. Returns {job}.","inputSchema":{"properties":{"job_id":{"description":"Job ID returned by submit.","minLength":1,"title":"Job Id","type":"string"},"answer":{"description":"Answer to deliver to the running worker.","maxLength":8192,"minLength":1,"title":"Answer","type":"string"},"question_id":{"default":"","description":"Question ID from the wait result pending_question; a different open question returns invalid_state.","title":"Question Id","type":"string"}},"required":["job_id","answer"],"title":"answerArguments","type":"object"},"annotations":{"title":"Answer Job Question","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"list","title":"List Jobs","description":"List the active and recent jobs, the agent names, and the profiles for the project that contains path. agents lists each name that a profile maps. profiles.issues lists each profile entry that the config loader dropped. Returns {active, recent, agents, profiles}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"}},"required":["path"],"title":"list_jobsArguments","type":"object"},"outputSchema":{"properties":{"active":{"items":{"additionalProperties":true,"type":"object"},"title":"Active","type":"array"},"recent":{"items":{"additionalProperties":true,"type":"object"},"title":"Recent","type":"array"},"agents":{"items":{"type":"string"},"title":"Agents","type":"array"},"profiles":{"additionalProperties":true,"title":"Profiles","type":"object"}},"required":["active","recent","agents","profiles"],"title":"ListOutput","type":"object"},"annotations":{"title":"List Jobs","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"publish_progress","title":"Publish Coordinator Progress","description":"Hook only. The Claude Code progress hook calls this tool to publish the Coordinator checklist. Do not call it. Returns {ok}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"title":{"description":"Non-blank heading without control characters, at most 80 characters.","title":"Title","type":"string"},"steps":{"description":"1 to 12 checklist items, each with title and status (pending, in_progress, done, skipped, failed).","items":{"additionalProperties":true,"type":"object"},"title":"Steps","type":"array"}},"required":["path","title","steps"],"title":"publish_progressArguments","type":"object"},"annotations":{"title":"Publish Coordinator Progress","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"board_read","title":"Read Board","description":"Read the plan boards of the project that contains path. Without slug, returns {boards}. With slug, returns {board, checkpoints, workspaces, stale_pulls, debt, posts, next_after, truncated, result_path}: the board state, phases, claims, and debt rows, and up to limit post headers with an ID above after. workspaces lists {phase, state, root, base_checkpoint} of each phase workspace. stale_pulls lists {consumer_phase, producer_phase, pulled_checkpoint, latest_handoff} for each pull that a newer handoff of the producer made stale. A header has id, phase, kind, author_kind, author_job_id, mentions, created_at, size_bytes, and first_line, and no body. phase limits the phases, claims, checkpoints, debt, and posts to one phase. post_ids lists at most 20 post IDs and returns {posts, truncated, result_path} with the full body of each; it ignores phase, after, and limit. view=journal with phase returns {phase, jobs, posts, truncated, result_path}: the phase row, the jobs of the phase, and the phase post headers. If truncated is true, read the full page at result_path, a .json file. Read the next page with after=next_after.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"default":"","description":"Plan slug; empty lists the boards of the project.","title":"Slug","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Phase number that limits the response to one phase.","title":"Phase"},"after":{"default":0,"description":"Return only posts with an ID above this value.","minimum":0,"title":"After","type":"integer"},"limit":{"default":50,"description":"Maximum number of posts, 1 to 200.","maximum":200,"minimum":1,"title":"Limit","type":"integer"},"post_ids":{"default":[],"description":"Post IDs to read in full, at most 20. Ignores phase, after, and limit.","items":{"minimum":1,"type":"integer"},"title":"Post Ids","type":"array"},"view":{"default":"","description":"Empty for the board, or journal with phase for the phase journal.","enum":["","journal"],"title":"View","type":"string"}},"required":["path"],"title":"board_readArguments","type":"object"},"annotations":{"title":"Read Board","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"board_write","title":"Write Board","description":"Change a plan board. op=create takes data {phases: [{number, title, files, depends_on}]} and ignores expected_revision. op=state takes data {status, state}. op=phase takes data {number} plus the phase fields to set: title, status, files, depends_on, base_checkpoint, impl_checkpoint, impl_job, review_job, summary, spec_status, and quality_status, which take PASS, PASS_WITH_DEBT, FAIL, or null. Complete a phase with op=phase, status=done, and summary; status=done also removes the workspace of the phase. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each listed phase. op=release takes data {phase}. op=debt_add takes data {phase, item, owner} and op=debt_remove takes data {id}; board_read lists the debt rows. op=state rejects the keys debt and completed_phases. Every other op needs expected_revision from board_read; a stale revision returns invalid_state. Returns {board}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"description":"Plan slug, lowercase kebab-case.","minLength":1,"title":"Slug","type":"string"},"op":{"description":"create, state, phase, claims, release, debt_add, or debt_remove.","enum":["create","state","phase","claims","release","debt_add","debt_remove"],"title":"Op","type":"string"},"data":{"additionalProperties":true,"description":"Operation data, as the tool description gives for each op.","title":"Data","type":"object"},"expected_revision":{"default":0,"description":"Board revision from board_read; op=create ignores it.","minimum":0,"title":"Expected Revision","type":"integer"}},"required":["path","slug","op","data"],"title":"board_writeArguments","type":"object"},"annotations":{"title":"Write Board","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"board_post","title":"Post to Board","description":"Append a Coordinator post to a plan board. kind is prompt, note, journal, review, message, decision, or result. The server writes question and answer posts. mentions lists phase:<N>, job:<id>, role:<name>, or all. body is at most 65536 UTF-8 bytes. Returns {post}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"description":"Plan slug.","minLength":1,"title":"Slug","type":"string"},"kind":{"description":"prompt, note, journal, review, message, decision, or result.","enum":["prompt","note","journal","review","message","decision","result","question","answer"],"title":"Kind","type":"string"},"body":{"description":"Post text, at most 65536 UTF-8 bytes.","minLength":1,"title":"Body","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Phase number of the post; empty for the whole board.","title":"Phase"},"mentions":{"default":[],"description":"Mention targets: phase:<N>, job:<id>, role:<name>, or all.","items":{"type":"string"},"maxItems":32,"title":"Mentions","type":"array"}},"required":["path","slug","kind","body"],"title":"board_postArguments","type":"object"},"annotations":{"title":"Post to Board","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"checkpoint","title":"Checkpoint Project Files","description":"Capture, diff, restore, or pull project files for a plan board. op=capture stores a snapshot with label and phase and returns {checkpoint}; source=workspace captures the workspace of phase instead of the checkout. op=diff compares checkpoint IDs base and target, writes a patch file, and returns {changed, unclaimed, patch_path, note}; each changed path names the phase whose claim covers it, or null. A changed path that matches [checkpoint] patch_exclude has patch_excluded true and one line, no text, in the patch. op=restore makes the paths match checkpoint target in the checkout, refuses unless they match checkpoint expected now or while a checkout job is queued or running, and returns {pre_restore, written}. A job in a workspace does not block a restore. paths limits diff and restore. op=pull takes phase, the consumer, and from_phase, a dependency of phase. It writes the claimed paths of from_phase from its latest handoff checkpoint into the workspace of phase, deletes the paths that the handoff removed, records the pull, and returns {pull, written}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"description":"Plan slug.","minLength":1,"title":"Slug","type":"string"},"op":{"description":"capture, diff, restore, or pull.","enum":["capture","diff","restore","pull"],"title":"Op","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Phase number of a capture or a restore; empty for the whole plan. op=capture with source=workspace and op=pull need it.","title":"Phase"},"label":{"default":"","description":"Capture label, such as base, candidate, or accepted.","maxLength":64,"title":"Label","type":"string"},"base":{"default":"","description":"op=diff: the older checkpoint ID.","title":"Base","type":"string"},"target":{"default":"","description":"op=diff: the newer checkpoint ID. op=restore: the checkpoint to restore.","title":"Target","type":"string"},"expected":{"default":"","description":"op=restore: the checkpoint that the paths must match now.","title":"Expected","type":"string"},"paths":{"default":[],"description":"Project-relative files or directories that limit diff and restore.","items":{"type":"string"},"maxItems":256,"title":"Paths","type":"array"},"source":{"default":"checkout","description":"op=capture: capture the checkout, or the workspace of phase.","enum":["checkout","workspace"],"title":"Source","type":"string"},"from_phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"op=pull: the producer phase, which must be a dependency of phase.","title":"From Phase"}},"required":["path","slug","op"],"title":"checkpointArguments","type":"object"},"annotations":{"title":"Checkpoint Project Files","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}},{"name":"open_host_job","title":"Open Host Job","description":"Open a running job record for a host sub-agent in the project that contains path. session is the slug of the plan board and phase is a phase of that board. agent is worker or review. model is the Agent tool alias, such as sonnet. prompt is the launch prompt. Returns {job}. Launch the sub-agent with the job ID, and call close_host_job when it ends.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"session":{"description":"Slug of the plan board.","minLength":1,"title":"Session","type":"string"},"phase":{"description":"Phase number of the board.","minimum":1,"title":"Phase","type":"integer"},"agent":{"description":"worker or review.","enum":["worker","review"],"title":"Agent","type":"string"},"model":{"description":"Agent tool model alias, such as sonnet.","minLength":1,"title":"Model","type":"string"},"prompt":{"description":"Launch prompt of the sub-agent.","minLength":1,"title":"Prompt","type":"string"}},"required":["path","session","phase","agent","model","prompt"],"title":"open_host_jobArguments","type":"object"},"annotations":{"title":"Open Host Job","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"close_host_job","title":"Close Host Job","description":"Close a running host job as succeeded, failed, or cancelled. result is the sub-agent reply and error is the failure text. The tool revokes the job token and deletes its file. A job that is already closed, or that expired its lease, returns invalid_state. Returns {job}.","inputSchema":{"properties":{"job_id":{"description":"Job ID returned by open_host_job.","minLength":1,"title":"Job Id","type":"string"},"state":{"description":"Final state of the job.","enum":["succeeded","failed","cancelled"],"title":"State","type":"string"},"result":{"default":"","description":"Reply of the sub-agent.","title":"Result","type":"string"},"error":{"default":"","description":"Failure text for state failed or cancelled.","title":"Error","type":"string"}},"required":["job_id","state"],"title":"close_host_jobArguments","type":"object"},"annotations":{"title":"Close Host Job","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}]"####;
+const TOOLS_JSON: &str = r####"[{"name":"submit","title":"Submit Job","description":"Queue a coding job in the project that contains path: its Git root inside Git, else the directory. Pass agent and a self-contained prompt. To run a terminal job again, pass from_job instead, and set only target, fresh, and reasoning. reasoning overrides the reasoning level for every attempt. review_of lists 1 to 16 terminal job IDs whose backend and model this job must not use. phase binds the job to that phase of the board whose slug equals session. Returns {job}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"agent":{"default":"","description":"Agent name from list. Required without from_job.","title":"Agent","type":"string"},"prompt":{"default":"","description":"Self-contained instructions visible to the worker. Required without from_job.","title":"Prompt","type":"string"},"profile":{"default":"","description":"Profile name; empty uses the project's default.","title":"Profile","type":"string"},"session":{"default":"","description":"Session scope; empty uses the agent name.","title":"Session","type":"string"},"fresh":{"anyOf":[{"type":"boolean"},{"type":"null"}],"default":null,"description":"Start a new worker session instead of reusing the session. With from_job, empty copies the source job.","title":"Fresh"},"from_job":{"default":"","description":"Terminal job ID to copy. Excludes prompt, agent, profile, session, review_of, and phase.","title":"From Job","type":"string"},"target":{"default":"","description":"With from_job, the target to pin; empty uses the target after the source job's last attempt.","title":"Target","type":"string"},"review_of":{"default":[],"description":"Terminal job IDs whose attempted backend and model are excluded from this review job; 1 to 16 distinct IDs.","items":{"type":"string"},"title":"Review Of","type":"array"},"reasoning":{"default":"","description":"Reasoning level override for every attempt; empty uses the profile or target default, or copies the source override with from_job.","title":"Reasoning","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Board phase number for the job; the board slug must equal session. With from_job, the source phase is copied.","title":"Phase"}},"required":["path"],"title":"submitArguments","type":"object"},"annotations":{"title":"Submit Job","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}},{"name":"wait","title":"Wait for Job","description":"Wait until one of 1 to 16 jobs finishes or asks a question. timeout_s=0 reads at once. A timeout on a running job is normal; call wait again with the same job_ids. Returns {job, result, truncated, result_path, pending_question, failure_kind, error, next_target, model, duration_ms, tokens, attempts, steps}. If truncated is true, read the full result at result_path.","inputSchema":{"properties":{"job_ids":{"description":"1 to 16 distinct job IDs returned by submit.","items":{"type":"string"},"title":"Job Ids","type":"array"},"timeout_s":{"default":3600,"description":"Wait duration in seconds; zero reads immediately.","maximum":3600,"minimum":0,"title":"Timeout S","type":"integer"}},"required":["job_ids"],"title":"waitArguments","type":"object"},"outputSchema":{"properties":{"job":{"additionalProperties":true,"title":"Job","type":"object"},"result":{"title":"Result","type":"string"},"truncated":{"title":"Truncated","type":"boolean"},"result_path":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Result Path"},"pending_question":{"anyOf":[{"additionalProperties":true,"type":"object"},{"type":"null"}],"title":"Pending Question"},"failure_kind":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Failure Kind"},"error":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Error"},"next_target":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Next Target"},"model":{"anyOf":[{"type":"string"},{"type":"null"}],"title":"Model"},"duration_ms":{"anyOf":[{"type":"integer"},{"type":"null"}],"title":"Duration Ms"},"tokens":{"additionalProperties":true,"title":"Tokens","type":"object"},"steps":{"title":"Steps"},"attempts":{"items":{"additionalProperties":true,"type":"object"},"title":"Attempts","type":"array"}},"required":["job","result","truncated","result_path","pending_question","failure_kind","error","next_target","model","duration_ms","tokens","steps","attempts"],"title":"WaitOutput","type":"object"},"annotations":{"title":"Wait for Job","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"cancel","title":"Cancel Job","description":"Cancel a queued or running job. Returns {job, cancel_status}. cancel_status is terminated for a queued job, requested for a running job, and already_terminal for a finished job, which stays unchanged.","inputSchema":{"properties":{"job_id":{"description":"Job ID returned by submit.","minLength":1,"title":"Job Id","type":"string"}},"required":["job_id"],"title":"cancelArguments","type":"object"},"annotations":{"title":"Cancel Job","readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}},{"name":"answer","title":"Answer Job Question","description":"Send an answer of up to 8192 characters to the pending question of a running job. Returns {job}.","inputSchema":{"properties":{"job_id":{"description":"Job ID returned by submit.","minLength":1,"title":"Job Id","type":"string"},"answer":{"description":"Answer to deliver to the running worker.","maxLength":8192,"minLength":1,"title":"Answer","type":"string"},"question_id":{"default":"","description":"Question ID from the wait result pending_question; a different open question returns invalid_state.","title":"Question Id","type":"string"}},"required":["job_id","answer"],"title":"answerArguments","type":"object"},"annotations":{"title":"Answer Job Question","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"list","title":"List Jobs","description":"List the active and recent jobs, the agent names, and the profiles for the project that contains path. agents lists each name that a profile maps. profiles.issues lists each profile entry that the config loader dropped. Returns {active, recent, agents, profiles}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"}},"required":["path"],"title":"list_jobsArguments","type":"object"},"outputSchema":{"properties":{"active":{"items":{"additionalProperties":true,"type":"object"},"title":"Active","type":"array"},"recent":{"items":{"additionalProperties":true,"type":"object"},"title":"Recent","type":"array"},"agents":{"items":{"type":"string"},"title":"Agents","type":"array"},"profiles":{"additionalProperties":true,"title":"Profiles","type":"object"}},"required":["active","recent","agents","profiles"],"title":"ListOutput","type":"object"},"annotations":{"title":"List Jobs","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"publish_progress","title":"Publish Coordinator Progress","description":"Hook only. The Claude Code progress hook calls this tool to publish the Coordinator checklist. Do not call it. Returns {ok}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"title":{"description":"Non-blank heading without control characters, at most 80 characters.","title":"Title","type":"string"},"steps":{"description":"1 to 12 checklist items, each with title and status (pending, in_progress, done, skipped, failed).","items":{"additionalProperties":true,"type":"object"},"title":"Steps","type":"array"}},"required":["path","title","steps"],"title":"publish_progressArguments","type":"object"},"annotations":{"title":"Publish Coordinator Progress","readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"board_read","title":"Read Board","description":"Read the plan boards of the project that contains path. Without slug, returns {boards}. With slug, returns {board, checkpoints, debt, posts, next_after, truncated, result_path}: the board state, phases, claims, and debt rows, and up to limit post headers with an ID above after. A header has id, phase, kind, author_kind, author_job_id, mentions, created_at, size_bytes, and first_line, and no body. phase limits the phases, claims, checkpoints, debt, and posts to one phase. post_ids lists at most 20 post IDs and returns {posts, truncated, result_path} with the full body of each; it ignores phase, after, and limit. view=journal with phase returns {phase, jobs, posts, truncated, result_path}: the phase row, the jobs of the phase, and the phase post headers. If truncated is true, read the full page at result_path, a .json file. Read the next page with after=next_after.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"default":"","description":"Plan slug; empty lists the boards of the project.","title":"Slug","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Phase number that limits the response to one phase.","title":"Phase"},"after":{"default":0,"description":"Return only posts with an ID above this value.","minimum":0,"title":"After","type":"integer"},"limit":{"default":50,"description":"Maximum number of posts, 1 to 200.","maximum":200,"minimum":1,"title":"Limit","type":"integer"},"post_ids":{"default":[],"description":"Post IDs to read in full, at most 20. Ignores phase, after, and limit.","items":{"minimum":1,"type":"integer"},"title":"Post Ids","type":"array"},"view":{"default":"","description":"Empty for the board, or journal with phase for the phase journal.","enum":["","journal"],"title":"View","type":"string"}},"required":["path"],"title":"board_readArguments","type":"object"},"annotations":{"title":"Read Board","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}},{"name":"board_write","title":"Write Board","description":"Change a plan board. op=create takes data {phases: [{number, title, files, depends_on}]} and ignores expected_revision. op=state takes data {status, state}. op=phase takes data {number} plus the phase fields to set: title, status, files, depends_on, base_checkpoint, impl_checkpoint, impl_job, review_job, summary, spec_status, and quality_status, which take PASS, PASS_WITH_DEBT, FAIL, or null. Complete a phase with op=phase, status=done, and summary. op=claims takes data {claims: {\"<phase>\": [paths]}} and replaces the claims of each listed phase. op=release takes data {phase}. op=debt_add takes data {phase, item, owner} and op=debt_remove takes data {id}; board_read lists the debt rows. op=state rejects the keys debt and completed_phases. Every other op needs expected_revision from board_read; a stale revision returns invalid_state. Returns {board}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"description":"Plan slug, lowercase kebab-case.","minLength":1,"title":"Slug","type":"string"},"op":{"description":"create, state, phase, claims, release, debt_add, or debt_remove.","enum":["create","state","phase","claims","release","debt_add","debt_remove"],"title":"Op","type":"string"},"data":{"additionalProperties":true,"description":"Operation data, as the tool description gives for each op.","title":"Data","type":"object"},"expected_revision":{"default":0,"description":"Board revision from board_read; op=create ignores it.","minimum":0,"title":"Expected Revision","type":"integer"}},"required":["path","slug","op","data"],"title":"board_writeArguments","type":"object"},"annotations":{"title":"Write Board","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"board_post","title":"Post to Board","description":"Append a Coordinator post to a plan board. kind is prompt, note, journal, review, message, decision, or result. The server writes question and answer posts. mentions lists phase:<N>, job:<id>, role:<name>, or all. body is at most 65536 UTF-8 bytes. Returns {post}.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"description":"Plan slug.","minLength":1,"title":"Slug","type":"string"},"kind":{"description":"prompt, note, journal, review, message, decision, or result.","enum":["prompt","note","journal","review","message","decision","result","question","answer"],"title":"Kind","type":"string"},"body":{"description":"Post text, at most 65536 UTF-8 bytes.","minLength":1,"title":"Body","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Phase number of the post; empty for the whole board.","title":"Phase"},"mentions":{"default":[],"description":"Mention targets: phase:<N>, job:<id>, role:<name>, or all.","items":{"type":"string"},"maxItems":32,"title":"Mentions","type":"array"}},"required":["path","slug","kind","body"],"title":"board_postArguments","type":"object"},"annotations":{"title":"Post to Board","readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}},{"name":"checkpoint","title":"Checkpoint Project Files","description":"Capture, diff, or restore project files for a plan board. op=capture stores a snapshot with label and phase and returns {checkpoint}. op=diff compares checkpoint IDs base and target, writes a patch file, and returns {changed, unclaimed, patch_path, note}; each changed path names the phase whose claim covers it, or null. A changed path that matches [checkpoint] patch_exclude has patch_excluded true and one line, no text, in the patch. op=restore makes the paths match checkpoint target in the checkout, refuses unless they match checkpoint expected now or while a checkout job is queued or running, and returns {pre_restore, written}. paths limits diff and restore.","inputSchema":{"properties":{"path":{"description":"Absolute or home-relative project directory; inside Git, Refract uses the Git root.","minLength":1,"title":"Path","type":"string"},"slug":{"description":"Plan slug.","minLength":1,"title":"Slug","type":"string"},"op":{"description":"capture, diff, or restore.","enum":["capture","diff","restore"],"title":"Op","type":"string"},"phase":{"anyOf":[{"minimum":1,"type":"integer"},{"type":"null"}],"default":null,"description":"Phase number of a capture or a restore; empty for the whole plan.","title":"Phase"},"label":{"default":"","description":"Capture label, such as base, candidate, or accepted.","maxLength":64,"title":"Label","type":"string"},"base":{"default":"","description":"op=diff: the older checkpoint ID.","title":"Base","type":"string"},"target":{"default":"","description":"op=diff: the newer checkpoint ID. op=restore: the checkpoint to restore.","title":"Target","type":"string"},"expected":{"default":"","description":"op=restore: the checkpoint that the paths must match now.","title":"Expected","type":"string"},"paths":{"default":[],"description":"Project-relative files or directories that limit diff and restore.","items":{"type":"string"},"maxItems":256,"title":"Paths","type":"array"}},"required":["path","slug","op"],"title":"checkpointArguments","type":"object"},"annotations":{"title":"Checkpoint Project Files","readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}]"####;
 
 /// The tools, parsed once.
 pub fn tool_definitions() -> &'static [Tool] {
@@ -596,11 +597,19 @@ pub async fn cancel(ctx: ToolContext, args: Map<String, Value>) -> ToolResult {
     let Some(current) = runtime.database.job(job_id).await? else {
         return Err(ctx.internal_error());
     };
-    let next_action = format!(
-        "Inspect job {job_id} with wait and timeout_s=0; cancellation was applied and must not be repeated blindly."
-    );
+    let mut payload =
+        json!({"job": job_payload(runtime, &current).await?, "cancel_status": status.as_str()});
+    let next_action = if status == CancelStatus::Terminated && runtime.is_host_job(job_id).await? {
+        // Only the host can stop its agent, so the response itself says so.
+        payload["next_action"] = HOST_STOP_ACTION.into();
+        format!("{HOST_STOP_ACTION} Do not cancel job {job_id} again.")
+    } else {
+        format!(
+            "Inspect job {job_id} with wait and timeout_s=0; cancellation was applied and must not be repeated blindly."
+        )
+    };
     Ok(render_payload(
-        &json!({"job": job_payload(runtime, &current).await?, "cancel_status": status.as_str()}),
+        &payload,
         Some(("Job cancellation", job_id, &next_action)),
         false,
     )?)
@@ -685,7 +694,7 @@ pub fn tool_names() -> Vec<&'static str> {
 
 /// Run the tool `name`. None when no tool has that name. The arguments passed the guard already.
 pub async fn call(ctx: ToolContext, name: &str, args: Map<String, Value>) -> Option<ToolResult> {
-    use crate::api::mcp::{board, board_checkpoint, host_jobs};
+    use crate::api::mcp::{board, board_checkpoint};
     let operation = name.to_owned();
     let known: HashSet<&str> = tool_names().into_iter().collect();
     if !known.contains(name) {
@@ -718,22 +727,6 @@ pub async fn call(ctx: ToolContext, name: &str, args: Map<String, Value>) -> Opt
             )
             .await
         }
-        "open_host_job" => {
-            logged_request(
-                &operation,
-                &ctx,
-                host_jobs::open_host_job(handler_ctx, args),
-            )
-            .await
-        }
-        "close_host_job" => {
-            logged_request(
-                &operation,
-                &ctx,
-                host_jobs::close_host_job(handler_ctx, args),
-            )
-            .await
-        }
         _ => return None,
     };
     Some(result)
@@ -752,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tool_list_has_the_twelve_python_tools_in_order() {
+    fn the_tool_list_has_the_ten_tools_in_order() {
         assert_eq!(
             tool_names(),
             [
@@ -765,12 +758,10 @@ mod tests {
                 "board_read",
                 "board_write",
                 "board_post",
-                "checkpoint",
-                "open_host_job",
-                "close_host_job"
+                "checkpoint"
             ]
         );
-        assert_eq!(tool_definitions().len(), 12);
+        assert_eq!(tool_definitions().len(), 10);
     }
 
     #[test]
@@ -965,6 +956,354 @@ mod tests {
                 .id,
             "b"
         );
+    }
+}
+
+#[cfg(test)]
+mod runtime_cases {
+    //! The tool handlers over a real runtime with closure drivers.
+
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::api::mcp::responses::{ERROR_CUT_MARKER, MAX_RESPONSE_BYTES, envelope_bytes};
+    use crate::runner::drivers::{DriverOutcome, DriverResult};
+    use crate::runtime::test_support::{ClosureDrivers, Harness};
+    use crate::store::attempts::AttemptOutcome;
+    use crate::store::jobs::FinishJob;
+
+    fn args(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    fn context(harness: &Harness) -> ToolContext {
+        ToolContext::new(harness.runtime.clone(), "req-1")
+    }
+
+    fn repo(harness: &Harness) -> String {
+        harness
+            .dir
+            .path()
+            .join("repo")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn parsed(result: ToolResult) -> Value {
+        serde_json::from_str(&result.unwrap()).unwrap()
+    }
+
+    async fn wait_now(harness: &Harness, job_id: &str) -> Value {
+        let arguments = args(json!({"job_ids": [job_id], "timeout_s": 0}));
+        parsed(wait(context(harness), arguments).await)
+    }
+
+    async fn listed(harness: &Harness) -> Value {
+        let arguments = args(json!({"path": repo(harness)}));
+        parsed(list_jobs(context(harness), arguments).await)
+    }
+
+    fn row<'a>(payload: &'a Value, group: &str, job_id: &str) -> &'a Map<String, Value> {
+        payload[group]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == job_id)
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("{job_id} is not in {group}: {payload}"))
+    }
+
+    /// What the sink does after it records the third heartbeat.
+    #[derive(Clone, Copy)]
+    enum AfterThird {
+        Nothing,
+        FinishJob,
+        DeleteJob,
+    }
+
+    struct Recorder {
+        reports: Mutex<Vec<(f64, String)>>,
+        runtime: Arc<Runtime>,
+        job_id: String,
+        after_third: AfterThird,
+    }
+
+    impl ProgressSink for Recorder {
+        fn report(&self, progress: f64, message: String) -> BoxFuture<'_, ()> {
+            Box::pin(async move {
+                let count = {
+                    let mut reports = self.reports.lock().unwrap();
+                    reports.push((progress, message));
+                    reports.len()
+                };
+                if count != 3 {
+                    return;
+                }
+                match self.after_third {
+                    AfterThird::Nothing => {}
+                    AfterThird::FinishJob => {
+                        // A store write sends no signal, so only the next heartbeat can see it.
+                        self.runtime
+                            .database
+                            .finish_job(&self.job_id, "succeeded", FinishJob::default())
+                            .await
+                            .unwrap();
+                    }
+                    AfterThird::DeleteJob => {
+                        let job_id = self.job_id.clone();
+                        self.runtime
+                            .database
+                            .write(move |tx| tx.execute("DELETE FROM jobs WHERE id=?1", [job_id]))
+                            .await
+                            .unwrap();
+                    }
+                }
+            })
+        }
+    }
+
+    async fn heartbeat_wait(
+        heartbeat: Duration,
+        timeout_s: u64,
+        after_third: AfterThird,
+    ) -> (ToolResult, Vec<(f64, String)>) {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let job_id = harness.submit("work").await;
+        let recorder = Arc::new(Recorder {
+            reports: Mutex::new(Vec::new()),
+            runtime: harness.runtime.clone(),
+            job_id: job_id.clone(),
+            after_third,
+        });
+        let mut ctx = context(&harness);
+        ctx.progress = Some(recorder.clone());
+        ctx.heartbeat = heartbeat;
+        let arguments = args(json!({"job_ids": [job_id], "timeout_s": timeout_s}));
+        let result = tokio::time::timeout(Duration::from_secs(20), wait(ctx, arguments))
+            .await
+            .expect("the wait did not end");
+        let reports = recorder.reports.lock().unwrap().clone();
+        (result, reports)
+    }
+
+    #[test]
+    fn a_wait_lasts_an_hour_and_beats_every_thirty_seconds() {
+        assert_eq!(MCP_WAIT_TIMEOUT_S, 3600);
+        assert_eq!(MCP_HEARTBEAT_INTERVAL_S, 30.0);
+    }
+
+    #[tokio::test]
+    async fn a_wait_reports_each_heartbeat_until_the_job_is_terminal() {
+        let (result, reports) =
+            heartbeat_wait(Duration::from_millis(20), 3600, AfterThird::FinishJob).await;
+        assert_eq!(parsed(result)["job"]["state"], "succeeded");
+        let queued = r#"{"state":"queued"}"#.to_owned();
+        assert_eq!(
+            reports,
+            [(0.0, queued.clone()), (1.0, queued.clone()), (2.0, queued)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_for_a_job_that_is_gone_fails_with_unknown_job() {
+        let (result, reports) =
+            heartbeat_wait(Duration::from_millis(20), 3600, AfterThird::DeleteJob).await;
+        let error = result.unwrap_err().into_refract("req-1").to_json();
+        let error: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(error["code"], "unknown_job");
+        assert_eq!(error["message"], "Job does not exist.");
+        assert_eq!(error["next_action"], LIST_JOB_ID_ACTION);
+        assert_eq!(reports.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_zero_heartbeat_does_not_report_without_pause() {
+        let (result, reports) = heartbeat_wait(Duration::ZERO, 1, AfterThird::Nothing).await;
+        assert_eq!(parsed(result)["job"]["state"], "queued");
+        assert_eq!(reports.len(), 1, "{reports:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_driver_diagnostic_is_cut_in_wait_and_whole_in_the_record() {
+        let marker = format!(
+            "provider-secret-model-backend-detail-{}",
+            "private-diagnostic-".repeat(700)
+        );
+        let error = marker.clone();
+        let drivers = ClosureDrivers::new(move |_| {
+            let error = error.clone();
+            Box::pin(async move {
+                DriverResult::new(DriverOutcome::TargetFatal, "", "", error, "backend_failure")
+            })
+        });
+        let harness = Harness::start(drivers).await;
+        let job_id = harness.submit("fail safely").await;
+        let arguments = args(json!({"job_ids": [job_id], "timeout_s": 10}));
+        let text = wait(context(&harness), arguments).await.unwrap();
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(payload["failure_kind"], "target_fatal");
+        assert!(!text.contains(&marker));
+        let shown = payload["error"].as_str().unwrap();
+        assert_eq!(shown.chars().count(), 2000);
+        assert!(shown.starts_with("provider-secret-model-backend-detail-"));
+        assert!(shown.ends_with(ERROR_CUT_MARKER));
+        assert!(envelope_bytes(&text, false, true) < MAX_RESPONSE_BYTES);
+        let stored = harness.runtime.database.job(&job_id).await.unwrap();
+        assert_eq!(stored.unwrap().result.error, marker);
+        harness.runtime.shutdown().await;
+    }
+
+    /// The root ID of a `response_too_large` error of a write that happened.
+    fn applied_id(result: ToolResult) -> String {
+        let error = result.unwrap_err().into_refract("req-1").to_json();
+        let error: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(error["code"], "response_too_large", "{error}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("was applied"), "{message}");
+        let (_, id) = message.split_once("ID: ").unwrap();
+        id.trim_end_matches('.').to_owned()
+    }
+
+    #[tokio::test]
+    async fn an_oversized_write_response_names_the_applied_job() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let database = &harness.runtime.database;
+        let long_session = json!({"path": repo(&harness), "agent": "worker", "prompt": "submit",
+                                  "session": "s".repeat(10_000)});
+
+        let submitted = applied_id(submit(context(&harness), args(long_session)).await);
+        assert!(database.job(&submitted).await.unwrap().is_some());
+
+        database
+            .finish_job(&submitted, "failed", FinishJob::default())
+            .await
+            .unwrap();
+        let retry = json!({"path": repo(&harness), "from_job": submitted});
+        let retried = applied_id(submit(context(&harness), args(retry)).await);
+        let job = database.job(&retried).await.unwrap().unwrap();
+        assert_eq!(job.from_job, submitted);
+        let source = database.job(&submitted).await.unwrap().unwrap();
+        assert_eq!(source.state, JobState::Failed);
+
+        let arguments = args(json!({"job_id": retried}));
+        assert_eq!(
+            applied_id(cancel(context(&harness), arguments).await),
+            retried
+        );
+        let job = database.job(&retried).await.unwrap().unwrap();
+        assert_eq!(job.state, JobState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn wait_shows_the_steps_of_the_latest_attempt_and_a_copy_has_none() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let database = &harness.runtime.database;
+        let job_id = harness.submit("retry me").await;
+        database.start_job(&job_id).await.unwrap();
+        let first = database
+            .begin_attempt(&job_id, "primary", "initial", "", None, "")
+            .await
+            .unwrap()
+            .unwrap();
+        let steps = json!([{"title": "Step 1", "status": "done"},
+                           {"title": "Step 2", "status": "in_progress"}]);
+        database
+            .update_attempt_steps(first, steps.clone())
+            .await
+            .unwrap();
+        let waited = wait_now(&harness, &job_id).await;
+        assert_eq!(waited["steps"], steps);
+        assert!(!waited["job"].as_object().unwrap().contains_key("steps"));
+        let detail = database.job_detail(&job_id).await.unwrap().unwrap();
+        assert_eq!(detail["steps"], steps);
+
+        let outcome = AttemptOutcome {
+            failure_kind: Some("transient".to_owned()),
+            replay_safe: true,
+            duration_ms: Some(5),
+            ..AttemptOutcome::default()
+        };
+        database
+            .finish_attempt(first, "failed", outcome)
+            .await
+            .unwrap();
+        let second = database
+            .begin_attempt(&job_id, "primary", "retry", "", None, "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(wait_now(&harness, &job_id).await["steps"], Value::Null);
+        let detail = database.job_detail(&job_id).await.unwrap().unwrap();
+        assert_eq!(detail["steps"], Value::Null);
+        let payload = listed(&harness).await;
+        assert_eq!(row(&payload, "active", &job_id)["steps"], Value::Null);
+
+        database.update_attempt_steps(second, steps).await.unwrap();
+        database
+            .finish_job(&job_id, "succeeded", FinishJob::default())
+            .await
+            .unwrap();
+        let copy = harness
+            .runtime
+            .submit_from_job(&job_id, &harness.project.id, "primary", None, None)
+            .await
+            .unwrap();
+        assert_eq!(wait_now(&harness, &copy.job_id).await["steps"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn list_puts_a_steps_summary_on_active_rows_only() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let database = &harness.runtime.database;
+        let with_steps = async |prompt: &str, steps: Value| {
+            let job_id = harness.submit(prompt).await;
+            database.start_job(&job_id).await.unwrap();
+            let attempt = database
+                .begin_attempt(&job_id, "primary", "initial", "", None, "")
+                .await
+                .unwrap()
+                .unwrap();
+            database.update_attempt_steps(attempt, steps).await.unwrap();
+            job_id
+        };
+        let current = with_steps(
+            "work 1",
+            json!([{"title": "Read spec", "status": "done"},
+                   {"title": "Skip lint", "status": "skipped"},
+                   {"title": "Write code", "status": "in_progress"},
+                   {"title": "Run tests", "status": "in_progress"},
+                   {"title": "Old check", "status": "failed"}]),
+        )
+        .await;
+        let no_current = with_steps(
+            "work 2",
+            json!([{"title": "First", "status": "done"},
+                   {"title": "Second", "status": "done"},
+                   {"title": "Third", "status": "pending"}]),
+        )
+        .await;
+        let queued = harness.submit("work 3").await;
+        let terminal = with_steps("work 4", json!([{"title": "Finished", "status": "done"}])).await;
+        database
+            .finish_job(&terminal, "succeeded", FinishJob::default())
+            .await
+            .unwrap();
+
+        let payload = listed(&harness).await;
+
+        assert_eq!(payload["active"].as_array().unwrap().len(), 3);
+        assert_eq!(payload["recent"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            row(&payload, "active", &current)["steps"],
+            json!({"done": 1, "total": 5, "current": "Write code"})
+        );
+        assert_eq!(
+            row(&payload, "active", &no_current)["steps"],
+            json!({"done": 2, "total": 3, "current": null})
+        );
+        assert_eq!(row(&payload, "active", &queued)["steps"], Value::Null);
+        assert!(!row(&payload, "recent", &terminal).contains_key("steps"));
     }
 }
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/board_claims.py`: the claim overlap error, path normalization, and comparison keys.
+//! The claim overlap error, path normalization, and comparison keys.
 
 use serde_json::Value;
 

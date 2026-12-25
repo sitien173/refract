@@ -1,20 +1,17 @@
-"""Tests for the REFRACT_BIN launcher of tests/harness.py and the literals that replace refract constants."""
+"""Tests for the REFRACT_BIN launcher of tests/harness.py and the frozen constants it holds."""
 
 from __future__ import annotations
 
-import os
 import re
+import shutil
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import get_args
 
 import pytest
 
 from tests import harness
 from tests.contract.conftest import (
-    SERVER_DIR,
     ContractDaemon,
     _install_refract_launcher,
     doctor_command,
@@ -22,11 +19,11 @@ from tests.contract.conftest import (
 from tests.perf.measure import descendants, process_table
 
 
-def test_refract_command_is_the_python_launcher_when_refract_bin_is_unset(monkeypatch) -> None:
+def test_refract_command_is_the_debug_build_when_refract_bin_is_unset(monkeypatch) -> None:
     monkeypatch.delenv("REFRACT_BIN", raising=False)
+    suffix = ".exe" if sys.platform == "win32" else ""
     command = harness.refract_command()
-    assert command[:2] == [sys.executable, "-c"]
-    assert "refract.cli" in command[2]
+    assert command == [shutil.which(f"{harness.DEFAULT_BIN}{suffix}")]
     assert doctor_command() == [*command, "doctor"]
 
 
@@ -55,38 +52,13 @@ def test_missing_refract_bin_fails_the_daemon_start_and_names_refract_bin(monkey
     assert daemon.process is None
 
 
-def _run_literal_test(env_update: dict[str, str]) -> str:
-    env = {key: value for key, value in os.environ.items() if key != "REFRACT_BIN"}
-    env.update(env_update)
-    result = subprocess.run(
-        [
-            sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
-            f"{Path(__file__)}::test_literals_equal_the_refract_constants",
-        ],
-        cwd=SERVER_DIR, env=env, capture_output=True, text=True, timeout=120, check=False,
-    )
-    return result.stdout
-
-
-def test_python_only_tests_run_without_refract_bin_and_skip_with_it(tmp_path: Path) -> None:
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        unset = pool.submit(_run_literal_test, {})
-        set_ = pool.submit(_run_literal_test, {"REFRACT_BIN": str(tmp_path / "other-server")})
-        assert re.search(r"\b1 passed\b", unset.result())
-        assert re.search(r"\b1 skipped\b", set_.result())
-
-
-@pytest.mark.python_only
-def test_literals_equal_the_refract_constants() -> None:
-    from refract import models
-    from refract.api.mcp.responses import MAX_RESPONSE_BYTES
-    from refract.store import boards, schema
-
-    assert harness.MAX_RESPONSE_BYTES == MAX_RESPONSE_BYTES
-    assert harness.MAX_POST_BYTES == boards.MAX_POST_BYTES
-    assert harness.SCHEMA_VERSION == schema.SCHEMA_VERSION
-    assert harness.JOB_STATES == get_args(models.JobState)
-    assert harness.ERROR_CODES == get_args(models.ERROR_CODES)
+def test_literals_equal_what_the_server_under_test_uses(daemon) -> None:
+    [version] = daemon.query_db("PRAGMA user_version")
+    assert version["user_version"] == harness.SCHEMA_VERSION
+    [jobs] = daemon.query_db("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'")
+    states = re.search(r"state\s+TEXT[^,]*?CHECK\s*\(\s*state\s+IN\s*\(([^)]*)\)", jobs["sql"])
+    assert states is not None, jobs["sql"]
+    assert set(re.findall(r"'(\w+)'", states.group(1))) == set(harness.JOB_STATES)
 
 
 def test_descendants_skip_a_process_that_is_older_than_its_parent() -> None:

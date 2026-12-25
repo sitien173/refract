@@ -1,0 +1,22 @@
+{
+  "kind": "http",
+  "name": "069_host_job_close_ok",
+  "request": {
+    "body": {
+      "job_id": "<uuid:9>",
+      "model": "",
+      "result": "Phase 2 is implemented.",
+      "state": "succeeded"
+    },
+    "method": "POST",
+    "path": "/host-jobs/close"
+  },
+  "response": {
+    "body": {
+      "job_id": "<uuid:9>",
+      "state": "succeeded"
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

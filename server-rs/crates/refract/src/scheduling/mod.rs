@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/__init__.py`: the event hub, the job scheduler, and the cancellation
+//! The event hub, the job scheduler, and the cancellation
 //! primitives, with the asks, progress, retention, and update modules that the runtime owns.
 
 pub mod asks;
@@ -9,6 +9,7 @@ pub mod progress;
 pub mod retention;
 pub mod scheduler;
 pub mod session_asks;
+pub mod transcripts;
 pub mod updates;
 pub mod waiting;
 

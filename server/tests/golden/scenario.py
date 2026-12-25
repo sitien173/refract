@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tests.api.support import bb_ask_token, bb_host_open_body
 from tests.contract.conftest import ContractDaemon, wait_for_file
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -145,6 +146,14 @@ class _Scenario:
         if not record:
             return response
         self._add(name, "http", {"method": method, "path": path, "body": body}, response)
+        return response
+
+    async def hook(self, name: str, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        """POST a hook route with the daemon token. The token is not part of the saved request."""
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {bb_ask_token(self.daemon)}"}
+        raw = await asyncio.to_thread(self.daemon.http_request, "POST", path, body=body, headers=headers, timeout=20.0)
+        response = {"status": raw.status, "content_type": raw.headers.get("content-type"), "body": raw.json()}
+        self._add(name, "http", {"method": "POST", "path": path, "body": body}, response)
         return response
 
     async def events(self, name: str) -> None:
@@ -329,17 +338,22 @@ class _Scenario:
         self.board_id = read["body"]["board"]["id"]
 
     async def host_jobs(self) -> None:
-        arguments = {"path": str(self.plain), "session": BOARD_SLUG, "phase": 2, "agent": "worker", "model": "sonnet", "prompt": "Do phase 2."}
-        opened = await self.mcp("open_host_job_ok", "open_host_job", arguments)
-        await self.mcp("open_host_job_unknown_phase", "open_host_job", {**arguments, "phase": 9})
-        await self.mcp("open_host_job_unknown_board", "open_host_job", {**arguments, "session": "no-such-board"})
-        job_id = self._raw_job_id(opened) if not opened["is_error"] else "no-such-job"
-        await self.mcp("close_host_job_ok", "close_host_job", {"job_id": job_id, "state": "succeeded", "result": "Phase 2 is implemented."})
-        await self.mcp("close_host_job_twice", "close_host_job", {"job_id": job_id, "state": "succeeded", "result": "Again"})
-        await self.mcp("close_host_job_unknown_job", "close_host_job", {"job_id": "no-such-job", "state": "failed", "error": "x"})
-        second = await self.mcp("open_host_job_second", "open_host_job", {**arguments, "phase": 1, "agent": "review", "prompt": "Review phase 1."})
-        if not second["is_error"]:
-            await self.mcp("close_host_job_failed", "close_host_job", {"job_id": self._raw_job_id(second), "state": "failed", "error": "The review failed."})
+        arguments = bb_host_open_body(self.plain, BOARD_SLUG, 2, prompt="Do phase 2.")
+
+        async def post(name: str, route: str, payload: dict[str, Any]) -> dict[str, Any]:
+            return await self.hook(name, route, payload)
+
+        opened = await post("host_job_open_ok", "/host-jobs/open", arguments)
+        await post("host_job_open_unknown_phase", "/host-jobs/open", {**arguments, "phase": 9})
+        await post("host_job_open_unknown_board", "/host-jobs/open", {**arguments, "plan": "no-such-board"})
+        job_id = str(opened["body"]["job_id"])
+        done = {"job_id": job_id, "state": "succeeded", "result": "Phase 2 is implemented.", "model": ""}
+        await post("host_job_close_ok", "/host-jobs/close", done)
+        await post("host_job_close_twice", "/host-jobs/close", {**done, "result": "Again"})
+        await post("host_job_close_unknown_job", "/host-jobs/close", {**done, "job_id": "no-such-job", "state": "failed"})
+        second = await post("host_job_open_review", "/host-jobs/open", {**arguments, "phase": 1, "role": "review", "agent": "review", "prompt": "Review phase 1."})
+        failed = {"job_id": str(second["body"]["job_id"]), "state": "failed", "result": "The review failed.", "model": ""}
+        await post("host_job_close_failed", "/host-jobs/close", failed)
 
     async def checkpoints(self) -> None:
         base = self.base
@@ -354,7 +368,6 @@ class _Scenario:
         self.checkpoint_ids = (start_id, end_id)
         await self.mcp("checkpoint_diff", "checkpoint", {**base, "op": "diff", "base": start_id, "target": end_id})
         await self.mcp("checkpoint_diff_unknown", "checkpoint", {**base, "op": "diff", "base": start_id, "target": "no-such-checkpoint"})
-        await self.mcp("checkpoint_pull_no_workspace", "checkpoint", {**base, "op": "pull", "phase": 1, "from_phase": 2})
         await self.mcp("checkpoint_restore_conflict", "checkpoint", {**base, "op": "restore", "target": start_id, "expected": start_id})
         await self.mcp("checkpoint_restore", "checkpoint", {**base, "op": "restore", "target": start_id, "expected": end_id})
         await self.mcp("board_read_checkpoints", "board_read", base)

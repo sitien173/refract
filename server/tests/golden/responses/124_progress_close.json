@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "124_progress_close",
+  "request": {
+    "body": {
+      "repo_root": "<REPO>",
+      "updated_at": "2026-12-24T02:06:12.112845+00:00"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/progress/close"
+  },
+  "response": {
+    "body": {
+      "closed": true
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

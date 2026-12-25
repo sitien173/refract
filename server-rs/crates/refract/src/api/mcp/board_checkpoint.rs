@@ -1,5 +1,4 @@
-//! Port of `server/src/refract/api/mcp/board_checkpoint.py`: the `checkpoint` tool, which captures, diffs, restores, and
-//! pulls project files for a plan board.
+//! The `checkpoint` tool, which captures, diffs, and restores project files for a plan board.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,9 +9,7 @@ use crate::api::mcp::board::{board_of, fit, invalid, policy_of, spill_dir};
 use crate::api::mcp::checkpoint_patch::write_patch;
 use crate::api::mcp::responses::{ToolError, ToolResult, render_payload};
 use crate::api::mcp::tools::{ToolContext, opt_i64, str_arg, string_list};
-use crate::board_handoffs::{
-    CASEFOLD_CLAIMS, capture_workspace, checkpoint_failure, pull, ready_workspace,
-};
+use crate::checkpoint_support::{CASEFOLD_CLAIMS, checkpoint_failure};
 use crate::checkpoints::{CaptureOptions, CheckpointError, capture, diff, restore};
 use crate::runtime::Runtime;
 use crate::store::board_claims::claim_key;
@@ -30,10 +27,10 @@ fn home_of(runtime: &Runtime) -> PathBuf {
 }
 
 /// The failure of a checkpoint function as the client sees it. An I/O failure is an internal error.
-fn failure(error: CheckpointError, op: &str) -> ToolError {
+fn failure(error: CheckpointError) -> ToolError {
     match error {
         CheckpointError::Io(error) => ToolError::Internal(error.to_string()),
-        other => checkpoint_failure(other, op).into(),
+        other => checkpoint_failure(other).into(),
     }
 }
 
@@ -64,38 +61,6 @@ async fn checkpoint_row(
     }
 }
 
-async fn pull_paths(
-    ctx: &ToolContext,
-    board: &BoardView,
-    root: &str,
-    phase: Option<i64>,
-    from_phase: Option<i64>,
-) -> ToolResult {
-    let runtime = &ctx.runtime;
-    let (Some(phase), Some(from_phase)) = (phase, from_phase) else {
-        return Err(invalid(
-            "op=pull needs phase and from_phase.",
-            "Pass phase, the consumer, and from_phase, the producer.",
-        ));
-    };
-    let policy = policy_of(runtime, root).await?;
-    let result = pull(&runtime.database, board, phase, from_phase, &policy, false).await?;
-    let mut payload = Map::new();
-    payload.insert(
-        "pull".into(),
-        json!({"phase": phase, "from_phase": from_phase, "checkpoint": result.checkpoint}),
-    );
-    payload.insert("written".into(), json!(result.written));
-    payload.insert("truncated".into(), json!(false));
-    payload.insert("result_path".into(), Value::Null);
-    fit(
-        payload,
-        &["written"],
-        &spill_dir(runtime),
-        &format!("pull-{}", result.checkpoint),
-    )
-}
-
 /// The phase whose claim covers `path`, or None.
 pub fn claim_phase(path: &str, claims: &BTreeMap<i64, Vec<String>>) -> Option<i64> {
     let key = claim_key(path, CASEFOLD_CLAIMS);
@@ -121,11 +86,6 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
     let target = str_arg(&args, "target");
     let expected = str_arg(&args, "expected");
     let paths = string_list(&args, "paths");
-    let source = match str_arg(&args, "source") {
-        "" => "checkout",
-        other => other,
-    };
-    let from_phase = opt_i64(&args, "from_phase");
     let project = runtime.resolve_project(path).await?;
     let board = board_of(&runtime, &project.id, slug).await?;
     if let Some(phase) = phase
@@ -139,18 +99,11 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
             "Pass a phase number from board_read.",
         ));
     }
-    if source != "checkout" && op != "capture" {
-        return Err(invalid(
-            format!("source={source} applies only to op=capture."),
-            "Remove source, or use op=capture.",
-        ));
-    }
     let root = PathBuf::from(&project.root);
     let home = home_of(&runtime);
     let store = home.join("checkpoints").join(&project.id);
     let selected: Option<Vec<String>> = (!paths.is_empty()).then(|| paths.clone());
     match op {
-        "pull" => pull_paths(&ctx, &board, &project.root, phase, from_phase).await,
         "capture" => {
             if label.trim().is_empty() {
                 return Err(invalid(
@@ -158,39 +111,19 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
                     "Pass a label such as base, candidate, or accepted.",
                 ));
             }
-            let mut workspace = None;
-            if source == "workspace" {
-                let Some(phase) = phase else {
-                    return Err(invalid(
-                        "source=workspace needs phase.",
-                        "Pass the phase whose workspace to capture.",
-                    ));
-                };
-                workspace = Some(ready_workspace(&runtime.database, &board, phase).await?);
-            }
             let policy = policy_of(&runtime, &project.root).await?;
-            let captured = match &workspace {
-                None => {
-                    let (root, store, policy) = (root.clone(), store.clone(), policy.clone());
-                    tokio::task::spawn_blocking(move || {
-                        capture(&root, &store, &policy, &CaptureOptions::default())
-                    })
-                    .await
-                    .map_err(join_error)?
-                }
-                Some(workspace) => {
-                    capture_workspace(&runtime.database, workspace, &store, &policy).await
-                }
-            }
-            .map_err(|error| failure(error, op))?;
-            // A workspace capture of a phase covers the claims that the phase holds now, which a later pull keeps.
-            let scope = workspace.is_some().then(|| {
-                board
-                    .claims
-                    .get(&phase.unwrap_or(0))
-                    .cloned()
-                    .unwrap_or_default()
-            });
+            let (capture_root, capture_store) = (root.clone(), store.clone());
+            let captured = tokio::task::spawn_blocking(move || {
+                capture(
+                    &capture_root,
+                    &capture_store,
+                    &policy,
+                    &CaptureOptions::default(),
+                )
+            })
+            .await
+            .map_err(join_error)?
+            .map_err(failure)?;
             let row = runtime
                 .database
                 .add_checkpoint(
@@ -201,8 +134,6 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
                         manifest_sha: captured.manifest_sha.clone(),
                         files: i64::try_from(captured.files).unwrap_or(i64::MAX),
                         bytes: i64::try_from(captured.bytes).unwrap_or(i64::MAX),
-                        source: source.to_owned(),
-                        paths: scope,
                     },
                 )
                 .await?;
@@ -237,7 +168,7 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
             })
             .await
             .map_err(join_error)?
-            .map_err(|error| failure(error, op))?;
+            .map_err(failure)?;
             let directory = home.join("diffs");
             let patch = result.patch.clone();
             let patch_path = tokio::task::spawn_blocking(move || write_patch(&directory, &patch))
@@ -315,7 +246,7 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
                     )
                 })
                 .await?
-                .map_err(|error| failure(error, op))?;
+                .map_err(failure)?;
             let row = runtime
                 .database
                 .add_checkpoint(
@@ -326,7 +257,6 @@ pub async fn checkpoint(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
                         manifest_sha: before.manifest_sha.clone(),
                         files: i64::try_from(before.files).unwrap_or(i64::MAX),
                         bytes: i64::try_from(before.bytes).unwrap_or(i64::MAX),
-                        ..NewCheckpoint::default()
                     },
                 )
                 .await?;
@@ -365,8 +295,8 @@ mod tests {
     #[test]
     fn an_io_failure_is_internal_and_a_conflict_is_a_safe_error() {
         let io = CheckpointError::Io(std::io::Error::other("disk"));
-        assert!(matches!(failure(io, "capture"), ToolError::Internal(_)));
+        assert!(matches!(failure(io), ToolError::Internal(_)));
         let missing = CheckpointError::Missing("abc".to_owned());
-        assert!(matches!(failure(missing, "diff"), ToolError::Refract(_)));
+        assert!(matches!(failure(missing), ToolError::Refract(_)));
     }
 }

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/overview.py`: the live operational overview of the dashboard home view.
+//! The live operational overview of the dashboard home view.
 
 use serde_json::{Map, Value, json};
 
@@ -184,10 +184,14 @@ pub async fn get_overview(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
+    use crate::api::http::repos::WorktreeEntry;
+    use crate::runner::submission::SubmitRequest;
     use crate::runtime::test_support::{ClosureDrivers, Harness};
+    use crate::scheduling::progress::ProgressStep;
 
     const NOW: i128 = 1_800_000_000_000_000;
 
@@ -353,5 +357,147 @@ mod tests {
             "{expires}"
         );
         ask.abort();
+    }
+
+    #[tokio::test]
+    async fn a_failure_exactly_24_hours_old_is_recent_and_an_older_one_is_not() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let boundary = NOW - FAILURE_WINDOW_MICROS;
+        let runtime = &harness.runtime;
+        let database_path = runtime
+            .database
+            .results_dir()
+            .parent()
+            .unwrap()
+            .join("refract.db");
+        let mut ids = Vec::new();
+        for finished in [boundary, boundary - 1] {
+            let job_id = harness.submit("work").await;
+            harness.fail(&job_id).await;
+            let connection = rusqlite::Connection::open(&database_path).unwrap();
+            let changed = connection
+                .execute(
+                    "UPDATE jobs SET finished_at = ?1, updated_at = ?1 WHERE id = ?2",
+                    rusqlite::params![iso(finished), job_id],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+            ids.push(job_id);
+        }
+        let value = get_overview(
+            &runtime.database,
+            &runtime.ask_registry,
+            Some(NOW),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value["now"], iso(NOW));
+        assert_eq!(value["recent_failures"]["since"], iso(boundary));
+        assert_eq!(value["recent_failures"]["count"], 1);
+        let jobs = value["recent_failures"]["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["id"], ids[0]);
+    }
+
+    fn worktree(path: &str, branch: &str) -> WorktreeEntry {
+        WorktreeEntry {
+            path: path.to_owned(),
+            branch: branch.to_owned(),
+            prunable: false,
+        }
+    }
+
+    fn step(title: &str) -> ProgressStep {
+        ProgressStep {
+            title: title.to_owned(),
+            status: "in_progress".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_overview_maps_repositories_and_signals_once_for_all_unmapped_roots() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let runtime = &harness.runtime;
+        let main = harness.project.root.clone();
+        let linked = harness.dir.path().join("repo/.worktrees/plan-phase-05");
+        let other = harness.dir.path().join("unmapped");
+        let mut jobs = Vec::new();
+        for path in [&linked, &other] {
+            std::fs::create_dir_all(path).unwrap();
+            let project = runtime
+                .resolve_project(&path.to_string_lossy())
+                .await
+                .unwrap();
+            let request = SubmitRequest::new(project.id.clone(), "worker", "work");
+            let job_id = runtime.submit(request).await.unwrap().job_id;
+            jobs.push((job_id, project.root));
+        }
+        let main_job = harness.submit("work").await;
+        let (linked_job, linked_root) = jobs[0].clone();
+        let (unmapped_job, _) = jobs[1].clone();
+        let repos = RepoMap::default();
+        repos.refresh_with(&[&main, &linked_root], &|_| {
+            Some(vec![
+                worktree(&main, "main"),
+                worktree(&linked_root, "refract/plan/phase-05"),
+            ])
+        });
+        let board = ProgressBoard::new();
+        let seconds = now_micros() as f64 / 1_000_000.0;
+        board.publish(&main, "Plan", &[step("Phase 5")], seconds - 20.0);
+        board.publish("/elsewhere", "Other", &[step("Step")], seconds - 10.0);
+        let signals = AtomicUsize::new(0);
+        let signal = || {
+            signals.fetch_add(1, Ordering::SeqCst);
+        };
+        let overview = |board, repos| {
+            get_overview(
+                &runtime.database,
+                &runtime.ask_registry,
+                None,
+                board,
+                repos,
+                Some(&signal),
+            )
+        };
+
+        let value = overview(Some(&board), Some(&repos)).await.unwrap();
+        // An unmapped job and an unmapped snapshot in one call signal once.
+        assert_eq!(signals.swap(0, Ordering::SeqCst), 1);
+        let active = value["active"].as_array().unwrap();
+        let job = |id: &str| active.iter().find(|job| job["id"] == id).unwrap();
+        let repo_root = job(&main_job)["repo_root"].clone();
+        assert!(repo_root.is_string());
+        assert_eq!(job(&main_job)["branch"], "main");
+        assert_eq!(job(&linked_job)["repo_root"], repo_root);
+        assert_eq!(job(&linked_job)["branch"], "refract/plan/phase-05");
+        assert_eq!(job(&linked_job)["project_root"], json!(linked_root));
+        assert_eq!(job(&unmapped_job)["repo_root"], Value::Null);
+        assert_eq!(job(&unmapped_job)["branch"], Value::Null);
+        let cards = value["coordinator_progress"].as_array().unwrap();
+        let card = |title: &str| cards.iter().find(|card| card["title"] == title).unwrap();
+        assert_eq!(card("Plan")["main_repo_root"], repo_root);
+        assert_eq!(card("Plan")["branch"], "main");
+        assert_eq!(card("Other")["main_repo_root"], Value::Null);
+
+        // Only unmapped jobs also signal once.
+        overview(None, Some(&repos)).await.unwrap();
+        assert_eq!(signals.swap(0, Ordering::SeqCst), 1);
+
+        // Without a repository map every repository field is null and nothing signals.
+        let value = overview(Some(&board), None).await.unwrap();
+        for job in value["active"].as_array().unwrap() {
+            assert_eq!(
+                (&job["repo_root"], &job["branch"]),
+                (&Value::Null, &Value::Null)
+            );
+        }
+        for card in value["coordinator_progress"].as_array().unwrap() {
+            assert_eq!(card["main_repo_root"], Value::Null);
+        }
+        assert_eq!(signals.load(Ordering::SeqCst), 0);
     }
 }

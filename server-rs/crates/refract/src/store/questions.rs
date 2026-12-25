@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/questions.py`: questions a running job asks its caller; answers use compare-and-set on `open`.
+//! Questions a running job asks its caller; answers use compare-and-set on `open`.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 

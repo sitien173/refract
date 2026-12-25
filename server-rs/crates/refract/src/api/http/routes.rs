@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/routes.py`: the dashboard pages and the read API routes, and the router that joins every
+//! The dashboard pages and the read API routes, and the router that joins every
 //! dashboard route.
 //!
 //! The pages come from the dashboard bundle that is embedded in the binary. A route reads no file outside the bundle: the
@@ -28,7 +28,7 @@ use crate::store::jobs::{MAX_SEARCH_LENGTH, SummaryFilter};
 
 /// The built dashboard. `debug-embed` embeds it in debug builds too, so a test and a release binary serve the same files.
 #[derive(RustEmbed)]
-#[folder = "../../../server/src/refract/dashboard_static/app"]
+#[folder = "dashboard"]
 struct Bundle;
 
 const OUTPUT_PAGE: i64 = 500;
@@ -654,12 +654,19 @@ pub fn dashboard_router(state: DashboardState) -> Router {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, SocketAddr};
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::api::http::common::DashboardOptions;
     use crate::api::http::common::test_util::serve_as;
+    use crate::api::http::common::{DashboardOptions, QuotaMonitor};
+    use crate::api::http::repos::RepoInfo;
     use crate::api::mcp::app::test_http::{Reply, request};
     use crate::runtime::test_support::{ClosureDrivers, Harness};
+    use crate::scheduling::updates::UpdateSource;
+    use crate::store::jobs::NewJob;
+    use crate::updater::ReleaseUpdates;
 
     async fn fixture() -> (Harness, DashboardState, SocketAddr) {
         let harness = Harness::idle(ClosureDrivers::succeeding()).await;
@@ -1051,5 +1058,482 @@ mod tests {
             assert_eq!(reply.status, 503, "{path}");
             assert_eq!(json_of(&reply)["code"], "runtime_unavailable");
         }
+    }
+
+    // ---- the access rule over every route ------------------------------------------------------------------------
+
+    const LOGIN_TOKEN: &str = "login-secret";
+    const REMOTE_HOST: &str = "203.0.113.9:8765";
+
+    /// Who may call a route from another host.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Access {
+        /// Remote mode only, without a session.
+        Public,
+        /// Remote mode with a session.
+        Session,
+        /// Never: a worker, hook, or daemon route.
+        Loopback,
+    }
+
+    /// Every route of `dashboard_router`, as its pattern, its method, and its access.
+    const ROUTES: &[(&str, &str, Access)] = {
+        use Access::{Loopback, Public, Session};
+        &[
+            ("/dashboard", "GET", Public),
+            ("/dashboard/", "GET", Public),
+            ("/dashboard/{*path}", "GET", Public),
+            ("/dashboard/assets", "GET", Public),
+            ("/dashboard/assets/", "GET", Public),
+            ("/dashboard/assets/{*path}", "GET", Public),
+            ("/dashboard/api/login", "POST", Public),
+            ("/dashboard/api/logout", "POST", Public),
+            ("/dashboard/api/session", "GET", Public),
+            ("/dashboard/api", "GET", Session),
+            ("/dashboard/api/", "GET", Session),
+            ("/dashboard/api/{*rest}", "GET", Session),
+            ("/dashboard/api/live", "GET", Session),
+            ("/dashboard/api/overview", "GET", Session),
+            ("/dashboard/api/quotas", "GET", Session),
+            ("/dashboard/api/jobs", "POST", Session),
+            ("/dashboard/api/jobs/{job_id}", "GET", Session),
+            ("/dashboard/api/jobs/{job_id}/output", "GET", Session),
+            ("/dashboard/api/jobs/{job_id}/cancel", "POST", Session),
+            ("/dashboard/api/jobs/{job_id}/dismiss", "POST", Session),
+            ("/dashboard/api/jobs/{job_id}/answer", "POST", Session),
+            ("/dashboard/api/progress/close", "POST", Session),
+            ("/dashboard/api/targets", "GET", Session),
+            ("/dashboard/api/update", "GET", Session),
+            ("/dashboard/api/events", "GET", Session),
+            ("/dashboard/api/stats", "GET", Session),
+            ("/dashboard/api/boards", "GET", Session),
+            ("/dashboard/api/boards/{board_id}", "GET", Session),
+            ("/dashboard/api/boards/{board_id}/diff", "GET", Session),
+            (
+                "/dashboard/api/boards/{board_id}/phases/{phase}/journal",
+                "GET",
+                Session,
+            ),
+            ("/dashboard/api/mentions", "GET", Session),
+            ("/dashboard/api/session-questions", "GET", Session),
+            (
+                "/dashboard/api/session-questions/{ask_id}/answer",
+                "POST",
+                Session,
+            ),
+            ("/dashboard/api/shutdown", "POST", Loopback),
+            ("/ask", "POST", Loopback),
+            ("/steps", "POST", Loopback),
+            ("/board/prompt", "POST", Loopback),
+            ("/board/context", "POST", Loopback),
+            ("/board/post", "POST", Loopback),
+            ("/host-jobs/open", "POST", Loopback),
+            ("/host-jobs/close", "POST", Loopback),
+            ("/session-ask", "POST", Loopback),
+            ("/session-ask/close", "POST", Loopback),
+            ("/session-ask/channel", "POST", Loopback),
+            ("/session-ask/{ask_id}/wait", "POST", Loopback),
+        ]
+    };
+
+    #[test]
+    fn the_route_table_lists_every_registered_route() {
+        let sources = [
+            include_str!("actions.rs"),
+            include_str!("ask.rs"),
+            include_str!("auth.rs"),
+            include_str!("board_worker.rs"),
+            include_str!("boards.rs"),
+            include_str!("events.rs"),
+            include_str!("insights.rs"),
+            include_str!("routes.rs"),
+            include_str!("host_jobs.rs"),
+            include_str!("session_ask.rs"),
+            include_str!("steps.rs"),
+        ];
+        let mut registered = 0;
+        for source in sources {
+            let code = source.split("mod tests {").next().unwrap();
+            for call in code.split(".route(").skip(1) {
+                let Some(pattern) = call.trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                let pattern = pattern.split('"').next().unwrap();
+                registered += 1;
+                assert!(
+                    ROUTES.iter().any(|(listed, _, _)| *listed == pattern),
+                    "{pattern} is not in ROUTES"
+                );
+            }
+        }
+        assert_eq!(registered, ROUTES.len());
+    }
+
+    /// A request path of the pattern `pattern`.
+    fn concrete(pattern: &str) -> String {
+        pattern
+            .split('/')
+            .map(|part| if part.starts_with('{') { "x" } else { part })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// The router with no runtime, so that a request that passes the access rule changes nothing.
+    async fn access_daemon(remote: bool, client: Option<IpAddr>) -> (DashboardState, SocketAddr) {
+        let state = DashboardState::new(DashboardOptions {
+            remote_access: remote,
+            login_token: LOGIN_TOKEN.to_owned(),
+            ..DashboardOptions::default()
+        });
+        let address = serve_as(dashboard_router(state.clone()), client).await;
+        (state, address)
+    }
+
+    /// One same-origin request to `host`, with a session cookie when `session` is set.
+    async fn call(
+        address: SocketAddr,
+        method: &str,
+        pattern: &str,
+        host: &str,
+        session: Option<&str>,
+    ) -> Reply {
+        let origin = format!("http://{host}");
+        let cookie = session.map(|id| format!("refract_session={id}"));
+        let mut headers = vec![("Host", host)];
+        if method == "POST" {
+            headers.extend([
+                ("Origin", origin.as_str()),
+                ("X-Refract-Dashboard", "1"),
+                ("Content-Type", "application/json"),
+            ]);
+        }
+        if let Some(cookie) = cookie.as_deref() {
+            headers.push(("Cookie", cookie));
+        }
+        let body: &[u8] = if method == "POST" { b"{}" } else { b"" };
+        request(address, method, &concrete(pattern), &headers, body).await
+    }
+
+    fn passed_the_access_rule(reply: &Reply) -> bool {
+        !matches!(reply.status, 401 | 403) || reply.body.contains("invalid_token")
+    }
+
+    fn assert_forbidden(reply: &Reply, pattern: &str) {
+        assert_eq!(reply.status, 403, "{pattern}: {}", reply.body);
+        assert_eq!(json_of(reply)["code"], "forbidden", "{pattern}");
+    }
+
+    #[tokio::test]
+    async fn without_remote_access_a_remote_client_gets_403_on_every_route() {
+        let (state, address) = access_daemon(false, Some(IpAddr::from([203, 0, 113, 5]))).await;
+        let session = state.sessions.create();
+        for &(pattern, method, _) in ROUTES {
+            for session in [None, Some(session.as_str())] {
+                let reply = call(address, method, pattern, REMOTE_HOST, session).await;
+                assert_forbidden(&reply, pattern);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn in_remote_mode_a_client_without_a_session_reaches_only_the_public_routes() {
+        let (_state, address) = access_daemon(true, Some(IpAddr::from([203, 0, 113, 5]))).await;
+        for &(pattern, method, access) in ROUTES {
+            let reply = call(address, method, pattern, REMOTE_HOST, None).await;
+            match access {
+                Access::Public => {
+                    assert!(passed_the_access_rule(&reply), "{pattern}: {}", reply.body);
+                }
+                Access::Session => {
+                    assert_eq!(reply.status, 401, "{pattern}: {}", reply.body);
+                    assert_eq!(json_of(&reply)["code"], "login_required", "{pattern}");
+                }
+                Access::Loopback => assert_forbidden(&reply, pattern),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn in_remote_mode_a_session_never_opens_a_worker_hook_or_daemon_route() {
+        let (state, address) = access_daemon(true, Some(IpAddr::from([203, 0, 113, 5]))).await;
+        let mut session = state.sessions.create();
+        for &(pattern, method, access) in ROUTES {
+            // The logout route ends the session that it receives.
+            if !state.sessions.valid(Some(&session)) {
+                session = state.sessions.create();
+            }
+            let reply = call(address, method, pattern, REMOTE_HOST, Some(&session)).await;
+            if access == Access::Loopback {
+                assert_forbidden(&reply, pattern);
+            } else {
+                assert!(passed_the_access_rule(&reply), "{pattern}: {}", reply.body);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_with_a_foreign_host_gets_403_on_every_route() {
+        for remote in [false, true] {
+            let (state, address) = access_daemon(remote, None).await;
+            let session = state.sessions.create();
+            for &(pattern, method, _) in ROUTES {
+                let host = "evil.example:8765";
+                let reply = call(address, method, pattern, host, Some(&session)).await;
+                assert_forbidden(&reply, pattern);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_loopback_client_needs_no_session_on_a_gated_route() {
+        for remote in [false, true] {
+            let (_state, address) = access_daemon(remote, None).await;
+            let host = address.to_string();
+            for &(pattern, method, access) in ROUTES {
+                if access != Access::Session {
+                    continue;
+                }
+                let reply = call(address, method, pattern, &host, None).await;
+                assert!(
+                    !matches!(reply.status, 401 | 403),
+                    "{pattern}: {}",
+                    reply.body
+                );
+            }
+        }
+    }
+
+    // ---- quotas, updates, and repositories -----------------------------------------------------------------------
+
+    /// A monitor that records each read.
+    #[derive(Default)]
+    struct RecordingQuotas {
+        reads: Mutex<Vec<(String, bool)>>,
+    }
+
+    impl QuotaMonitor for RecordingQuotas {
+        fn probing_enabled(&self) -> bool {
+            true
+        }
+
+        fn read(&self, provider: &str, force: bool) -> Value {
+            self.reads
+                .lock()
+                .unwrap()
+                .push((provider.to_owned(), force));
+            json!({"id": provider})
+        }
+
+        fn ttl_s(&self) -> f64 {
+            300.0
+        }
+    }
+
+    #[tokio::test]
+    async fn the_quota_route_forces_a_probe_only_for_refresh_1() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let monitor = Arc::new(RecordingQuotas::default());
+        let state = DashboardState::new(DashboardOptions {
+            runtime: Some(harness.runtime.clone()),
+            quotas: Some(monitor.clone()),
+            ..DashboardOptions::default()
+        });
+        let address = serve_as(dashboard_router(state), None).await;
+        for (query, force) in [
+            ("", false),
+            ("?refresh=1", true),
+            ("?refresh=0", false),
+            ("?refresh=true", false),
+            ("?refresh=2", false),
+            ("?refresh=", false),
+        ] {
+            let reply = get(address, &format!("/dashboard/api/quotas{query}")).await;
+            assert_eq!(reply.status, 200, "{query}");
+            let mut reads = std::mem::take(&mut *monitor.reads.lock().unwrap());
+            reads.sort();
+            let expected = ["antigravity", "claude", "codex"].map(|id| (id.to_owned(), force));
+            assert_eq!(reads, expected, "{query}");
+        }
+    }
+
+    /// The release cache of the daemon, with the opt-out as a field so that no test changes the environment.
+    struct CachedUpdates {
+        disabled: bool,
+    }
+
+    impl UpdateSource for CachedUpdates {
+        fn update_check_disabled(&self) -> bool {
+            self.disabled
+        }
+        fn run_check(&self, _home: &Path) {}
+        fn read_update_status(&self, home: &Path) -> Option<String> {
+            ReleaseUpdates.read_update_status(home)
+        }
+        fn claim_update_notification(&self, _home: &Path, _version: &str) -> bool {
+            false
+        }
+        fn send_update_notification(&self, _version: &str) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn the_update_route_reports_a_newer_cached_version_unless_checks_are_off() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let home = harness.runtime.config.home.clone();
+        std::fs::create_dir_all(&home).unwrap();
+        let mut addresses = Vec::new();
+        for disabled in [false, true] {
+            let state = DashboardState::new(DashboardOptions {
+                runtime: Some(harness.runtime.clone()),
+                updates: Some(Arc::new(CachedUpdates { disabled })),
+                ..DashboardOptions::default()
+            });
+            addresses.push(serve_as(dashboard_router(state), None).await);
+        }
+        let (enabled, disabled) = (addresses[0], addresses[1]);
+        let none = json!({"update_available": false, "latest_version": null});
+        let newer = json!({"update_available": true, "latest_version": "99999.0.0"});
+        for (cached, expected) in [
+            (None, &none),
+            (Some(crate::VERSION), &none),
+            (Some("99999.0.0; rm -rf /"), &none),
+            (Some("99999.0.0"), &newer),
+        ] {
+            if let Some(version) = cached {
+                let cache = json!({
+                    "schema": 1, "checked_at": 1e12, "latest_version": version, "update_available": true,
+                });
+                std::fs::write(home.join("update-check.json"), cache.to_string()).unwrap();
+            }
+            let reply = get(enabled, "/dashboard/api/update").await;
+            assert_eq!(reply.status, 200, "{cached:?}");
+            assert_eq!(reply.header("cache-control"), Some("no-store"));
+            assert_eq!(&json_of(&reply), expected, "{cached:?}");
+        }
+        let reply = get(disabled, "/dashboard/api/update").await;
+        assert_eq!(json_of(&reply), none);
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+    }
+
+    async fn job_in(harness: &Harness, project_id: &str, job_id: &str) {
+        let job = NewJob {
+            job_id: job_id.to_owned(),
+            project_id: project_id.to_owned(),
+            agent: "advise".to_owned(),
+            profile: "base".to_owned(),
+            prompt: "p".to_owned(),
+            plan_json: "{}".to_owned(),
+            session: "s".to_owned(),
+            ..NewJob::default()
+        };
+        harness.runtime.database.create_job(job).await.unwrap();
+    }
+
+    fn repo_info(repo_root: &str, branch: &str, removed: bool) -> RepoInfo {
+        RepoInfo {
+            repo_root: repo_root.to_owned(),
+            branch: branch.to_owned(),
+            removed,
+        }
+    }
+
+    fn signals(state: &DashboardState) -> usize {
+        state.refresh_signals.load(Ordering::SeqCst)
+    }
+
+    fn job_ids(body: &Value) -> Vec<String> {
+        let mut ids: Vec<String> = body["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn the_jobs_route_signals_a_refresh_for_an_unmapped_root_and_never_maps_it_itself() {
+        let (harness, state, address) = fixture().await;
+        let root = harness.project.root.clone();
+        job_in(&harness, &harness.project.id, "j1").await;
+
+        let reply = get(address, "/dashboard/api/jobs").await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(job_ids(&json_of(&reply)), ["j1"]);
+        assert_eq!(signals(&state), 1);
+        assert!(
+            state.repos.lookup(&root).is_none(),
+            "the request mapped the root"
+        );
+
+        state
+            .repos
+            .set_entries([(root.clone(), repo_info(&root, "main", false))]);
+        assert_eq!(get(address, "/dashboard/api/jobs").await.status, 200);
+        assert_eq!(signals(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn the_jobs_route_hides_removed_worktrees_until_show_removed() {
+        let (harness, state, address) = fixture().await;
+        let (main, gone, dead) = (
+            r"C:\Repos\App",
+            r"C:\Repos\App\.claude\worktrees\gone",
+            r"C:\Repos\Dead",
+        );
+        let roots = [main, gone, dead, "/missing/orphan", "/cache/miss"];
+        let mut ids = Vec::new();
+        for (index, root) in roots.iter().enumerate() {
+            let project = harness
+                .runtime
+                .database
+                .upsert_project(&format!("p-{index}"), root)
+                .await
+                .unwrap();
+            job_in(&harness, &project.id, &format!("j-{index}")).await;
+            ids.push(project.id);
+        }
+        // The harness project has no job, so the options do not list it.
+        state.repos.set_entries([
+            (main.to_owned(), repo_info("C:/Repos/App", "main", false)),
+            (gone.to_owned(), repo_info("C:/Repos/App", "gone", true)),
+            (dead.to_owned(), repo_info("C:/Repos/Dead", "old", true)),
+            (
+                "/missing/orphan".to_owned(),
+                repo_info(REMOVED_WORKTREES_GROUP, "", true),
+            ),
+        ]);
+
+        let body = json_of(&get(address, "/dashboard/api/jobs").await);
+        assert_eq!(job_ids(&body), ["j-0", "j-4"]);
+        assert_eq!(signals(&state), 1);
+        let worktree = |id: &str, root: &str, branch: &str| json!({"project_id": id, "root": root, "branch": branch, "removed": false});
+        assert_eq!(
+            body["options"]["repos"],
+            json!([
+                {"root": "/cache/miss", "worktrees": [worktree(&ids[4], "/cache/miss", "")]},
+                {"root": "C:/Repos/App", "worktrees": [worktree(&ids[0], main, "main")]},
+            ])
+        );
+
+        let shown = json_of(&get(address, "/dashboard/api/jobs?show_removed=1").await);
+        assert_eq!(job_ids(&shown), ["j-0", "j-1", "j-2", "j-3", "j-4"]);
+        let groups = shown["options"]["repos"].as_array().unwrap();
+        let group_roots: Vec<&str> = groups
+            .iter()
+            .map(|group| group["root"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            group_roots,
+            [
+                "/cache/miss",
+                "C:/Repos/App",
+                "C:/Repos/Dead",
+                REMOVED_WORKTREES_GROUP
+            ]
+        );
+        assert_eq!(groups[1]["worktrees"].as_array().unwrap().len(), 2);
     }
 }

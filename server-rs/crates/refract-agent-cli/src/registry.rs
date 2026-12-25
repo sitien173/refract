@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/registry.py`: an instance-scoped registry for public CLI drivers.
+//! An instance-scoped registry for public CLI drivers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -1,5 +1,5 @@
-//! Port of `server/src/refract/api/http/actions.py`: the state-changing dashboard routes: cancel, dismiss, submit from a job, answer,
-//! progress close, workspace prune, and the shutdown of the stop command.
+//! The state-changing dashboard routes: cancel, dismiss, submit from a job, answer,
+//! progress close and the shutdown of the stop command.
 
 use axum::Router;
 use axum::response::Response;
@@ -12,6 +12,7 @@ use crate::api::http::common::{
     map_orchestration_error, parse_json_body, store_failure,
 };
 use crate::runtime::Runtime;
+use crate::scheduling::cancellation::HOST_STOP_ACTION;
 
 const DAEMON_NOT_STOPPED: &str = "The daemon was not stopped.";
 const FROM_JOB_CONFLICTS: [&str; 4] = ["prompt", "agent", "profile", "session"];
@@ -57,14 +58,21 @@ async fn cancel(state: DashboardState, mut request: Req) -> Response {
         Ok(parts) => parts,
         Err(response) => return response,
     };
-    match runtime.cancel(request.param("job_id")).await {
-        Ok(result) => api_json_response(&json!({
-            "job_id": result.job_id,
-            "state": result.state,
-            "success": result.success,
-        })),
-        Err(error) => map_orchestration_error(&error),
+    let result = match runtime.cancel(request.param("job_id")).await {
+        Ok(result) => result,
+        Err(error) => return map_orchestration_error(&error),
+    };
+    let mut body = json!({
+        "job_id": result.job_id,
+        "state": result.state,
+        "success": result.success,
+    });
+    match runtime.is_host_job(&result.job_id).await {
+        Ok(true) if result.success => body["next_action"] = HOST_STOP_ACTION.into(),
+        Ok(_) => {}
+        Err(error) => return map_orchestration_error(&error),
     }
+    api_json_response(&body)
 }
 
 async fn dismiss(state: DashboardState, mut request: Req) -> Response {
@@ -260,59 +268,6 @@ fn unauthorized(unchanged: &str) -> Response {
     )
 }
 
-/// List the workspaces that `refract workspace prune` selects, and remove them when the body says `remove`.
-///
-/// Bearer token only, as for the stop command. The body is `{"older_than_days": N, "remove": bool}`.
-async fn prune_workspaces(state: DashboardState, mut request: Req) -> Response {
-    let unchanged = "No workspace was removed.";
-    if !has_daemon_token(&state, &request) {
-        return unauthorized(unchanged);
-    }
-    let body = match parse_json_body(&mut request, unchanged).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    let mut keys: Vec<&str> = body.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    if keys != ["older_than_days", "remove"] {
-        return api_error_unchanged(
-            "The body must hold exactly older_than_days and remove.",
-            400,
-            "invalid_request",
-            unchanged,
-        );
-    }
-    let days = match body.get("older_than_days") {
-        Some(Value::Number(number)) if number.is_i64() || number.is_u64() => {
-            number.as_i64().filter(|days| *days >= 0)
-        }
-        _ => None,
-    };
-    let Some(days) = days else {
-        return api_error_unchanged(
-            "older_than_days must be an integer of 0 or more",
-            400,
-            "invalid_request",
-            unchanged,
-        );
-    };
-    let Some(Value::Bool(remove)) = body.get("remove") else {
-        return api_error_unchanged(
-            "remove must be a boolean",
-            400,
-            "invalid_request",
-            unchanged,
-        );
-    };
-    let Some(runtime) = state.runtime.clone() else {
-        return api_error_unchanged(RUNTIME_INACTIVE, 503, "runtime_unavailable", unchanged);
-    };
-    match runtime.workspaces.prune(days, *remove, None).await {
-        Ok(entries) => api_json_response(&json!({"workspaces": entries})),
-        Err(error) => store_failure(&error),
-    }
-}
-
 /// Latch the daemon shut for the stop command. Bearer token only, with no browser CSRF flow.
 ///
 /// The optional body `{"force": true}` stops the daemon even when jobs are queued or running.
@@ -390,10 +345,6 @@ pub fn action_routes(state: &DashboardState) -> Router {
         .route(
             "/dashboard/api/shutdown",
             loopback_route(state, vec![("POST", handler(shutdown))]),
-        )
-        .route(
-            "/dashboard/api/workspaces/prune",
-            loopback_route(state, vec![("POST", handler(prune_workspaces))]),
         )
 }
 
@@ -795,6 +746,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutdown_rejects_every_request_when_the_daemon_has_no_token() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let exits = Arc::new(AtomicUsize::new(0));
+        let counter = exits.clone();
+        let state = DashboardState::new(DashboardOptions {
+            runtime: Some(harness.runtime.clone()),
+            request_exit: Some(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })),
+            ..DashboardOptions::default()
+        });
+        let address = serve_as(dashboard_router(state), None).await;
+        for headers in [&[][..], &[("Authorization", "Bearer ")][..]] {
+            let reply = request(address, "POST", "/dashboard/api/shutdown", headers, b"").await;
+            assert_error(&reply, 401, "unauthorized", "Unauthorized");
+        }
+        assert_eq!(exits.load(Ordering::SeqCst), 0);
+        harness.submit("still accepted").await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_rejects_a_token_without_the_bearer_scheme() {
+        let fixture = fixture().await;
+        let headers = [("Authorization", TOKEN)];
+        let path = "/dashboard/api/shutdown";
+        let reply = request(fixture.address, "POST", path, &headers, b"").await;
+        assert_error(&reply, 401, "unauthorized", "Unauthorized");
+        assert!(!reply.body.contains(TOKEN), "{}", reply.body);
+        assert_eq!(fixture.exits.load(Ordering::SeqCst), 0);
+        fixture.harness.submit("still accepted").await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_checks_the_token_before_it_reads_the_body() {
+        let fixture = fixture().await;
+        let path = "/dashboard/api/shutdown";
+        for token in [None, Some("wrong")] {
+            for body in [r#"{"force": true}"#, "{"] {
+                let reply = fixture.bearer(path, token, body).await;
+                assert_error(&reply, 401, "unauthorized", "Unauthorized");
+            }
+        }
+        assert_eq!(fixture.exits.load(Ordering::SeqCst), 0);
+        fixture.harness.submit("still accepted").await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_rejects_an_invalid_body_without_latching() {
+        let fixture = fixture().await;
+        fixture.harness.submit("work").await;
+        let path = "/dashboard/api/shutdown";
+        for body in ["{", r#""force""#, r#"{"force": 1}"#, r#"{"force": null}"#] {
+            let reply = fixture.bearer(path, Some(TOKEN), body).await;
+            assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+            let value = json_of(&reply);
+            assert_eq!(value["code"], "invalid_request", "{body}");
+            assert_eq!(value["unchanged"], "The daemon was not stopped.", "{body}");
+        }
+        assert_eq!(fixture.exits.load(Ordering::SeqCst), 0);
+        fixture.harness.submit("still accepted").await;
+    }
+
+    #[tokio::test]
     async fn shutdown_validates_force_and_needs_an_exit_hook() {
         let fixture = fixture().await;
         let path = "/dashboard/api/shutdown";
@@ -853,56 +867,5 @@ mod tests {
             json!({"stopping": true, "running": 0, "queued": 0})
         );
         assert_eq!(idle.exits.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn prune_needs_the_daemon_token_and_an_exact_body() {
-        let fixture = fixture().await;
-        let path = "/dashboard/api/workspaces/prune";
-        let reply = fixture
-            .bearer(path, None, r#"{"older_than_days": 1, "remove": false}"#)
-            .await;
-        assert_error(&reply, 401, "unauthorized", "Unauthorized");
-        assert_eq!(json_of(&reply)["unchanged"], "No workspace was removed.");
-        for body in [
-            "{}",
-            r#"{"older_than_days": 1}"#,
-            r#"{"older_than_days": 1, "remove": false, "x": 1}"#,
-        ] {
-            let reply = fixture.bearer(path, Some(TOKEN), body).await;
-            assert_error(
-                &reply,
-                400,
-                "invalid_request",
-                "The body must hold exactly older_than_days and remove.",
-            );
-        }
-        for days in ["-1", "1.5", r#""3""#, "true", "null"] {
-            let body = format!(r#"{{"older_than_days": {days}, "remove": false}}"#);
-            let reply = fixture.bearer(path, Some(TOKEN), &body).await;
-            assert_error(
-                &reply,
-                400,
-                "invalid_request",
-                "older_than_days must be an integer of 0 or more",
-            );
-        }
-        let reply = fixture
-            .bearer(
-                path,
-                Some(TOKEN),
-                r#"{"older_than_days": 1, "remove": "no"}"#,
-            )
-            .await;
-        assert_error(&reply, 400, "invalid_request", "remove must be a boolean");
-        let reply = fixture
-            .bearer(
-                path,
-                Some(TOKEN),
-                r#"{"older_than_days": 0, "remove": false}"#,
-            )
-            .await;
-        assert_eq!(reply.status, 200, "{}", reply.body);
-        assert_eq!(json_of(&reply), json!({"workspaces": []}));
     }
 }

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/session_asks.py`: the in-memory registry of the questions and the reply
+//! The in-memory registry of the questions and the reply
 //! requests of Claude Code sessions.
 
 use std::collections::{HashMap, HashSet};

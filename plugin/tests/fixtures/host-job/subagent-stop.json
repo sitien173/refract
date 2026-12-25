@@ -1,0 +1,16 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "__SESSION__",
+  "cwd": "__CWD__",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "default",
+  "model": "claude-example-1",
+  "hook_event_name": "SubagentStop",
+  "agent_id": "a0123456789abcdef",
+  "agent_type": "general-purpose",
+  "stop_hook_active": false,
+  "agent_transcript_path": "__AGENT_TRANSCRIPT__",
+  "last_assistant_message": "__REPLY__",
+  "background_tasks": [],
+  "session_crons": []
+}

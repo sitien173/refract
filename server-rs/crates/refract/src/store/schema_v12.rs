@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/schema_v12.py`: the schema v12 migration, the nullable column `jobs.session_key`.
+//! The schema v12 migration, the nullable column `jobs.session_key`.
 
 use std::path::Path;
 
@@ -248,7 +248,7 @@ PRAGMA user_version = 11;
 "####;
 
 #[cfg(test)]
-pub(crate) const V11_EXPECTED: &str = r####"user_version=12
+pub(crate) const V11_EXPECTED: &str = r####"user_version=13
 [table attempts attempts]
 CREATE TABLE attempts (
         id INTEGER PRIMARY KEY,
@@ -327,7 +327,7 @@ CREATE TABLE checkpoints (
     files INTEGER NOT NULL CHECK (files >= 0),
     bytes INTEGER NOT NULL CHECK (bytes >= 0),
     created_at TEXT NOT NULL
-, source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ('checkout', 'workspace')), paths TEXT)
+)
 [index checkpoints_board_idx checkpoints]
 CREATE INDEX checkpoints_board_idx ON checkpoints(board_id, created_at)
 [table claims claims]
@@ -365,7 +365,7 @@ CREATE TABLE jobs (
         finished_at TEXT,
         updated_at TEXT NOT NULL,
         dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1))
-    , board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), workspace_root TEXT, session_key TEXT)
+    , board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), session_key TEXT, role TEXT CHECK (role IS NULL OR role IN ('worker', 'review')))
 [index jobs_project_idx jobs]
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at)
 [index jobs_state_finished_idx jobs]
@@ -385,7 +385,7 @@ CREATE TABLE phases (
     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number >= 1),
     title TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued', 'waiting', 'accepted')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued')),
     files_json TEXT NOT NULL DEFAULT '[]',
     depends_json TEXT NOT NULL DEFAULT '[]',
     base_checkpoint TEXT,
@@ -405,7 +405,7 @@ CREATE TABLE posts (
     phase INTEGER,
     author_kind TEXT NOT NULL CHECK (author_kind IN ('coordinator', 'job', 'user')),
     author_job_id TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer', 'handoff')),
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer')),
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
 )
@@ -419,17 +419,6 @@ CREATE TABLE projects (
         root TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL
     )
-[table pulls pulls]
-CREATE TABLE pulls (
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    consumer_phase INTEGER NOT NULL,
-    producer_phase INTEGER NOT NULL,
-    checkpoint_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (board_id, consumer_phase, producer_phase),
-    FOREIGN KEY (board_id, consumer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE,
-    FOREIGN KEY (board_id, producer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 [table questions questions]
 CREATE TABLE questions (
         id INTEGER PRIMARY KEY,
@@ -476,15 +465,9 @@ CREATE TABLE session_routes (
 <null>
 [index sqlite_autoindex_projects_2 projects]
 <null>
-[index sqlite_autoindex_pulls_1 pulls]
-<null>
 [index sqlite_autoindex_session_routes_1 session_routes]
 <null>
 [index sqlite_autoindex_target_health_1 target_health]
-<null>
-[index sqlite_autoindex_workspaces_1 workspaces]
-<null>
-[index sqlite_autoindex_workspaces_2 workspaces]
 <null>
 [table target_health target_health]
 CREATE TABLE target_health (
@@ -495,19 +478,6 @@ CREATE TABLE target_health (
         cooldown_s INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_s >= 0),
         probe_job_id TEXT NOT NULL DEFAULT ''
     )
-[table workspaces workspaces]
-CREATE TABLE workspaces (
-    id TEXT PRIMARY KEY,
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    phase INTEGER NOT NULL,
-    root TEXT NOT NULL,
-    base_checkpoint TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('creating', 'ready', 'failed', 'removing', 'removed')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (board_id, phase),
-    FOREIGN KEY (board_id, phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 table attempts
 10|'j1'|1|'initial'|'t1'|'claude'|'m1'|'failed'|NULL|0|'now'|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|'high'|NULL|NULL
 11|'j1'|2|'resume'|'t1'|'claude'|'m1'|'failed'|NULL|0|'now'|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|''|NULL|NULL
@@ -522,7 +492,7 @@ table boards
 'b1'|'p1'|'plan'|'ACTIVE'|4|'{"current_phase": 2, "next_action": "review phase 2"}'|'t0'|'t1'
 'b2'|'p1'|'other'|'ACTIVE'|4|'{"next_action": "idle"}'|'t0'|'t1'
 table checkpoints
-'c1'|'b1'|1|'base'|'sha'|1|2|'t1'|'checkout'|NULL
+'c1'|'b1'|1|'base'|'sha'|1|2|'t1'
 table claims
 'b1'|1|'src/a.py'|'src/a.py'
 table jobs
@@ -547,12 +517,10 @@ table posts
 25|'b1'|1|'job'|'j2'|'result'|'done'|'t25'
 table projects
 'p1'|'/repo'|'now'
-table pulls
 table questions
 20|'j1'|10|'proceed?'|'open'|NULL|'now'|NULL
 table session_routes
 table target_health
-table workspaces
 "####;
 
 #[cfg(test)]
@@ -565,7 +533,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v11_database_migrates_to_v12_like_python_with_a_backup_and_null_session_keys() {
+    fn v11_database_migrates_to_v13_like_python_with_a_backup_and_null_session_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("refract.db");
         load_fixture(&path, V11_FIXTURE);
@@ -575,7 +543,7 @@ mod tests {
             let connection = Connection::open(&path).unwrap();
             rows(
                 &connection,
-                &["id", "project_id", "agent", "state", "workspace_root"],
+                &["id", "project_id", "agent", "state"],
                 "jobs ORDER BY id",
             )
         };
@@ -586,7 +554,7 @@ mod tests {
         assert_eq!(
             rows(
                 &connection,
-                &["id", "project_id", "agent", "state", "workspace_root"],
+                &["id", "project_id", "agent", "state"],
                 "jobs ORDER BY id"
             ),
             jobs

@@ -1,4 +1,4 @@
-"""Black-box tests for refract board prompt, context, post, handoff, pull, and diff, and for the --job option."""
+"""Black-box tests for refract board prompt, context, and post, and for the --job option."""
 
 from __future__ import annotations
 
@@ -126,12 +126,11 @@ def host_job(
     monkeypatch, tmp_path, job_id: str = "host-job", *, host: str = "127.0.0.1", port: int = 9123, write: bool = True,
 ) -> str:
     """For the in-process tests of other modules: a REFRACT_HOME with a daemon.json and a host job token file."""
-    from refract import host_tokens
-
     monkeypatch.setenv("REFRACT_HOME", str(tmp_path))
     (tmp_path / "daemon.json").write_text(json.dumps({"token": "daemon-secret", "host": host, "port": port, "pid": 1}))
     if write:
-        host_tokens.write_token(tmp_path, job_id, HOST_TOKEN)
+        (tmp_path / "host-tokens").mkdir(exist_ok=True)
+        (tmp_path / "host-tokens" / job_id).write_text(HOST_TOKEN)
     monkeypatch.setenv("REFRACT_ASK_URL", "http://127.0.0.1:1/ask")
     monkeypatch.setenv("REFRACT_ASK_TOKEN", "env-decoy-token")
     return job_id
@@ -257,86 +256,6 @@ def test_board_errors_exit_one_without_the_token(daemon, failure):
     assert TOKEN not in result.err
 
 
-# handoff, pull, and diff
-
-
-def test_board_handoff_posts_only_the_token_and_prints_the_summary(daemon):
-    reply = {
-        "checkpoint": "cp-1", "files": 2, "bytes": 8, "post": 12, "mentions": ["phase:2", "role:coordinator"],
-        "outside_claims": ["docs/guide.md", "extra.txt"], "outside_claims_total": 2,
-    }
-    result = _run(daemon, ["board", "handoff"], reply)
-    assert result.code == 0
-    assert daemon.requests[0].path == "/board/handoff"
-    assert daemon.requests[0].json() == {"token": TOKEN}
-    assert result.out.splitlines() == [
-        "handoff cp-1 post 12: 2 files, 8 bytes",
-        "changed outside your claims, not in the handoff: docs/guide.md, extra.txt",
-    ]
-
-
-@pytest.mark.parametrize(("outside", "total", "tail"), [
-    ([], 0, []),
-    (["a", "b"], 5, ["changed outside your claims, not in the handoff: a, b, and 3 more"]),
-])
-def test_board_handoff_lists_the_other_changes(daemon, outside, total, tail):
-    reply = {
-        "checkpoint": "cp-1", "files": 0, "bytes": 0, "post": 3, "mentions": [], "outside_claims": outside,
-        "outside_claims_total": total,
-    }
-    result = _run(daemon, ["board", "handoff"], reply)
-    assert (result.code, result.out.splitlines()) == (0, ["handoff cp-1 post 3: 0 files, 0 bytes", *tail])
-
-
-def test_board_pull_sends_the_phase_and_prints_the_written_paths(daemon):
-    reply = {"pull": {"phase": 2, "from_phase": 1, "checkpoint": "cp-1"}, "written": ["src/a.py", "src/gone.py"], "written_total": 2}
-    result = _run(daemon, ["board", "pull", "--phase", "1"], reply)
-    assert (result.code, result.out) == (0, "pull phase 1 handoff cp-1: 2 paths written\n  src/a.py\n  src/gone.py\n")
-    assert daemon.requests[0].json() == {"token": TOKEN, "phase": 1}
-
-
-@pytest.mark.parametrize("argv", [["board", "pull"], ["board", "pull", "--phase", "one"]])
-def test_board_pull_needs_a_phase_number(daemon, argv):
-    assert _run(daemon, argv, {}).code == 2
-
-
-@pytest.mark.parametrize(("argv", "payload"), [
-    (["board", "diff"], {"token": TOKEN}),
-    (["board", "diff", "--phase", "3"], {"token": TOKEN, "phase": 3}),
-])
-def test_board_diff_prints_the_patch_path_and_the_changed_paths(daemon, argv, payload):
-    reply = {
-        "patch_path": "/home/refract/diffs/x.patch", "changed_total": 2,
-        "changed": [{"path": "src/a.py", "status": "modified", "binary": False}, {"path": "img.png", "status": "added", "binary": True}],
-    }
-    result = _run(daemon, argv, reply)
-    assert result.code == 0
-    assert daemon.requests[0].json() == payload
-    assert result.out == "patch /home/refract/diffs/x.patch\n2 changed paths\n  modified src/a.py\n  added img.png (binary)\n"
-
-
-@pytest.mark.parametrize("argv", [["board", "handoff"], ["board", "pull", "--phase", "1"], ["board", "diff"]])
-def test_board_worker_exchange_commands_use_the_job_option(daemon, tmp_path, argv):
-    daemon.reply = lambda _request: (200, {
-        "checkpoint": "cp", "files": 0, "bytes": 0, "post": 1, "mentions": [], "outside_claims": [], "outside_claims_total": 0,
-        "pull": {"phase": 2, "from_phase": 1, "checkpoint": "cp"}, "written": [], "written_total": 0,
-        "patch_path": "p.patch", "changed": [], "changed_total": 0,
-    })
-    result = run_cli(*argv, "--job", "host-job", env=bb_host_job(tmp_path, daemon.port))
-    assert result.code == 0
-    assert daemon.requests[0].path == f"/board/{argv[1]}"
-    assert daemon.requests[0].json()["token"] == HOST_TOKEN
-    assert HOST_TOKEN not in result.out
-
-
-def test_board_handoff_error_shows_the_message_and_not_the_token(daemon):
-    body = {"error": f"Phase 1 has no handoff checkpoint; end with NEXT: WAITING phase:1. {TOKEN}", "code": "invalid_state"}
-    result = _run(daemon, ["board", "pull", "--phase", "1"], body, status=409)
-    assert (result.code, result.out) == (1, "")
-    assert TOKEN not in result.err
-    assert result.err.startswith("Board request failed:")
-
-
 # The command lines that server/CLI_ARGUMENTS.md pins
 
 
@@ -346,7 +265,7 @@ def _documented_commands() -> list[tuple[str, ...]]:
     for synopsis in re.findall("\x60refract ([a-z][^\x60]*)\x60", " ".join(text.split())):
         words = synopsis.split()
         names = [words[0]]
-        if words[0] in {"board", "workspace", "service"} and len(words) > 1 and words[1].isalpha():
+        if words[0] in {"board", "service"} and len(words) > 1 and words[1].isalpha():
             names.append(words[1])
         found.add((*names, *re.findall(r"--[a-z][a-z-]*", synopsis)))
     return sorted(found)
@@ -363,13 +282,13 @@ def test_each_documented_command_and_flag_is_in_the_help(command):
 
 # The pinned worker texts, as a real daemon and its worker give them
 
-# The worker of the next test runs the two commands with the ask variables that the daemon gave to it.
+# The worker of the next test runs the command with the ask variables that the daemon gave to it.
 _PINNING_WORKER = """
 import json, os, subprocess, sys
 if "--version" in sys.argv or "--help" in sys.argv:
     raise SystemExit(0)
 done = {}
-for name, argv in (("pull", ["board", "pull", "--phase", "1"]), ("ask", ["ask", "Which port?"])):
+for name, argv in (("ask", ["ask", "Which port?"]),):
     run = subprocess.run(["refract", *argv], capture_output=True, text=True)
     done[name] = [run.returncode, run.stdout, run.stderr]
 with open(os.path.join(os.environ["E2E_STATE_DIR"], "pins.json"), "w", encoding="utf-8") as out:
@@ -379,7 +298,7 @@ print(json.dumps({"type": "result", "subtype": "success", "result": "done", "ses
 
 
 async def _run_phase_two(contract: ContractDaemon) -> str:
-    """Run phase 2 of a workspace board to its end; it depends on phase 1, which has no handoff."""
+    """Run phase 2 of a board to its end."""
     board = {"path": str(contract.repo), "slug": "pins"}
     phases = [
         {"number": 1, "title": "One", "files": ["one"], "depends_on": []},
@@ -387,14 +306,6 @@ async def _run_phase_two(contract: ContractDaemon) -> str:
     ]
     async with contract.mcp_session() as session:
         await call_tool_json(session, "board_write", {**board, "op": "create", "data": {"phases": phases}})
-        await call_tool_json(session, "board_write", {
-            **board, "op": "state", "expected_revision": 1, "data": {"state": {"parallel": "workspaces"}},
-        })
-        captured = await call_tool_json(session, "checkpoint", {**board, "op": "capture", "label": "base"})
-        await call_tool_json(session, "board_write", {
-            **board, "op": "phase", "expected_revision": 2,
-            "data": {"number": 2, "base_checkpoint": captured["checkpoint"]["id"]},
-        })
         submitted = await call_tool_json(session, "submit", {
             "path": str(contract.repo), "session": "pins", "phase": 2, "agent": "worker", "prompt": "Do phase 2.",
         })
@@ -430,9 +341,6 @@ def test_a_real_daemon_gives_the_pinned_worker_texts(tmp_path: Path) -> None:
         try:
             job_id = asyncio.run(_run_phase_two(contract))
             done = json.loads((contract.state_dir / "pins.json").read_text(encoding="utf-8"))
-            code, printed, error = done["pull"]
-            assert (code, printed) == (1, ""), done
-            assert "end with NEXT: WAITING phase:1" in error, done
             assert done["ask"][:2] == [0, "No answer from coordinator; use your best judgment or end with BLOCKED.\n"], done
             expected = f'call wait(job_ids=["{job_id}"], timeout_s=0)'
             deadline = time.monotonic() + 30

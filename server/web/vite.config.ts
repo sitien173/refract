@@ -12,7 +12,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": resolve(root, "src") } },
   build: {
-    outDir: resolve(root, "../src/refract/dashboard_static/app"),
+    outDir: resolve(root, "../../server-rs/crates/refract/dashboard"),
     emptyOutDir: true,
     assetsDir: "assets",
   },

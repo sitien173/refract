@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
-from refract.api.mcp import board
-from refract.api.mcp.responses import MAX_RESPONSE_BYTES
-from tests.test_server import _connected_client
+from tests.api.support import bb_open_host_job
+from tests.harness import MAX_POST_BYTES, MAX_RESPONSE_BYTES
 
 PHASES = [
     {"number": 1, "title": "Store", "files": ["src/store.py"], "depends_on": []},
@@ -38,10 +38,9 @@ async def _create(client, root: Path, slug: str = "swarm") -> dict:
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_read_lists_boards_and_returns_one_board_outside_git(tmp_path, monkeypatch):
+async def test_board_read_lists_boards_and_returns_one_board_outside_git(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         assert (await _call(client, "board_read", {"path": str(root)}))["boards"] == []
         created = await _create(client, root)
         listed = await _call(client, "board_read", {"path": str(root)})
@@ -49,7 +48,7 @@ async def test_board_read_lists_boards_and_returns_one_board_outside_git(tmp_pat
         assert set(listed["boards"][0]) == {"id", "slug", "status", "revision", "current_phase", "updated_at"}
         read = await _call(client, "board_read", {"path": str(root), "slug": "swarm"})
         assert set(read) == {
-        "board", "checkpoints", "workspaces", "stale_pulls", "debt", "posts", "next_after", "truncated", "result_path",
+        "board", "checkpoints", "debt", "posts", "next_after", "truncated", "result_path",
     }
         assert read["debt"] == []
         assert read["board"]["status"] == "ACTIVE"
@@ -70,10 +69,9 @@ async def test_board_read_lists_boards_and_returns_one_board_outside_git(tmp_pat
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_write_ops_bump_the_revision_and_reject_a_stale_revision(tmp_path, monkeypatch):
+async def test_board_write_ops_bump_the_revision_and_reject_a_stale_revision(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         state = await _call(client, "board_write", {
@@ -117,28 +115,24 @@ async def test_board_write_ops_bump_the_revision_and_reject_a_stale_revision(tmp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("casefold", [True, False])
-@pytest.mark.python_only
-async def test_board_claims_compare_case_by_platform(tmp_path, monkeypatch, casefold):
+async def test_board_claims_compare_case_by_platform(daemon, tmp_path):
     root = _plain(tmp_path)
-    monkeypatch.setattr(board, "CASEFOLD_CLAIMS", casefold)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         result = await _call(client, "board_write", {
             "path": str(root), "slug": "swarm", "op": "claims", "expected_revision": 1,
             "data": {"claims": {"1": ["Src/Store.py"], "2": ["src/store.py"]}},
         })
-        if casefold:
+        if sys.platform in ("win32", "darwin"):
             assert result["error"]["code"] == "invalid_request"
         else:
             assert result["board"]["revision"] == 2
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_post_accepts_each_kind_and_validates_mentions_and_size(tmp_path, monkeypatch):
+async def test_board_post_accepts_each_kind_and_validates_mentions_and_size(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         ids = []
@@ -172,16 +166,15 @@ async def test_board_post_accepts_each_kind_and_validates_mentions_and_size(tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_read_moves_a_large_page_to_result_path(tmp_path, monkeypatch):
+async def test_board_read_moves_a_large_page_to_result_path(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         bodies = [f"{index}" + "x" * (20 * 1024) for index in range(3)]
         for body in bodies:
             await _call(client, "board_post", {**base, "kind": "journal", "body": body, "phase": 2})
-        exact = await _call(client, "board_post", {**base, "kind": "note", "body": "y" * board.MAX_POST_BYTES})
+        exact = await _call(client, "board_post", {**base, "kind": "note", "body": "y" * MAX_POST_BYTES})
         assert "post" in exact
         headers = await _call(client, "board_read", {**base, "limit": 3})
         assert headers["truncated"] is False
@@ -195,21 +188,20 @@ async def test_board_read_moves_a_large_page_to_result_path(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_post_rejects_the_kinds_that_only_the_server_writes(tmp_path, monkeypatch):
+async def test_board_post_rejects_the_kinds_that_only_the_server_writes(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with daemon.mcp_session() as client:
         created = await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         for kind in ("question", "answer"):
             rejected = await _call(client, "board_post", {**base, "kind": kind, "body": "x", "phase": 1})
             assert rejected["error"]["code"] == "invalid_request", kind
             assert kind in rejected["error"]["message"]
-        assert runtime.database.posts(created["id"]) == []
+        assert daemon.query_db("SELECT id FROM posts WHERE board_id = ?", (created["id"],)) == []
         accepted = await _call(client, "board_post", {**base, "kind": "result", "body": "inline reply", "phase": 1})
         assert accepted["post"]["kind"] == "result"
-        [stored] = runtime.database.posts(created["id"], kind="result")
-        assert (stored.author_kind, stored.author_job_id, stored.body) == ("coordinator", None, "inline reply")
+        [stored] = daemon.query_db("SELECT author_kind, author_job_id, body FROM posts WHERE kind = 'result'")
+        assert stored == {"author_kind": "coordinator", "author_job_id": None, "body": "inline reply"}
 
 
 HEADER_KEYS = {"id", "phase", "kind", "author_kind", "author_job_id", "mentions", "created_at", "size_bytes", "first_line"}
@@ -220,10 +212,9 @@ def _prompt(index: int) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_default_board_read_returns_post_headers_that_fit_without_a_spill_file(tmp_path, monkeypatch):
+async def test_default_board_read_returns_post_headers_that_fit_without_a_spill_file(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         bodies = []
@@ -238,7 +229,7 @@ async def test_default_board_read_returns_post_headers_that_fit_without_a_spill_
         assert len(response.content[0].text.encode("utf-8")) < 9_000
         read = json.loads(response.content[0].text)
         assert (read["truncated"], read["result_path"]) == (False, None)
-        assert not (runtime.database.results_dir.parent / "boards").exists()
+        assert not (daemon.home / "boards").exists()
         assert len(read["posts"]) == 25
         for index, header in enumerate(read["posts"]):
             assert set(header) == HEADER_KEYS
@@ -251,10 +242,9 @@ async def test_default_board_read_returns_post_headers_that_fit_without_a_spill_
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_post_header_first_line_is_at_most_160_utf8_bytes_on_a_character_boundary(tmp_path, monkeypatch):
+async def test_post_header_first_line_is_at_most_160_utf8_bytes_on_a_character_boundary(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         for body in ("\n\n  é" + "é" * 199 + "\nsecond", "short\r\nnext", "ab" + "é" * 80):
@@ -265,10 +255,9 @@ async def test_post_header_first_line_is_at_most_160_utf8_bytes_on_a_character_b
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_read_post_ids_returns_full_bodies_and_rejects_more_than_twenty(tmp_path, monkeypatch):
+async def test_board_read_post_ids_returns_full_bodies_and_rejects_more_than_twenty(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         ids = [
@@ -291,10 +280,9 @@ async def test_board_read_post_ids_returns_full_bodies_and_rejects_more_than_twe
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_debt_add_and_debt_remove_change_rows_and_the_revision(tmp_path, monkeypatch):
+async def test_debt_add_and_debt_remove_change_rows_and_the_revision(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with daemon.mcp_session() as client:
         created = await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         added = await _call(client, "board_write", {
@@ -305,7 +293,9 @@ async def test_debt_add_and_debt_remove_change_rows_and_the_revision(tmp_path, m
         [row] = read["debt"]
         assert {key: row[key] for key in ("phase", "item", "owner")} == {"phase": 2, "item": "Cover the retry path", "owner": "Phase 3"}
         assert set(row) == {"id", "phase", "item", "owner", "created_at"}
-        assert [item.item for item in runtime.database.debt(created["id"])] == ["Cover the retry path"]
+        assert daemon.query_db("SELECT item FROM board_debt WHERE board_id = ?", (created["id"],)) == [
+            {"item": "Cover the retry path"}
+        ]
         only_one = await _call(client, "board_read", {**base, "phase": 1})
         assert only_one["debt"] == []
         stale = await _call(client, "board_write", {
@@ -333,10 +323,9 @@ async def test_debt_add_and_debt_remove_change_rows_and_the_revision(tmp_path, m
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_phase_op_sets_summary_and_both_review_statuses(tmp_path, monkeypatch):
+async def test_phase_op_sets_summary_and_both_review_statuses(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, _runtime):
+    async with daemon.mcp_session() as client:
         await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         done = await _call(client, "board_write", {
@@ -361,10 +350,9 @@ async def test_phase_op_sets_summary_and_both_review_statuses(tmp_path, monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["debt", "completed_phases"])
 @pytest.mark.parametrize("nested", [True, False])
-@pytest.mark.python_only
-async def test_state_op_rejects_debt_and_completed_phases(tmp_path, monkeypatch, key, nested):
+async def test_state_op_rejects_debt_and_completed_phases(daemon, tmp_path, key, nested):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with daemon.mcp_session() as client:
         created = await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         data = {"state": {"current_phase": 1, key: []}} if nested else {key: []}
@@ -373,8 +361,8 @@ async def test_state_op_rejects_debt_and_completed_phases(tmp_path, monkeypatch,
         assert key in rejected["error"]["message"]
         assert "debt_add" in rejected["error"]["next_action"]
         assert "op=phase" in rejected["error"]["next_action"]
-        board_row = runtime.database.board_by_id(created["id"])
-        assert (board_row.revision, board_row.state) == (1, {})
+        [row] = daemon.query_db("SELECT revision, state_json FROM boards WHERE id = ?", (created["id"],))
+        assert (row["revision"], json.loads(row["state_json"])) == (1, {})
         accepted = await _call(client, "board_write", {
             **base, "op": "state", "expected_revision": 1, "data": {"state": {"current_phase": 1}},
         })
@@ -382,10 +370,9 @@ async def test_state_op_rejects_debt_and_completed_phases(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
-@pytest.mark.python_only
-async def test_board_read_journal_view_needs_a_phase_and_returns_the_phase_journal(tmp_path, monkeypatch):
+async def test_board_read_journal_view_needs_a_phase_and_returns_the_phase_journal(daemon, tmp_path):
     root = _plain(tmp_path)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
+    async with daemon.mcp_session() as client:
         created = await _create(client, root)
         base = {"path": str(root), "slug": "swarm"}
         await _call(client, "board_write", {
@@ -394,10 +381,7 @@ async def test_board_read_journal_view_needs_a_phase_and_returns_the_phase_journ
         })
         await _call(client, "board_post", {**base, "kind": "prompt", "body": "# Phase 1\nDo it.", "phase": 1})
         await _call(client, "board_post", {**base, "kind": "note", "body": "other phase", "phase": 2})
-        runtime.database.open_host_job(
-            job_id="job-host", project_id=runtime.resolve_project(str(root)).id, agent="worker", session="s", prompt="x",
-            plan_json="{}", board_id=created["id"], phase=1, model="sonnet",
-        )
+        host_job_id, _token = await bb_open_host_job(daemon, client, root, "swarm")
         missing = await _call(client, "board_read", {**base, "view": "journal"})
         assert missing["error"]["code"] == "invalid_request"
         assert "phase" in missing["error"]["message"]
@@ -412,15 +396,17 @@ async def test_board_read_journal_view_needs_a_phase_and_returns_the_phase_journ
         assert (journal["phase"]["status"], journal["phase"]["summary"], journal["phase"]["spec_status"]) == ("done", "Store landed", "PASS")
         assert journal["phase"]["quality_status"] is None
         assert [(job["id"], job["state"], job["target"], job["model"]) for job in journal["jobs"]] == [
-            ("job-host", "running", "host", "sonnet"),
+            (host_job_id, "running", "host", "sonnet"),
         ]
         assert [(post["kind"], post["first_line"]) for post in journal["posts"]] == [("prompt", "# Phase 1")]
         assert all("body" not in post for post in journal["posts"])
-        stored = runtime.database.phase_journal(created["id"], 1)
+        response = daemon.http_request("GET", f"/dashboard/api/boards/{created['id']}/phases/1/journal")
+        assert response.status == 200, response.body
+        stored = response.json()
         assert {key: journal[key] for key in ("phase", "jobs", "posts")} == stored
 
 
-# ---- black-box tests: the daemon of tests/contract/conftest.py runs as a subprocess (Python or REFRACT_BIN) ----------
+# ---- the daemon of tests/contract/conftest.py runs as a subprocess --------------------------------------------------
 
 async def _bb_board_create(session, root: Path, slug: str = "swarm") -> dict:
     created = await _call(session, "board_write", {"path": str(root), "slug": slug, "op": "create", "data": {"phases": PHASES}})
@@ -439,12 +425,12 @@ async def test_blackbox_board_read_lists_boards_and_rejects_a_duplicate_or_missi
         assert set(listed["boards"][0]) == {"id", "slug", "status", "revision", "current_phase", "updated_at"}
         read = await _call(session, "board_read", {"path": str(root), "slug": "swarm"})
         assert set(read) == {
-            "board", "checkpoints", "workspaces", "stale_pulls", "debt", "posts", "next_after", "truncated", "result_path",
+            "board", "checkpoints", "debt", "posts", "next_after", "truncated", "result_path",
         }
         assert read["board"]["status"] == "ACTIVE"
         assert [item["number"] for item in read["board"]["phases"]] == [1, 2]
         assert read["board"]["phases"][1]["depends_on"] == [1]
-        assert (read["debt"], read["posts"], read["workspaces"], read["stale_pulls"]) == ([], [], [], [])
+        assert (read["debt"], read["posts"]) == ([], [])
         assert (read["next_after"], read["truncated"], read["result_path"]) == (0, False, None)
         duplicate = await _call(session, "board_write", {"path": str(root), "slug": "swarm", "op": "create", "data": {"phases": PHASES}})
         assert duplicate["error"]["code"] == "invalid_state"
@@ -511,8 +497,6 @@ async def test_blackbox_board_post_appends_posts_and_refuses_the_server_kinds(da
         question = await _call(session, "board_post", {**base, "kind": "question", "body": "why"})
         assert question["error"]["code"] == "invalid_request"
         assert question["error"]["message"] == "The server writes question posts."
-        handoff = await _call(session, "board_post", {**base, "kind": "handoff", "body": "x"})
-        assert handoff["error"]["code"] == "invalid_request"  # handoff is not in the kind enum of the tool schema
         too_big = await _call(session, "board_post", {**base, "kind": "note", "body": "x" * 65537})
         assert too_big["error"]["code"] == "invalid_request"
         after = await _call(session, "board_read", {**base, "after": post_id})

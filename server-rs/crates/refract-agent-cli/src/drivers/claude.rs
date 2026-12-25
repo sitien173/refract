@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_drivers/claude.py`: the Claude Code CLI driver, which reads print-mode
+//! The Claude Code CLI driver, which reads print-mode
 //! stream-json output.
 
 use std::collections::{HashMap, HashSet};

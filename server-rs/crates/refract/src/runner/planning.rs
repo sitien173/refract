@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/planning.py`: the immutable target plan of one submitted job.
+//! The immutable target plan of one submitted job.
 
 use std::fmt;
 

@@ -1,0 +1,24 @@
+{
+  "kind": "http",
+  "name": "070_host_job_close_twice",
+  "request": {
+    "body": {
+      "job_id": "<uuid:9>",
+      "model": "",
+      "result": "Again",
+      "state": "succeeded"
+    },
+    "method": "POST",
+    "path": "/host-jobs/close"
+  },
+  "response": {
+    "body": {
+      "code": "invalid_state",
+      "error": "Job <uuid:9> is in state 'succeeded'.",
+      "recovery": "The job is already closed; do not close it again.",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 409
+  }
+}

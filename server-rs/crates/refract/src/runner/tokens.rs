@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/tokens.py`: flat token counters, six nullable integers. A value is null when
+//! Flat token counters, six nullable integers. A value is null when
 //! unknown and is never zero-filled.
 
 use refract_agent_cli::types::Usage;

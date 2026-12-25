@@ -16,7 +16,6 @@ of skipped secret and excluded paths.
 | `base` | N | Before the implement job of phase N |
 | `candidate` | N | After each implement or `FIX:` job of phase N, and before each `FIX:` job |
 | `accepted` | N | The last candidate that passed phase validation and review |
-| `handoff` | N | The claimed paths of phase N in its workspace, written by the server at `refract board handoff` and at the end of a succeeded worker job |
 | `wave-base` | none | Once before the jobs of a multi-phase wave |
 | `wave-end` | none | After every job of the wave is terminal |
 | `pre-restore` | N or none | The server captures it before each restore |
@@ -54,7 +53,6 @@ file to the user.
 | Fix delta | `candidate` before the `FIX:` job | `candidate` after it | Phase claims |
 | Closed phase | Phase `base` | Phase `accepted` | None |
 | Wave phase | `wave-base` | Latest capture | Claims of that phase |
-| Workspace phase | Phase `base` | Latest `candidate` captured with `source=workspace` | None |
 | Whole plan | Plan `base` | `final` | None |
 
 Changes that existed before `base` are in `base`, so the diff leaves them out.
@@ -67,27 +65,16 @@ while a job ran. Ask the user about a changed path that the ERP
 `checkpoint(op="restore", target=<id>, expected=<id>, paths=[...])` makes the
 paths match `target`. Restore is the only Refract write to the project files.
 
-- The server refuses while a checkout job is queued or running. A job in a phase workspace does not block it, but a phase job blocks until its workspace is built.
+- The server refuses while a checkout job is queued or running.
 - The server refuses unless each path matches `expected` now, and lists the
   paths that do not. Do not widen the paths or force the restore. Ask the user.
 - The server captures `pre-restore` first and returns `{pre_restore, written}`.
 - The server refuses a file above `max_file_bytes`, because it stored only
   the hash of that file.
 
-Restore only a failed wave phase per [waves.md](waves.md#failed-wave-phase), to
-integrate an `accepted` workspace phase per [workspaces.md](workspaces.md#procedure), or
+Restore only a failed wave phase per [waves.md](waves.md#failed-wave-phase), or
 on a user request. Record each restore in a `decision` post with both
 checkpoint IDs.
-
-## Workspaces
-
-On a `workspaces` board, `op=capture` takes `source`: `checkout` (the default) or
-`workspace`, which captures the workspace of `phase`. Each source root has its own
-stat cache. `op=pull` takes `phase`, the consumer, and `from_phase`, a dependency of
-`phase`. It writes the claimed paths of the latest `handoff` of `from_phase` into the
-workspace of `phase`, deletes the paths that the handoff removed, records the pull, and
-returns `{pull, written}`. A pull writes only under `REFRACT_HOME`. `board_read` lists
-each pull that a newer handoff made stale in `stale_pulls`.
 
 ## Consolidation
 
@@ -97,7 +84,7 @@ After every phase has its `accepted` checkpoint:
 2. Confirm that every phase row has `base_checkpoint` and `impl_checkpoint`.
 3. Capture `final`.
 4. Invoke `verifying-before-completion` on the current files. Completion
-   requires every final verification check to pass.
+   requires every [final check](#final-checks) to pass.
 5. Make the end commit only when the project is a Git repository and the
    `PLAN.md` header `**Commit:**` names a message, not `none`:
    1. Ask the user once whether to make the commit.
@@ -111,6 +98,14 @@ After every phase has its `accepted` checkpoint:
 Make no phase commit, branch, ref, or history rewrite.
 The end commit is the only Git write of a plan. Without Git, or with
 `**Commit:** none`, the files stay uncommitted for the user.
+
+## Final checks
+
+Run each `PLAN.md` `Final Checks` command once on the final files. A plan with
+`Verification Checks` and no `Final Checks` uses the union of its
+`Verification Checks`. When a command fails, fix the root cause, then run that
+command and each command that the fix affects. A passed command that no later
+edit affects stays passed, also from the autonomous final audit.
 
 ## Retention
 

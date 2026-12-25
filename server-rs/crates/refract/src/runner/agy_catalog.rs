@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/agy_catalog.py`: read, parse, cache, and resolve model variants from
+//! Read, parse, cache, and resolve model variants from
 //! `agy models`.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/channel.py`: the stdio MCP channel for session replies.
+//! The stdio MCP channel for session replies.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

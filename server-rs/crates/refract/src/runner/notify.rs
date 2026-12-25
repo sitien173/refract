@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/notify.py`: job notifications. The resource notifier runs first. Then a
+//! Job notifications. The resource notifier runs first. Then a
 //! terminal job can send a desktop notification when the configuration enables it.
 
 use std::path::Path;

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/pool.py`: one writer connection and pooled reader connections, each on its own thread.
+//! One writer connection and pooled reader connections, each on its own thread.
 //!
 //! Python gives every executor thread its own connection and runs each transaction wholly on one thread. Rust keeps the
 //! same guarantee with a fixed set of threads. One thread owns the writer connection and runs every write in one

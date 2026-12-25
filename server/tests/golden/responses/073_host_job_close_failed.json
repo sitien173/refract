@@ -1,0 +1,22 @@
+{
+  "kind": "http",
+  "name": "073_host_job_close_failed",
+  "request": {
+    "body": {
+      "job_id": "<uuid:10>",
+      "model": "",
+      "result": "The review failed.",
+      "state": "failed"
+    },
+    "method": "POST",
+    "path": "/host-jobs/close"
+  },
+  "response": {
+    "body": {
+      "job_id": "<uuid:10>",
+      "state": "failed"
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

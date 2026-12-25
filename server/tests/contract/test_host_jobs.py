@@ -1,80 +1,93 @@
-"""Contract tests for host jobs: open_host_job, close_host_job, the token file, the lease, and the guards."""
+"""Contract tests for host jobs: the open and close routes, the token file, the lease, and the guards."""
 
 from __future__ import annotations
 
 import asyncio
+import http.client
 import json
 import os
 import stat
+import threading
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from starlette.applications import Starlette
 
-import refract.runtime as runtime_module
-from refract.api.http.common import DashboardState
-from refract.api.http.routes import register_dashboard_routes
-from refract.config import load_config
-from refract.runtime import Runtime
-from refract.scheduling.asks import NO_ANSWER_TEXT, AskAuthError
-from tests import test_server
-from tests.orchestration_helpers import FakeDrivers
-from tests.test_dashboard_api import api_request, valid_headers
-from tests.test_server import _connected_client
+from tests.api.support import bb_host_open_body, bb_host_post
+from tests.contract.conftest import ContractDaemon, wait_for_job
 
-pytestmark = pytest.mark.python_only  # runs the Python runtime in process
-
-_CONFIG = """schema_version = 4
-
-[daemon]
-default_profile = "balanced"
-max_jobs = 1
-
-[[targets]]
-id = "a"
-backend = "claude"
-model = "sonnet"
-
-[[targets]]
-id = "b"
-backend = "codex"
-model = "gpt-x"
-
-[profiles.balanced]
-advise = ["a", "b"]
-review = ["a", "b"]
-worker = ["a", "b"]
-general = ["a", "b"]
-"""
+NO_ANSWER_TEXT = "No answer from coordinator; use your best judgment or end with BLOCKED."
+STOP_ACTION = "Stop the agent of this job in the host; the daemon cannot stop it."
 PHASES = [
     {"number": 1, "title": "One", "files": ["one"], "depends_on": []},
     {"number": 2, "title": "Two", "files": ["two"], "depends_on": []},
 ]
-CANCEL_ACTION = "Stop the sub-agent in the host, then call close_host_job with state=cancelled."
+# The lease of the lease tests. A worker call at LEASE_CALL_S moves the deadline past LEASE_CHECK_S.
+LEASE_S = 6
+LEASE_CALL_S = 3.5
+LEASE_CHECK_S = 8.0
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
+class Events:
+    """The `data:` frames of the dashboard event stream, read on a thread."""
 
-    def __call__(self) -> float:
-        return self.now
+    def __init__(self, port: int) -> None:
+        self.frames: list[tuple[str, str]] = []
+        self._conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        self._conn.request("GET", "/dashboard/api/events")
+        self._response = self._conn.getresponse()
+        assert self._response.status == 200
+        assert self._response.readline().startswith(b": connected")
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            while line := self._response.readline():
+                if line.startswith(b"data: "):
+                    frame = json.loads(line[6:])
+                    self.frames.append((frame["job_id"], frame["kind"]))
+        except (AttributeError, OSError, ValueError, http.client.HTTPException):  # close() ends the read with any of these.
+            return
+
+    async def expect(self, job_id: str, kind: str) -> None:
+        await _eventually(lambda: (job_id, kind) in self.frames)
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+@pytest.fixture
+def contract(tmp_path: Path) -> Iterator[ContractDaemon]:
+    """A daemon that is not started yet, with one job slot."""
+    instance = ContractDaemon(tmp_path)
+    _set_daemon_keys(instance, "max_jobs = 1")
+    try:
+        yield instance
+    finally:
+        instance.stop()
+
+
+def _set_daemon_keys(contract: ContractDaemon, lines: str) -> None:
+    text = contract.config_path.read_text(encoding="utf-8")
+    old = "max_jobs = 1" if "max_jobs = 1" in text else "max_jobs = 4"
+    assert old in text
+    contract.config_path.write_text(text.replace(old, lines), encoding="utf-8")
 
 
 @asynccontextmanager
-async def _env(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(test_server, "_serve_config", lambda *_args, **_kwargs: _CONFIG)
-    async with _connected_client(tmp_path, monkeypatch) as (client, runtime):
-        root = tmp_path / "plain"
-        root.mkdir()
-        runtime.drivers = FakeDrivers()
-        project = runtime.resolve_project(str(root))
-        board = runtime.database.create_board(project.id, "wave", PHASES)
-        app = Starlette(routes=register_dashboard_routes(DashboardState(runtime=runtime)))
-        yield SimpleNamespace(client=client, runtime=runtime, root=root, project=project, board=board, app=app, texts=[])
+async def _env(contract: ContractDaemon):
+    """Start the daemon and create the board "wave" in its repository."""
+    contract.start()
+    async with contract.mcp_session() as client:
+        env = SimpleNamespace(daemon=contract, client=client, root=str(contract.repo), texts=[])
+        is_error, created = await _call(env, "board_write", {
+            "path": env.root, "slug": "wave", "op": "create", "data": {"phases": PHASES},
+        })
+        assert not is_error, created
+        yield env
 
 
 async def _call(env, name: str, arguments: dict) -> tuple[bool, dict]:
@@ -85,50 +98,114 @@ async def _call(env, name: str, arguments: dict) -> tuple[bool, dict]:
 
 
 async def _open(env, **overrides) -> dict:
-    arguments = {
-        "path": str(env.root), "session": "wave", "phase": 1, "agent": "worker", "model": "sonnet",
-        "prompt": "Do phase 1.", **overrides,
-    }
-    is_error, payload = await _call(env, "open_host_job", arguments)
-    assert not is_error, payload
-    return payload["job"]
+    """Open a host job through the hook route and return the job as `wait` shows it."""
+    body = bb_host_open_body(env.root, **{"prompt": "Do phase 1.", **overrides})
+    response = bb_host_post(env.daemon, "/host-jobs/open", body)
+    env.texts.append(response.body.decode())
+    assert response.status == 200, response.body
+    _is_error, waited = await _call(env, "wait", {"job_ids": [response.json()["job_id"]], "timeout_s": 0})
+    return waited["job"]
+
+
+def _close(env, job_id: str, state: str = "succeeded", result: str = "done", model: str = "") -> tuple[int, dict]:
+    payload = {"job_id": job_id, "state": state, "result": result, "model": model}
+    response = bb_host_post(env.daemon, "/host-jobs/close", payload)
+    env.texts.append(response.body.decode())
+    return response.status, response.json()
+
+
+def _token_file(env, job_id: str) -> Path:
+    return env.daemon.home / "host-tokens" / job_id
 
 
 def _token(env, job_id: str) -> str:
-    return (env.runtime.config.home / "host-tokens" / job_id).read_text(encoding="utf-8").strip()
+    return _token_file(env, job_id).read_text(encoding="utf-8").strip()
 
 
-async def _http(env, route: str, payload: dict, **kwargs):
-    return await api_request(env.app, route, body=json.dumps(payload).encode("utf-8"), **kwargs)
+async def _http(env, route: str, payload: dict, **kwargs) -> tuple[int, dict]:
+    response = await env.daemon.async_http_request("POST", route, body=payload, timeout=30, **kwargs)
+    return response.status, response.json()
 
 
-async def _eventually(check, timeout_s: float = 5.0) -> None:
+async def _dashboard(env, route: str, payload: dict) -> tuple[int, dict]:
+    origin = env.daemon.base_url
+    headers = {"Origin": origin, "X-Refract-Dashboard": "1", "Sec-Fetch-Site": "same-origin"}
+    return await _http(env, route, payload, headers=headers)
+
+
+async def _token_status(env, token: str) -> int:
+    """The status of a worker route for `token`: 200 for an active token and 403 for any other."""
+    status, _body = await _http(env, "/board/prompt", {"token": token})
+    return status
+
+
+async def _eventually(check, timeout_s: float = 15.0) -> None:
     deadline = time.monotonic() + timeout_s
     while not check():
         assert time.monotonic() < deadline, "condition not reached"
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+
+
+def _record(env, job_id: str) -> dict:
+    [row] = env.daemon.query_db("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    return row
+
+
+def _attempts(env, job_id: str) -> list[dict]:
+    return env.daemon.query_db("SELECT * FROM attempts WHERE job_id = ? ORDER BY seq", (job_id,))
+
+
+def _job_ids(env) -> list[str]:
+    return [row["id"] for row in env.daemon.query_db("SELECT id FROM jobs ORDER BY created_at")]
+
+
+async def _posts(env, kind: str | None = None) -> list[dict]:
+    """The posts of the board "wave" in ID order, each with its header fields and its full body."""
+    base = {"path": env.root, "slug": "wave"}
+    _is_error, read = await _call(env, "board_read", {**base, "limit": 200})
+    headers = [post for post in read["posts"] if kind is None or post["kind"] == kind]
+    bodies = {row["id"]: row["body"] for row in env.daemon.query_db("SELECT id, body FROM posts")}
+    return [{**post, "body": bodies[post["id"]]} for post in headers]
+
+
+def _open_questions(env, job_id: str) -> list[dict]:
+    return env.daemon.query_db("SELECT * FROM questions WHERE job_id = ? AND state = 'open'", (job_id,))
+
+
+async def _prompt_post(env) -> None:
+    is_error, posted = await _call(env, "board_post", {
+        "path": env.root, "slug": "wave", "phase": 1, "kind": "prompt", "body": "Do it",
+    })
+    assert not is_error, posted
+
+
+async def _ask(env, job: dict, question: str = "Which file?"):
+    asking = asyncio.create_task(_http(env, "/ask", {"token": _token(env, job["id"]), "question": question}))
+    await _eventually(lambda: _open_questions(env, job["id"]))
+    return asking, _open_questions(env, job["id"])[0]["id"]
 
 
 @pytest.mark.asyncio
-async def test_open_creates_running_job_attempt_plan_entry_and_private_token_file(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_open_creates_running_job_attempt_plan_entry_and_private_token_file(contract):
+    async with _env(contract) as env:
         job = await _open(env)
         assert (job["state"], job["agent"], job["session"], job["phase"]) == ("running", "worker", "wave", 1)
-        record = env.runtime.database.job_record(job["id"])
+        record = _record(env, job["id"])
+        [board] = env.daemon.query_db("SELECT id FROM boards")
         assert (record["owner"], record["board_id"], record["phase"], record["pgid"], record["state"]) == (
-            "host", env.board.id, 1, None, "running",
+            "host", board["id"], 1, None, "running",
         )
         assert record["prompt"] == "Do phase 1."
-        attempts = env.runtime.database.job_attempts(job["id"])
-        assert [(a["seq"], a["reason"], a["target"], a["backend"], a["model"], a["state"]) for a in attempts] == [
+        assert [(a["seq"], a["reason"], a["target"], a["backend"], a["model"], a["state"]) for a in _attempts(env, job["id"])] == [
             (1, "initial", "host", "claude", "sonnet", "running"),
         ]
         plan = json.loads(record["plan_json"])
         assert [(t["id"], t["backend"], t["model"]) for t in plan["targets"]] == [("host", "claude", "sonnet")]
-        token_file = env.runtime.config.home / "host-tokens" / job["id"]
-        token = token_file.read_text(encoding="utf-8").strip()
+        token_file = _token_file(env, job["id"])
+        token = _token(env, job["id"])
         assert token
-        assert env.runtime.ask_registry.validate_token(token, job["id"]) == job["id"]
+        await _prompt_post(env)
+        assert await _token_status(env, token) == 200
         assert token not in "".join(env.texts)
         if os.name == "posix":
             assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
@@ -136,420 +213,378 @@ async def test_open_creates_running_job_attempt_plan_entry_and_private_token_fil
 
 
 @pytest.mark.asyncio
-async def test_open_rejects_unknown_board_and_phase_without_writing_a_job(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        for overrides in ({"session": "nope"}, {"phase": 9}, {"model": " "}, {"prompt": " "}):
-            is_error, payload = await _call(env, "open_host_job", {
-                "path": str(env.root), "session": "wave", "phase": 1, "agent": "worker", "model": "sonnet",
-                "prompt": "p", **overrides,
-            })
-            assert is_error and payload["code"] == "invalid_request", overrides
-        assert env.runtime.database.jobs(env.project.id) == []
-        tokens = env.runtime.config.home / "host-tokens"
+async def test_open_rejects_unknown_board_and_phase_without_writing_a_job(contract):
+    async with _env(contract) as env:
+        for overrides in ({"plan": "nope"}, {"phase": 9}, {"role": "scout"}, {"prompt": " "}):
+            body = bb_host_open_body(env.root, **overrides)
+            response = bb_host_post(env.daemon, "/host-jobs/open", body)
+            assert (response.status, response.json()["code"]) == (400, "invalid_request"), overrides
+        assert _job_ids(env) == []
+        tokens = env.daemon.home / "host-tokens"
         assert not tokens.exists() or not list(tokens.iterdir())
 
 
 @pytest.mark.asyncio
-async def test_close_succeeded_stores_result_revokes_token_and_removes_file(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_close_succeeded_stores_result_revokes_token_and_removes_file(contract):
+    async with _env(contract) as env:
         job = await _open(env)
         token = _token(env, job["id"])
-        is_error, closed = await _call(env, "close_host_job", {"job_id": job["id"], "state": "succeeded", "result": "ERP reply"})
-        assert not is_error and closed["job"]["state"] == "succeeded"
+        await _prompt_post(env)
+        assert _close(env, job["id"], result="ERP reply") == (200, {"job_id": job["id"], "state": "succeeded"})
         _is_error, waited = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
         assert (waited["job"]["state"], waited["result"]) == ("succeeded", "ERP reply")
-        assert [a["state"] for a in env.runtime.database.job_attempts(job["id"])] == ["succeeded"]
-        with pytest.raises(AskAuthError):
-            env.runtime.ask_registry.validate_token(token)
-        assert not (env.runtime.config.home / "host-tokens" / job["id"]).exists()
-        is_error, again = await _call(env, "close_host_job", {"job_id": job["id"], "state": "failed", "error": "late"})
-        assert is_error and again["code"] == "invalid_state"
-        assert env.runtime.database.job(job["id"]).state == "succeeded"
+        assert [a["state"] for a in _attempts(env, job["id"])] == ["succeeded"]
+        assert await _token_status(env, token) == 403
+        assert not _token_file(env, job["id"]).exists()
+        status, again = _close(env, job["id"], "failed", "late")
+        assert (status, again["code"]) == (409, "invalid_state")
+        assert _record(env, job["id"])["state"] == "succeeded"
         assert token not in "".join(env.texts)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["failed", "cancelled"])
-async def test_close_failed_and_cancelled_store_the_error(tmp_path, monkeypatch, state):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_close_failed_keeps_the_reply_and_stores_an_error(contract):
+    async with _env(contract) as env:
         job = await _open(env)
-        is_error, _closed = await _call(env, "close_host_job", {"job_id": job["id"], "state": state, "error": "stopped"})
-        assert not is_error
+        status, _body = _close(env, job["id"], "failed", "stopped")
+        assert status == 200
         _is_error, waited = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
-        assert waited["job"]["state"] == state
-        assert env.runtime.database.job_record(job["id"])["error"] == "stopped"
-        assert [a["state"] for a in env.runtime.database.job_attempts(job["id"])] == [state]
+        assert (waited["job"]["state"], waited["result"]) == ("failed", "stopped")
+        assert _record(env, job["id"])["error"] == "stopped"
+        assert [a["state"] for a in _attempts(env, job["id"])] == ["failed"]
 
 
 @pytest.mark.asyncio
-async def test_close_rejects_unknown_and_external_jobs(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        is_error, payload = await _call(env, "close_host_job", {"job_id": "missing", "state": "failed"})
-        assert is_error and payload["code"] == "unknown_job"
-        _is_error, submitted = await _call(env, "submit", {"path": str(env.root), "agent": "advise", "prompt": "x"})
+async def test_close_rejects_unknown_and_external_jobs(contract):
+    async with _env(contract) as env:
+        status, payload = _close(env, "missing", "failed")
+        assert (status, payload["code"]) == (404, "unknown_job")
+        _is_error, submitted = await _call(env, "submit", {"path": env.root, "agent": "advise", "prompt": "x"})
         external = submitted["job"]["id"]
-        await env.runtime.wait(external, 5)
-        is_error, payload = await _call(env, "close_host_job", {"job_id": external, "state": "failed"})
-        assert is_error and payload["code"] == "invalid_request"
+        await wait_for_job(env.client, external, timeout_s=15)
+        status, payload = _close(env, external, "failed")
+        assert (status, payload["code"]) == (400, "invalid_request")
 
 
 @pytest.mark.asyncio
-async def test_host_token_works_on_board_steps_and_ask_routes(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_host_token_works_on_board_steps_and_ask_routes(contract):
+    async with _env(contract) as env:
         job = await _open(env)
         token = _token(env, job["id"])
-        env.runtime.database.add_post(
-            env.board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt", body="Do it", mentions=[],
-        )
-        status, body, _ = await _http(env, "/board/prompt", {"token": token})
+        await _prompt_post(env)
+        status, body = await _http(env, "/board/prompt", {"token": token})
         assert (status, body["post"]["body"]) == (200, "Do it")
-        status, _body, _ = await _http(env, "/board/post", {"token": token, "kind": "note", "body": "hello"})
+        status, _body = await _http(env, "/board/post", {"token": token, "kind": "note", "body": "hello"})
         assert status == 200
-        notes = env.runtime.database.posts(env.board.id, kind="note")
-        assert [(post.author_kind, post.author_job_id, post.phase) for post in notes] == [("job", job["id"], 1)]
+        notes = await _posts(env, "note")
+        assert [(post["author_kind"], post["author_job_id"], post["phase"]) for post in notes] == [("job", job["id"], 1)]
         steps = [{"title": "Edit", "status": "in_progress"}]
-        status, _body, _ = await _http(env, "/steps", {"token": token, "steps": steps})
+        status, _body = await _http(env, "/steps", {"token": token, "steps": steps})
         assert status == 200
-        assert env.runtime.database.job_steps(job["id"]) == steps
+        _is_error, read = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
+        assert read["steps"] == steps
         asking = asyncio.create_task(_http(env, "/ask", {"token": token, "question": "Which file?"}))
-        _is_error, waited = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 5})
+        _is_error, waited = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 15})
         assert waited["pending_question"]["text"] == "Which file?"
-        await env.runtime.job_answer(job["id"], "one.py")
-        status, body, _ = await asking
-        assert (status, body) == (200, {"answer": "one.py"})
+        is_error, _answered = await _call(env, "answer", {"job_id": job["id"], "answer": "one.py"})
+        assert not is_error
+        assert await asking == (200, {"answer": "one.py"})
         assert token not in "".join(env.texts)
-
-
-def test_token_files_reject_job_ids_with_path_separators(tmp_path):
-    from refract.host_tokens import token_path
-
-    assert token_path(tmp_path, "job-1") == tmp_path / "host-tokens" / "job-1"
-    for bad in ("../x", "a/b", "a\\b", "..", ".", "", "a\x00b"):
-        with pytest.raises(ValueError):
-            token_path(tmp_path, bad)
-
-
-def test_token_files_write_read_remove_and_purge(tmp_path):
-    from refract.host_tokens import purge_tokens, read_token, remove_token, token_path, write_token
-
-    path = write_token(tmp_path, "job-1", "secret-1")
-    write_token(tmp_path, "job-2", "secret-2")
-    assert (path, read_token(tmp_path, "job-1")) == (token_path(tmp_path, "job-1"), "secret-1")
-    if os.name == "posix":
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
-        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-    remove_token(tmp_path, "job-1")
-    remove_token(tmp_path, "job-1")
-    assert not path.exists()
-    assert purge_tokens(tmp_path) == 1
-    assert list((tmp_path / "host-tokens").iterdir()) == []
-    assert purge_tokens(tmp_path / "missing") == 0
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("call", ["validate", "steps", "ask"])
-async def test_each_worker_call_moves_the_lease_deadline(tmp_path, monkeypatch, call):
-    clock = Clock()
-    async with _env(tmp_path, monkeypatch) as env:
-        registry = env.runtime.ask_registry
-        registry._clock = clock
+async def test_each_worker_call_moves_the_lease_deadline(contract, call):
+    _set_daemon_keys(contract, f"max_jobs = 1\nhost_job_lease_s = {LEASE_S}")
+    async with _env(contract) as env:
+        await _prompt_post(env)
         job = await _open(env)
+        opened = time.monotonic()
         token = _token(env, job["id"])
-        clock.now += 3000
+        await asyncio.sleep(LEASE_CALL_S)
         asking = None
         if call == "validate":
-            registry.validate_token(token)
+            assert await _token_status(env, token) == 200
         elif call == "steps":
-            status, _body, _ = await _http(env, "/steps", {"token": token, "steps": [{"title": "Edit", "status": "done"}]})
+            status, _body = await _http(env, "/steps", {"token": token, "steps": [{"title": "Edit", "status": "done"}]})
             assert status == 200
         else:
-            asking = asyncio.create_task(_http(env, "/ask", {"token": token, "question": "q?"}))
-            await _eventually(lambda: env.runtime.database.open_question(job["id"]) is not None)
-        clock.now += 3000
-        assert registry.expired_jobs() == []
-        clock.now += 700
-        assert registry.expired_jobs() == [job["id"]]
+            asking, _question_id = await _ask(env, job, "q?")
+        await asyncio.sleep(max(0.0, opened + LEASE_CHECK_S - time.monotonic()))
+        assert _record(env, job["id"])["state"] == "running"
+        await _eventually(lambda: _record(env, job["id"])["state"] == "interrupted")
         if asking is not None:
-            asking.cancel()
-            await asyncio.gather(asking, return_exceptions=True)
+            assert await asking == (200, {"answer": NO_ANSWER_TEXT})
 
 
 @pytest.mark.asyncio
-async def test_lease_expiry_interrupts_job_and_attempt_revokes_token_and_expires_the_question(tmp_path, monkeypatch):
-    clock = Clock()
-    async with _env(tmp_path, monkeypatch) as env:
-        registry = env.runtime.ask_registry
-        registry._clock = clock
+async def test_lease_expiry_interrupts_job_and_attempt_revokes_token_and_expires_the_question(contract):
+    _set_daemon_keys(contract, f"max_jobs = 1\nhost_job_lease_s = {LEASE_S}")
+    async with _env(contract) as env:
+        await _prompt_post(env)
         job = await _open(env)
         token = _token(env, job["id"])
-        asking = asyncio.create_task(registry.ask(token, "q?", 300))
-        await _eventually(lambda: env.runtime.database.open_question(job["id"]) is not None)
-        question_id = env.runtime.database.open_question(job["id"])["id"]
-        assert registry.expired_jobs() == []
-        clock.now += 3601
-        with pytest.raises(AskAuthError):
-            registry.validate_token(token)
-        assert registry.expired_jobs() == [job["id"]]
-        assert await env.runtime.expire_host_leases() == [job["id"]]
-        assert await asyncio.wait_for(asking, 5) == NO_ANSWER_TEXT
-        assert env.runtime.database.job(job["id"]).state == "interrupted"
-        assert [a["state"] for a in env.runtime.database.job_attempts(job["id"])] == ["interrupted"]
-        assert env.runtime.database.question(question_id)["state"] == "expired"
-        assert registry.expired_jobs() == []
-        with pytest.raises(AskAuthError):
-            registry.validate_token(token)
-        assert not (env.runtime.config.home / "host-tokens" / job["id"]).exists()
-        is_error, payload = await _call(env, "close_host_job", {"job_id": job["id"], "state": "succeeded", "result": "late"})
-        assert is_error and payload["code"] == "invalid_state"
+        asking, question_id = await _ask(env, job, "q?")
+        assert await asyncio.wait_for(asking, 30) == (200, {"answer": NO_ANSWER_TEXT})
+        await _eventually(
+            lambda: _record(env, job["id"])["state"] == "interrupted" and not _token_file(env, job["id"]).exists()
+        )
+        assert [a["state"] for a in _attempts(env, job["id"])] == ["interrupted"]
+        await _eventually(lambda: env.daemon.query_db(
+            "SELECT state FROM questions WHERE id = ?", (question_id,),
+        ) == [{"state": "expired"}])
+        assert await _token_status(env, token) == 403
+        status, payload = _close(env, job["id"], result="late")
+        assert (status, payload["code"]) == (409, "invalid_state")
         _is_error, waited = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
         assert waited["job"]["state"] == "interrupted"
+        assert len(await _posts(env, "question")) == 1
+        assert await _posts(env, "answer") == []
+        assert await _posts(env, "result") == []
         assert token not in "".join(env.texts)
 
 
 @pytest.mark.asyncio
-async def test_runtime_task_expires_host_jobs_past_their_lease(tmp_path, monkeypatch):
-    monkeypatch.setattr(runtime_module, "HOST_LEASE_SWEEP_INTERVAL_S", 0.01)
-    clock = Clock()
-    async with _env(tmp_path, monkeypatch) as env:
-        env.runtime.ask_registry._clock = clock
+async def test_daemon_start_interrupts_host_jobs_without_a_kill_and_purges_token_files(contract):
+    async with _env(contract) as env:
         job = await _open(env)
-        clock.now += 3601
-        token_file = env.runtime.config.home / "host-tokens" / job["id"]
-        await _eventually(lambda: env.runtime.database.job(job["id"]).state == "interrupted" and not token_file.exists())
-
-
-@pytest.mark.asyncio
-async def test_daemon_start_interrupts_host_jobs_without_a_kill_and_purges_token_files(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    config_path = home / "config.toml"
-    config_path.write_text(_CONFIG, encoding="utf-8")
-    root = tmp_path / "plain"
-    root.mkdir()
-    first = Runtime(load_config(config_path))
-    first.drivers = FakeDrivers()
-    await first.start()
-    project = first.resolve_project(str(root))
-    first.database.create_board(project.id, "wave", PHASES)
-    job = await first.open_host_job(str(root), "wave", 1, "worker", "sonnet", "go")
-    token_file = first.config.home / "host-tokens" / job.id
+    token_file = contract.home / "host-tokens" / job["id"]
+    contract.stop(kill=True)
     assert token_file.exists()
-    await first.close()
-    killed: list[tuple] = []
-    monkeypatch.setattr("refract.runner.recovery.kill_stale_group", lambda *args: killed.append(args))
-    second = Runtime(load_config(config_path))
-    second.drivers = FakeDrivers()
-    await second.start()
-    try:
-        assert second.database.job(job.id).state == "interrupted"
-        assert [a["state"] for a in second.database.job_attempts(job.id)] == ["interrupted"]
-        assert killed == []
-        assert list(token_file.parent.iterdir()) == []
-    finally:
-        await second.close()
+    contract.start()
+    env = SimpleNamespace(daemon=contract)
+    record = _record(env, job["id"])
+    # A host job has no process group, so the recovery has nothing to kill.
+    assert (record["state"], record["pgid"]) == ("interrupted", None)
+    assert [a["state"] for a in _attempts(env, job["id"])] == ["interrupted"]
+    assert list(token_file.parent.iterdir()) == []
 
 
 @pytest.mark.asyncio
-async def test_cancel_rejects_a_host_job_in_the_tool_and_the_dashboard_and_keeps_its_token(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        job = await _open(env)
-        token = _token(env, job["id"])
-        is_error, payload = await _call(env, "cancel", {"job_id": job["id"]})
-        assert is_error and payload["code"] == "invalid_state"
-        assert payload["next_action"] == CANCEL_ACTION
-        status, body, _ = await api_request(env.app, f"/dashboard/api/jobs/{job['id']}/cancel", headers=valid_headers())
-        assert status == 409 and body["code"] == "invalid_state"
-        assert CANCEL_ACTION in json.dumps(body)
-        assert env.runtime.database.job(job["id"]).state == "running"
-        assert env.runtime.ask_registry.validate_token(token) == job["id"]
-        await _call(env, "close_host_job", {"job_id": job["id"], "state": "cancelled"})
-        is_error, payload = await _call(env, "cancel", {"job_id": job["id"]})
-        assert not is_error and payload["cancel_status"] == "already_terminal"
+async def test_cancel_closes_a_host_job_in_the_tool_and_the_dashboard_and_revokes_its_token(contract):
+    async with _env(contract) as env:
+        await _prompt_post(env)
+        for surface in ("tool", "dashboard"):
+            job = await _open(env)
+            token = _token(env, job["id"])
+            if surface == "tool":
+                is_error, payload = await _call(env, "cancel", {"job_id": job["id"]})
+                assert not is_error and payload["cancel_status"] == "terminated", payload
+                assert STOP_ACTION in json.dumps(payload)
+            else:
+                status, body = await _dashboard(env, f"/dashboard/api/jobs/{job['id']}/cancel", {})
+                assert (status, body["state"], body["next_action"]) == (200, "cancelled", STOP_ACTION)
+            assert _record(env, job["id"])["state"] == "cancelled"
+            assert [a["state"] for a in _attempts(env, job["id"])] == ["cancelled"]
+            assert await _token_status(env, token) == 403
+            assert not _token_file(env, job["id"]).exists()
+            status, again = _close(env, job["id"])
+            assert (status, again["code"]) == (409, "invalid_state")
+            is_error, payload = await _call(env, "cancel", {"job_id": job["id"]})
+            assert not is_error and payload["cancel_status"] == "already_terminal"
+        assert await _posts(env, "result") == []
 
 
 @pytest.mark.asyncio
-async def test_submit_from_job_rejects_a_host_job_in_any_state(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_submit_from_job_rejects_a_host_job_in_any_state(contract):
+    async with _env(contract) as env:
         job = await _open(env)
         for state in ("running", "succeeded"):
             if state == "succeeded":
-                await _call(env, "close_host_job", {"job_id": job["id"], "state": "succeeded", "result": "done"})
-            is_error, payload = await _call(env, "submit", {"path": str(env.root), "from_job": job["id"]})
+                _close(env, job["id"])
+            is_error, payload = await _call(env, "submit", {"path": env.root, "from_job": job["id"]})
             assert is_error and payload["code"] == "invalid_request", state
-        assert [item.id for item in env.runtime.database.jobs(env.project.id)] == [job["id"]]
+        assert _job_ids(env) == [job["id"]]
 
 
 @pytest.mark.asyncio
-async def test_host_job_uses_no_scheduler_capacity_and_blocks_no_external_job(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_host_job_uses_no_scheduler_capacity_and_blocks_no_external_job(contract):
+    async with _env(contract) as env:
         job = await _open(env)
-        assert env.runtime.scheduler.active_jobs == 0
-        _is_error, submitted = await _call(env, "submit", {"path": str(env.root), "agent": "worker", "prompt": "x", "session": "wave"})
-        done = await env.runtime.wait(submitted["job"]["id"], 5)
-        assert done.state == "succeeded"
-        assert env.runtime.database.job(job["id"]).state == "running"
-        assert env.runtime.shutdown_if_idle() == {"stopping": False, "running": 1, "queued": 0}
+        _is_error, submitted = await _call(env, "submit", {"path": env.root, "agent": "worker", "prompt": "x", "session": "wave"})
+        done = await wait_for_job(env.client, submitted["job"]["id"], timeout_s=15)
+        assert done["job"]["state"] == "succeeded"
+        assert _record(env, job["id"])["state"] == "running"
+        daemon_token = json.loads((contract.home / "daemon.json").read_text(encoding="utf-8"))["token"]
+        report = await _http(env, "/dashboard/api/shutdown", {}, headers={"Authorization": f"Bearer {daemon_token}"})
+        assert report == (200, {"stopping": False, "running": 1, "queued": 0})
 
 
 @pytest.mark.asyncio
-async def test_review_of_a_host_job_excludes_the_claude_target_with_the_same_model(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        job = await _open(env, model="sonnet")
-        await _call(env, "close_host_job", {"job_id": job["id"], "state": "succeeded", "result": "done"})
+async def test_review_of_a_host_job_excludes_the_claude_target_with_the_same_model(contract):
+    async with _env(contract) as env:
+        job = await _open(env, model="fake-claude")
+        _close(env, job["id"])
         is_error, submitted = await _call(env, "submit", {
-            "path": str(env.root), "agent": "review", "prompt": "review it", "review_of": [job["id"]],
+            "path": env.root, "agent": "review", "prompt": "review it", "review_of": [job["id"]],
         })
         assert not is_error, submitted
-        record = env.runtime.database.job_record(submitted["job"]["id"])
-        plan = json.loads(record["plan_json"])
-        assert ([t["id"] for t in plan["targets"]], plan["excluded_targets"]) == (["b"], ["a"])
-        done = await env.runtime.wait(submitted["job"]["id"], 5)
-        assert (done.state, done.target_id) == ("succeeded", "b")
-
-
-def _posts(env, kind: str):
-    return env.runtime.database.posts(env.board.id, kind=kind)
-
-
-async def _ask(env, job: dict, question: str = "Which file?"):
-    asking = asyncio.create_task(_http(env, "/ask", {"token": _token(env, job["id"]), "question": question}))
-    await _eventually(lambda: env.runtime.database.open_question(job["id"]) is not None)
-    return asking, env.runtime.database.open_question(job["id"])["id"]
+        job_id = submitted["job"]["id"]
+        plan = json.loads(_record(env, job_id)["plan_json"])
+        assert ([t["id"] for t in plan["targets"]], plan["excluded_targets"]) == (["claude-secondary"], ["claude-primary"])
+        done = await wait_for_job(env.client, job_id, timeout_s=15)
+        assert done["job"]["state"] == "succeeded"
+        assert [a["target"] for a in _attempts(env, job_id)] == ["claude-secondary"]
 
 
 @pytest.mark.asyncio
-async def test_host_question_and_mcp_answer_write_one_post_each_and_stale_question_id_is_rejected(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_host_question_and_mcp_answer_write_one_post_each_and_stale_question_id_is_rejected(contract):
+    async with _env(contract) as env:
         job = await _open(env)
-        with env.runtime.hub.subscribe() as subscription:
+        events = Events(contract.port)
+        try:
             asking, question_id = await _ask(env, job)
-            [question] = _posts(env, "question")
-            assert (question.author_kind, question.author_job_id, question.phase, question.body, question.mentions) == (
-                "job", job["id"], 1, "Which file?", (),
-            )
-            await asyncio.sleep(0.05)
-            assert ("", "board") in subscription.drain()
-            assert _posts(env, "answer") == []
+            [question] = await _posts(env, "question")
+            assert (
+                question["author_kind"], question["author_job_id"], question["phase"], question["body"], question["mentions"],
+            ) == ("job", job["id"], 1, "Which file?", [])
+            await events.expect("", "board")
+            assert await _posts(env, "answer") == []
             is_error, stale = await _call(env, "answer", {
                 "job_id": job["id"], "answer": "wrong", "question_id": str(question_id + 1),
             })
             assert is_error and stale["code"] == "invalid_state"
-            assert _posts(env, "answer") == []
-            assert env.runtime.database.open_question(job["id"]) is not None
+            assert await _posts(env, "answer") == []
+            assert _open_questions(env, job["id"])
+            events.frames.clear()
             is_error, _answered = await _call(env, "answer", {
                 "job_id": job["id"], "answer": "one.py", "question_id": str(question_id),
             })
             assert not is_error
-            status, body, _ = await asking
-            assert (status, body) == (200, {"answer": "one.py"})
-            await asyncio.sleep(0.05)
-            assert ("", "board") in subscription.drain()
-        [answer] = _posts(env, "answer")
-        assert (answer.author_kind, answer.author_job_id, answer.phase, answer.body, answer.mentions) == (
-            "coordinator", None, 1, "one.py", (f"job:{job['id']}",),
+            assert await asking == (200, {"answer": "one.py"})
+            await events.expect("", "board")
+        finally:
+            events.close()
+        [answer] = await _posts(env, "answer")
+        assert (answer["author_kind"], answer["author_job_id"], answer["phase"], answer["body"], answer["mentions"]) == (
+            "coordinator", None, 1, "one.py", [f"job:{job['id']}"],
         )
-        assert len(_posts(env, "question")) == 1
+        assert len(await _posts(env, "question")) == 1
 
 
 @pytest.mark.asyncio
-async def test_mcp_answer_without_question_id_answers_the_open_question(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_mcp_answer_without_question_id_answers_the_open_question(contract):
+    async with _env(contract) as env:
         job = await _open(env)
         asking, _question_id = await _ask(env, job)
         is_error, _answered = await _call(env, "answer", {"job_id": job["id"], "answer": "one.py"})
         assert not is_error
         assert (await asking)[1] == {"answer": "one.py"}
-        assert [post.author_kind for post in _posts(env, "answer")] == ["coordinator"]
+        assert [post["author_kind"] for post in await _posts(env, "answer")] == ["coordinator"]
 
 
 @pytest.mark.asyncio
-async def test_dashboard_answer_writes_an_answer_post_by_the_user(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
+async def test_dashboard_answer_writes_an_answer_post_by_the_user(contract):
+    async with _env(contract) as env:
         job = await _open(env)
         asking, question_id = await _ask(env, job)
-        status, _body, _ = await _http(
+        status, _body = await _dashboard(
             env, f"/dashboard/api/jobs/{job['id']}/answer", {"answer": "two.py", "question_id": str(question_id)},
-            headers=valid_headers(),
         )
         assert status == 200
         assert (await asking)[1] == {"answer": "two.py"}
-        [answer] = _posts(env, "answer")
-        assert (answer.author_kind, answer.author_job_id, answer.body, answer.mentions) == (
-            "user", None, "two.py", (f"job:{job['id']}",),
+        [answer] = await _posts(env, "answer")
+        assert (answer["author_kind"], answer["author_job_id"], answer["body"], answer["mentions"]) == (
+            "user", None, "two.py", [f"job:{job['id']}"],
         )
 
 
 @pytest.mark.asyncio
-async def test_expired_question_keeps_its_question_post_and_gets_no_answer_post(tmp_path, monkeypatch):
-    clock = Clock()
-    async with _env(tmp_path, monkeypatch) as env:
-        env.runtime.ask_registry._clock = clock
+async def test_host_job_closed_succeeded_gets_one_result_post_and_a_board_event(contract):
+    async with _env(contract) as env:
         job = await _open(env)
-        asking, question_id = await _ask(env, job)
-        clock.now += 3601
-        assert await env.runtime.expire_host_leases() == [job["id"]]
-        assert (await asking)[1] == {"answer": NO_ANSWER_TEXT}
-        assert env.runtime.database.question(question_id)["state"] == "expired"
-        assert len(_posts(env, "question")) == 1
-        assert _posts(env, "answer") == []
-        assert _posts(env, "result") == []
-
-
-@pytest.mark.asyncio
-async def test_host_job_closed_succeeded_gets_one_result_post_and_a_board_event(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        job = await _open(env)
-        with env.runtime.hub.subscribe() as subscription:
-            is_error, _closed = await _call(env, "close_host_job", {"job_id": job["id"], "state": "succeeded", "result": "ERP reply"})
-            assert not is_error
-            await asyncio.sleep(0.05)
-            assert ("", "board") in subscription.drain()
-        [post] = _posts(env, "result")
-        assert (post.author_kind, post.author_job_id, post.phase, post.body, post.mentions) == (
-            "job", job["id"], 1, "ERP reply", (),
+        events = Events(contract.port)
+        try:
+            assert _close(env, job["id"], result="ERP reply")[0] == 200
+            await events.expect("", "board")
+        finally:
+            events.close()
+        [post] = await _posts(env, "result")
+        assert (post["author_kind"], post["author_job_id"], post["phase"], post["body"], post["mentions"]) == (
+            "job", job["id"], 1, "ERP reply", [],
         )
-        is_error, again = await _call(env, "close_host_job", {"job_id": job["id"], "state": "succeeded", "result": "again"})
-        assert is_error and again["code"] == "invalid_state"
-        assert len(_posts(env, "result")) == 1
+        status, again = _close(env, job["id"], result="again")
+        assert (status, again["code"]) == (409, "invalid_state")
+        assert len(await _posts(env, "result")) == 1
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["failed", "cancelled"])
-async def test_host_job_closed_without_success_gets_no_result_post_and_no_board_event(tmp_path, monkeypatch, state):
-    async with _env(tmp_path, monkeypatch) as env:
-        job = await _open(env)
-        with env.runtime.hub.subscribe() as subscription:
-            await _call(env, "close_host_job", {"job_id": job["id"], "state": state, "error": "stopped"})
-            await asyncio.sleep(0.05)
-            assert ("", "board") not in subscription.drain()
-        assert _posts(env, "result") == []
+async def test_host_job_closed_without_success_gets_no_result_post(contract, state):
+    async with _env(contract) as env:
+        events = Events(contract.port)
+        try:
+            # The open writes the phase row, so it has its own board event.
+            job = await _open(env)
+            await events.expect("", "board")
+            events.frames.clear()
+            if state == "cancelled":
+                await _call(env, "cancel", {"job_id": job["id"]})
+            else:
+                assert _close(env, job["id"], state, "stopped")[0] == 200
+            await events.expect(job["id"], "terminal")
+            await asyncio.sleep(0.3)
+            assert ("", "board") not in events.frames
+        finally:
+            events.close()
+        assert await _posts(env, "result") == []
 
 
 @pytest.mark.asyncio
-async def test_succeeded_external_board_job_gets_one_result_post_and_a_board_event(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        env.runtime.database.add_post(
-            env.board.id, phase=1, author_kind="coordinator", author_job_id=None, kind="prompt", body="Do it", mentions=[],
-        )
-        with env.runtime.hub.subscribe() as subscription:
+async def test_succeeded_external_board_job_gets_one_result_post_and_a_board_event(contract):
+    async with _env(contract) as env:
+        await _prompt_post(env)
+        events = Events(contract.port)
+        try:
             is_error, submitted = await _call(env, "submit", {
-                "path": str(env.root), "agent": "worker", "prompt": "x", "session": "wave", "phase": 1,
+                "path": env.root, "agent": "worker", "prompt": "x", "session": "wave", "phase": 1,
             })
             assert not is_error, submitted
             job_id = submitted["job"]["id"]
-            done = await env.runtime.wait(job_id, 5)
-            assert done.state == "succeeded"
-            await asyncio.sleep(0.05)
-            assert ("", "board") in subscription.drain()
-        [post] = _posts(env, "result")
-        assert (post.author_kind, post.author_job_id, post.phase, post.body) == ("job", job_id, 1, done.result.text)
+            done = await wait_for_job(env.client, job_id, timeout_s=15)
+            assert done["job"]["state"] == "succeeded"
+            await events.expect("", "board")
+        finally:
+            events.close()
+        [post] = await _posts(env, "result")
+        assert (post["author_kind"], post["author_job_id"], post["phase"], post["body"]) == ("job", job_id, 1, done["result"])
 
 
 @pytest.mark.asyncio
-async def test_succeeded_job_without_a_board_phase_adds_no_post(tmp_path, monkeypatch):
-    async with _env(tmp_path, monkeypatch) as env:
-        _is_error, submitted = await _call(env, "submit", {"path": str(env.root), "agent": "advise", "prompt": "x"})
-        done = await env.runtime.wait(submitted["job"]["id"], 5)
-        assert done.state == "succeeded"
-        assert env.runtime.database.posts(env.board.id) == []
+async def test_succeeded_job_without_a_board_phase_adds_no_post(contract):
+    async with _env(contract) as env:
+        _is_error, submitted = await _call(env, "submit", {"path": env.root, "agent": "advise", "prompt": "x"})
+        done = await wait_for_job(env.client, submitted["job"]["id"], timeout_s=15)
+        assert done["job"]["state"] == "succeeded"
+        assert await _posts(env) == []
+
+
+@pytest.mark.asyncio
+async def test_host_routes_refuse_a_missing_wrong_or_host_job_token(contract):
+    async with _env(contract) as env:
+        job = await _open(env)
+        token = _token(env, job["id"])
+        for route, payload in (
+            ("/host-jobs/open", bb_host_open_body(env.root)),
+            ("/host-jobs/close", {"job_id": job["id"], "state": "succeeded", "result": "", "model": ""}),
+        ):
+            assert contract.http_request("POST", route, body=payload).status == 401
+            for bearer in ("wrong", token):
+                response = bb_host_post(contract, route, payload, token=bearer)
+                assert response.status == 401, (route, response.body)
+                assert token not in response.body.decode()
+        assert _job_ids(env) == [job["id"]]
+        assert _record(env, job["id"])["state"] == "running"
+    logs = [contract.log_file, *contract.home.rglob("*.log*")]
+    log = "".join(path.read_text(encoding="utf-8", errors="replace") for path in logs if path.is_file())
+    assert token not in log
+
+
+@pytest.mark.asyncio
+async def test_close_replaces_the_model_alias_on_the_job_and_its_attempt(contract):
+    async with _env(contract) as env:
+        job = await _open(env)
+        assert _close(env, job["id"], model="claude-resolved-1")[0] == 200
+        _is_error, waited = await _call(env, "wait", {"job_ids": [job["id"]], "timeout_s": 0})
+        assert waited["model"] == "claude-resolved-1"
+        assert [a["model"] for a in _attempts(env, job["id"])] == ["claude-resolved-1"]

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/board_schema.py`: the v11 board DDL plus the frozen v8 and v10 DDL.
+//! The board DDL of the current schema plus the frozen DDL that older migrations create.
 
 use std::sync::LazyLock;
 
@@ -25,7 +25,10 @@ const POST_KINDS_V10: [&str; 9] = [
     "prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer",
 ];
 pub const BOARD_STATUSES: [&str; 3] = ["ACTIVE", "BLOCKED", "DONE"];
-pub const PHASE_STATUSES: [&str; 9] = [
+pub const PHASE_STATUSES: [&str; 7] = PHASE_STATUSES_V10;
+pub const POST_KINDS: [&str; 9] = POST_KINDS_V10;
+// Frozen: the schema 11-12 values that `schema_v11` creates. Never edit them.
+const PHASE_STATUSES_V11: [&str; 9] = [
     "todo",
     "implementing",
     "implemented",
@@ -36,17 +39,20 @@ pub const PHASE_STATUSES: [&str; 9] = [
     "waiting",
     "accepted",
 ];
-pub const POST_KINDS: [&str; 10] = [
+const POST_KINDS_V11: [&str; 10] = [
     "prompt", "note", "journal", "review", "message", "decision", "result", "question", "answer",
     "handoff",
 ];
-pub const CHECKPOINT_SOURCES: [&str; 2] = ["checkout", "workspace"];
-pub const WORKSPACE_STATES: [&str; 5] = ["creating", "ready", "failed", "removing", "removed"];
+const CHECKPOINT_SOURCES_V11: [&str; 2] = ["checkout", "workspace"];
+const WORKSPACE_STATES_V11: [&str; 5] = ["creating", "ready", "failed", "removing", "removed"];
 pub const REVIEW_STATUSES: [&str; 3] = ["PASS", "PASS_WITH_DEBT", "FAIL"];
 pub const JOB_OWNERS: [&str; 2] = ["daemon", "host"];
 pub const AUTHOR_KINDS: [&str; 3] = ["coordinator", "job", "user"];
 pub const JOB_BOARD_COLUMNS: [&str; 2] = ["board_id TEXT", "phase INTEGER"];
+/// Frozen: the schema 11-12 column that `schema_v11` adds.
 pub const JOB_WORKSPACE_ROOT_COLUMN: &str = "workspace_root TEXT";
+/// `worker` or `review` for a host job, and NULL for every other job.
+pub const JOB_ROLE_COLUMN: &str = "role TEXT CHECK (role IS NULL OR role IN ('worker', 'review'))";
 /// The worker session key of a board phase job, resolved at admission; NULL reads as `<session>:phase:<N>`.
 pub const JOB_SESSION_KEY_COLUMN: &str = "session_key TEXT";
 /// The JSON list of paths that a workspace checkpoint covers; NULL for a checkpoint with no recorded scope.
@@ -61,7 +67,7 @@ pub static JOB_OWNER_COLUMN: LazyLock<String> = LazyLock::new(|| {
 pub static CHECKPOINT_SOURCE_COLUMN: LazyLock<String> = LazyLock::new(|| {
     format!(
         "source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ({}))",
-        in_list(&CHECKPOINT_SOURCES)
+        in_list(&CHECKPOINT_SOURCES_V11)
     )
 });
 pub static PHASE_V9_COLUMNS: LazyLock<[String; 3]> = LazyLock::new(|| {
@@ -92,9 +98,9 @@ fn posts_ddl(kinds: &[&str]) -> String {
     )
 }
 
-/// Frozen: schema 9-10 posts DDL used by `schema_v9`. Never edit it; change `POSTS_DDL_V11` for v11+.
+/// Frozen: schema 9-10 posts DDL used by `schema_v9`. Never edit it.
 pub static POSTS_DDL: LazyLock<String> = LazyLock::new(|| posts_ddl(&POST_KINDS_V10));
-pub static POSTS_DDL_V11: LazyLock<String> = LazyLock::new(|| posts_ddl(&POST_KINDS));
+pub static POSTS_DDL_V11: LazyLock<String> = LazyLock::new(|| posts_ddl(&POST_KINDS_V11));
 pub const POSTS_INDEX_DDL: [&str; 2] = [
     "CREATE INDEX posts_board_idx ON posts(board_id, id)",
     "CREATE UNIQUE INDEX posts_result_job_idx ON posts(author_job_id) WHERE kind = 'result'",
@@ -201,8 +207,13 @@ pub static BOARD_DDL_V8: LazyLock<Vec<String>> = LazyLock::new(|| {
     ]
 });
 
-pub static PHASES_DDL: LazyLock<String> = LazyLock::new(|| {
-    let statuses = in_list(&PHASE_STATUSES);
+/// The current phases DDL.
+pub static PHASES_DDL: LazyLock<String> = LazyLock::new(|| phases_ddl(&PHASE_STATUSES));
+/// Frozen: the schema 11-12 phases DDL.
+pub static PHASES_DDL_V11: LazyLock<String> = LazyLock::new(|| phases_ddl(&PHASE_STATUSES_V11));
+
+fn phases_ddl(statuses: &[&str]) -> String {
+    let statuses = in_list(statuses);
     let v9_columns = PHASE_V9_COLUMNS.join(",\n    ");
     format!(
         "CREATE TABLE phases (
@@ -221,7 +232,8 @@ pub static PHASES_DDL: LazyLock<String> = LazyLock::new(|| {
     PRIMARY KEY (board_id, number)
 )"
     )
-});
+}
+/// Frozen: the schema 11-12 checkpoints DDL.
 pub static CHECKPOINTS_DDL: LazyLock<String> = LazyLock::new(|| {
     let source = &*CHECKPOINT_SOURCE_COLUMN;
     let paths = CHECKPOINT_PATHS_COLUMN;
@@ -241,7 +253,7 @@ pub static CHECKPOINTS_DDL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 pub static WORKSPACES_DDL: LazyLock<String> = LazyLock::new(|| {
-    let states = in_list(&WORKSPACE_STATES);
+    let states = in_list(&WORKSPACE_STATES_V11);
     format!(
         "CREATE TABLE workspaces (
     id TEXT PRIMARY KEY,
@@ -268,20 +280,18 @@ pub const PULLS_DDL: &str = "CREATE TABLE pulls (
     FOREIGN KEY (board_id, producer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
 )";
 
-/// The v11 board DDL in creation order.
+/// The current board DDL in creation order.
 pub static BOARD_DDL: LazyLock<Vec<String>> = LazyLock::new(|| {
     let v8 = &*BOARD_DDL_V8;
     let mut ddl = vec![
         v8[0].clone(),
         PHASES_DDL.clone(),
-        POSTS_DDL_V11.clone(),
+        posts_ddl(&POST_KINDS),
         v8[3].clone(),
         v8[4].clone(),
         v8[5].clone(),
-        CHECKPOINTS_DDL.clone(),
+        v8[6].clone(),
         BOARD_DEBT_DDL[0].to_string(),
-        WORKSPACES_DDL.clone(),
-        PULLS_DDL.to_string(),
     ];
     ddl.extend(
         POSTS_INDEX_DDL

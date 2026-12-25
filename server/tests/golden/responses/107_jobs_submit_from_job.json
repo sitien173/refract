@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "107_jobs_submit_from_job",
+  "request": {
+    "body": {
+      "fresh": true,
+      "from_job": "<uuid:1>"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/jobs"
+  },
+  "response": {
+    "body": {
+      "from_job": "<uuid:1>",
+      "job_id": "<uuid:17>",
+      "state": "queued"
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

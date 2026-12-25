@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/catalog.py`: the global catalog, the per-project catalogs, and the
+//! The global catalog, the per-project catalogs, and the
 //! config health.
 //!
 //! Parsed files are cached by file identity and parsed again only on change. The caller holds the runtime lock
@@ -235,9 +235,21 @@ impl Catalog {
         root: &Path,
         base: &Arc<Config>,
     ) -> Result<(Arc<Config>, String), CatalogError> {
+        self.snapshot_with(root, base, file_identity, load_project_config)
+    }
+
+    /// `project_snapshot` with the file identity and the loader given, so that tests can change the file
+    /// between the two reads of one load.
+    fn snapshot_with(
+        &mut self,
+        root: &Path,
+        base: &Arc<Config>,
+        mut identity: impl FnMut(&Path) -> Option<FileIdentity>,
+        mut load: impl FnMut(&Path, &Config) -> Result<Config, ConfigError>,
+    ) -> Result<(Arc<Config>, String), CatalogError> {
         let config_path = root.join(REFRACT_DIR).join(CONFIG_FILE);
         for _ in 0..3 {
-            let before = file_identity(&config_path);
+            let before = identity(&config_path);
             let before_digest = file_digest(&config_path);
             if let Some(cached) = self.project_cache.get(root)
                 && cached.identity == before
@@ -247,11 +259,11 @@ impl Catalog {
                 return Ok((Arc::clone(&cached.config), cached.revision.clone()));
             }
             let catalog = if config_path.exists() {
-                Arc::new(load_project_config(root, base)?)
+                Arc::new(load(root, base)?)
             } else {
                 Arc::clone(base)
             };
-            let after = file_identity(&config_path);
+            let after = identity(&config_path);
             if before != after || before_digest != file_digest(&config_path) {
                 continue;
             }
@@ -304,5 +316,279 @@ impl Catalog {
             .find(|item| item.id == target_id)
             .ok_or_else(|| CatalogError::Message("Unknown target".to_owned()))?;
         Ok((target.env.clone(), revision))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::test_support::{load_ok, tmp, with_target};
+    use crate::runner::planning::resolve_execution_plan;
+
+    const ID: &str = "primary";
+
+    /// A config that no file backs, so a reload returns it unchanged.
+    fn memory_config(dir: &Path, env: &str) -> Config {
+        let mut config = load_ok(dir, &with_target(env));
+        config.config_path = None;
+        config
+    }
+
+    fn catalog_of(config: &Config) -> Catalog {
+        Catalog::new(config.clone(), |_| {})
+    }
+
+    fn project_at(dir: &Path, name: &str) -> ProjectView {
+        let root = dir.join(name);
+        std::fs::create_dir_all(root.join(REFRACT_DIR)).unwrap();
+        ProjectView {
+            id: name.to_owned(),
+            root: root.to_string_lossy().into_owned(),
+            created_at: String::new(),
+        }
+    }
+
+    fn override_env(project: &ProjectView, endpoint: &str) {
+        let path = Path::new(&project.root).join(REFRACT_DIR).join(CONFIG_FILE);
+        let text = format!("[[targets]]\nid = \"{ID}\"\nenv = {{ ENDPOINT = \"{endpoint}\" }}\n");
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn endpoint(env: &IndexMap<String, String>) -> &str {
+        &env["ENDPOINT"]
+    }
+
+    fn with_env(base: &Config, key: &str, value: &str) -> Config {
+        let mut config = base.clone();
+        config.targets[0].env = [(key.to_owned(), value.to_owned())].into_iter().collect();
+        config
+    }
+
+    #[test]
+    fn a_removed_target_is_rejected_without_echoing_its_identifier() {
+        let dir = tmp();
+        let config = memory_config(dir.path(), "env = { LOCAL = \"value\" }");
+        let mut catalogs = catalog_of(&config);
+        let project = project_at(dir.path(), "project");
+        let mut emptied = config.clone();
+        emptied.targets.clear();
+        catalogs.current = Arc::new(emptied);
+
+        let error = catalogs
+            .resolve_target_environment(&project, ID)
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), "Unknown target");
+        assert!(!error.to_string().contains(ID));
+    }
+
+    #[test]
+    fn the_environment_revision_is_opaque_and_scoped_to_one_catalog() {
+        let dir = tmp();
+        let config = memory_config(
+            dir.path(),
+            "env = { SECRET = \"SYNTHETIC_REVISION_SECRET\" }",
+        );
+        let project = project_at(dir.path(), "project");
+        let mut first = catalog_of(&config);
+
+        let (_, revision) = first.resolve_target_environment(&project, ID).unwrap();
+        let (_, repeated) = first.resolve_target_environment(&project, ID).unwrap();
+        let (_, restarted) = catalog_of(&config)
+            .resolve_target_environment(&project, ID)
+            .unwrap();
+
+        assert_eq!(revision, repeated);
+        assert_ne!(revision, restarted);
+        assert!(!revision.contains("SYNTHETIC_REVISION_SECRET"));
+    }
+
+    #[test]
+    fn capacity_only_global_edits_keep_the_environment_revision() {
+        let dir = tmp();
+        let text = |extra: &str, endpoint: &str| {
+            with_target(&format!("{extra}env = {{ ENDPOINT = \"{endpoint}\" }}"))
+        };
+        let config = load_ok(dir.path(), &text("", "synthetic-one"));
+        let path = config.config_path.clone().unwrap();
+        let mut catalogs = catalog_of(&config);
+        let project = project_at(dir.path(), "project");
+        let (initial_env, initial) = catalogs.resolve_target_environment(&project, ID).unwrap();
+        assert_eq!(endpoint(&initial_env), "synthetic-one");
+
+        for extra in ["max_concurrency = 2\n", "max_concurrency = 3\n", ""] {
+            std::fs::write(&path, text(extra, "synthetic-one")).unwrap();
+            catalogs.publish().unwrap();
+            let (env, revision) = catalogs.resolve_target_environment(&project, ID).unwrap();
+            assert_eq!(env, initial_env);
+            assert_eq!(revision, initial);
+        }
+
+        std::fs::write(&path, text("", "synthetic-two")).unwrap();
+        catalogs.publish().unwrap();
+        let (env, revision) = catalogs.resolve_target_environment(&project, ID).unwrap();
+        assert_eq!(endpoint(&env), "synthetic-two");
+        assert_ne!(revision, initial);
+    }
+
+    #[test]
+    fn the_current_project_environment_resolves_by_the_stored_target_id() {
+        let dir = tmp();
+        let mut config = memory_config(dir.path(), "env = { ENDPOINT = \"global\" }");
+        config.targets[0].args = vec!["--safe".to_owned()];
+        config.targets[0].max_concurrency = 3;
+        let mut catalogs = catalog_of(&config);
+        let project = project_at(dir.path(), "project");
+        override_env(&project, "project-one");
+
+        let (first, first_revision) = catalogs.resolve_target_environment(&project, ID).unwrap();
+        let stored = resolve_execution_plan("worker", &config, "balanced").unwrap();
+        override_env(&project, "project-two");
+        let (second, second_revision) = catalogs.resolve_target_environment(&project, ID).unwrap();
+
+        assert_eq!(endpoint(&first), "project-one");
+        assert_eq!(endpoint(&second), "project-two");
+        assert_ne!(first_revision, second_revision);
+
+        let other = project_at(dir.path(), "other-project");
+        override_env(&other, "isolated-project");
+        let (isolated, other_revision) = catalogs.resolve_target_environment(&other, ID).unwrap();
+        assert_eq!(endpoint(&isolated), "isolated-project");
+        assert_ne!(other_revision, second_revision);
+        assert_eq!(stored.targets[0].args, ["--safe"]);
+        assert_eq!(stored.targets[0].max_concurrency, 3);
+    }
+
+    #[test]
+    fn a_later_project_edit_gives_the_new_environment_a_new_revision() {
+        let dir = tmp();
+        let config = memory_config(dir.path(), "env = { ENDPOINT = \"global\" }");
+        let mut catalogs = catalog_of(&config);
+        let project = project_at(dir.path(), "project");
+        override_env(&project, "v1");
+
+        let (first, first_revision) = catalogs.resolve_target_environment(&project, ID).unwrap();
+        override_env(&project, "v2");
+        let (second, second_revision) = catalogs.resolve_target_environment(&project, ID).unwrap();
+
+        assert_eq!(endpoint(&first), "v1");
+        assert_eq!(endpoint(&second), "v2");
+        assert_ne!(first_revision, second_revision);
+    }
+
+    #[test]
+    fn a_project_snapshot_loads_again_when_the_file_changes_during_the_load() {
+        let dir = tmp();
+        let config = Arc::new(memory_config(dir.path(), ""));
+        let project = project_at(dir.path(), "project");
+        override_env(&project, "on-disk");
+        let root = Path::new(&project.root);
+        let old = Some((1000, 100, 1));
+        let new = Some((2000, 200, 2));
+        let mut identities = [old, new, new, new].into_iter();
+        let mut loads = 0;
+        let mut catalogs = catalog_of(&config);
+
+        let (result, revision) = catalogs
+            .snapshot_with(
+                root,
+                &config,
+                |_| identities.next().unwrap(),
+                |_, base| {
+                    loads += 1;
+                    Ok(with_env(base, "ENDPOINT", "current"))
+                },
+            )
+            .unwrap();
+
+        assert_eq!(endpoint(&result.targets[0].env), "current");
+        assert_eq!(loads, 2);
+        assert_eq!(catalogs.project_cache[root].identity, new);
+        assert_eq!(catalogs.project_cache[root].revision, revision);
+    }
+
+    #[test]
+    fn a_same_size_rewrite_with_an_unchanged_file_identity_is_seen() {
+        let dir = tmp();
+        let config = Arc::new(memory_config(dir.path(), ""));
+        let project = project_at(dir.path(), "project");
+        let root = Path::new(&project.root);
+        let mut catalogs = catalog_of(&config);
+
+        // Windows file times tick about every 15 ms, so a quick same-size rewrite keeps its stat identity.
+        let [first, second] = ["v1", "v2"].map(|value| {
+            override_env(&project, value);
+            catalogs
+                .snapshot_with(root, &config, |_| Some((1000, 100, 1)), load_project_config)
+                .unwrap()
+        });
+
+        assert_eq!(endpoint(&first.0.targets[0].env), "v1");
+        assert_eq!(endpoint(&second.0.targets[0].env), "v2");
+        assert_ne!(first.1, second.1);
+    }
+
+    #[test]
+    fn continuous_file_churn_fails_without_a_secret_and_is_not_cached() {
+        let dir = tmp();
+        let config = Arc::new(memory_config(dir.path(), ""));
+        let project = project_at(dir.path(), "project");
+        override_env(&project, "on-disk");
+        let root = Path::new(&project.root);
+        let mut tick = 0;
+        let mut loads = 0;
+        let mut catalogs = catalog_of(&config);
+
+        let error = catalogs
+            .snapshot_with(
+                root,
+                &config,
+                |_| {
+                    tick += 1000;
+                    Some((tick, 100, 1))
+                },
+                |_, base| {
+                    loads += 1;
+                    Ok(with_env(base, "TOKEN", "SYNTHETIC_SECRET"))
+                },
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "Project configuration changed during loading"
+        );
+        assert_eq!(loads, 3);
+        assert!(!format!("{error:?}").contains("SYNTHETIC_SECRET"));
+        assert!(!catalogs.project_cache.contains_key(root));
+    }
+
+    #[test]
+    fn a_change_between_two_resolutions_never_labels_the_old_environment_with_the_new_identity() {
+        let dir = tmp();
+        let config = Arc::new(memory_config(dir.path(), ""));
+        let project = project_at(dir.path(), "project");
+        override_env(&project, "on-disk");
+        let root = Path::new(&project.root);
+        let old = Some((1000, 100, 1));
+        let new = Some((2000, 200, 2));
+        let mut identities = [old, old, new, new].into_iter();
+        let mut values = ["old", "new"].into_iter();
+        let mut catalogs = catalog_of(&config);
+
+        let [first, second] = [(), ()].map(|()| {
+            catalogs
+                .snapshot_with(
+                    root,
+                    &config,
+                    |_| identities.next().unwrap(),
+                    |_, base| Ok(with_env(base, "ENDPOINT", values.next().unwrap())),
+                )
+                .unwrap()
+        });
+
+        assert_eq!(endpoint(&first.0.targets[0].env), "old");
+        assert_eq!(endpoint(&second.0.targets[0].env), "new");
+        assert_ne!(first.1, second.1);
     }
 }

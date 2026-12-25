@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/session_scope.py`: the session key that a job runs under, for worker
+//! The session key that a job runs under, for worker
 //! isolation and shared plan sessions. The functions live in `store::sessions`, as in Python.
 
 pub use crate::store::sessions::{
@@ -32,12 +32,7 @@ mod tests {
         );
         assert_eq!(
             resolve_session_key("plan", Some(2), &state(json!({"session": "fresh"}))).as_deref(),
-            Some("plan:phase:2")
-        );
-        assert_eq!(
-            resolve_session_key("plan", Some(2), &state(json!({"parallel": "workspaces"})))
-                .as_deref(),
-            Some("plan:phase:2")
+            Some("plan:phase:*")
         );
         assert_eq!(
             resolve_session_key("plan", Some(2), &state(json!({"wave": [2, 3]}))).as_deref(),
@@ -73,27 +68,21 @@ mod tests {
     }
 
     #[test]
-    fn resolve_session_key_isolates_concurrent_or_fresh_phases_and_shares_the_plan_key_otherwise() {
-        let cases: [(Option<i64>, Value, Option<&str>, &str); 12] = [
+    fn resolve_session_key_isolates_concurrent_phases_and_shares_the_plan_key_otherwise() {
+        let cases: [(Option<i64>, Value, Option<&str>, &str); 11] = [
             (None, json!({}), None, "unphased"),
-            (None, json!({"session": "fresh"}), None, "unphased-fresh"),
+            (None, json!({"session": "auto"}), None, "unphased-auto"),
             (
                 Some(2),
                 json!({"session": "fresh"}),
-                Some("plan:phase:2"),
-                "fresh",
+                Some("plan:phase:*"),
+                "old-fresh",
             ),
             (
                 Some(2),
-                json!({"parallel": "workspaces"}),
-                Some("plan:phase:2"),
-                "workspaces",
-            ),
-            (
-                Some(2),
-                json!({"parallel": "workspaces", "session": "long-lived"}),
-                Some("plan:phase:2"),
-                "workspaces-overrides-long-lived",
+                json!({"session": "auto"}),
+                Some("plan:phase:*"),
+                "auto",
             ),
             (
                 Some(2),

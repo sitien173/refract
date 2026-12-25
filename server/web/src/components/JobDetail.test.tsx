@@ -522,11 +522,11 @@ it("shows explicit empty states and makes no test claim without transcript evide
   expect(screen.getByRole("region", { name: "Tests" })).toHaveTextContent("Result not shown");
 });
 
-it("hides Cancel and Retry for a host job through the job detail context", () => {
+it("shows Cancel and the host note for a running host job through the job detail context", () => {
   const actions = <JobActions jobId="j1" state="running" pendingQuestion={null} busy={false} onCancel={() => {}} onRetry={() => {}} onAnswer={() => {}} />;
   const { rerender } = render(<Harness detail={{ id: "j1", state: "running", host: true, prompt: "P", result: { text: null } } as never} events={[]} actions={actions} />);
-  expect(screen.queryByRole("button", { name: "Cancel job" })).not.toBeInTheDocument();
-  expect(screen.getByText(/Coordinator session manages this host sub-agent job/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Cancel job" })).toBeInTheDocument();
+  expect(screen.getByText(/Coordinator session runs this host agent/)).toBeInTheDocument();
   rerender(<Harness detail={{ id: "j1", state: "running", host: false, prompt: "P", result: { text: null } } as never} events={[]} actions={actions} />);
   expect(screen.getByRole("button", { name: "Cancel job" })).toBeInTheDocument();
 });

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/waiting.py`: wait for jobs. Subscribe to the hub before the first database
+//! Wait for jobs. Subscribe to the hub before the first database
 //! read, then read again on every signal.
 
 use std::collections::HashSet;

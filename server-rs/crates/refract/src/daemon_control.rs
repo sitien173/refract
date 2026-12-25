@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/daemon_control.py`: daemon control primitives of the stop, restart, status, and
+//! Daemon control primitives of the stop, restart, status, and
 //! service commands, plus the loopback HTTP helper of the CLI. Callers own the wording: helpers here return statuses
 //! and take timeouts as parameters.
 

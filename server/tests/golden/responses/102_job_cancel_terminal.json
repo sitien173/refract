@@ -1,0 +1,18 @@
+{
+  "kind": "http",
+  "name": "102_job_cancel_terminal",
+  "request": {
+    "body": {},
+    "method": "POST",
+    "path": "/dashboard/api/jobs/<uuid:4>/cancel"
+  },
+  "response": {
+    "body": {
+      "job_id": "<uuid:4>",
+      "state": "cancelled",
+      "success": false
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/telegram/relay.py`: the relay of session asks to one Telegram private chat.
+//! The relay of session asks to one Telegram private chat.
 //!
 //! One worker thread long-polls the Bot API and sends every outbound call, so the event loop never blocks and the relay
 //! state needs no lock. The registry listener and `on_due` only queue work.

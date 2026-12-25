@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/api.py`: the public entry points `run`, `stream`, and `check`.
+//! The public entry points `run`, `stream`, and `check`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};

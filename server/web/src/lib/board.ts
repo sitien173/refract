@@ -9,7 +9,7 @@ export const UNKNOWN = "Unknown";
 export const NOT_SET = "Not set";
 
 /** The phase statuses from the board reference, in workflow order. */
-export const PHASE_STATUSES = ["todo", "implementing", "waiting", "implemented", "reviewing", "accepted", "done", "blocked", "requeued"] as const;
+export const PHASE_STATUSES = ["todo", "implementing", "implemented", "reviewing", "done", "blocked", "requeued"] as const;
 
 const BOARD_STATUS: Record<string, { meaning: string; tone: Tone }> = {
   ACTIVE: { meaning: "The plan is in progress. The next action can run.", tone: "primary" },
@@ -20,17 +20,15 @@ const BOARD_STATUS: Record<string, { meaning: string; tone: Tone }> = {
 const PHASE_STATUS: Record<string, { meaning: string; tone: Tone }> = {
   todo: { meaning: "Not started", tone: "muted" },
   implementing: { meaning: "The implement job is running", tone: "primary" },
-  waiting: { meaning: "Waiting for a handoff of a dependency", tone: "warning" },
   implemented: { meaning: "Validation passed; review has not started", tone: "primary" },
   reviewing: { meaning: "The review is running", tone: "primary" },
-  accepted: { meaning: "Reviewed; waiting for integration", tone: "primary" },
   done: { meaning: "Accepted", tone: "success" },
   blocked: { meaning: "Blocked", tone: "destructive" },
   requeued: { meaning: "Queued to run again", tone: "warning" },
 };
 
 /** Phases in these statuses have started and are not yet done. */
-const ACTIVE_PHASE = new Set(["implementing", "waiting", "implemented", "reviewing", "accepted", "requeued"]);
+const ACTIVE_PHASE = new Set(["implementing", "implemented", "reviewing", "requeued"]);
 
 export function boardStatusInfo(status: string): { label: string; meaning: string; tone: Tone } {
   const known = BOARD_STATUS[status.toUpperCase()];
@@ -173,7 +171,7 @@ export function postJob(post: Pick<BoardPost, "author_job_id">, jobs: BoardJobIn
   return (post.author_job_id && jobs?.get(post.author_job_id)) || null;
 }
 
-const POST_KIND_TONE: Record<string, Tone> = { decision: "primary", question: "warning", answer: "primary", result: "success", review: "primary", handoff: "primary" };
+const POST_KIND_TONE: Record<string, Tone> = { decision: "primary", question: "warning", answer: "primary", result: "success", review: "primary" };
 
 /** The badge tone of a post kind; a kind with no entry reads as muted. */
 export const postKindTone = (kind: string): Tone => POST_KIND_TONE[kind] ?? "muted";
