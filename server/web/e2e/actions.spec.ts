@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { jobState, openedJob, submitJob } from "./helpers";
+import { cancelActiveJob, jobState, openedJob, submitJob } from "./helpers";
 
 test("cancel reports the request and later the final state", async ({ page, request }) => {
   const jobId = await submitJob(request, "E2E_MODE=block\nE2E blocking job");
@@ -13,7 +13,7 @@ test("cancel reports the request and later the final state", async ({ page, requ
     await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("cancelled");
     await expect(page.getByRole("region", { name: "Job detail" }).getByText("cancelled", { exact: true })).toBeVisible({ timeout: 20_000 });
   } finally {
-    await request.post(`/dashboard/api/jobs/${encodeURIComponent(jobId)}/cancel`, { headers: { "X-Refract-Dashboard": "1" }, data: {} }).catch(() => undefined);
+    await cancelActiveJob(request, jobId);
   }
 });
 
@@ -57,10 +57,7 @@ test("answer delivers through the pending question", async ({ page, request }) =
     await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Answer sent");
     await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("succeeded");
   } finally {
-    const state = await jobState(request, jobId).catch(() => "succeeded");
-    if (state === "running" || state === "queued") {
-      await request.post(`/dashboard/api/jobs/${encodeURIComponent(jobId)}/cancel`, { headers: { "X-Refract-Dashboard": "1" }, data: {} }).catch(() => undefined);
-    }
+    await cancelActiveJob(request, jobId);
   }
 });
 
@@ -191,6 +188,6 @@ test("dismiss and undismiss persist against the server for a cancelled job", asy
     await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Job restored");
     await expect(jobRow).toBeVisible();
   } finally {
-    await request.post(`/dashboard/api/jobs/${encodeURIComponent(jobId)}/cancel`, { headers: { "X-Refract-Dashboard": "1" }, data: {} }).catch(() => undefined);
+    await cancelActiveJob(request, jobId);
   }
 });

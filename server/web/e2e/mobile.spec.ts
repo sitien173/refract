@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { jobState, openedJob, submitJob } from "./helpers";
+import { cancelActiveJob, jobState, openedJob, submitJob } from "./helpers";
 
 const VIEWPORT_WIDTH = 414;
 const VIEWPORT_HEIGHT = 896;
@@ -166,12 +166,6 @@ test("job action dialogs fit a 414 px screen", async ({ page, request }) => {
     await page.goto(`/dashboard/jobs/${encodeURIComponent(id)}`);
     await expect(openedJob(page, id)).toBeVisible();
   };
-  const cancelQuietly = async (id: string) => {
-    const state = await jobState(request, id).catch(() => "succeeded");
-    if (state === "running" || state === "queued") {
-      await request.post(`/dashboard/api/jobs/${encodeURIComponent(id)}/cancel`, { headers: { "X-Refract-Dashboard": "1" }, data: {} }).catch(() => undefined);
-    }
-  };
 
   // The seeded daemon runs few jobs at once, so each job finishes or is cancelled before the next one starts.
   const doneId = await submitJob(request, "E2E mobile retry source job");
@@ -193,7 +187,7 @@ test("job action dialogs fit a 414 px screen", async ({ page, request }) => {
     await cancelDialog.getByRole("button", { name: "Confirm cancellation" }).tap();
     await expect(page.getByRole("status", { name: "Announcements" })).toHaveText("Cancellation requested");
   } finally {
-    await cancelQuietly(blockedId);
+    await cancelActiveJob(request, blockedId);
   }
   await expect.poll(() => jobState(request, blockedId), { timeout: 20_000 }).toBe("cancelled");
 
@@ -217,7 +211,7 @@ test("job action dialogs fit a 414 px screen", async ({ page, request }) => {
     await answerDialog.getByRole("button", { name: "Close" }).tap();
     await expect(answerDialog).toBeHidden();
   } finally {
-    await cancelQuietly(askId);
+    await cancelActiveJob(request, askId);
   }
 });
 

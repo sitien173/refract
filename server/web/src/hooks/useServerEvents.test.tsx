@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryWrapper, createTestQueryClient } from "../test/query";
@@ -170,6 +171,67 @@ describe("useServerEvents", () => {
     const { invalidate, source } = setup();
     act(() => source().onopen?.());
     expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+  });
+
+  describe("while the first read of a job is in progress", () => {
+    function setupFirstRead() {
+      const replies: { resolve: (value: string) => void; reject: (error: Error) => void }[] = [];
+      const read = vi.fn(() => new Promise<string>((resolve, reject) => replies.push({ resolve, reject })));
+      const hook = renderHook(
+        () => {
+          useServerEvents(create);
+          return useQuery({ queryKey: ["job", "job-1"], queryFn: read });
+        },
+        { wrapper: createQueryWrapper() },
+      );
+      const settle = (action: () => void) =>
+        act(async () => {
+          action();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      return { hook, read, replies, settle, source: () => FakeSource.instances[FakeSource.instances.length - 1] };
+    }
+
+    it("reads the job again for an event, since the first reply can be older than the event", async () => {
+      const { hook, read, replies, settle, source } = setupFirstRead();
+      await settle(() => source().emit({ job_id: "job-1", kind: "question" }));
+      expect(read).toHaveBeenCalledTimes(1);
+
+      await settle(() => replies[0].resolve("no question"));
+      expect(read).toHaveBeenCalledTimes(2);
+      await settle(() => replies[1].resolve("question"));
+      expect(hook.result.current.data).toBe("question");
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads the job again when the stream opens", async () => {
+      const { read, replies, settle, source } = setupFirstRead();
+      await settle(() => source().onopen?.());
+      await settle(() => replies[0].resolve("no question"));
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads the job one more time for many events", async () => {
+      const { read, replies, settle, source } = setupFirstRead();
+      await settle(() => {
+        for (const kind of ["running", "steps", "question"]) source().emit({ job_id: "job-1", kind });
+      });
+      await settle(() => replies[0].resolve("no question"));
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not read again after a failed first read or after unmount", async () => {
+      const failed = setupFirstRead();
+      await failed.settle(() => failed.source().emit({ job_id: "job-1", kind: "question" }));
+      await failed.settle(() => failed.replies[0].reject(new Error("offline")));
+      expect(failed.read).toHaveBeenCalledTimes(1);
+
+      const left = setupFirstRead();
+      await left.settle(() => left.source().emit({ job_id: "job-1", kind: "question" }));
+      left.hook.unmount();
+      await left.settle(() => left.replies[0].resolve("no question"));
+      expect(left.read).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("closes the stream and cancels a pending reconnect on unmount", async () => {

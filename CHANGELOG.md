@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix a job page of the dashboard that could hide a new question, state, or result for up to 30 seconds when the change arrived during the first read of the page.
+
 ## 5.0.9 - 2026-12-26
 
 - Update the plugin and the server together: the new plugin opens host jobs on routes that only the new server has, and the old plugin calls tools and commands that the new server removed. Run `refract update`, then `claude plugin marketplace update refract && claude plugin update refract@refract`, then `refract restart`. Before the update, finish or close each active board that runs in `workspaces` mode.

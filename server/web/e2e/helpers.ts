@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import type { APIRequestContext, Page } from "@playwright/test";
+import { type APIRequestContext, expect, type Page } from "@playwright/test";
 
 const MCP_HEADERS = { accept: "application/json, text/event-stream", "content-type": "application/json" };
 const PROTOCOL_VERSION = "2025-03-26";
@@ -52,6 +52,25 @@ export async function submitJob(request: APIRequestContext, prompt: string): Pro
 export async function jobState(request: APIRequestContext, jobId: string): Promise<string> {
   const response = await request.get(`/dashboard/api/jobs/${encodeURIComponent(jobId)}`);
   return ((await response.json()) as { state: string }).state;
+}
+
+/**
+ * Cancels a job that a test left active and waits for its end, so that it holds no slot of the next test. The checks
+ * are soft: they fail the test, and they do not hide an earlier error when a `finally` block calls this.
+ */
+export async function cancelActiveJob(request: APIRequestContext, jobId: string): Promise<void> {
+  const url = `/dashboard/api/jobs/${encodeURIComponent(jobId)}`;
+  const current = await request.get(url);
+  const { state } = (await current.json()) as { state?: string };
+  if (state !== "running" && state !== "queued") return;
+  // The server rejects a POST with no Origin header.
+  const headers = { "X-Refract-Dashboard": "1", Origin: new URL(current.url()).origin };
+  const cancelled = await request.post(`${url}/cancel`, { headers, data: {} });
+  expect.soft(cancelled.status(), await cancelled.text()).toBe(200);
+  await expect
+    .configure({ soft: true })
+    .poll(() => jobState(request, jobId), { timeout: 10_000 })
+    .not.toMatch(/^(running|queued)$/);
 }
 
 /**
