@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,11 +18,16 @@ from tests.contract.conftest import (
 from tests.perf.measure import descendants, process_table
 
 
-def test_refract_command_is_the_debug_build_when_refract_bin_is_unset(monkeypatch) -> None:
+def test_refract_command_is_the_debug_build_when_refract_bin_is_unset(monkeypatch, tmp_path: Path) -> None:
+    assert harness.DEFAULT_BIN.parts[-4:] == ("server-rs", "target", "debug", "refract")
+    # CI builds only the release binary, so a stand-in takes the place of the debug build.
+    binary = tmp_path / ("refract.exe" if sys.platform == "win32" else "refract")
+    binary.write_bytes(b"")
+    binary.chmod(0o755)
+    monkeypatch.setattr(harness, "DEFAULT_BIN", tmp_path / "refract")
     monkeypatch.delenv("REFRACT_BIN", raising=False)
-    suffix = ".exe" if sys.platform == "win32" else ""
     command = harness.refract_command()
-    assert command == [shutil.which(f"{harness.DEFAULT_BIN}{suffix}")]
+    assert command == [str(binary)]
     assert doctor_command() == [*command, "doctor"]
 
 

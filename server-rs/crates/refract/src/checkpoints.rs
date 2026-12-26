@@ -708,7 +708,7 @@ fn is_junction(path: &Path) -> bool {
     }
 }
 
-/// Python `Path.is_symlink`: a symbolic link, not a junction.
+/// A symbolic link or a junction.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) || is_junction(path)
 }
@@ -3473,7 +3473,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(written, ["src", "src/app.py"]);
-        assert!(!is_symlink(&root.join("src")));
+        assert!(!is_link(&root.join("src")));
         assert_eq!(
             std::fs::read(root.join("src/app.py")).unwrap(),
             b"print('a')\n"

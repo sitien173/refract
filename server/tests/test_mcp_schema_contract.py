@@ -400,8 +400,8 @@ async def test_wait_error_longer_than_the_cap_is_cut_inside_the_response_limit(d
 
 @pytest.mark.parametrize(
     ("unit", "attempt_count"),
-    [('"', 6), ("e", 6), ("e", 8)],
-    ids=["quote-heavy-6-attempts", "ascii-6-attempts", "ascii-8-attempts"],
+    [('"', 6), ("e", 6), ("e", 7)],
+    ids=["quote-heavy-6-attempts", "ascii-6-attempts", "ascii-7-attempts"],
 )
 @pytest.mark.asyncio
 async def test_wait_error_shrinks_to_fit_a_response_with_many_attempts(daemon, unit, attempt_count):

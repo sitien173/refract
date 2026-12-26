@@ -317,8 +317,9 @@ def test_a_forced_stop_waits_longer_than_a_plain_stop(home: Path, daemon: FakeDa
 
 _FAKE_SERVE = """
 import os, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import TCPServer
 
 home = Path(os.environ["REFRACT_HOME"])
 with (home / "spawned").open("a") as out:
@@ -336,7 +337,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if os.environ["FAKE_PORT"]:
-    server = HTTPServer(("127.0.0.1", int(os.environ["FAKE_PORT"])), Handler)
+    # HTTPServer looks up the host name when it binds, which can take longer than the start timeout on macOS.
+    TCPServer.allow_reuse_address = True
+    server = TCPServer(("127.0.0.1", int(os.environ["FAKE_PORT"])), Handler)
     server.timeout = 0.1
     deadline = time.monotonic() + 30
     while not (home / "quit").exists() and time.monotonic() < deadline:
