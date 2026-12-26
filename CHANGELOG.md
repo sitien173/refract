@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.10 - 2026-12-26
+
 - Fix a job page of the dashboard that could hide a new question, state, or result for up to 30 seconds when the change arrived during the first read of the page.
 
 ## 5.0.9 - 2026-12-26
