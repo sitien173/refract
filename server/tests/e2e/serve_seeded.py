@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tests.harness import NO_NETWORK_ENV, refract_command
-from tests.launchers import install_launcher
+from tests.launchers import install_launcher, install_refract_launcher
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
 REPOSITORY_ROOT = SERVER_DIR.parent
@@ -289,6 +289,9 @@ def main() -> None:
         bin_dir = home / "bin"
         bin_dir.mkdir()
         install_launcher(bin_dir, "claude", BACKEND)
+        command = refract_command()
+        # The fake worker runs "refract ask", which must be the CLI under test and not an installed one.
+        install_refract_launcher(bin_dir, command[0])
         environment = os.environ.copy()
         for key in ("REFRACT_ASK_URL", "REFRACT_ASK_TOKEN", "REFRACT_ASK_TIMEOUT_S"):
             environment.pop(key, None)
@@ -297,7 +300,7 @@ def main() -> None:
         environment["PATH"] = f"{bin_dir}{os.pathsep}{environment.get('PATH', '')}"
         child = subprocess.Popen(
             [
-                *refract_command(),
+                *command,
                 "serve",
                 "--host",
                 "127.0.0.1",

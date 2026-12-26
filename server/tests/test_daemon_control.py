@@ -15,9 +15,9 @@ from typing import Any
 
 import pytest
 
-from tests.contract.conftest import ContractDaemon, _install_refract_launcher
+from tests.contract.conftest import ContractDaemon
 from tests.harness import process_group_kwargs, refract_command
-from tests.launchers import install_launcher
+from tests.launchers import install_launcher, install_refract_launcher
 from tests.test_board_cli import HOST_TOKEN, FakeDaemon, Result, bb_host_job, fake_daemon, run_cli
 
 daemon = pytest.fixture(fake_daemon, name="daemon")
@@ -428,7 +428,7 @@ def test_restart_stops_the_daemon_and_starts_refract_serve(
 def test_restart_leaves_a_detached_daemon_that_stop_ends(home: Path) -> None:
     bin_dir = home / "bin"
     bin_dir.mkdir()
-    _install_refract_launcher(bin_dir, refract_command()[0])
+    install_refract_launcher(bin_dir, refract_command()[0])
     install_launcher(bin_dir, "codex", home / "no-such-script.py")
     port = _free_port()
     _config(home, port)

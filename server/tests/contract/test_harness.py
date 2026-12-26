@@ -12,9 +12,9 @@ import pytest
 from tests import harness
 from tests.contract.conftest import (
     ContractDaemon,
-    _install_refract_launcher,
     doctor_command,
 )
+from tests.launchers import install_refract_launcher
 from tests.perf.measure import descendants, process_table
 
 
@@ -89,12 +89,12 @@ def test_a_restart_keeps_the_launcher_of_the_same_binary(tmp_path: Path) -> None
     binary, bin_dir = tmp_path / "server", tmp_path / "bin"
     bin_dir.mkdir()
     binary.write_bytes(b"one")
-    _install_refract_launcher(bin_dir, str(binary))
+    install_refract_launcher(bin_dir, str(binary))
     [link] = bin_dir.iterdir()
     before = link.stat()
-    _install_refract_launcher(bin_dir, str(binary))
+    install_refract_launcher(bin_dir, str(binary))
     assert (link.stat().st_ino, link.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     other = tmp_path / "other"
     other.write_bytes(b"another")
-    _install_refract_launcher(bin_dir, str(other))
+    install_refract_launcher(bin_dir, str(other))
     assert link.read_bytes() == b"another"

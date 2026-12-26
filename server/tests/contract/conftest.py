@@ -5,11 +5,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import ctypes
-import filecmp
 import http.client
 import json
 import os
-import shutil
 import signal
 import socket
 import sqlite3
@@ -27,24 +25,11 @@ from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from tests.harness import NO_NETWORK_ENV, kill_process_tree, process_group_kwargs, refract_command
-from tests.launchers import install_launcher
+from tests.launchers import install_launcher, install_refract_launcher
 from tests.perf.measure import descendants, process_table
 
 SERVER_DIR = Path(__file__).resolve().parents[2]
 E2E_BACKEND = SERVER_DIR / "tests" / "fixtures" / "fake_cli" / "e2e_backend.py"
-
-
-def _install_refract_launcher(bin_dir: Path, binary: str) -> None:
-    """Put the binary that REFRACT_BIN names first on the daemon PATH, under the name `refract`."""
-    link = bin_dir / ("refract.exe" if sys.platform == "win32" else "refract")
-    if link.exists() and filecmp.cmp(binary, link):
-        # Windows can hold the program of a killed process for a moment, so a restart keeps the file.
-        return
-    link.unlink(missing_ok=True)
-    try:
-        os.link(binary, link)
-    except OSError:  # The binary is on another volume.
-        shutil.copy2(binary, link)
 
 
 def _free_loopback_port() -> int:
@@ -345,7 +330,7 @@ class ContractDaemon:
             return
         command = refract_command()
         # The fake CLIs run "refract ask", which must be the CLI under test and not an installed one.
-        _install_refract_launcher(self.bin_dir, command[0])
+        install_refract_launcher(self.bin_dir, command[0])
         log_handle = self.log_file.open("ab")
         try:
             self.process = subprocess.Popen(
