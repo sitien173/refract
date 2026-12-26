@@ -40,10 +40,26 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
 
     setConnectionState("reconnecting");
 
+    const rereads = new Set<string>();
+
+    const refresh = (queryKey: string[]) => {
+      // invalidateQueries joins a first read that is still in progress, and the reply of that read can be older than
+      // the signal. Read such a query one more time after its first reply, or the change stays hidden until the next
+      // refetchInterval.
+      const firstReads = queryClient
+        .getQueryCache()
+        .findAll({ queryKey, type: "active", fetchStatus: "fetching", predicate: (query) => query.state.data === undefined && !rereads.has(query.queryHash) });
+      for (const query of firstReads) rereads.add(query.queryHash);
+      void queryClient.invalidateQueries({ queryKey }).then(() => {
+        for (const query of firstReads) {
+          rereads.delete(query.queryHash);
+          if (!stopped && query.state.data !== undefined) void queryClient.invalidateQueries({ queryKey: query.queryKey, exact: true });
+        }
+      });
+    };
+
     const invalidateAll = () => {
-      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"]]) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"]]) refresh(queryKey);
     };
 
     const onEvent = (raw: string) => {
@@ -62,20 +78,20 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         return;
       }
       if (kind === "session_question") {
-        void queryClient.invalidateQueries({ queryKey: ["session-asks"] });
+        refresh(["session-asks"]);
         return;
       }
       if (kind === "board") {
-        void queryClient.invalidateQueries({ queryKey: ["boards"] });
+        refresh(["boards"]);
         return;
       }
       if (kind === "progress") {
-        void queryClient.invalidateQueries({ queryKey: ["overview"] });
+        refresh(["overview"]);
         return;
       }
-      void queryClient.invalidateQueries({ queryKey: ["job", job_id] });
-      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+      refresh(["job", job_id]);
+      refresh(["jobs"]);
+      refresh(["overview"]);
     };
 
     const connect = () => {

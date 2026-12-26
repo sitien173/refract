@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { jobState, submitJob } from "./helpers";
+import { cancelActiveJob, jobState, submitJob } from "./helpers";
 
 test("overview loads seeded data without fetching jobs, shows only the two panes, opens the filtered console, and redirects legacy URLs", async ({ page }) => {
   const jobListRequests: string[] = [];
@@ -87,11 +87,7 @@ test("overview surfaces a live pending question under Needs attention and links 
     await page.getByRole("button", { name: "Send answer" }).click();
     await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("succeeded");
   } finally {
-    const state = await jobState(request, jobId).catch(() => "succeeded");
-    if (state === "running" || state === "queued") {
-      await request.post(`/dashboard/api/jobs/${encodeURIComponent(jobId)}/cancel`, { headers: { "X-Refract-Dashboard": "1" }, data: {} }).catch(() => undefined);
-      await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).not.toMatch(/^(running|queued)$/);
-    }
+    await cancelActiveJob(request, jobId);
   }
 });
 
