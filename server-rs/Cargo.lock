@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "refract"
-version = "5.0.8"
+version = "5.0.9"
 dependencies = [
  "axum",
  "chrono",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "refract-agent-cli"
-version = "5.0.8"
+version = "5.0.9"
 dependencies = [
  "regex",
  "rustix",

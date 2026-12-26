@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.9 - 2026-12-26
+
 - Update the plugin and the server together: the new plugin opens host jobs on routes that only the new server has, and the old plugin calls tools and commands that the new server removed. Run `refract update`, then `claude plugin marketplace update refract && claude plugin update refract@refract`, then `refract restart`. Before the update, finish or close each active board that runs in `workspaces` mode.
 - **Breaking:** remove the Python server. A release has no sdist and no wheel, and `uv tool install` from the default branch no longer works. Use the `refract` binary. A user of the Python server moves through the tag `v5.0.8`, as "Move from the Python server" in `server/README.md` shows.
 - **Breaking:** remove workspace mode, with the `**Parallel:** workspaces` plan header, the board state key `parallel`, and the post kind `handoff`. Plan phases that can run together run as waves in one project directory.

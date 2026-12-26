@@ -1,4 +1,4 @@
-# Refract 5.0.8
+# Refract 5.0.9
 
 [![tests](https://github.com/sitien173/refract/actions/workflows/server-rs.yml/badge.svg)](https://github.com/sitien173/refract/actions/workflows/server-rs.yml)
 
