@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/responses.py`: one byte limit, byte-safe truncation, result files, and the
+//! One byte limit, byte-safe truncation, result files, and the
 //! MCP error shapes.
 //!
 //! A handler returns `Result<String, ToolError>`. The text is the compact JSON of the payload. The boundary in
@@ -295,15 +295,18 @@ pub fn materialize_result(
         return Err(invalid("suffix is not one file extension"));
     }
     create_private_dir(results_dir)?;
+    // The rename of `tempfile` fails on Windows above 260 characters. A canonical path has no such limit.
+    let directory = std::fs::canonicalize(results_dir)?;
     let mut file = tempfile::Builder::new()
         .prefix(".result.")
         .suffix(".tmp")
-        .tempfile_in(results_dir)?;
+        .tempfile_in(&directory)?;
     file.write_all(text.as_bytes())?;
     file.flush()?;
-    let target = results_dir.join(format!("{job_id}{suffix}"));
-    file.persist(&target).map_err(|error| error.error)?;
-    Ok(target)
+    let name = format!("{job_id}{suffix}");
+    file.persist(directory.join(&name))
+        .map_err(|error| error.error)?;
+    Ok(results_dir.join(name))
 }
 
 /// Create `directory` and its parents. A new directory has mode 0700 on POSIX.
@@ -600,6 +603,94 @@ mod tests {
     }
 
     #[test]
+    fn metadata_that_fits_only_without_the_result_path_is_too_large_and_writes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut results = dir.path().to_path_buf();
+        results.extend(std::iter::repeat_n("r".repeat(50), 6));
+        let metadata = |size: usize, path: Value| {
+            json_text(
+                &json!({"job": {"id": "x".repeat(size)}, "result": "", "truncated": true,
+                              "result_path": path}),
+            )
+        };
+        let limit = MAX_RESPONSE_BYTES - ENVELOPE_MARGIN_BYTES;
+        let mut size = limit - 1_000;
+        while envelope_bytes(&metadata(size, Value::Null), false, false) < limit - 1 {
+            size += 1;
+        }
+        let with_path = metadata(size, json!(results.join("job-1.md").to_string_lossy()));
+        assert!(fits_response(
+            &metadata(size, Value::Null),
+            false,
+            ENVELOPE_MARGIN_BYTES,
+            false
+        ));
+        assert!(!fits_response(
+            &with_path,
+            false,
+            ENVELOPE_MARGIN_BYTES,
+            false
+        ));
+        let full = "Y".repeat(100 * 1024);
+        let mut payload = payload_with(&full, None);
+        payload.remove("error");
+        payload.insert("job".into(), json!({"id": "x".repeat(size)}));
+
+        let error = render_result(&payload, &full, &results, "job-1", false).unwrap_err();
+
+        let error = error.into_refract("request-1");
+        assert_eq!(error.code, ErrorCode::ResponseTooLarge);
+        assert!(!results.exists());
+    }
+
+    #[test]
+    fn a_truncated_response_with_a_long_result_path_never_exceeds_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let results = dir.path().join("r".repeat(200));
+        let full = "X".repeat(100 * 1024);
+        let expected = results.join("job-1.md").to_string_lossy().into_owned();
+        let mut rendered = 0;
+        for pad in (MAX_RESPONSE_BYTES - 1_500..MAX_RESPONSE_BYTES - 100).step_by(37) {
+            let mut payload = payload_with(&full, None);
+            payload.insert(
+                "job".into(),
+                json!({"id": "job-1", "note": "n".repeat(pad)}),
+            );
+            match render_result(&payload, &full, &results, "job-1", false) {
+                Ok(text) => {
+                    rendered += 1;
+                    assert!(envelope_bytes(&text, false, false) <= MAX_RESPONSE_BYTES);
+                    let body: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(body["result_path"], json!(expected));
+                }
+                Err(error) => assert_eq!(
+                    error.into_refract("request-1").code,
+                    ErrorCode::ResponseTooLarge
+                ),
+            }
+        }
+        assert!(rendered > 0);
+    }
+
+    #[test]
+    fn a_truncated_result_leaves_room_for_the_transport_envelope_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let full = "Phase \u{2192} done \u{2014} \"quoted\" \\ path\n".repeat(400);
+        let payload = payload_with(&full, None);
+        let text = render_result(&payload, &full, dir.path(), "job-1", false).unwrap();
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["truncated"], json!(true));
+        assert!(envelope_bytes(&text, false, false) < MAX_RESPONSE_BYTES - ENVELOPE_MARGIN_BYTES);
+        let wire = json_text(&json!({
+            "content": [{"type": "text", "text": text}],
+            "isError": false,
+            "_meta": {"io.modelcontextprotocol/related-task": {"taskId": "x".repeat(64)},
+                      "requestId": "r".repeat(64)},
+        }));
+        assert!(wire.len() < MAX_RESPONSE_BYTES, "{}", wire.len());
+    }
+
+    #[test]
     fn render_payload_names_the_applied_write_when_the_response_is_too_large() {
         let big = json!({"filler": "f".repeat(9_500)});
         let error = render_payload(&big, None, false).unwrap_err();
@@ -632,11 +723,15 @@ mod tests {
     #[test]
     fn materialize_result_refuses_a_path_and_a_bad_suffix() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(materialize_result(dir.path(), "../escape", "x", ".md").is_err());
-        assert!(materialize_result(dir.path(), "", "x", ".md").is_err());
-        assert!(materialize_result(dir.path(), "..", "x", ".md").is_err());
-        assert!(materialize_result(dir.path(), "job", "x", "md").is_err());
-        assert!(materialize_result(dir.path(), "job", "x", ".m.d").is_err());
+        for job_id in ["../escape", "a/b", "", ".."] {
+            let result = materialize_result(dir.path(), job_id, "x", ".md");
+            assert!(result.is_err(), "{job_id:?}");
+        }
+        assert!(!dir.path().parent().unwrap().join("escape.md").exists());
+        for suffix in ["md", "json", "", ".", "/x", ".a/b", "..", ".j son", ".m.d"] {
+            let result = materialize_result(dir.path(), "job", "x", suffix);
+            assert!(result.is_err(), "{suffix:?}");
+        }
         let path = materialize_result(dir.path(), "job", "body", ".json").unwrap();
         assert_eq!(path, dir.path().join("job.json"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "body");

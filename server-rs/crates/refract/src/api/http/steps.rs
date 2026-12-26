@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/steps.py`: the worker-facing `POST /steps` route for live attempt checklists.
+//! The worker-facing `POST /steps` route for live attempt checklists.
 
 use axum::Router;
 use axum::response::Response;
@@ -125,8 +125,6 @@ mod tests {
             .await
             .unwrap()
     }
-
-    // ---- server/tests/test_steps.py: test_post_steps_updates_running_attempt_and_publishes_event ----
 
     #[tokio::test]
     async fn post_steps_updates_running_attempt_and_publishes_event() {

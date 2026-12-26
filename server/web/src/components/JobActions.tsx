@@ -23,7 +23,7 @@ type JobActionsProps = {
   busy: boolean;
   state?: string | null;
   dismissed?: boolean | null;
-  /** True for a host sub-agent job; defaults to the value from the enclosing JobDetail. */
+  /** True for a host agent job; defaults to the value from the enclosing JobDetail. */
   host?: boolean | null;
   onCancel: () => void | Promise<void>;
   onRetry: () => void | Promise<void>;
@@ -33,7 +33,9 @@ type JobActionsProps = {
 
 const DISMISSIBLE_STATES = new Set(["failed", "cancelled", "interrupted"]);
 
-const HOST_JOB_NOTE = "The Coordinator session manages this host sub-agent job, so it cannot be cancelled or retried here.";
+const HOST_RUNNING_NOTE = "The Coordinator session runs this host agent. Cancel closes the job record. It does not stop the agent, so stop it in the host session.";
+const HOST_DONE_NOTE = "The Coordinator session manages this host agent job, so it cannot be retried here.";
+const HOST_CANCEL_TEXT = "The job record closes now. The agent keeps running. Stop the agent in the host session.";
 
 export function JobActions({ jobId, pendingQuestion, busy, state, dismissed, host, onCancel, onRetry, onAnswer, onDismiss }: JobActionsProps) {
   const context = useJobDetailContext();
@@ -50,8 +52,8 @@ export function JobActions({ jobId, pendingQuestion, busy, state, dismissed, hos
     setAnswerOpen(false);
   }, [jobId]);
 
-  // The server rejects cancel and retry for host jobs, so neither button appears for them.
-  const canCancel = !isHost && (state === "queued" || state === "running");
+  // Cancel closes a host job record. The server rejects a retry of a host job, so no Retry button appears for it.
+  const canCancel = state === "queued" || state === "running";
   const canRetry = !isHost && isTerminalJobState(state);
   const canDismiss = state != null && DISMISSIBLE_STATES.has(state);
 
@@ -74,7 +76,7 @@ export function JobActions({ jobId, pendingQuestion, busy, state, dismissed, hos
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {isHost && <p className="max-w-prose text-sm">{HOST_JOB_NOTE}</p>}
+      {isHost && <p className="max-w-prose text-sm">{canCancel ? HOST_RUNNING_NOTE : HOST_DONE_NOTE}</p>}
 
       {canCancel && (
         <AlertDialog>
@@ -82,7 +84,9 @@ export function JobActions({ jobId, pendingQuestion, busy, state, dismissed, hos
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Cancel this job?</AlertDialogTitle>
-              <AlertDialogDescription>{state === "queued" ? "The queued job will not start." : "A running job may take time to stop."}</AlertDialogDescription>
+              <AlertDialogDescription>
+                {isHost ? HOST_CANCEL_TEXT : state === "queued" ? "The queued job will not start." : "A running job may take time to stop."}
+              </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel render={<Button variant="secondary" disabled={busy} />}>Keep job</AlertDialogCancel>

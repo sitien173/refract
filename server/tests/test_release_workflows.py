@@ -175,3 +175,41 @@ def test_release_check_requires_tag_ref_type():
     assert '"$GITHUB_REF_TYPE" != "tag"' in step
     assert '"$GITHUB_REF_NAME" != "v$version"' in step
     assert "${{" not in step
+
+
+def job(text: str, name: str) -> str:
+    """Return the text of one job: its key line and every deeper line after it."""
+    found = re.search(rf"(?m)^  {name}:\n(?:(?:    .*)?\n)*", text + "\n")
+    assert found, f"job {name!r} is missing"
+    return found.group(0)
+
+
+def test_release_reads_the_version_from_the_crate_manifest():
+    text = read("release.yml")
+    assert "pyproject.toml" not in text
+    for needle in ("Check tag matches package version", "Extract release notes"):
+        assert "server-rs/crates/refract/Cargo.toml" in step_with(text, needle)
+
+
+def test_release_needs_no_python_build():
+    text = read("release.yml")
+    assert "needs: [plugin-tests, rust-tests, binaries]" in job(text, "release")
+    assert "uv build" not in text
+    assert "server.yml" not in text
+    assert 'gh release create "$GITHUB_REF_NAME" dist/*' in text
+    assert "if-no-files-found: error" in job(text, "binaries")
+
+
+def test_server_rs_runs_the_checks_of_the_removed_python_workflow():
+    assert not (WORKFLOWS / "server.yml").exists()
+    text = read("server-rs.yml")
+    assert "workflow_call:" in text
+    web = job(text, "web")
+    for command in ("pnpm run typecheck", "pnpm exec biome ci .", "pnpm exec vitest run", "pnpm run check:bundle"):
+        assert f"run: {command}\n" in web, command
+    scripts = job(text, "python")
+    assert "run: uv lock --check\n" in scripts
+    assert "run: uv run ruff check tests\n" in scripts
+    harness = job(text, "harness")
+    assert "run: uv run pytest -n auto -q -rs\n" in harness
+    assert "windows-latest" in harness

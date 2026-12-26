@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/events.py`: typed run events. Consumers must ignore kinds they do not know.
+//! Typed run events. Consumers must ignore kinds they do not know.
 
 use serde_json::{Map, Value, json};
 
@@ -96,7 +96,7 @@ impl Evidence {
     }
 }
 
-/// One typed event. Each variant ports one class of `events.py`.
+/// One typed event.
 ///
 /// `sequence` is 0 until the driver numbers the event. `entity_id` ties related events together.
 #[derive(Debug, Clone, PartialEq)]

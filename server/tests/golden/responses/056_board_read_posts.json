@@ -129,9 +129,7 @@
         }
       ],
       "result_path": null,
-      "stale_pulls": [],
-      "truncated": false,
-      "workspaces": []
+      "truncated": false
     },
     "has_structured": false,
     "is_error": false

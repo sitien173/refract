@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/attempts.py`: the attempt loop.
+//! The attempt loop.
 //!
 //! `execute` walks targets in order. On one target, `run_target` runs attempts until the first matching row of the
 //! attempt table (`replay::next_step`) says to stop, retry, start a fresh session, resume, or fall back to the next
@@ -1070,7 +1070,7 @@ pub fn tokens_of(outcome: &AttemptOutcome) -> Tokens {
 
 #[cfg(test)]
 pub(crate) mod harness {
-    //! The scripted drivers and the job fixture of the runner tests. They port `tests/runner/support.py`.
+    //! The scripted drivers and the job fixture of the runner tests.
 
     use std::collections::VecDeque;
     use std::path::Path;
@@ -3060,7 +3060,7 @@ mod tests {
 
 #[cfg(test)]
 mod agy_tests {
-    //! The agy cases of `tests/runner/test_attempt_loop.py`. They read and reset the default agy catalog
+    //! The agy cases of the attempt loop. They read and reset the default agy catalog
     //! cache, so each test holds `DEFAULT_CACHE_LOCK`.
 
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -3453,8 +3453,8 @@ mod agy_tests {
 
 #[cfg(test)]
 mod execution_tests {
-    //! The runner cases of `tests/test_execution.py` that a scripted driver and the job fixture show without the
-    //! Runtime. The cases that need the scheduler, `cancel_job`, shutdown or the notifier wiring belong to Phase 12.
+    //! The runner cases that a scripted driver and the job fixture show without the Runtime. The Runtime tests cover
+    //! the scheduler, `cancel_job`, shutdown and the notifier wiring.
 
     use std::sync::Mutex;
 
@@ -3467,6 +3467,7 @@ mod execution_tests {
     use crate::runner::test_support::capture_logs;
     use crate::runner::tokens::TokenSnapshot;
     use crate::runner::{RunnerOptions, run_job, run_job_with};
+    use crate::runtime::test_support::eventually;
 
     const PAST: &str = "2000-01-01T00:00:00+00:00";
 
@@ -4705,7 +4706,7 @@ mod execution_tests {
         assert_eq!(token(&ran, "cache_read"), Some(15));
     }
 
-    // The stream log, the resume rules and the retry policy of tests/test_execution.py.
+    // The stream log, the resume rules and the retry policy.
 
     async fn stream_rows(fixture: &Fixture, job_id: &str) -> Vec<Value> {
         std::fs::read_to_string(fixture.database().stream_path(job_id))
@@ -5449,5 +5450,82 @@ mod execution_tests {
             .await
             .unwrap();
         assert!(!plan_json.contains("SYNTHETIC_"), "{plan_json}");
+    }
+
+    // ---- cost and turns, probe release ----
+
+    #[tokio::test]
+    async fn the_attempt_finished_row_carries_cost_and_turns_only_when_reported() {
+        let base = json!({"status": "succeeded", "outcome": "SUCCESS", "error_code": ""});
+        for (cost, turns) in [(Some(0.5), Some(3)), (Some(0.0), Some(0)), (None, None)] {
+            let mut result = ok();
+            result.cost_usd = cost;
+            result.num_turns = turns;
+            let fixture =
+                Fixture::new(ScriptedDrivers::of(vec![result]), vec![target("primary")]).await;
+
+            let ran = fixture.go().await;
+
+            let mut expected = base.clone();
+            if let (Some(cost), Some(turns)) = (cost, turns) {
+                expected["cost_usd"] = json!(cost);
+                expected["num_turns"] = json!(turns);
+            }
+            let rows = stream_rows(&fixture, &ran.job_id).await;
+            let finished = finished_rows(&rows);
+            assert_eq!(finished.len(), 1);
+            assert_eq!(finished[0]["data"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_during_the_capacity_wait_releases_the_claimed_probe() {
+        let mut primary = target("primary");
+        primary.max_concurrency = 1;
+        let drivers = ScriptedDrivers::of(vec![ok()]);
+        let fixture = Arc::new(Fixture::new(drivers.clone(), vec![primary.clone()]).await);
+        let key = half_open(&fixture, &primary, 0, 77).await;
+        let job_id = fixture.submit_job(fixture.request()).await;
+        let full = fixture
+            .ctx
+            .executor
+            .pool
+            .enter_capacity(&primary, &CancelToken::new())
+            .await
+            .unwrap();
+        let cancel = CancelToken::new();
+        let running = fixture.spawn_job(&job_id, &cancel);
+        eventually(|| async { health(&fixture, &key).await.probe_job_id == job_id }).await;
+
+        cancel.cancel();
+        running.await.unwrap();
+
+        assert_eq!(health(&fixture, &key).await.probe_job_id, "");
+        assert!(drivers.calls().is_empty());
+        drop(full);
+        assert_eq!(fixture.ctx.executor.pool.target_active("primary"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failing_session_read_releases_the_claimed_probe_and_takes_no_slot() {
+        let primary = target("primary");
+        let drivers = ScriptedDrivers::of(vec![ok()]);
+        let fixture = Fixture::new(drivers.clone(), vec![primary.clone()]).await;
+        let key = half_open(&fixture, &primary, 1, 60).await;
+        let job_id = fixture.submit_job(fixture.request()).await;
+        fixture
+            .database()
+            .write(|tx| tx.execute_batch("ALTER TABLE backend_sessions RENAME TO broken_sessions"))
+            .await
+            .unwrap();
+
+        let outcome = run_job(&fixture.ctx, &job_id).await;
+        let ran = fixture.ran(job_id, outcome).await;
+
+        assert_eq!(ran.state(), "failed");
+        assert!(ran.job.result.error.contains("backend_sessions"));
+        assert!(drivers.calls().is_empty());
+        assert_eq!(health(&fixture, &key).await.probe_job_id, "");
+        assert_eq!(fixture.ctx.executor.pool.target_active("primary"), 0);
     }
 }

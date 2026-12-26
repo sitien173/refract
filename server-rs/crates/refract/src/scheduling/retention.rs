@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/retention.py`: history retention. It prunes old transcript content and
+//! History retention. It prunes old transcript content and
 //! job rows once at start and then hourly.
 
 use std::sync::{Arc, Mutex};
@@ -92,7 +92,7 @@ impl RetentionSweep {
 
 #[cfg(test)]
 mod tests {
-    //! The cases of tests/test_retention.py.
+    //! The retention cases.
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 

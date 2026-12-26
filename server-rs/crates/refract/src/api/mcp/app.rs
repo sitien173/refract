@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/app.py`: the MCP server, its error boundary, the bearer check, and the runtime
+//! The MCP server, its error boundary, the bearer check, and the runtime
 //! token files.
 //!
 //! `RefractServer` is the rmcp handler. `mcp_router` mounts it at `/mcp` behind three layers. The bearer layer runs
@@ -65,7 +65,7 @@ Rules:
 - On session resume, call list(path) and reconcile active jobs before you submit.
 - On targets_unavailable, wait retry_after_s seconds. For other errors, follow next_action.
 - For plan state, call board_read, board_write, and board_post with the plan slug. submit(phase=N) binds a job to a board phase.
-- For a host sub-agent, call open_host_job before the launch and close_host_job with its reply.
+- The plugin hooks register host agents, so no tool opens or closes their jobs.
 - checkpoint captures, diffs, and restores project files, inside or outside Git.
 - publish_progress is for the hook only. Do not call it."#;
 
@@ -858,6 +858,15 @@ pub fn mcp_router(runtime: Arc<Runtime>) -> Router {
     router_for(RefractServer::new(runtime), auth, loopback_bind)
 }
 
+/// The sessions of handshake-era clients. An idle session never expires.
+fn session_manager() -> LocalSessionManager {
+    let mut manager = LocalSessionManager::default();
+    manager.session_config.keep_alive = None;
+    // No priming event on request-wise streams either (see with_sse_retry in router_for).
+    manager.session_config.sse_retry = None;
+    manager
+}
+
 /// The router for `server` with the bearer settings `auth`. `loopback_bind` turns on the Host and Origin checks.
 pub fn router_for(server: RefractServer, auth: McpAuth, loopback_bind: bool) -> Router {
     let tasks = server.tasks.clone();
@@ -868,10 +877,7 @@ pub fn router_for(server: RefractServer, auth: McpAuth, loopback_bind: bool) -> 
         // Python sends no priming event, and the dashboard client reads the first data line.
         .with_sse_retry(None)
         .disable_allowed_hosts();
-    let mut manager = LocalSessionManager::default();
-    manager.session_config.keep_alive = None;
-    // No priming event on request-wise streams either (see with_sse_retry below).
-    manager.session_config.sse_retry = None;
+    let manager = session_manager();
     let service = StreamableHttpService::new(move || Ok(server.clone()), Arc::new(manager), config);
     Router::new()
         .nest_service("/mcp", service)
@@ -1005,7 +1011,7 @@ mod tests {
     use crate::api::mcp::tools::tool_names;
     use crate::runtime::test_support::{ClosureDrivers, Harness};
 
-    const PYTHON_TOOLS: [&str; 12] = [
+    const PYTHON_TOOLS: [&str; 10] = [
         "submit",
         "wait",
         "cancel",
@@ -1016,8 +1022,6 @@ mod tests {
         "board_write",
         "board_post",
         "checkpoint",
-        "open_host_job",
-        "close_host_job",
     ];
 
     /// Serve `router` on a free loopback port.
@@ -1035,7 +1039,7 @@ mod tests {
         address
     }
 
-    /// A 2026-07-28 request, as `_v2026_post` of `server/tests/test_server.py`.
+    /// A 2026-07-28 request.
     async fn post(
         address: SocketAddr,
         method: &str,
@@ -1314,7 +1318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_tool_list_has_the_twelve_python_tools_and_the_cache_hint() {
+    async fn the_tool_list_has_the_ten_tools_and_the_cache_hint() {
         let (harness, _drivers) = started().await;
         let address = serve_on_loopback(router_for(
             RefractServer::new(harness.runtime.clone()),
@@ -1587,6 +1591,161 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_session_never_expires() {
+        assert_eq!(session_manager().session_config.keep_alive, None);
+    }
+
+    #[test]
+    fn the_instructions_and_tool_texts_keep_the_contract_limits() {
+        assert!(!INSTRUCTIONS.is_empty() && INSTRUCTIONS.chars().count() <= 2048);
+        for name in PYTHON_TOOLS {
+            assert!(INSTRUCTIONS.contains(name), "{name}");
+        }
+        for removed in ["card_create", "card_move", "card_list"] {
+            assert!(!INSTRUCTIONS.contains(removed), "{removed}");
+        }
+        for tool in tool_definitions() {
+            let title = tool.title.as_deref().unwrap_or_default();
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(!title.is_empty(), "{}", tool.name);
+            assert!(!description.is_empty(), "{}", tool.name);
+            assert!(description.chars().count() <= 2048, "{}", tool.name);
+            assert!(!description.contains("refract://"), "{}", tool.name);
+        }
+    }
+
+    /// Each path to a `listChanged` or `subscribe` capability that is true.
+    fn true_flags(value: &Value, path: &str) -> Vec<String> {
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .flat_map(|(key, item)| true_flags(item, &format!("{path}.{key}")))
+                .collect(),
+            Value::Bool(true) if path.ends_with(".listChanged") || path.ends_with(".subscribe") => {
+                vec![path.to_owned()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn discover_offers_no_list_changes_and_no_subscription() {
+        let (harness, _drivers) = started().await;
+        let address = serve_on_loopback(router_for(
+            RefractServer::new(harness.runtime.clone()),
+            McpAuth::default(),
+            true,
+        ))
+        .await;
+        let discover = post(address, "server/discover", json!({}), &[]).await;
+        let capabilities = rpc(&discover)["result"]["capabilities"].clone();
+        assert!(capabilities["tools"].is_object(), "{}", discover.body);
+        assert!(capabilities.get("resources").is_none(), "{}", discover.body);
+        assert_eq!(true_flags(&capabilities, ""), Vec::<String>::new());
+        let listen = post(
+            address,
+            "subscriptions/listen",
+            json!({"notifications": {"toolsListChanged": true}}),
+            &[],
+        )
+        .await;
+        assert!(rpc(&listen).get("error").is_some(), "{}", listen.body);
+    }
+
+    #[tokio::test]
+    async fn a_modern_wait_with_a_progress_token_streams_progress_before_its_result() {
+        let drivers = ClosureDrivers::blocking();
+        let harness = Harness::start(drivers.clone()).await;
+        let job_id = harness.submit("inspect").await;
+        drivers.wait_calls(1).await;
+        let address = serve_on_loopback(router_for(
+            RefractServer::new(harness.runtime.clone()),
+            McpAuth::default(),
+            true,
+        ))
+        .await;
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "wait", "arguments": {"job_ids": [job_id], "timeout_s": 1},
+        "_meta": {
+            "progressToken": "p1",
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "0"},
+        }}});
+        let headers = [
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+            ("MCP-Protocol-Version", "2026-07-28"),
+            ("Mcp-Method", "tools/call"),
+            ("Mcp-Name", "wait"),
+        ];
+        let reply = request(
+            address,
+            "POST",
+            "/mcp",
+            &headers,
+            body.to_string().as_bytes(),
+        )
+        .await;
+        let messages: Vec<Value> = reply
+            .body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str(data.trim()).ok())
+            .collect();
+        let progress: Vec<&Value> = messages
+            .iter()
+            .filter(|message| message["method"] == "notifications/progress")
+            .collect();
+        assert!(!progress.is_empty(), "{}", reply.body);
+        for message in &progress {
+            assert_eq!(message["params"]["progressToken"], "p1", "{}", reply.body);
+        }
+        let last = messages.last().unwrap();
+        let text = last["result"]["content"][0]["text"].as_str().unwrap();
+        let payload: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(payload["job"]["state"], "running");
+        let cancel = call_params("cancel", json!({"job_id": job_id}));
+        let cancelled = rpc(&post(address, "tools/call", cancel, &[]).await);
+        assert_ne!(cancelled["result"]["isError"], json!(true), "{cancelled}");
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_mode_requires_the_bearer_token_for_a_client_that_is_not_loopback() {
+        let (harness, _drivers) = started().await;
+        let auth = McpAuth {
+            enabled: false,
+            token: "secret-token".into(),
+            remote_access: true,
+        };
+        // Replace the address of the real loopback peer with a documentation address.
+        let router = router_for(RefractServer::new(harness.runtime.clone()), auth, false).layer(
+            middleware::from_fn(async |mut request: Request, next: Next| {
+                let peer = SocketAddr::from(([203, 0, 113, 9], 50_000));
+                request.extensions_mut().insert(ConnectInfo(peer));
+                next.run(request).await
+            }),
+        );
+        let address = serve_on_loopback(router).await;
+        // A loopback Host shows that the client address alone asks for the bearer.
+        for host in ["203.0.113.9:9350", "127.0.0.1:9350"] {
+            for header in [None, Some("Bearer wrong-token"), Some("Basic dXNlcjpwYXNz")] {
+                let mut extra = vec![("Host", host)];
+                extra.extend(header.map(|value| ("Authorization", value)));
+                let denied = post(address, "tools/list", json!({}), &extra).await;
+                assert_eq!(denied.status, 401, "{host} {header:?}");
+                assert_eq!(denied.header("www-authenticate"), Some("Bearer"));
+            }
+            let extra = [("Host", host), ("Authorization", "Bearer secret-token")];
+            let allowed = post(address, "tools/list", json!({}), &extra).await;
+            assert_eq!(allowed.status, 200, "{}", allowed.body);
+            let tools = rpc(&allowed)["result"]["tools"].clone();
+            assert_eq!(tools.as_array().unwrap().len(), 10);
+        }
+    }
+
+    #[test]
     fn the_token_files_follow_python() {
         let dir = tempfile::tempdir().unwrap();
         let token_file = dir.path().join("home").join(MCP_TOKEN_FILE);
@@ -1633,6 +1792,16 @@ mod tests {
         assert!(daemon_file.exists());
         remove_daemon_file(&daemon_file, &token);
         assert!(!daemon_file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write_daemon_file(&daemon_file, "127.0.0.1", 8765, None, None);
+            let mode = std::fs::metadata(&daemon_file)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let absent = write_daemon_file(&dir.path().join("none"), "h", 1, None, None);
         assert_eq!(absent.len(), 64);
     }

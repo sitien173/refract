@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "118_board_detail_unknown",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/boards/no-such-board?after=0&limit=500"
+  },
+  "response": {
+    "body": {
+      "code": "not_found",
+      "error": "Board does not exist.",
+      "recovery": "",
+      "unchanged": "Nothing was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

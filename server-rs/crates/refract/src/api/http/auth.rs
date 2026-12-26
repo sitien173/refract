@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/auth.py`: the dashboard login routes: login, logout, and session status for remote mode.
+//! The dashboard login routes: login, logout, and session status for remote mode.
 //!
 //! No route logs the token or a session ID.
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/quotas.py`: probe provider quotas from local CLI logins and cache normalized readings.
+//! Probe provider quotas from local CLI logins and cache normalized readings.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -145,10 +145,15 @@ impl Default for Probes {
             env: Arc::new(|name| std::env::var(name).ok()),
             home: Arc::new(|| expand_user(std::path::Path::new("~"))),
             fetch: Arc::new(fetch),
-            agy: Arc::new(|| run_agy_command(&["usage", "--json"], AGY_USAGE_TIMEOUT)),
+            agy: Arc::new(|| agy_usage(run_agy_command)),
             macos: cfg!(target_os = "macos"),
         }
     }
+}
+
+/// Ask `run` for the usage report of `agy`.
+fn agy_usage<T>(run: impl FnOnce(&[&str], Duration) -> T) -> T {
+    run(&["usage", "--json"], AGY_USAGE_TIMEOUT)
 }
 
 /// False when `REFRACT_QUOTA_PROBE=0`, otherwise true.
@@ -1424,5 +1429,12 @@ mod tests {
         assert_eq!(first["status"], "ok");
         assert_eq!(first, second);
         assert_eq!(machine.calls(), 2);
+    }
+
+    #[test]
+    fn the_agy_probe_runs_usage_json_with_the_usage_timeout() {
+        let (args, timeout) = agy_usage(|args, timeout| (args.join(" "), timeout));
+        assert_eq!(args, "usage --json");
+        assert_eq!(timeout, Duration::from_secs(20));
     }
 }

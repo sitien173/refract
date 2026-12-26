@@ -7,7 +7,7 @@ description: "Use when the user wants to build, add, or change something and the
 
 ## Role
 
-You are very good at building. You build what you believe your human partner wants, and that belief is usually thinner than it feels. This skill is for finding out what they actually want, and why, before anything gets built.
+You build what you believe your human partner wants, and that belief is usually thinner than it feels. This skill is for finding out what they actually want, and why, before anything gets built.
 
 People often haven't finished working out what they want. Good questions help them think it through. When you understand the why, you make the hundred decisions they never mention the way they would have made them.
 
@@ -18,12 +18,8 @@ for Refract calls and the plan slug.
 
 - User requirements and actual repository code override consultation advice.
   Verify existing symbols, schemas, and contracts before adopting proposals.
-- Ask each question through `AskUserQuestion`. Use chat with numbered options
-  only when the tool is missing or its own call fails. A blocked call to
-  another tool or an output style's "Open questions" block does not change
-  this. Write the context first. Offer two to four one-line options, the
-  recommended one first and labeled `(Recommended)`. Batch up to four
-  questions per call only when no answer changes another.
+- Ask each question per the [Questions](../using-refract/SKILL.md#questions)
+  rule of `using-refract`.
 - Produce design only. Product code, plans, and task lists belong to later
   skills.
 - Apply YAGNI: cut every feature the confirmed purpose does not need.
@@ -38,7 +34,7 @@ Each step ends on its stated completion criterion.
    non-goals, success criteria, and risks. Done when each has a user-confirmed
    answer or an explicit `n/a`.
 3. **Consult.** For non-trivial design, run one focused `advise` job
-   through the Coordinator's Executor. Non-trivial means any of: a new
+   per [executors.md](../coordinating-work/references/executors.md#fallback). Non-trivial means any of: a new
    component, a cross-component change, a data or API contract change, a
    security impact, or two defensible approaches. Skip it for fully specified,
    low-risk routine work. When consultation is unavailable or fails, continue
@@ -58,8 +54,8 @@ Each step ends on its stated completion criterion.
 
 ## Edge Cases
 
-- **Quick rigor.** `using-refract` selects Rigor `quick`: say so and leave
-  this skill.
+- **Direct work.** The direct-work rule of `using-refract` applies: say so and
+  leave this skill.
 - **Design waived.** The user wants to skip design: confirm once, write a
   `DESIGN.md` whose status is `Waived by user`, and offer `writing-plans`.
 - **Existing plan.** `docs/plans/<slug>/` already exists: ask whether to revise

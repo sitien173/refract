@@ -43,7 +43,7 @@ function JournalJobs({ jobs }: { jobs: JournalJob[] }) {
             <th scope="row" className="break-all py-2 pr-4 font-mono text-xs font-medium">
               {job.id}
             </th>
-            <td className="py-2 pr-4">{job.agent}</td>
+            <td className="break-all py-2 pr-4">{job.agent}</td>
             <td className="py-2 pr-4">{job.state}</td>
             <td className="py-2 pr-4">{job.model ?? NOT_SET}</td>
             <td className="py-2 pr-4">{job.started_at ?? NOT_SET}</td>

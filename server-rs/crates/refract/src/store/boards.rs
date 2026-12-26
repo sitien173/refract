@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/boards.py`: plan boards with a revision check, phases, file claims, append-only posts, mentions, and checkpoint rows.
+//! Plan boards with a revision check, phases, file claims, append-only posts, mentions, and checkpoint rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -11,9 +11,7 @@ use serde_json::{Map, Value};
 use super::board_claims::{
     ClaimConflict, claim_key, keys_overlap, normalize_claim, normalize_claim_value,
 };
-use super::board_schema::{
-    BOARD_STATUSES, CHECKPOINT_SOURCES, PHASE_STATUSES, POST_KINDS, REVIEW_STATUSES,
-};
+use super::board_schema::{BOARD_STATUSES, PHASE_STATUSES, POST_KINDS, REVIEW_STATUSES};
 use super::board_views::{BoardView, CheckpointView, DebtView, PhaseView, PostView};
 use super::schema_support::python_json_dumps;
 use super::{
@@ -46,7 +44,7 @@ static MENTION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The values of the `StorePostKind` literal.
-pub const POST_KIND_VALUES: [&str; 10] = POST_KINDS;
+pub const POST_KIND_VALUES: [&str; 9] = POST_KINDS;
 /// The values of the `BoardStatus` literal.
 pub const BOARD_STATUS_VALUES: [&str; 3] = BOARD_STATUSES;
 
@@ -95,30 +93,13 @@ pub struct ContextQuery {
 }
 
 /// The input of `add_checkpoint` besides the board.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewCheckpoint {
     pub phase: Option<i64>,
     pub label: String,
     pub manifest_sha: String,
     pub files: i64,
     pub bytes: i64,
-    /// `checkout` or `workspace`.
-    pub source: String,
-    pub paths: Option<Vec<String>>,
-}
-
-impl Default for NewCheckpoint {
-    fn default() -> Self {
-        NewCheckpoint {
-            phase: None,
-            label: String::new(),
-            manifest_sha: String::new(),
-            files: 0,
-            bytes: 0,
-            source: "checkout".to_owned(),
-            paths: None,
-        }
-    }
 }
 
 fn invalid(message: impl Into<String>, next_action: &str) -> StoreError {
@@ -352,10 +333,6 @@ fn post_view(conn: &Connection, row: &Row) -> Result<PostView, StoreError> {
 }
 
 fn checkpoint_view(row: &Row) -> Result<CheckpointView, StoreError> {
-    let paths = match row.get("paths").and_then(Value::as_str) {
-        None => None,
-        Some(raw) => Some(string_list(raw)?),
-    };
     Ok(CheckpointView {
         id: text_of(row, "id").to_owned(),
         board_id: text_of(row, "board_id").to_owned(),
@@ -365,8 +342,6 @@ fn checkpoint_view(row: &Row) -> Result<CheckpointView, StoreError> {
         files: int_of(row, "files").unwrap_or(0),
         bytes: int_of(row, "bytes").unwrap_or(0),
         created_at: text_of(row, "created_at").to_owned(),
-        source: text_of(row, "source").to_owned(),
-        paths,
     })
 }
 
@@ -527,6 +502,51 @@ pub mod sync {
             )?;
         }
         found(conn, board_id)
+    }
+
+    /// Write the ID of an opened host job on its phase, with a new revision. A `worker` sets `impl_job`, or joins the
+    /// state list `fix_jobs` while the phase is in review. `review` sets `review_job`. Another role writes nothing.
+    pub fn bind_host_job(
+        conn: &Transaction,
+        board_id: &str,
+        number: i64,
+        role: &str,
+        job_id: &str,
+    ) -> Result<(), StoreError> {
+        let column = match role {
+            "worker" => "impl_job",
+            "review" => "review_job",
+            _ => return Ok(()),
+        };
+        let (status, state): (String, String) = conn.query_row(
+            "SELECT p.status, b.state_json FROM phases p JOIN boards b ON b.id=p.board_id \
+             WHERE p.board_id=?1 AND p.number=?2",
+            params![board_id, number],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let now = utc_now();
+        if role == "worker" && status == "reviewing" {
+            let mut state: Value = serde_json::from_str(&state).map_err(json_error)?;
+            let mut jobs = state["fix_jobs"].as_array().cloned().unwrap_or_default();
+            jobs.push(Value::from(job_id));
+            state["fix_jobs"] = Value::Array(jobs);
+            conn.execute(
+                "UPDATE boards SET state_json=?1 WHERE id=?2",
+                params![python_json_dumps(&state), board_id],
+            )?;
+        } else {
+            conn.execute(
+                &format!(
+                    "UPDATE phases SET {column}=?1, updated_at=?2 WHERE board_id=?3 AND number=?4"
+                ),
+                params![job_id, now, board_id, number],
+            )?;
+        }
+        conn.execute(
+            "UPDATE boards SET revision=revision+1, updated_at=?1 WHERE id=?2",
+            params![now, board_id],
+        )?;
+        Ok(())
     }
 
     pub fn update_phase(
@@ -1070,19 +1090,9 @@ pub mod sync {
         checkpoint_id: &str,
         created_at: &str,
     ) -> Result<CheckpointView, StoreError> {
-        if !CHECKPOINT_SOURCES.contains(&checkpoint.source.as_str()) {
-            return Err(invalid(
-                format!(
-                    "Checkpoint source {} is invalid.",
-                    repr_str(&checkpoint.source)
-                ),
-                &format!("Use one of {}.", CHECKPOINT_SOURCES.join(", ")),
-            ));
-        }
-        let paths = checkpoint.paths.as_deref().map(strings_json);
         conn.execute(
-            "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source, paths) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 checkpoint_id,
                 board_id,
@@ -1091,9 +1101,7 @@ pub mod sync {
                 checkpoint.manifest_sha,
                 checkpoint.files,
                 checkpoint.bytes,
-                created_at,
-                checkpoint.source,
-                paths
+                created_at
             ],
         )?;
         let row = query_row(
@@ -1451,11 +1459,11 @@ mod tests {
 
     fn checkpoint(label: &str) -> NewCheckpoint {
         NewCheckpoint {
+            phase: None,
             label: label.to_owned(),
             manifest_sha: "a".repeat(64),
             files: 1,
             bytes: 1,
-            ..NewCheckpoint::default()
         }
     }
 
@@ -2153,7 +2161,6 @@ mod tests {
             manifest_sha: "a".repeat(64),
             files: 3,
             bytes: 10,
-            ..NewCheckpoint::default()
         };
         let accepted = NewCheckpoint {
             phase: Some(1),
@@ -2161,7 +2168,6 @@ mod tests {
             manifest_sha: "b".repeat(64),
             files: 4,
             bytes: 12,
-            ..NewCheckpoint::default()
         };
         let base = db.add_checkpoint(&board.id, base).await.unwrap();
         let phase = db.add_checkpoint(&board.id, accepted).await.unwrap();
@@ -2180,7 +2186,6 @@ mod tests {
             (Some(1), "accepted", 4, 12)
         );
         assert_eq!(base.phase, None);
-        assert_eq!(base.paths, None);
         assert_eq!(phase.id.len(), 36);
     }
 

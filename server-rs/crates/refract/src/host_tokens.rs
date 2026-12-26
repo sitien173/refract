@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/host_tokens.py`: the token files of host jobs, `<home>/host-tokens/<job-id>`.
+//! The token files of host jobs, `<home>/host-tokens/<job-id>`.
 //!
 //! A file is readable by its owner only on POSIX. `FileHostTokens` plugs the files into the runtime seam
 //! `HostTokenFiles`.

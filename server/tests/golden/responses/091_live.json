@@ -1,0 +1,21 @@
+{
+  "kind": "http",
+  "name": "091_live",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/live"
+  },
+  "response": {
+    "body": {
+      "counts": {
+        "queued": 0,
+        "running": 0
+      },
+      "generated_at": "2026-12-24T02:06:16.583899+00:00",
+      "jobs": []
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

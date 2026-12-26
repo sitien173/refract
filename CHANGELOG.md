@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Update the plugin and the server together: the new plugin opens host jobs on routes that only the new server has, and the old plugin calls tools and commands that the new server removed. Run `refract update`, then `claude plugin marketplace update refract && claude plugin update refract@refract`, then `refract restart`. Before the update, finish or close each active board that runs in `workspaces` mode.
+- **Breaking:** remove the Python server. A release has no sdist and no wheel, and `uv tool install` from the default branch no longer works. Use the `refract` binary. A user of the Python server moves through the tag `v5.0.8`, as "Move from the Python server" in `server/README.md` shows.
+- **Breaking:** remove workspace mode, with the `**Parallel:** workspaces` plan header, the board state key `parallel`, and the post kind `handoff`. Plan phases that can run together run as waves in one project directory.
+- **Breaking:** remove `refract board handoff`, `refract board pull`, and `refract board diff`, with the checkpoint op `pull`, the parameters `source` and `from_phase`, and the ERP value `NEXT: WAITING`. A worker reads the files of an earlier phase in the project directory, and the Coordinator reads changes with `checkpoint op=diff`. `board_read` no longer returns `workspaces` or `stale_pulls`.
+- **Breaking:** remove `refract workspace prune` and the route `POST /dashboard/api/workspaces/prune`. No command replaces them: delete the old `REFRACT_HOME/ws/` folders by hand. Copy any change that you still need out of a folder first.
+- The database moves to schema 13. It drops the workspace and pull records, maps the phase statuses `waiting` to `blocked` and `accepted` to `reviewing`, turns `handoff` posts into `message` posts, and adds `jobs.role`. The daemon backs up a schema 12 database to `refract.db.12.bak` and migrates it in place.
+- **Breaking:** remove Rigor. Every plan runs the one full gate, and other work runs directly. The board state key `quality_review` (`on` or `off`) replaces the `rigor` key. An old board with `rigor: planned` reads as `off`, and any other old value reads as `on`.
+- **Breaking:** the Executors are `hybrid` (the default) and `external`. Remove `subagent` and `inline`. An old board with either value reads as `hybrid`.
+- **Breaking:** the worker session `auto` replaces `fresh`. The Coordinator decides at each job whether to start a new worker session. An old board with `session: fresh` reads as `auto`. A board phase job shares the plan session key unless its phase runs in a wave.
+- The SessionStart hook is back. Every session starts as Coordinator, the hook starts `refract serve` when the daemon is down, and it gives the update notice. You no longer need `/refract:using-refract` to start. Set `REFRACT_DISABLE=1` to turn Refract off for a session.
+- Teammates and sub-agents reach the plan board through plugin hooks. A launch or a message with the line `[refract-job plan=<slug> phase=<N> role=worker|review]` opens a host job, and the line becomes `Refract job ID: <id>`. The hook closes the job on a reply with an ERP or review block.
+- **Breaking:** remove the MCP tools `open_host_job` and `close_host_job`, so the server has 10 tools in place of 12. The plugin hook replaces them, through the loopback routes `POST /host-jobs/open` and `POST /host-jobs/close`, with a body limit of 256 KiB.
+- `cancel` and the dashboard Cancel, now shown for a running host job, close the job record and revoke its token. They do not stop the agent: stop it in the host.
+- The plan field `Final Checks` replaces the phase `Verification Checks`. A phase keeps `Worker Checks`, and the full suites run once at the end of a plan. A plan with only `Verification Checks` still runs, with their union as its final checks. The Coordinator accepts the worker's recorded command, exit code, and counts in place of a second run.
+- Add 4 working rules for the Coordinator, workers, and reviewers: test the changed part once and the full suite at the end, do not run a passed check again without a later edit, record an out-of-scope finding without a fix, and trace a complex bug or a high-risk change to its root cause before the edit.
+- `list` returns `agent: null`, not an empty string, for a profile-level issue.
+- On Windows, result files work in a directory whose path is above 260 characters.
+- A transcript tail no longer waits for an append to finish.
+- A slow update check no longer delays the daemon exit.
+
 ## 5.0.8 - 2026-12-25
 
 - The server is now one Rust binary, which needs no Python and no uv. Install it with `scripts/install.sh` on Linux and macOS or `scripts/install.ps1` on Windows. The scripts check the SHA-256 of the release asset, install `refract` in `~/.refract/bin`, and add that directory to `PATH`. The commands, the MCP tools, the dashboard, the configuration, and the database schema 12 stay the same.

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/models.py`: the runtime config values and the file schema.
+//! The runtime config values and the file schema.
 //!
 //! The Python file schema is a strict pydantic model. This module checks a parsed TOML table by hand and
 //! reports the same error code and location in the same order, so the safe messages match.

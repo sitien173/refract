@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/health.py`: per-target circuit-breaker state.
+//! Per-target circuit-breaker state.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/cancel.py`: thread-safe cancellation with an awaitable waiter.
+//! Thread-safe cancellation with an awaitable waiter.
 
 use refract_agent_cli::transport::CancelToken;
 

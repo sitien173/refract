@@ -21,7 +21,7 @@ Send a scout for work that reads a lot and returns a little, so that your own co
 
 ## Keep the work yourself
 
-- Gate decisions and the Rigor, Executor, and session choices.
+- Gate decisions and the quality review, Executor, and session choices.
 - Phase validation and the evidence of `verifying-before-completion`.
 - Every board, checkpoint, job, and host job call. The scout has no Refract MCP tools.
 - Quality review, which needs an independent reviewer.

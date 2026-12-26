@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/structured.py`: the structured output of the tools `list` and `wait`.
+//! The structured output of the tools `list` and `wait`.
 //!
 //! Python wraps each of these tools so that its text result also travels as `structuredContent`. The output schema of
 //! each is in the tool list. The two structs here name the fields that the schema requires, and a test checks that

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/board.py`: the Coordinator board tools board_read, board_write, and
+//! The Coordinator board tools board_read, board_write, and
 //! board_post.
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use crate::api::mcp::responses::{
 use crate::api::mcp::tools::{
     ToolContext, int_list, opt_i64, project_catalog, str_arg, string_list,
 };
-use crate::board_handoffs::{CASEFOLD_CLAIMS, checkpoint_policy};
+use crate::checkpoint_support::{CASEFOLD_CLAIMS, checkpoint_policy};
 use crate::checkpoints::CheckpointPolicy;
 use crate::logging_setup::redact_text;
 use crate::models::ApiError;
@@ -30,7 +30,7 @@ pub const MAX_READ_LIMIT: i64 = 200;
 /// The most post IDs of one read.
 pub const MAX_POST_IDS: usize = 20;
 /// The post kinds that only the server writes.
-pub const SERVER_POST_KINDS: [&str; 3] = ["question", "answer", "handoff"];
+pub const SERVER_POST_KINDS: [&str; 2] = ["question", "answer"];
 /// The description of the path argument.
 pub const PATH_DESCRIPTION: &str =
     "Absolute or home-relative project directory; inside Git, Refract uses the Git root.";
@@ -56,12 +56,6 @@ pub fn invalid(message: impl Into<String>, next_action: impl Into<String>) -> To
 
 /// The refusal of a post kind that only the server writes.
 pub fn server_kind_error(kind: &str) -> ToolError {
-    if kind == "handoff" {
-        return invalid(
-            "The server writes handoff posts.",
-            "A worker writes one with `refract board handoff`; read the handoff posts with board_read.",
-        );
-    }
     invalid(
         format!("The server writes {kind} posts."),
         "Answer with the answer tool; do not post question or answer.",
@@ -145,9 +139,7 @@ pub fn fit(
             })
             .collect();
         fitted.insert("board".into(), Value::Object(summary));
-        for key in ["checkpoints", "workspaces", "stale_pulls"] {
-            fitted.insert(key.into(), json!([]));
-        }
+        fitted.insert("checkpoints".into(), json!([]));
     }
     Ok(render_payload(&Value::Object(fitted), None, false)?)
 }
@@ -324,27 +316,6 @@ pub async fn board_read(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
         .filter(|item: &&DebtView| phase.is_none_or(|wanted| item.phase == wanted))
         .map(without_board_id)
         .collect();
-    let workspaces: Vec<Value> = runtime
-        .database
-        .workspaces(None)
-        .await?
-        .iter()
-        .filter(|item| item.board_id == board.id && phase.is_none_or(|wanted| item.phase == wanted))
-        .map(|item| {
-            json!({
-                "phase": item.phase, "state": item.state, "root": item.root,
-                "base_checkpoint": item.base_checkpoint,
-            })
-        })
-        .collect();
-    let stale_pulls: Vec<Value> = runtime
-        .database
-        .stale_pulls(&board.id)
-        .await?
-        .iter()
-        .filter(|item| phase.is_none_or(|wanted| item.consumer_phase == wanted))
-        .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
-        .collect();
     let after = args.get("after").and_then(Value::as_i64).unwrap_or(0);
     let limit = args.get("limit").and_then(Value::as_i64).unwrap_or(50);
     let posts: Vec<Value> = runtime
@@ -374,8 +345,6 @@ pub async fn board_read(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
         }),
     );
     payload.insert("checkpoints".into(), Value::Array(checkpoints));
-    payload.insert("workspaces".into(), Value::Array(workspaces));
-    payload.insert("stale_pulls".into(), Value::Array(stale_pulls));
     payload.insert("debt".into(), Value::Array(debt));
     payload.insert("posts".into(), Value::Array(posts));
     payload.insert("next_after".into(), next_after);
@@ -387,40 +356,6 @@ pub async fn board_read(ctx: ToolContext, args: Map<String, Value>) -> ToolResul
         &spill,
         &format!("board-{}", board.id),
     )
-}
-
-/// Remove the workspace of a phase that was set to done, and retry the removals that an earlier write left blocked.
-/// When the board is DONE, every workspace of the board that is not `removed` goes too.
-async fn remove_workspaces(
-    runtime: &Arc<Runtime>,
-    board_id: &str,
-    done_phase: Option<i64>,
-    board_done: bool,
-) -> Result<(), ToolError> {
-    let mut numbers: std::collections::BTreeSet<i64> = runtime
-        .database
-        .workspaces(Some("removing"))
-        .await?
-        .iter()
-        .filter(|item| item.board_id == board_id)
-        .map(|item| item.phase)
-        .collect();
-    if board_done {
-        numbers.extend(
-            runtime
-                .database
-                .workspaces(None)
-                .await?
-                .iter()
-                .filter(|item| item.board_id == board_id && item.state != "removed")
-                .map(|item| item.phase),
-        );
-    }
-    numbers.extend(done_phase);
-    for number in numbers {
-        runtime.workspaces.remove(board_id, number).await?;
-    }
-    Ok(())
 }
 
 fn required_str<'a>(
@@ -446,7 +381,6 @@ pub async fn board_write(ctx: ToolContext, args: Map<String, Value>) -> ToolResu
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let expected_revision = opt_i64(&args, "expected_revision").unwrap_or(0);
-    let mut done_phase: Option<i64> = None;
     if op == "state" {
         let state_data = data.get("state").and_then(Value::as_object);
         let found: Vec<&str> = ROW_STATE_KEYS
@@ -494,7 +428,7 @@ pub async fn board_write(ctx: ToolContext, args: Map<String, Value>) -> ToolResu
             .await?
     } else {
         let current = board_of(runtime, &project.id, slug).await?;
-        let board = match op {
+        match op {
             "state" => {
                 if data.is_empty() {
                     return Err(invalid(
@@ -519,12 +453,9 @@ pub async fn board_write(ctx: ToolContext, args: Map<String, Value>) -> ToolResu
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect();
                 let number = phase_number(data.get("number"), "data.number")?;
-                let board = database
+                database
                     .update_phase(&current.id, expected_revision, number, fields.clone())
-                    .await?;
-                done_phase = (fields.get("status").and_then(Value::as_str) == Some("done"))
-                    .then_some(number);
-                board
+                    .await?
             }
             "debt_add" => {
                 if !["phase", "item", "owner"]
@@ -605,9 +536,7 @@ pub async fn board_write(ctx: ToolContext, args: Map<String, Value>) -> ToolResu
                     .release_claims(&current.id, expected_revision, number)
                     .await?
             }
-        };
-        remove_workspaces(runtime, &board.id, done_phase, board.status == "DONE").await?;
-        board
+        }
     };
     Ok(render_payload(
         &json!({"board": summary(&board)}),
@@ -683,13 +612,6 @@ mod tests {
             ToolError::Internal(text) => panic!("{text}"),
         };
         assert_eq!(
-            message(server_kind_error("handoff")),
-            (
-                "The server writes handoff posts.".to_owned(),
-                "A worker writes one with `refract board handoff`; read the handoff posts with board_read.".to_owned()
-            )
-        );
-        assert_eq!(
             message(server_kind_error("question")),
             (
                 "The server writes question posts.".to_owned(),
@@ -759,8 +681,6 @@ mod tests {
             json!({"id": "b", "slug": "s", "status": "ACTIVE", "revision": 3, "state": {"big": "x".repeat(9_000)}}),
         );
         payload.insert("checkpoints".into(), json!([{"id": "c"}]));
-        payload.insert("workspaces".into(), json!([]));
-        payload.insert("stale_pulls".into(), json!([]));
         payload.insert("posts".into(), json!([]));
         let text = fit(payload, &["posts"], dir.path(), "board-b").unwrap();
         let page: Value = serde_json::from_str(&text).unwrap();

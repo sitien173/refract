@@ -1,0 +1,22 @@
+{
+  "kind": "http",
+  "name": "106_job_answer_unknown",
+  "request": {
+    "body": {
+      "answer": "x",
+      "question_id": "1"
+    },
+    "method": "POST",
+    "path": "/dashboard/api/jobs/no-such-job/answer"
+  },
+  "response": {
+    "body": {
+      "code": "unknown_job",
+      "error": "Job does not exist.",
+      "recovery": "Call list for the project and use a listed job ID.",
+      "unchanged": "No job was changed."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

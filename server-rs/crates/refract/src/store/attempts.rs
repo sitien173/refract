@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/attempts.py`: attempt rows, one per target try of a job.
+//! Attempt rows, one per target try of a job.
 
 use indexmap::IndexMap;
 use rusqlite::types::Value as SqlValue;
@@ -1061,6 +1061,7 @@ mod tests {
                 session: "s".to_owned(),
                 board_id: board.id,
                 phase: 1,
+                role: String::new(),
             },
         )
         .await

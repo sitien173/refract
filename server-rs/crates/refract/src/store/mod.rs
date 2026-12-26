@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/__init__.py`: the SQLite store for jobs, attempts, questions, sessions, target health, and transcripts.
+//! The SQLite store for jobs, attempts, questions, sessions, target health, and transcripts.
 
 use std::error::Error;
 use std::fmt;
@@ -26,10 +26,10 @@ pub mod schema;
 pub mod schema_support;
 pub mod schema_v11;
 pub mod schema_v12;
+mod schema_v13;
 pub mod schema_v9;
 pub mod sessions;
 pub mod transcripts;
-pub mod workspaces;
 
 pub use database::Database;
 

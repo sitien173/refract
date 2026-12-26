@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/replay.py`: replay safety and the next-step table of the attempt loop.
+//! Replay safety and the next-step table of the attempt loop.
 //!
 //! An attempt is replay safe, so the server may run it again on its own, only when all three hold: the target
 //! streams events, no `tool.started` event occurred, and the worker asked no question during the attempt.

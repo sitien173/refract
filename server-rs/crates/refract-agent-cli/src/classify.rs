@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_classify.py`: map transport `RunFacts` and driver `Facts` to a classified `RunResult`.
+//! Map transport `RunFacts` and driver `Facts` to a classified `RunResult`.
 //!
 //! Rows follow the design's outcome precedence. The first matching row wins.
 

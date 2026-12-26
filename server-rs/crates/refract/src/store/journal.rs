@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/journal.py`: post headers and the phase journal, read from stored board data only.
+//! Post headers and the phase journal, read from stored board data only.
 
 use rusqlite::Connection;
 use serde_json::{Map, Value};
@@ -390,7 +390,6 @@ mod tests {
             manifest_sha: sha.repeat(64),
             files: 1,
             bytes: 1,
-            ..NewCheckpoint::default()
         };
         let base = db
             .add_checkpoint(&board.id, checkpoint("base", "a"))
@@ -538,13 +537,14 @@ mod tests {
             session: "s".to_owned(),
             board_id: board.id.clone(),
             phase: 1,
+            role: String::new(),
         };
         jobs::create_host(&db, host).await.unwrap();
         attempts::begin_host(&db, "job-host", "sonnet")
             .await
             .unwrap();
         assert!(
-            jobs::finish_host(&db, "job-host", "failed", "", "stopped")
+            jobs::finish_host(&db, "job-host", "failed", "", "stopped", "")
                 .await
                 .unwrap()
         );

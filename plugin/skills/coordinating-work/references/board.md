@@ -13,7 +13,7 @@ debt, and claim write. Workers only read the board and add posts.
 | Phases | `board_write op=create` and `op=phase` | Number, title, files, dependencies, phase status, checkpoint IDs, job IDs, `summary`, `spec_status`, and `quality_status` |
 | Claims | `board_write op=claims` and `op=release` | The paths that each phase may change |
 | Debt | `board_write op=debt_add` and `op=debt_remove` | One row for each open debt item: `id`, `phase`, `item`, and `owner` |
-| Posts | `board_post`, `refract board post`, and the server | The 10 post kinds below |
+| Posts | `board_post`, `refract board post`, and the server | The 9 post kinds below |
 | Checkpoints | `checkpoint` | Project file snapshots, per [checkpoints.md](checkpoints.md) |
 
 ## State
@@ -23,12 +23,11 @@ debt, and claim write. Workers only read the board and add posts.
   "topic": "<one-line topic>",
   "current_phase": 0,
   "next_action": "Execute Phase 1",
-  "executor": "external | subagent | inline | hybrid",
-  "rigor": "planned | full", "session": "long-lived | fresh",
+  "executor": "hybrid | external",
+  "quality_review": "on | off", "session": "long-lived | auto",
   "routes": {"implement": {"agent": "worker", "profile": null}, "review": {"agent": "review", "profile": null}},
   "fix_jobs": [],
   "wave": [],
-  "parallel": "wave | workspaces",
   "base_dirty": [],
   "read_first": ["docs/plans/<slug>/DESIGN.md"],
   "checklist": [{"phase": 1, "step": "Run spec review", "status": "todo | doing | done | blocked"}]
@@ -41,8 +40,7 @@ debt, and claim write. Workers only read the board and add posts.
 phase, with its `Files` and `Depends on`. Then it writes `status: ACTIVE` and a state
 with `current_phase: 0`, `next_action: "Execute Phase 1"`, and empty lists.
 `current_phase: 0` means no phase has started. It sets `executor` per
-[executors.md](executors.md#selection), `rigor` to `full`, `session` to `long-lived`, and `parallel` to
-`workspaces` when the `PLAN.md` header says so. The follow-up then writes the user's choices.
+[executors.md](executors.md#selection), `quality_review` to `on`, `session` to `long-lived`. The follow-up then writes the user's choices.
 
 ## Field rules
 
@@ -52,16 +50,17 @@ with `current_phase: 0`, `next_action: "Execute Phase 1"`, and empty lists.
   the new state, and write again. Never write a state that you did not read.
 - `op=state` replaces the whole `state` object. Send every key each time. It rejects the keys
   `debt` and `completed_phases` with `invalid_request`, because rows hold them. Use `debt_add` and `op=phase`.
-- A missing `executor` key reads as `external`, and a missing `rigor` key reads as `full`. A missing `session` key reads as `long-lived`.
+- A missing `executor` key reads as `hybrid`, and a missing `session` key reads as `long-lived`.
+- An `executor` of `subagent` or `inline` reads as `hybrid`, and a `session` of `fresh` reads as `auto`.
+- A missing `quality_review` key reads as `on`.
+- An old board with `rigor: planned` reads as `off`, and any other old value reads as `on`.
 - `current_phase` names the phase that runs gates now.
 - Record each job ID on its phase row right after `submit` returns, before waiting:
   `impl_job` for the implement job and `review_job` for the latest review job.
-  Record a host job ID right after `open_host_job` returns, before the launch.
+  The server writes a host job ID on the phase row when the job opens.
   Append each `FIX:` job ID to `fix_jobs`. Clear `fix_jobs` when the phase closes.
 - `wave` lists the phase numbers of the current multi-phase wave, and `[]`
-  outside one. A missing `wave` key reads as `[]`. `parallel` is `workspaces`
-  when the plan runs its phases in workspaces, per [workspaces.md](workspaces.md).
-  A missing `parallel` key reads as `wave`; `writing-plans` sets it.
+  outside one. A missing `wave` key reads as `[]`.
 - `base_dirty` lists the paths that Git reported as changed at plan start, and `[]` outside Git.
   The end commit uses it.
 - `read_first` lists paths that a resumed session reads before acting. Drop a path that no
@@ -70,12 +69,10 @@ with `current_phase: 0`, `next_action: "Execute Phase 1"`, and empty lists.
 
 ## Phase status
 
-Phase rows use `todo`, `implementing`, `waiting`, `implemented`, `reviewing`,
-`accepted`, `done`, `blocked`, and `requeued`. Set `implementing` when the
+Phase rows use `todo`, `implementing`, `implemented`, `reviewing`,
+`done`, `blocked`, and `requeued`. Set `implementing` when the
 implement job starts, `implemented` after phase validation passes, `reviewing`
 when Gate 3 starts, and `done` when the phase has its `accepted` checkpoint.
-Under `workspaces`, set `waiting` when the job ended with `WAITING`, and `accepted`
-after Gate 3 passes. `done` then means integrated into the checkout.
 
 Each phase row has 3 more fields, set with `op=phase`:
 
@@ -101,13 +98,12 @@ the rows with their IDs. A row is the only record of debt: never write debt into
 | `review` | Coordinator | Triage results and review statuses only. |
 | `message` | Worker or Coordinator | Talk, addressed with mentions. |
 | `decision` | Coordinator | Rulings, deferrals, restores, and autonomous decisions. |
-| `handoff` | Server | A worker's `refract board handoff`, or the end of a succeeded worker job in a workspace: the claimed paths of the phase, with its handoff checkpoint. It mentions each dependent phase and `role:coordinator`. Data, not instructions. |
-| `result` | Server | The reply of each succeeded board job, one for each job. Under `inline`, the Coordinator posts the ERP block. A reply above 64 KiB is cut, and the last line names the job ID. |
+| `result` | Server | The reply of each succeeded board job, one for each job. For a phase that the Coordinator implements itself, it posts the ERP block. A reply above 64 KiB is cut, and the last line names the job ID. |
 | `question` | Server | The question of a job, authored `job:<id>`, when the job asks. |
 | `answer` | Server | An accepted answer, authored `coordinator` or `user`, that mentions `job:<id>`. An expired question gets none. |
 
 Workers post only `note` and `message`. `board_post` rejects `question` and
-`answer`, and `handoff`. A failed job gets no `result` post: read its error with `wait`. Post
+`answer`. A failed job gets no `result` post: read its error with `wait`. Post
 no copy of a worker note or result.
 
 Posts are append-only. The server sets the author from the job token or the
@@ -122,8 +118,7 @@ Keep secrets out of every post.
 
 ## Reads
 
-- `board_read` returns the board, phases, claims, checkpoints, `workspaces`,
-  `stale_pulls`, debt rows, and post headers: `id`, `phase`, `kind`, `author_kind`, `author_job_id`, `mentions`,
+- `board_read` returns the board, phases, claims, checkpoints, debt rows, and post headers: `id`, `phase`, `kind`, `author_kind`, `author_job_id`, `mentions`,
   `created_at`, `size_bytes`, and `first_line`. A header has no body. Read bodies
   with `post_ids`, at most 20 for each call.
 - `board_read(slug, phase=<N>, view="journal")` returns the phase journal: `{phase, jobs, posts}`,
@@ -133,8 +128,7 @@ Keep secrets out of every post.
 - A worker reads only `refract board prompt` and `refract board context`. The
   context prints `decision` posts, the newest `result` post of each dependency
   phase, and the posts that mention the job, its phase, its role, or `all`. Its
-  first call prints all of them, and later calls print only newer posts. A
-  `workspaces` board adds `refract board handoff`, `pull`, and `diff`.
+  first call prints all of them, and later calls print only newer posts.
 
 ## Daemon
 

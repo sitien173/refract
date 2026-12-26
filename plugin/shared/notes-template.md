@@ -27,5 +27,7 @@
 - RED -> GREEN:
   - RED: `<exact command>` -> `<exact behavioral assertion failure; not ImportError/SyntaxError>`
   - GREEN: `<exact command>` -> `<exact pass/skip counts>`
+- Checks: `<exact Done When command>` -> `exit <code>, <pass/fail/skip counts>`
+- Removed tests: `<name and reason>`
 - No test ran: <one line that says why>
 - Root cause (bugfix only): <reproduction and root-cause evidence>

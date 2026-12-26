@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/sessions.py`: sticky target routes, per-target backend session IDs, and the session keys of board phase jobs.
+//! Sticky target routes, per-target backend session IDs, and the session keys of board phase jobs.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value};
@@ -14,7 +14,7 @@ pub fn phase_session(session: &str, phase: Option<i64>) -> String {
     }
 }
 
-/// Return `<slug>:phase:*`, the one session key that sequential phase jobs of a long-lived plan share.
+/// Return `<slug>:phase:*`, the one session key that sequential phase jobs of a plan share.
 pub fn plan_session(slug: &str) -> String {
     format!("{slug}:phase:*")
 }
@@ -29,21 +29,16 @@ fn py_str(value: &Value) -> String {
 
 /// Return the session key that a new job of board phase `phase` stores, from the board `state`.
 ///
-/// A job without a phase stores no key. A phase gets its own key `<slug>:phase:<N>` when the state key `session`
-/// is `fresh`, when `parallel` is `workspaces` (a CLI session must not move between workspace directories), or
-/// when the phase is in a `wave` of more than one phase (those phases run at the same time). Otherwise the
-/// phase shares the plan key `<slug>:phase:*`, so sequential phases continue one worker session.
+/// A job without a phase stores no key. A phase gets its own key `<slug>:phase:<N>` when it is in a `wave` of more than
+/// one phase (those phases run at the same time). Otherwise the phase shares the plan key `<slug>:phase:*`, so sequential
+/// phases continue one worker session. The state key `session` (`long-lived` or `auto`) does not change the key: under
+/// `auto`, the Coordinator passes `fresh` to `submit` for a new worker session.
 pub fn resolve_session_key(
     slug: &str,
     phase: Option<i64>,
     state: &Map<String, Value>,
 ) -> Option<String> {
     let phase = phase?;
-    if state.get("session").and_then(Value::as_str) == Some("fresh")
-        || state.get("parallel").and_then(Value::as_str) == Some("workspaces")
-    {
-        return Some(phase_session(slug, Some(phase)));
-    }
     if let Some(Value::Array(wave)) = state.get("wave")
         && wave.len() > 1
     {
@@ -362,12 +357,7 @@ mod tests {
         );
         assert_eq!(
             resolve_session_key("plan", Some(2), &state(json!({"session": "fresh"}))).as_deref(),
-            Some("plan:phase:2")
-        );
-        assert_eq!(
-            resolve_session_key("plan", Some(2), &state(json!({"parallel": "workspaces"})))
-                .as_deref(),
-            Some("plan:phase:2")
+            Some("plan:phase:*")
         );
         assert_eq!(
             resolve_session_key("plan", Some(2), &state(json!({"wave": [2, 3]}))).as_deref(),

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/notifications.py`: desktop notifications for terminal jobs, session asks, and updates.
+//! Desktop notifications for terminal jobs, session asks, and updates.
 
 use crate::models::JobView;
 use crate::runner::notify::DesktopNotifier;
@@ -45,11 +45,7 @@ fn session_ask_text(kind: &str, project_name: &str) -> Text {
     (title.to_owned(), project_name.to_owned())
 }
 
-/// Show a notification. It returns false when the desktop refuses it. A unit test never reaches the desktop.
-fn show((title, message): Text) -> bool {
-    if cfg!(test) || !enabled(std::env::var("REFRACT_DESKTOP_NOTIFICATIONS").ok()) {
-        return true;
-    }
+fn notification((title, message): Text) -> notify_rust::Notification {
     let mut notification = notify_rust::Notification::new();
     notification
         .appname(APPLICATION)
@@ -58,8 +54,30 @@ fn show((title, message): Text) -> bool {
     // `notifypy` shows its toast under the same application ID.
     #[cfg(windows)]
     notification.app_id(APPLICATION);
+    notification
+}
+
+/// Show a notification. It returns false when the desktop refuses it.
+fn show(text: Text) -> bool {
+    if !enabled(switch()) {
+        return true;
+    }
+    deliver(notification(text))
+}
+
+#[cfg(not(test))]
+fn switch() -> Option<String> {
+    std::env::var("REFRACT_DESKTOP_NOTIFICATIONS").ok()
+}
+
+#[cfg(not(test))]
+fn deliver(notification: notify_rust::Notification) -> bool {
     notification.show().is_ok()
 }
+
+// A unit test never reaches the desktop, and it sets the switch without a change to the process environment.
+#[cfg(test)]
+use tests::{deliver, switch};
 
 /// Send a desktop notification when a job completes.
 pub fn send_job_notification(job: &JobView, project_name: &str) -> bool {
@@ -93,8 +111,24 @@ impl SessionAskNotifier for Desktop {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
     use crate::store::testing::{add_job, db_with_project, sql};
+
+    thread_local! {
+        static SWITCH: RefCell<Option<String>> = const { RefCell::new(None) };
+        static DELIVERED: RefCell<Vec<notify_rust::Notification>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn switch() -> Option<String> {
+        SWITCH.with_borrow(Clone::clone)
+    }
+
+    pub(super) fn deliver(notification: notify_rust::Notification) -> bool {
+        DELIVERED.with_borrow_mut(|sent| sent.push(notification));
+        true
+    }
 
     async fn job(change: &'static str) -> JobView {
         let dir = tempfile::tempdir().unwrap();
@@ -161,6 +195,35 @@ mod tests {
     fn the_switch_turns_the_desktop_off_only_for_zero() {
         assert!(enabled(None));
         assert!(enabled(Some("1".into())));
+        assert!(enabled(Some(String::new())));
         assert!(!enabled(Some(" 0 ".into())));
+    }
+
+    #[tokio::test]
+    async fn the_switch_turns_every_notification_off() {
+        let job = job("UPDATE jobs SET state='succeeded' WHERE id='j1'").await;
+        for (value, sent) in [("0", 0), (" 0 ", 0), ("1", 3), ("", 3)] {
+            SWITCH.set(Some(value.to_owned()));
+            DELIVERED.take();
+            assert!(send_job_notification(&job, "alpha"), "{value:?}");
+            assert!(send_update_notification("9.9.9"), "{value:?}");
+            assert!(
+                send_session_ask_notification("question", "alpha"),
+                "{value:?}"
+            );
+            assert_eq!(DELIVERED.take().len(), sent, "{value:?}");
+        }
+        SWITCH.set(None);
+    }
+
+    #[test]
+    fn a_notification_is_shown_under_the_application_name() {
+        let shown = notification(update_text("4.2.0"));
+        assert_eq!(shown.appname, "Refract");
+        assert_eq!(shown.summary, "Refract update available");
+        assert_eq!(
+            shown.body,
+            "Refract 4.2.0 is available. Run: refract update"
+        );
     }
 }

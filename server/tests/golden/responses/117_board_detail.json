@@ -1,0 +1,258 @@
+{
+  "kind": "http",
+  "name": "117_board_detail",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/boards/<uuid:7>?after=0&limit=500"
+  },
+  "response": {
+    "body": {
+      "board": {
+        "claims": {
+          "1": [
+            "src/a.py"
+          ],
+          "2": [
+            "docs"
+          ]
+        },
+        "created_at": "2026-12-24T02:06:12.269014+00:00",
+        "current_phase": 1,
+        "current_phase_title": "Code",
+        "id": "<uuid:7>",
+        "phases": [
+          {
+            "base_checkpoint": null,
+            "depends_on": [],
+            "files": [
+              "src/a.py"
+            ],
+            "impl_checkpoint": null,
+            "impl_job": null,
+            "number": 1,
+            "quality_status": null,
+            "review_job": "<uuid:10>",
+            "spec_status": null,
+            "status": "implementing",
+            "summary": null,
+            "title": "Code",
+            "updated_at": "2026-12-24T02:06:12.585017+00:00"
+          },
+          {
+            "base_checkpoint": null,
+            "depends_on": [],
+            "files": [
+              "docs"
+            ],
+            "impl_checkpoint": null,
+            "impl_job": "<uuid:9>",
+            "number": 2,
+            "quality_status": null,
+            "review_job": null,
+            "spec_status": null,
+            "status": "todo",
+            "summary": null,
+            "title": "Docs",
+            "updated_at": "2026-12-24T02:06:12.269014+00:00"
+          }
+        ],
+        "phases_done": 0,
+        "phases_total": 2,
+        "project": "<PLAIN>",
+        "revision": 8,
+        "slug": "golden",
+        "state": {
+          "current_phase": 1
+        },
+        "status": "ACTIVE",
+        "updated_at": "2026-12-24T02:06:14.910289+00:00"
+      },
+      "checkpoints": [
+        {
+          "bytes": 4,
+          "created_at": "2026-12-24T02:06:15.345221+00:00",
+          "files": 1,
+          "id": "<uuid:11>",
+          "label": "base",
+          "manifest_sha": "21073f915f7cdcbb17abb12c0ca520c8010c9dc5ddf13ea7400bb311a4b0ea75",
+          "phase": 1
+        },
+        {
+          "bytes": 14,
+          "created_at": "2026-12-24T02:06:15.642364+00:00",
+          "files": 3,
+          "id": "<uuid:12>",
+          "label": "candidate",
+          "manifest_sha": "cfd6d8cb6762bc5ae41a22971b425141accc3836e000bf27a085cba5762fe9d2",
+          "phase": 1
+        },
+        {
+          "bytes": 14,
+          "created_at": "2026-12-24T02:06:16.097425+00:00",
+          "files": 3,
+          "id": "<uuid:14>",
+          "label": "pre-restore",
+          "manifest_sha": "cfd6d8cb6762bc5ae41a22971b425141accc3836e000bf27a085cba5762fe9d2",
+          "phase": null
+        }
+      ],
+      "jobs": [
+        {
+          "agent": "worker",
+          "backend_session_id": "e2e-session",
+          "created_at": "2026-12-24T02:06:13.405436+00:00",
+          "failure_kind": null,
+          "finished_at": "2026-12-24T02:06:14.637130+00:00",
+          "id": "<uuid:8>",
+          "model": "fake-claude",
+          "phase": 1,
+          "started_at": "2026-12-24T02:06:13.413726+00:00",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "title": "golden · Phase 1: Code",
+          "updated_at": "2026-12-24T02:06:14.637130+00:00"
+        },
+        {
+          "agent": "worker",
+          "backend_session_id": null,
+          "created_at": "2026-12-24T02:06:14.966025+00:00",
+          "failure_kind": null,
+          "finished_at": "2026-12-24T02:06:15.106981+00:00",
+          "id": "<uuid:9>",
+          "model": "sonnet",
+          "phase": 2,
+          "started_at": "2026-12-24T02:06:14.966025+00:00",
+          "state": "succeeded",
+          "target": "host",
+          "title": "golden · Phase 2: Docs",
+          "updated_at": "2026-12-24T02:06:15.106981+00:00"
+        },
+        {
+          "agent": "review",
+          "backend_session_id": null,
+          "created_at": "2026-12-24T02:06:15.202336+00:00",
+          "failure_kind": null,
+          "finished_at": "2026-12-24T02:06:15.221308+00:00",
+          "id": "<uuid:10>",
+          "model": "sonnet",
+          "phase": 1,
+          "started_at": "2026-12-24T02:06:15.202336+00:00",
+          "state": "failed",
+          "target": "host",
+          "title": "golden · Phase 1: Code",
+          "updated_at": "2026-12-24T02:06:15.221308+00:00"
+        }
+      ],
+      "next_after": 10,
+      "posts": [
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "prompt body",
+          "created_at": "2026-12-24T02:06:12.797061+00:00",
+          "id": 1,
+          "kind": "prompt",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "note body",
+          "created_at": "2026-12-24T02:06:12.840276+00:00",
+          "id": 2,
+          "kind": "note",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "journal body",
+          "created_at": "2026-12-24T02:06:12.881780+00:00",
+          "id": 3,
+          "kind": "journal",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "review body",
+          "created_at": "2026-12-24T02:06:12.921606+00:00",
+          "id": 4,
+          "kind": "review",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "message body",
+          "created_at": "2026-12-24T02:06:12.962613+00:00",
+          "id": 5,
+          "kind": "message",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "decision body",
+          "created_at": "2026-12-24T02:06:13.006562+00:00",
+          "id": 6,
+          "kind": "decision",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "result body",
+          "created_at": "2026-12-24T02:06:13.050866+00:00",
+          "id": 7,
+          "kind": "result",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "body": "token=[REDACTED] for phase two",
+          "created_at": "2026-12-24T02:06:13.097164+00:00",
+          "id": 8,
+          "kind": "message",
+          "mentions": [
+            "all",
+            "phase:2",
+            "role:review"
+          ],
+          "phase": null
+        },
+        {
+          "author_job_id": "<uuid:8>",
+          "author_kind": "job",
+          "body": "E2E backend completed",
+          "created_at": "2026-12-24T02:06:14.638052+00:00",
+          "id": 9,
+          "kind": "result",
+          "mentions": [],
+          "phase": 1
+        },
+        {
+          "author_job_id": "<uuid:9>",
+          "author_kind": "job",
+          "body": "Phase 2 is implemented.",
+          "created_at": "2026-12-24T02:06:15.107789+00:00",
+          "id": 10,
+          "kind": "result",
+          "mentions": [],
+          "phase": 2
+        }
+      ]
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

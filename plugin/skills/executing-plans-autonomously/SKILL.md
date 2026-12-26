@@ -32,7 +32,7 @@ a hard stop. Where another skill or reference says to ask the user or to set
 | Findings remaining after the review-fix loop | Run one more fix cycle. For a blocking finding still open after it, fix it yourself and re-verify. Record each finding that stays open as debt, owner `user`, and set Quality `FAIL`. |
 | Live or smoke check hits an environment limit, mock discrepancy, or nondeterminism | Investigate. When it cannot be resolved within the repository's constraints, such as read-only checkouts or secret handling, defer it with the exact finding. |
 | `PASS_WITH_DEBT` or deferred scope awaiting sign-off | Accept it with a named owner. |
-| Executor unavailable | Switch to the next Executor per [executors.md](../coordinating-work/references/executors.md#fallback). |
+| Executor unavailable | Switch to the other Executor per [executors.md](../coordinating-work/references/executors.md#fallback). |
 | Daemon down | Start `refract serve` once as a background process, confirm `refract status`, and resume. |
 | Changed path outside every claim | When a job's ERP `FILES MODIFIED` lists it, add it to the phase claims under the claim rule, or restore it to the phase `base` when the phase does not need it. Otherwise it is a user edit: leave it, and keep it out of every review range and the end commit. |
 | Restore refused because a path changed | Keep the current files and continue. The next job starts from them. |
@@ -65,7 +65,8 @@ current phase.
 1. **Resolve target.** Use the named plan path or `<plan-slug>`, or the single
    `ACTIVE` board from `board_read(path)`. Read `PLAN.md`, `DESIGN.md` if present,
    the board state, and existing `read_first` paths. An `--executor <value>`
-   argument overrides the Executor. Reject Rigor `quick` and `reviewed`.
+   argument, `hybrid` or `external`, overrides the Executor per
+   [executors.md](../coordinating-work/references/executors.md#selection).
 2. **Reconcile.** Run Coordinator setup and job reconciliation. Resolve a
    `BLOCKED` board under the policy and continue from the current
    unfinished phase.
@@ -74,14 +75,11 @@ current phase.
    A single-phase wave runs the `executing-plans` phase steps unchanged; a
    multi-phase wave runs through `waves.md`. When a wave phase fails,
    set it `requeued` and record a `decision` post instead of blocking.
-   When the board `parallel` key is `workspaces`, run the whole plan through
-   [workspaces.md](../coordinating-work/references/workspaces.md) instead of waves; a failed phase follows its
-   Errors table, with a `decision` post.
    Track plan progress per
    [progress.md](../coordinating-work/references/progress.md).
 4. **Final audit.** After the final phase closes, check every plan acceptance
-   criterion and run every verification command on the current files. Fix
-   regressions; log unresolvable environment items as debt.
+   criterion and run the [final checks](../coordinating-work/references/checkpoints.md#final-checks).
+   Fix regressions; log unresolvable environment items as debt.
 5. **Consolidate** through the sole
    [consolidation procedure](../coordinating-work/references/checkpoints.md#consolidation).
    It owns the `DONE` status, the optional end commit, and final verification.

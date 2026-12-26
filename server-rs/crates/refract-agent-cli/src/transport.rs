@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_transport.py`: a two-pipe subprocess transport with supervised
+//! A two-pipe subprocess transport with supervised
 //! process-tree cleanup.
 
 use std::collections::BTreeMap;

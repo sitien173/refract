@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/session_ask.py`: the session ask routes. The hook routes sit behind `ask_token`.
+//! The session ask routes. The hook routes sit behind `ask_token`.
 //! The dashboard routes sit behind CSRF.
 //!
 //! No route logs question text, message text, answers, or a token.
@@ -49,7 +49,8 @@ fn unauthorized() -> Response {
     )
 }
 
-fn authorized(state: &DashboardState, request: &Req) -> bool {
+/// True when the request carries the daemon token that the plugin hooks read.
+pub(crate) fn authorized(state: &DashboardState, request: &Req) -> bool {
     let header = request.header("authorization").unwrap_or_default();
     let (scheme, supplied) = header.split_once(' ').unwrap_or((header.as_str(), ""));
     let expected = state.ask_token();
@@ -64,6 +65,15 @@ fn invalid(message: &str) -> Response {
 
 /// Read a JSON object body of at most `MAX_BODY_BYTES`.
 async fn read_object(request: &mut Req) -> Result<Map<String, Value>, Response> {
+    read_limited_object(request, NO_CHANGE).await
+}
+
+/// `read_object` for another route, whose errors say `unchanged`.
+pub(crate) async fn read_limited_object(
+    request: &mut Req,
+    unchanged: &str,
+) -> Result<Map<String, Value>, Response> {
+    let invalid = |message| api_error_unchanged(message, 400, "invalid_request", unchanged);
     let Ok(raw) = request.body_bytes().await else {
         return Err(invalid(MALFORMED_BODY));
     };
@@ -547,7 +557,8 @@ pub fn session_ask_routes_with(state: &DashboardState, wait_s: f64) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, SocketAddr};
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::*;
@@ -736,6 +747,159 @@ mod tests {
                 200,
                 json!({"items": [{"ask_id": ask_id, "request_id": "r1", "behavior": "allow"}]})
             )
+        );
+    }
+
+    /// A daemon whose channel polls do not wait, over a session-ask clock that the test moves.
+    async fn polling_daemon() -> (Harness, SocketAddr, Arc<Mutex<f64>>) {
+        let now = Arc::new(Mutex::new(0.0));
+        let clock = now.clone();
+        let harness = Harness::build(
+            ClosureDrivers::succeeding(),
+            |_| {},
+            RuntimeOptions {
+                session_ask_clock: Some(Arc::new(move || *clock.lock().unwrap())),
+                ..RuntimeOptions::default()
+            },
+            false,
+        )
+        .await;
+        let state = DashboardState::new(DashboardOptions {
+            runtime: Some(harness.runtime.clone()),
+            ask_token: ASK_TOKEN.to_owned(),
+            ..DashboardOptions::default()
+        });
+        let address = serve_as(session_ask_routes_with(&state, 0.0), None).await;
+        (harness, address, now)
+    }
+
+    async fn hook(address: SocketAddr, path: &str, body: &Value) -> Reply {
+        let bearer = format!("Bearer {ASK_TOKEN}");
+        let headers = [
+            ("Content-Type", "application/json"),
+            ("Authorization", bearer.as_str()),
+        ];
+        request(address, "POST", path, &headers, body.to_string().as_bytes()).await
+    }
+
+    async fn verdict(address: SocketAddr, ask_id: &str, verdict: &str) -> Reply {
+        let origin = format!("http://{address}");
+        let headers = [
+            ("Origin", origin.as_str()),
+            ("X-Refract-Dashboard", "1"),
+            ("Content-Type", "application/json"),
+        ];
+        let body = json!({"verdict": verdict}).to_string();
+        request(
+            address,
+            "POST",
+            &answer_path(ask_id),
+            &headers,
+            body.as_bytes(),
+        )
+        .await
+    }
+
+    async fn poll(address: SocketAddr, session: &str) -> Value {
+        let reply = hook(
+            address,
+            "/session-ask/channel",
+            &json!({"session_id": session}),
+        )
+        .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        json_of(&reply)["items"].clone()
+    }
+
+    async fn channel_reply(address: SocketAddr, session: &str, marked: bool) -> String {
+        let body = json!({"kind": "reply", "session_id": session, "cwd": "", "message": "m", "channel": marked});
+        let reply = hook(address, "/session-ask", &body).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        json_of(&reply)["id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_permission_verdict_is_taken_once_and_delivered_once_to_its_session() {
+        let (_harness, address, _now) = polling_daemon().await;
+        let body = json!({
+            "kind": "permission", "session_id": "a", "cwd": "", "request_id": "request-1",
+            "tool_name": "Bash", "description": "Run", "input_preview": "ls", "channel": true,
+        });
+        let created = hook(address, "/session-ask", &body).await;
+        assert_eq!(created.status, 200, "{}", created.body);
+        let ask_id = json_of(&created)["id"].as_str().unwrap().to_owned();
+
+        assert_eq!(verdict(address, &ask_id, "maybe").await.status, 400);
+        assert_eq!(verdict(address, &ask_id, "allow").await.status, 200);
+        assert_eq!(verdict(address, &ask_id, "deny").await.status, 409);
+        assert_eq!(verdict(address, "unknown", "allow").await.status, 404);
+
+        assert_eq!(poll(address, "b").await, json!([]));
+        assert_eq!(
+            poll(address, "a").await,
+            json!([{"ask_id": ask_id, "request_id": "request-1", "behavior": "allow"}])
+        );
+        assert_eq!(poll(address, "a").await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn an_answer_before_the_poll_reaches_only_its_session_and_only_once() {
+        let (harness, address, _now) = polling_daemon().await;
+        let ask_id = channel_reply(address, "a", true).await;
+        harness
+            .runtime
+            .session_asks
+            .send_reply(&ask_id, "answer", AnswerSource::Dashboard)
+            .unwrap();
+
+        assert_eq!(poll(address, "b").await, json!([]));
+        assert_eq!(
+            poll(address, "a").await,
+            json!([{"ask_id": ask_id, "reply": "answer", "source": "dashboard"}])
+        );
+        assert_eq!(poll(address, "a").await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_channel_poll_renews_only_the_marked_asks_of_its_own_session() {
+        let (harness, address, now) = polling_daemon().await;
+        let registry = harness.runtime.session_asks.clone();
+        for (session, marked) in [("a", true), ("b", true), ("c", false)] {
+            channel_reply(address, session, marked).await;
+        }
+        let open = || -> Vec<String> {
+            registry.sweep();
+            registry
+                .open_asks()
+                .into_iter()
+                .map(|ask| ask.session_id)
+                .collect()
+        };
+        *now.lock().unwrap() = 50.0;
+        let unauthorized = request(
+            address,
+            "POST",
+            "/session-ask/channel",
+            &[("Content-Type", "application/json")],
+            br#"{"session_id": "a"}"#,
+        )
+        .await;
+        assert_eq!(unauthorized.status, 401);
+        poll(address, "a").await;
+        *now.lock().unwrap() = 61.0;
+        assert_eq!(open(), ["a"]);
+        for moment in [100.0, 150.0] {
+            *now.lock().unwrap() = moment;
+            poll(address, "a").await;
+            assert_eq!(open(), ["a"]);
+        }
+        let ask_id = registry.open_asks()[0].id.clone();
+        registry
+            .send_reply(&ask_id, "telegram answer", AnswerSource::Telegram)
+            .unwrap();
+        assert_eq!(
+            poll(address, "a").await,
+            json!([{"ask_id": ask_id, "reply": "telegram answer", "source": "telegram"}])
         );
     }
 

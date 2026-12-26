@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/jobs.py`: projects and jobs, compare-and-set transitions, one-transaction terminal writes, listings, retention.
+//! Projects and jobs, compare-and-set transitions, one-transaction terminal writes, listings, retention.
 
 use std::io;
 use std::sync::LazyLock;
@@ -17,6 +17,7 @@ use super::{
 };
 use crate::config::utc_now;
 use crate::models::TERMINAL_STATES;
+use crate::runner::planning::dumps_unicode;
 
 pub const EMPTY_REPLY: &str = "The job returned an empty reply.";
 pub const DISMISSABLE_STATES: [&str; 3] = ["failed", "cancelled", "interrupted"];
@@ -259,6 +260,9 @@ pub struct NewHostJob {
     pub session: String,
     pub board_id: String,
     pub phase: i64,
+    /// `worker` or `review`. It also selects the phase row field that the open writes. Empty: the agent name decides,
+    /// and no phase row changes.
+    pub role: String,
 }
 
 /// The outcome that `finish` writes.
@@ -339,6 +343,28 @@ fn post_result(conn: &Transaction, job_id: &str, reply: &str) -> Result<(), Stor
                 body: result_body(job_id, reply),
                 mentions: Vec::new(),
             },
+        )?;
+    }
+    Ok(())
+}
+
+/// Put the model that the host resolved in the place of the alias, on the attempt and on the plan that `review_of` reads.
+fn set_host_model(conn: &Transaction, job_id: &str, model: &str) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE attempts SET model=?1 WHERE job_id=?2",
+        params![model, job_id],
+    )?;
+    let plan: String =
+        conn.query_row("SELECT plan_json FROM jobs WHERE id=?1", [job_id], |row| {
+            row.get(0)
+        })?;
+    if let Ok(mut plan) = serde_json::from_str::<Value>(&plan)
+        && let Some(target) = plan.pointer_mut("/targets/0/model")
+    {
+        *target = Value::from(model);
+        conn.execute(
+            "UPDATE jobs SET plan_json=?1 WHERE id=?2",
+            params![dumps_unicode(&plan), job_id],
         )?;
     }
     Ok(())
@@ -443,8 +469,9 @@ pub mod sync {
         let now = utc_now();
         conn.execute(
             "INSERT INTO jobs(id, project_id, agent, profile, session, prompt, state, plan_json, created_at, started_at, \
-             updated_at, board_id, phase, owner) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, 'host')",
+             updated_at, board_id, phase, owner, role) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, 'host', \
+             COALESCE(NULLIF(?13, ''), CASE WHEN ?3 IN ('worker', 'review') THEN ?3 END))",
             params![
                 job.job_id,
                 job.project_id,
@@ -457,7 +484,8 @@ pub mod sync {
                 now,
                 now,
                 job.board_id,
-                job.phase
+                job.phase,
+                job.role
             ],
         )?;
         Ok(())
@@ -479,18 +507,6 @@ pub mod sync {
 
     pub fn set_pgid(conn: &Transaction, job_id: &str, pgid: i64) -> Result<(), StoreError> {
         conn.execute("UPDATE jobs SET pgid=?1 WHERE id=?2", params![pgid, job_id])?;
-        Ok(())
-    }
-
-    pub fn set_workspace_root(
-        conn: &Transaction,
-        job_id: &str,
-        root: &str,
-    ) -> Result<(), StoreError> {
-        conn.execute(
-            "UPDATE jobs SET workspace_root=?1 WHERE id=?2",
-            params![root, job_id],
-        )?;
         Ok(())
     }
 
@@ -610,6 +626,7 @@ pub mod sync {
         state: &str,
         result: &str,
         error: &str,
+        model: &str,
     ) -> Result<bool, StoreError> {
         let now = utc_now();
         let changed = conn.execute(
@@ -618,6 +635,9 @@ pub mod sync {
             params![state, result, error, now, now, job_id],
         )? == 1;
         if changed {
+            if !model.is_empty() {
+                set_host_model(conn, job_id, model)?;
+            }
             questions::sync::expire_open(conn, job_id)?;
             attempts::sync::close_running(conn, job_id, state)?;
             if state == "succeeded" {
@@ -775,12 +795,12 @@ pub mod sync {
         Ok((active, recent, older))
     }
 
-    /// True when a job of the project that has no workspace is queued or running.
+    /// True when a job of the project is queued or running.
     pub fn checkout_active(conn: &Connection, project_id: &str) -> Result<bool, StoreError> {
         let row = query_row(
             conn,
             &format!(
-                "SELECT 1 FROM jobs WHERE project_id=? AND workspace_root IS NULL AND state NOT IN ({}) LIMIT 1",
+                "SELECT 1 FROM jobs WHERE project_id=? AND state NOT IN ({}) LIMIT 1",
                 terminal_sql()
             ),
             params_from_iter(
@@ -1061,14 +1081,6 @@ pub async fn set_pgid(db: &Database, job_id: &str, pgid: i64) -> Result<(), Stor
     super::write(db, move |conn| sync::set_pgid(conn, &job_id, pgid)).await
 }
 
-pub async fn set_workspace_root(db: &Database, job_id: &str, root: &str) -> Result<(), StoreError> {
-    let (job_id, root) = (job_id.to_owned(), root.to_owned());
-    super::write(db, move |conn| {
-        sync::set_workspace_root(conn, &job_id, &root)
-    })
-    .await
-}
-
 pub async fn set_dismissed(
     db: &Database,
     job_id: &str,
@@ -1097,15 +1109,17 @@ pub async fn finish_host(
     state: &str,
     result: &str,
     error: &str,
+    model: &str,
 ) -> Result<bool, StoreError> {
-    let (job_id, state, result, error) = (
+    let (job_id, state, result, error, model) = (
         job_id.to_owned(),
         state.to_owned(),
         result.to_owned(),
         error.to_owned(),
+        model.to_owned(),
     );
     super::write(db, move |conn| {
-        sync::finish_host(conn, &job_id, &state, &result, &error)
+        sync::finish_host(conn, &job_id, &state, &result, &error, &model)
     })
     .await
 }
@@ -1216,6 +1230,40 @@ mod tests {
             result: result.to_owned(),
             target: target.to_owned(),
             ..FinishJob::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_overview_queries_use_the_existing_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db_with_project(&dir).await;
+        let plans = db
+            .write(|tx| {
+                let queries = [
+                    (ACTIVE_OVERVIEW_SQL.as_str(), "jobs_state_idx"),
+                    (RECENT_FAILURES_COUNT_SQL, "jobs_state_finished_idx"),
+                    (RECENT_FAILURES_SQL.as_str(), "jobs_state_finished_idx"),
+                ];
+                let mut plans = Vec::new();
+                for (query, index) in queries {
+                    let mut explain = tx.prepare(&format!("EXPLAIN QUERY PLAN {query}"))?;
+                    for parameter in 1..=explain.parameter_count() {
+                        explain.raw_bind_parameter(parameter, 10)?;
+                    }
+                    let mut rows = explain.raw_query();
+                    let mut steps = Vec::new();
+                    while let Some(row) = rows.next()? {
+                        steps.push(row.get::<_, String>("detail")?);
+                    }
+                    plans.push((index, steps));
+                }
+                Ok::<_, rusqlite::Error>(plans)
+            })
+            .await
+            .unwrap();
+        assert_eq!(plans.len(), 3);
+        for (index, steps) in plans {
+            assert!(steps.iter().any(|step| step.contains(index)), "{steps:?}");
         }
     }
 
@@ -1665,6 +1713,7 @@ mod tests {
                     session: "wave".to_owned(),
                     board_id: board.id.clone(),
                     phase: 1,
+                    role: String::new(),
                 },
             )
             .await
@@ -1758,7 +1807,7 @@ mod tests {
         let db = db_with_project(&dir).await;
         let board = board_job(&db, "j", true).await;
         assert!(
-            finish_host(&db, "j", "succeeded", "ERP reply", "")
+            finish_host(&db, "j", "succeeded", "ERP reply", "", "")
                 .await
                 .unwrap()
         );
@@ -1774,7 +1823,7 @@ mod tests {
             ("job", Some("j"), Some(1), "ERP reply")
         );
         assert!(
-            !finish_host(&db, "j", "succeeded", "late", "")
+            !finish_host(&db, "j", "succeeded", "late", "", "")
                 .await
                 .unwrap()
         );
@@ -1795,7 +1844,7 @@ mod tests {
             };
             assert!(finish(&db, "daemon-job", state, args).await.unwrap());
             assert!(
-                finish_host(&db, "host-job", state, "partial", "stop")
+                finish_host(&db, "host-job", state, "partial", "stop", "")
                     .await
                     .unwrap()
             );
@@ -1828,7 +1877,7 @@ mod tests {
             board_job(&db, "j", host).await;
             reject_inserts(&db, "posts").await;
             let error = if host {
-                finish_host(&db, "j", "succeeded", "done", "")
+                finish_host(&db, "j", "succeeded", "done", "", "")
                     .await
                     .unwrap_err()
             } else {
@@ -1854,7 +1903,7 @@ mod tests {
             let board = board_job(&db, "j", host).await;
             let reply = "\u{e9}".repeat(LIMIT / 2 + 10);
             if host {
-                finish_host(&db, "j", "succeeded", &reply, "")
+                finish_host(&db, "j", "succeeded", &reply, "", "")
                     .await
                     .unwrap();
             } else {
@@ -2104,6 +2153,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn summaries_filter_by_state_project_and_agent_and_search_literally() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db_with_project(&dir).await;
+        for name in ["job_test_0", "job_test_1", "job_test_2"] {
+            add_job(&db, name).await;
+        }
+        sql(
+            &db,
+            "INSERT INTO projects(id, root, created_at) VALUES ('p2', '/p2', 'now');
+             UPDATE jobs SET state='running' WHERE id='job_test_0';
+             UPDATE jobs SET project_id='p2' WHERE id='job_test_2';
+             UPDATE jobs SET agent='worker' WHERE id='job_test_1'",
+        )
+        .await;
+        let some = |value: &str| Some(value.to_owned());
+        for (filter, expected) in [
+            (
+                SummaryFilter {
+                    state: some("running"),
+                    ..SummaryFilter::default()
+                },
+                vec!["job_test_0"],
+            ),
+            (
+                SummaryFilter {
+                    project_id: some("p2"),
+                    ..SummaryFilter::default()
+                },
+                vec!["job_test_2"],
+            ),
+            (
+                SummaryFilter {
+                    agent: some("advise"),
+                    ..SummaryFilter::default()
+                },
+                vec!["job_test_0", "job_test_2"],
+            ),
+            (
+                SummaryFilter {
+                    q: some("_test_"),
+                    ..SummaryFilter::default()
+                },
+                vec!["job_test_0", "job_test_1", "job_test_2"],
+            ),
+            // As a wildcard, the underscore would match "job".
+            (
+                SummaryFilter {
+                    q: some("jo_"),
+                    ..SummaryFilter::default()
+                },
+                Vec::new(),
+            ),
+        ] {
+            let (page, _) = summaries(&db, filter).await.unwrap();
+            let mut ids: Vec<String> = page.iter().map(|row| text(row, "id")).collect();
+            ids.sort();
+            assert_eq!(ids, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn summaries_reject_bad_arguments() {
         let dir = tempfile::tempdir().unwrap();
         let db = db_with_project(&dir).await;
@@ -2239,10 +2349,7 @@ mod tests {
         assert_eq!((active.len(), recent.len(), older), (2, 1, 1));
         assert_eq!(for_project(&db, "p").await.unwrap().len(), 4);
         assert!(checkout_active(&db, "p").await.unwrap());
-        set_workspace_root(&db, "q1", "/w").await.unwrap();
-        set_workspace_root(&db, "r1", "/w").await.unwrap();
         set_pgid(&db, "r1", 42).await.unwrap();
-        assert!(!checkout_active(&db, "p").await.unwrap());
         assert_eq!(record(&db, "r1").await["pgid"], json!(42));
         let options = filter_options(&db).await.unwrap();
         assert_eq!(

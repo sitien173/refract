@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/schema.py`: schema v12 with one DDL, `initialize` for a fresh file, the v1 to v11 migrations, and `.bak` retire for other versions.
+//! Schema v12 with one DDL, `initialize` for a fresh file, the v1 to v11 migrations, and `.bak` retire for other versions.
 
 use std::fs;
 use std::path::Path;
@@ -11,19 +11,20 @@ use serde_json::Value;
 
 use super::StoreError;
 use super::board_schema::{
-    BOARD_DDL, BOARD_DDL_V8, JOB_BOARD_COLUMNS, JOB_OWNER_COLUMN, JOB_SESSION_KEY_COLUMN,
-    JOB_WORKSPACE_ROOT_COLUMN, in_list,
+    BOARD_DDL, BOARD_DDL_V8, JOB_BOARD_COLUMNS, JOB_OWNER_COLUMN, JOB_ROLE_COLUMN,
+    JOB_SESSION_KEY_COLUMN, in_list,
 };
 use super::schema_support::{backup_files, python_json_dumps, python_repr};
 use super::schema_v9::migrate_v8_to_v9;
 use super::schema_v11::migrate_v10_to_v11;
 use super::schema_v12::migrate_v11_to_v12;
+use super::schema_v13::migrate_v12_to_v13;
 use crate::models::{FAILURE_KINDS, JobState};
 
 pub use super::schema_support::{SIDECARS, utc_now};
 
 /// The schema version that this store writes. The Rust store never writes a higher one.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 pub const ATTEMPT_REASONS: [&str; 5] = ["initial", "retry", "fresh_session", "fallback", "resume"];
 pub const QUESTION_STATES: [&str; 3] = ["open", "answered", "expired"];
 const PROBE_RETRY_DELAY: Duration = Duration::from_millis(50);
@@ -88,8 +89,8 @@ pub static DDL: LazyLock<String> = LazyLock::new(|| {
     let failure_kinds = in_list(&FAILURE_KINDS);
     let question_states = in_list(&QUESTION_STATES);
     let owner = &*JOB_OWNER_COLUMN;
-    let workspace_root = JOB_WORKSPACE_ROOT_COLUMN;
     let session_key = JOB_SESSION_KEY_COLUMN;
+    let role = JOB_ROLE_COLUMN;
     let attempts = &*ATTEMPTS_DDL;
     let board = BOARD_DDL.join(";\n");
     format!(
@@ -127,8 +128,8 @@ CREATE TABLE jobs (
     board_id TEXT,
     phase INTEGER,
     {owner},
-    {workspace_root},
-    {session_key}
+    {session_key},
+    {role}
 );
 {attempts};
 CREATE TABLE questions (
@@ -184,13 +185,13 @@ steps, reasoning";
 
 type Migration = fn(&Path) -> Result<(), StoreError>;
 
-/// Make `path` a schema v12 database. Migrate v1 to v11 in place, or retire any other user version.
+/// Make `path` a schema v13 database. Migrate v1 to v12 in place, or retire any other user version.
 pub fn initialize(path: &Path) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let version = probe_version(path)?;
-    let migrations: [Migration; 11] = [
+    let migrations: [Migration; 12] = [
         migrate_v1_to_v2,
         migrate_v2_to_v3,
         migrate_v3_to_v4,
@@ -202,6 +203,7 @@ pub fn initialize(path: &Path) -> Result<(), StoreError> {
         migrate_v9_to_v10,
         migrate_v10_to_v11,
         migrate_v11_to_v12,
+        migrate_v12_to_v13,
     ];
     match version {
         Some(version) if (1..SCHEMA_VERSION).contains(&version) => {
@@ -303,10 +305,18 @@ fn probe_scratch_copy(path: &Path) -> Result<i64, StoreError> {
 
 /// Back up the database and its -wal and -shm to `<name>.<version>.bak*`, then unlink the originals.
 fn retire(path: &Path, version: i64) -> Result<(), StoreError> {
+    retire_with(path, version, &|name| fs::remove_file(name))
+}
+
+fn retire_with(
+    path: &Path,
+    version: i64,
+    remove: &dyn Fn(&str) -> std::io::Result<()>,
+) -> Result<(), StoreError> {
     let (backup, present) = backup_files(path, version)?;
     // A crash between unlinks leaves the main file beside a complete durable backup. A later backup of it loses nothing.
     for suffix in present.iter().rev() {
-        fs::remove_file(format!("{}{suffix}", path.display()))?;
+        remove(&format!("{}{suffix}", path.display()))?;
     }
     tracing::warn!(
         event = "database.retired",
@@ -581,7 +591,7 @@ pub(crate) mod testing {
             .unwrap()
     }
 
-    /// A database at schema 12 with foreign keys on, like a pool connection.
+    /// A database at schema 13 with foreign keys on, like a pool connection.
     pub(crate) fn fresh(dir: &Path) -> Connection {
         let path = dir.join("refract.db");
         initialize(&path).unwrap();
@@ -850,10 +860,11 @@ mod tests {
     use std::fs;
     use std::io;
 
+    use super::super::schema_support::{SIDECARS, SYNCED_DIRECTORIES};
     use super::testing::*;
     use super::*;
 
-    const CURRENT_TABLES: [&str; 17] = [
+    const CURRENT_TABLES: [&str; 15] = [
         "attempts",
         "backend_sessions",
         "board_debt",
@@ -866,11 +877,9 @@ mod tests {
         "phases",
         "posts",
         "projects",
-        "pulls",
         "questions",
         "session_routes",
         "target_health",
-        "workspaces",
     ];
 
     fn current_tables() -> std::collections::BTreeSet<String> {
@@ -904,41 +913,10 @@ mod tests {
     }
 
     #[test]
-    fn rust_created_ddl_equals_the_frozen_schema12_sql() {
+    fn fresh_database_is_schema_v13_with_the_current_columns() {
         let dir = tempfile::tempdir().unwrap();
         let connection = fresh(dir.path());
-        let mut statement = connection
-            .prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid")
-            .unwrap();
-        let actual: Vec<String> = statement
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        let frozen = include_str!("../../../../../server/tests/e2e/schema12.sql");
-        let body: String = frozen
-            .lines()
-            .filter(|line| !line.starts_with("--"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let mut expected: Vec<String> = body
-            .split(";\n")
-            .map(|statement| statement.trim().trim_end_matches(';').to_string())
-            .filter(|statement| !statement.is_empty())
-            .collect();
-        assert_eq!(expected.pop().as_deref(), Some("PRAGMA user_version = 12"));
-        assert_eq!(actual.len(), expected.len());
-        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
-            assert_eq!(actual, expected, "statement {index} differs");
-        }
-        assert_eq!(count(&connection, "PRAGMA user_version"), SCHEMA_VERSION);
-    }
-
-    #[test]
-    fn fresh_database_is_schema_v12_with_the_current_columns() {
-        let dir = tempfile::tempdir().unwrap();
-        let connection = fresh(dir.path());
-        assert_eq!(count(&connection, "PRAGMA user_version"), 12);
+        assert_eq!(count(&connection, "PRAGMA user_version"), 13);
         assert_eq!(count(&connection, "PRAGMA foreign_keys"), 1);
         assert_eq!(tables(&connection), current_tables());
         assert_eq!(
@@ -946,23 +924,11 @@ mod tests {
             ("INTEGER".to_string(), 1, Some("0".to_string()))
         );
         assert_eq!(
-            column(&connection, "jobs", "workspace_root"),
-            ("TEXT".to_string(), 0, None)
-        );
-        assert_eq!(
             column(&connection, "jobs", "session_key"),
             ("TEXT".to_string(), 0, None)
         );
         assert_eq!(
-            column(&connection, "checkpoints", "source"),
-            ("TEXT".to_string(), 1, Some("'checkout'".to_string()))
-        );
-        assert_eq!(
-            column_infos(&connection, "checkpoints").last().unwrap().0,
-            "paths"
-        );
-        assert_eq!(
-            column(&connection, "checkpoints", "paths"),
+            column(&connection, "jobs", "role"),
             ("TEXT".to_string(), 0, None)
         );
         let names = |table: &str| -> Vec<String> {
@@ -971,29 +937,6 @@ mod tests {
                 .map(|info| info.0)
                 .collect()
         };
-        assert_eq!(
-            names("workspaces"),
-            [
-                "id",
-                "board_id",
-                "phase",
-                "root",
-                "base_checkpoint",
-                "state",
-                "created_at",
-                "updated_at"
-            ]
-        );
-        assert_eq!(
-            names("pulls"),
-            [
-                "board_id",
-                "consumer_phase",
-                "producer_phase",
-                "checkpoint_id",
-                "created_at"
-            ]
-        );
         assert_eq!(
             column(&connection, "attempts", "steps"),
             ("TEXT".to_string(), 0, None)
@@ -1029,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn initialize_keeps_a_v12_database_and_makes_no_backup() {
+    fn initialize_keeps_a_v13_database_and_makes_no_backup() {
         let dir = tempfile::tempdir().unwrap();
         let connection = fresh(dir.path());
         connection
@@ -1178,88 +1121,8 @@ mod tests {
     }
 
     #[test]
-    fn v11_checks_accept_handoff_waiting_accepted_workspace_states_and_checkpoint_source() {
-        let dir = tempfile::tempdir().unwrap();
-        let connection = fresh(dir.path());
-        seed_job(&connection, "j", "queued");
-        seed_board(&connection);
-        insert_post(&connection, "handoff", Some("j")).unwrap();
-        for status in ["waiting", "accepted"] {
-            connection
-                .execute_batch(&format!(
-                    "UPDATE phases SET status = '{status}' WHERE board_id = 'b' AND number = 1"
-                ))
-                .unwrap();
-        }
-        assert_rejected(
-            &connection,
-            "UPDATE phases SET status = 'bogus' WHERE board_id = 'b' AND number = 1",
-            "CHECK",
-        );
-        connection
-            .execute_batch("UPDATE jobs SET workspace_root = '/ws/a' WHERE id = 'j'")
-            .unwrap();
-        let root: String = connection
-            .query_row(
-                "SELECT workspace_root FROM jobs WHERE id = 'j'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(root, "/ws/a");
-        connection
-            .execute_batch("INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at) VALUES ('c0', 'b', 1, 'base', 'sha', 1, 2, 't0')")
-            .unwrap();
-        let source: String = connection
-            .query_row(
-                "SELECT source FROM checkpoints WHERE id = 'c0'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(source, "checkout");
-        let insert_checkpoint = |id: &str, source: &str| {
-            format!(
-                "INSERT INTO checkpoints(id, board_id, phase, label, manifest_sha, files, bytes, created_at, source) VALUES ('{id}', 'b', 1, 'handoff', 'sha', 1, 2, 't1', '{source}')"
-            )
-        };
-        connection
-            .execute_batch(&insert_checkpoint("c1", "workspace"))
-            .unwrap();
-        assert_rejected(&connection, &insert_checkpoint("c2", "other"), "CHECK");
-        let insert_workspace = |id: &str, state: &str| {
-            format!(
-                "INSERT INTO workspaces(id, board_id, phase, root, base_checkpoint, state, created_at, updated_at) VALUES ('{id}', 'b', 1, '/ws/1', 'c0', '{state}', 't0', 't0')"
-            )
-        };
-        for state in ["creating", "ready", "failed", "removing", "removed"] {
-            connection
-                .execute_batch("DELETE FROM workspaces WHERE id = 'w1'")
-                .unwrap();
-            connection
-                .execute_batch(&insert_workspace("w1", state))
-                .unwrap();
-        }
-        assert_rejected(&connection, &insert_workspace("w2", "bogus"), "CHECK");
-        assert_rejected(&connection, &insert_workspace("w2", "creating"), "UNIQUE");
-        connection
-            .execute_batch(
-                "INSERT INTO phases(board_id, number, updated_at) VALUES ('b', 2, 'now')",
-            )
-            .unwrap();
-        connection
-            .execute_batch("INSERT INTO pulls(board_id, consumer_phase, producer_phase, checkpoint_id, created_at) VALUES ('b', 2, 1, 'c1', 't2')")
-            .unwrap();
-        connection
-            .execute_batch("DELETE FROM boards WHERE id = 'b'")
-            .unwrap();
-        assert_eq!(count(&connection, "SELECT COUNT(*) FROM workspaces"), 0);
-        assert_eq!(count(&connection, "SELECT COUNT(*) FROM pulls"), 0);
-    }
-
-    #[test]
     fn other_user_versions_are_renamed_with_wal_and_shm() {
-        for version in [21, 13, 0] {
+        for version in [21, 14, 0] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("refract.db");
             make_legacy(&path, version, true);
@@ -1530,7 +1393,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_database_migrates_to_v12_like_python_with_backups_and_every_row_kept() {
+    fn v1_database_migrates_to_v13_like_python_with_backups_and_every_row_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("refract.db");
         load_fixture(&path, V1_FIXTURE);
@@ -1556,7 +1419,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_v1_to_v2_alone_writes_version_2_and_initialize_resumes_to_v12() {
+    fn migrate_v1_to_v2_alone_writes_version_2_and_initialize_resumes_to_v13() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("refract.db");
         load_fixture(&path, V1_FIXTURE);
@@ -1635,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    fn v9_database_migrates_to_v12_like_python_and_adds_null_backend_session_ids() {
+    fn v9_database_migrates_to_v13_like_python_and_adds_null_backend_session_ids() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("refract.db");
         load_fixture(&path, V9_FIXTURE);
@@ -1694,14 +1557,345 @@ mod tests {
     }
 
     #[test]
-    fn initialize_never_writes_a_version_above_12() {
+    fn initialize_never_writes_a_version_above_13() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("refract.db");
-        make_legacy(&path, 13, false);
+        make_legacy(&path, 14, false);
         initialize(&path).unwrap();
-        assert_eq!(user_version(&path), 12);
-        assert_eq!(SCHEMA_VERSION, 12);
-        assert_eq!(user_version(&dir.path().join("refract.db.13.bak")), 13);
+        assert_eq!(user_version(&path), 13);
+        assert_eq!(SCHEMA_VERSION, 13);
+        assert_eq!(user_version(&dir.path().join("refract.db.14.bak")), 14);
+    }
+
+    const MIGRATION_STEPS: [Migration; 6] = [
+        migrate_v1_to_v2,
+        migrate_v2_to_v3,
+        migrate_v3_to_v4,
+        migrate_v4_to_v5,
+        migrate_v5_to_v6,
+        migrate_v6_to_v7,
+    ];
+
+    fn execute(path: &Path, sql: &str) {
+        Connection::open(path).unwrap().execute_batch(sql).unwrap();
+    }
+
+    /// A populated database at schema `version` (2 to 7), made by the earlier steps from the v1 fixture. With `wal`, its
+    /// -wal and -shm are beside it.
+    fn make_version(path: &Path, version: i64, wal: bool) {
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("refract.db");
+        load_fixture(&source, V1_FIXTURE);
+        for step in &MIGRATION_STEPS[..version as usize - 1] {
+            step(&source).unwrap();
+        }
+        let reason = if version >= 5 { "resume" } else { "fallback" };
+        execute(
+            &source,
+            &format!(
+                "INSERT INTO attempts(id, job_id, seq, reason, target, state, started_at) \
+                 VALUES (11, 'j1', 2, '{reason}', 't2', 'failed', 'now');
+                 INSERT INTO questions(id, job_id, attempt_id, text, state, asked_at) \
+                 VALUES (21, 'j1', 11, 'again?', 'open', 'now'), (22, 'j1', NULL, 'alone?', 'open', 'now')"
+            ),
+        );
+        if version >= 3 {
+            execute(&source, "UPDATE attempts SET steps = '[1]' WHERE id = 10");
+        }
+        if version >= 4 {
+            execute(
+                &source,
+                "UPDATE attempts SET reasoning = 'high' WHERE id = 10",
+            );
+        }
+        if version >= 6 {
+            execute(&source, "UPDATE jobs SET dismissed = 1 WHERE id = 'j1'");
+        }
+        if !wal {
+            fs::copy(&source, path).unwrap();
+            return;
+        }
+        let connection = Connection::open(&source).unwrap();
+        connection
+            .query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+            .unwrap();
+        connection
+            .execute_batch("UPDATE projects SET created_at = 'wal'")
+            .unwrap();
+        for suffix in SIDECARS {
+            fs::copy(
+                format!("{}{suffix}", source.display()),
+                format!("{}{suffix}", path.display()),
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn every_older_database_migrates_from_its_own_version_with_backups_and_rows_kept() {
+        for version in 2..=7 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("refract.db");
+            make_version(&path, version, true);
+            let before =
+                SIDECARS.map(|suffix| digest(Path::new(&format!("{}{suffix}", path.display()))));
+            initialize(&path).unwrap();
+
+            let backup = dir.path().join(format!("refract.db.{version}.bak"));
+            for (suffix, expected) in SIDECARS.iter().zip(&before) {
+                let copy = format!("{}{suffix}", backup.display());
+                assert_eq!(&digest(Path::new(&copy)), expected, "v{version} {suffix}");
+            }
+            for later in version + 1..SCHEMA_VERSION {
+                let next = dir.path().join(format!("refract.db.{later}.bak"));
+                assert_eq!(user_version(&next), later, "from v{version}");
+            }
+            assert_eq!(user_version(&backup), version);
+            assert_eq!(user_version(&path), SCHEMA_VERSION);
+            assert_matches_fresh_schema(&path);
+
+            let old = Connection::open(&backup).unwrap();
+            let new = Connection::open(&path).unwrap();
+            assert_eq!(tables(&new), current_tables());
+            for table in [
+                "projects",
+                "jobs",
+                "attempts",
+                "questions",
+                "session_routes",
+                "backend_sessions",
+                "target_health",
+            ] {
+                let names: Vec<String> = column_infos(&old, table)
+                    .into_iter()
+                    .map(|info| info.0)
+                    .collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let from = format!("{table} ORDER BY rowid");
+                let kept = rows(&old, &names, &from);
+                assert!(!kept.is_empty(), "v{version} {table}");
+                assert_eq!(rows(&new, &names, &from), kept, "v{version} {table}");
+            }
+            let dismissed = i64::from(version >= 6);
+            assert_eq!(count(&new, "SELECT SUM(dismissed) FROM jobs"), dismissed);
+            assert_eq!(
+                count(
+                    &new,
+                    "SELECT COUNT(*) FROM attempts WHERE new_session IS NULL AND backend_session_id IS NULL"
+                ),
+                2
+            );
+            assert_eq!(
+                count(
+                    &new,
+                    "SELECT COUNT(*) FROM jobs WHERE owner = 'daemon' AND board_id IS NULL AND phase IS NULL \
+                     AND session_key IS NULL AND role IS NULL"
+                ),
+                4
+            );
+            assert_eq!(
+                super::super::schema_v9::foreign_key_violations(&new).unwrap(),
+                0
+            );
+            assert_rejected(
+                &new,
+                "UPDATE jobs SET dismissed = 2 WHERE id = 'j1'",
+                "CHECK",
+            );
+            for value in ["NULL", "0", "1"] {
+                new.execute_batch(&format!(
+                    "UPDATE attempts SET new_session = {value} WHERE id = 10"
+                ))
+                .unwrap();
+            }
+            assert_rejected(
+                &new,
+                "UPDATE attempts SET new_session = 2 WHERE id = 10",
+                "CHECK",
+            );
+            new.execute_batch("UPDATE attempts SET reason = 'resume' WHERE id = 10")
+                .unwrap();
+            assert_rejected(
+                &new,
+                "UPDATE attempts SET reason = 'bogus' WHERE id = 10",
+                "CHECK",
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_migration_from_any_older_version_rolls_back_and_names_the_backup() {
+        let breakers = [
+            (2, "ALTER TABLE attempts ADD COLUMN steps TEXT"),
+            (
+                3,
+                "ALTER TABLE attempts ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''",
+            ),
+            // The v5 CHECK rejects this row, so the copy into the new attempts table fails after the drop.
+            (
+                4,
+                "PRAGMA ignore_check_constraints=ON; UPDATE attempts SET reason = 'bogus' WHERE id = 11",
+            ),
+            (
+                5,
+                "ALTER TABLE jobs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0",
+            ),
+            (6, "ALTER TABLE attempts ADD COLUMN new_session INTEGER"),
+            (7, "CREATE TABLE boards (id TEXT)"),
+        ];
+        for (version, breaker) in breakers {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("refract.db");
+            make_version(&path, version, false);
+            execute(&path, breaker);
+            let before = digest(&path);
+            let error = initialize(&path).unwrap_err();
+            assert!(matches!(error, StoreError::Migration { .. }), "{error}");
+            let name = format!("refract.db.{version}.bak");
+            assert!(error.to_string().contains(&name), "{error}");
+            assert_eq!(digest(&path), before, "v{version}");
+            assert!(dir.path().join(name).exists());
+            assert_eq!(user_version(&path), version);
+            let connection = Connection::open(&path).unwrap();
+            assert_eq!(count(&connection, "SELECT COUNT(*) FROM attempts"), 2);
+            assert_eq!(
+                count(
+                    &connection,
+                    "SELECT attempt_id FROM questions WHERE id = 20"
+                ),
+                10
+            );
+            if version == 2 {
+                for table in ["cards", "card_jobs", "card_moves"] {
+                    let sql = format!("SELECT COUNT(*) FROM {table}");
+                    assert_eq!(count(&connection, &sql), 1, "{table}");
+                }
+            }
+            if version == 7 {
+                assert!(
+                    column_infos(&connection, "jobs")
+                        .iter()
+                        .all(|info| info.0 != "board_id")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn migrate_v7_to_v8_alone_gives_the_frozen_v8_board_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        make_version(&path, 7, false);
+        let old_names: Vec<String> = column_infos(&Connection::open(&path).unwrap(), "jobs")
+            .into_iter()
+            .map(|info| info.0)
+            .collect();
+        let old_names: Vec<&str> = old_names.iter().map(String::as_str).collect();
+        let old_jobs = rows(&Connection::open(&path).unwrap(), &old_names, "jobs");
+        let before = digest(&path);
+        migrate_v7_to_v8(&path).unwrap();
+
+        assert_eq!(digest(&dir.path().join("refract.db.7.bak")), before);
+        assert_eq!(user_version(&path), 8);
+        let connection = Connection::open(&path).unwrap();
+        let mut expected = current_tables();
+        expected.remove("board_debt");
+        assert_eq!(tables(&connection), expected);
+        let names = |table: &str| -> Vec<String> {
+            column_infos(&connection, table)
+                .into_iter()
+                .map(|info| info.0)
+                .collect()
+        };
+        assert!(names("jobs").ends_with(&["board_id".to_string(), "phase".to_string()]));
+        for (table, column) in [
+            ("jobs", "owner"),
+            ("jobs", "workspace_root"),
+            ("phases", "summary"),
+            ("checkpoints", "source"),
+        ] {
+            assert!(!names(table).contains(&column.to_string()), "{column}");
+        }
+        assert_eq!(rows(&connection, &old_names, "jobs"), old_jobs);
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT COUNT(*) FROM jobs WHERE board_id IS NULL AND phase IS NULL"
+            ),
+            4
+        );
+        assert_eq!(
+            super::super::schema_v9::foreign_key_violations(&connection).unwrap(),
+            0
+        );
+        connection
+            .execute_batch(
+                "INSERT INTO boards(id, project_id, slug, status, created_at, updated_at) \
+                 VALUES ('b', 'p1', 's', 'ACTIVE', 'now', 'now')",
+            )
+            .unwrap();
+        assert_rejected(
+            &connection,
+            "INSERT INTO posts(board_id, author_kind, kind, body, created_at) VALUES ('b', 'job', 'result', 'x', 'now')",
+            "CHECK",
+        );
+        for status in ["waiting", "accepted"] {
+            assert_rejected(
+                &connection,
+                &format!(
+                    "INSERT INTO phases(board_id, number, status, updated_at) VALUES ('b', 1, '{status}', 'now')"
+                ),
+                "CHECK",
+            );
+        }
+    }
+
+    #[test]
+    fn retire_keeps_a_complete_backup_set_when_the_main_file_cannot_be_unlinked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        make_legacy(&path, 21, true);
+        let before =
+            SIDECARS.map(|suffix| digest(Path::new(&format!("{}{suffix}", path.display()))));
+        let main = path.display().to_string();
+        let error = retire_with(&path, 21, &|name| {
+            if name == main {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "locked"));
+            }
+            fs::remove_file(name)
+        })
+        .unwrap_err();
+        assert!(matches!(error, StoreError::Io(_)), "{error}");
+        let backup = format!("{main}.21.bak");
+        for (suffix, expected) in SIDECARS.iter().zip(&before) {
+            assert_eq!(&digest(Path::new(&format!("{backup}{suffix}"))), expected);
+        }
+        assert_eq!(digest(&path), before[0]);
+        assert!(!Path::new(&format!("{main}-wal")).exists());
+        assert!(!Path::new(&format!("{main}-shm")).exists());
+    }
+
+    #[test]
+    fn retire_syncs_the_directory_after_the_backups_and_before_any_unlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        make_legacy(&path, 21, true);
+        SYNCED_DIRECTORIES.with_borrow_mut(Vec::clear);
+        let unlinks = Cell::new(0);
+        retire_with(&path, 21, &|name| {
+            SYNCED_DIRECTORIES.with_borrow(|synced| assert_eq!(synced, &[dir.path()]));
+            for suffix in SIDECARS {
+                assert!(
+                    dir.path()
+                        .join(format!("refract.db.21.bak{suffix}"))
+                        .exists()
+                );
+            }
+            unlinks.set(unlinks.get() + 1);
+            fs::remove_file(name)
+        })
+        .unwrap();
+        assert_eq!(unlinks.get(), 3);
     }
 }
 
@@ -1845,7 +2039,7 @@ PRAGMA user_version = 1;
 "####;
 
 #[cfg(test)]
-pub(crate) const V1_EXPECTED: &str = r####"user_version=12
+pub(crate) const V1_EXPECTED: &str = r####"user_version=13
 [table attempts attempts]
 CREATE TABLE attempts (
     id INTEGER PRIMARY KEY,
@@ -1924,7 +2118,7 @@ CREATE TABLE checkpoints (
     files INTEGER NOT NULL CHECK (files >= 0),
     bytes INTEGER NOT NULL CHECK (bytes >= 0),
     created_at TEXT NOT NULL
-, source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ('checkout', 'workspace')), paths TEXT)
+)
 [index checkpoints_board_idx checkpoints]
 CREATE INDEX checkpoints_board_idx ON checkpoints(board_id, created_at)
 [table claims claims]
@@ -1961,7 +2155,7 @@ CREATE TABLE jobs (
         started_at TEXT,
         finished_at TEXT,
         updated_at TEXT NOT NULL
-    , dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)), board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), workspace_root TEXT, session_key TEXT)
+    , dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)), board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), session_key TEXT, role TEXT CHECK (role IS NULL OR role IN ('worker', 'review')))
 [index jobs_project_idx jobs]
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at)
 [index jobs_state_finished_idx jobs]
@@ -1981,7 +2175,7 @@ CREATE TABLE phases (
     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number >= 1),
     title TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued', 'waiting', 'accepted')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued')),
     files_json TEXT NOT NULL DEFAULT '[]',
     depends_json TEXT NOT NULL DEFAULT '[]',
     base_checkpoint TEXT,
@@ -2001,7 +2195,7 @@ CREATE TABLE posts (
     phase INTEGER,
     author_kind TEXT NOT NULL CHECK (author_kind IN ('coordinator', 'job', 'user')),
     author_job_id TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer', 'handoff')),
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer')),
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
 )
@@ -2015,17 +2209,6 @@ CREATE TABLE projects (
         root TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL
     )
-[table pulls pulls]
-CREATE TABLE pulls (
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    consumer_phase INTEGER NOT NULL,
-    producer_phase INTEGER NOT NULL,
-    checkpoint_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (board_id, consumer_phase, producer_phase),
-    FOREIGN KEY (board_id, consumer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE,
-    FOREIGN KEY (board_id, producer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 [table questions questions]
 CREATE TABLE questions (
         id INTEGER PRIMARY KEY,
@@ -2072,15 +2255,9 @@ CREATE TABLE session_routes (
 <null>
 [index sqlite_autoindex_projects_2 projects]
 <null>
-[index sqlite_autoindex_pulls_1 pulls]
-<null>
 [index sqlite_autoindex_session_routes_1 session_routes]
 <null>
 [index sqlite_autoindex_target_health_1 target_health]
-<null>
-[index sqlite_autoindex_workspaces_1 workspaces]
-<null>
-[index sqlite_autoindex_workspaces_2 workspaces]
 <null>
 [table target_health target_health]
 CREATE TABLE target_health (
@@ -2091,19 +2268,6 @@ CREATE TABLE target_health (
         cooldown_s INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_s >= 0),
         probe_job_id TEXT NOT NULL DEFAULT ''
     )
-[table workspaces workspaces]
-CREATE TABLE workspaces (
-    id TEXT PRIMARY KEY,
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    phase INTEGER NOT NULL,
-    root TEXT NOT NULL,
-    base_checkpoint TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('creating', 'ready', 'failed', 'removing', 'removed')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (board_id, phase),
-    FOREIGN KEY (board_id, phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 table attempts
 10|'j1'|1|'initial'|'t1'|'claude'|'m1'|'succeeded'|NULL|0|'now'|NULL|120|NULL|NULL|42|NULL|NULL|NULL|NULL|''|NULL|NULL
 table backend_sessions
@@ -2126,7 +2290,6 @@ table phases
 table posts
 table projects
 'p1'|'/repo'|'now'
-table pulls
 table questions
 20|'j1'|10|'proceed?'|'answered'|'yes'|'now'|'later'
 table session_routes
@@ -2136,7 +2299,6 @@ table session_routes
 'p1'|'s1'|'general'|'t1'|'now'
 table target_health
 't1'|2|'2030-01-01T00:00:00Z'|'2026-01-01T00:00:00Z'|60|'j1'
-table workspaces
 "####;
 
 #[cfg(test)]
@@ -2342,7 +2504,7 @@ PRAGMA user_version = 9;
 "####;
 
 #[cfg(test)]
-pub(crate) const V9_EXPECTED: &str = r####"user_version=12
+pub(crate) const V9_EXPECTED: &str = r####"user_version=13
 [table attempts attempts]
 CREATE TABLE attempts (
         id INTEGER PRIMARY KEY,
@@ -2421,7 +2583,7 @@ CREATE TABLE checkpoints (
     files INTEGER NOT NULL CHECK (files >= 0),
     bytes INTEGER NOT NULL CHECK (bytes >= 0),
     created_at TEXT NOT NULL
-, source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ('checkout', 'workspace')), paths TEXT)
+)
 [index checkpoints_board_idx checkpoints]
 CREATE INDEX checkpoints_board_idx ON checkpoints(board_id, created_at)
 [table claims claims]
@@ -2459,7 +2621,7 @@ CREATE TABLE jobs (
         finished_at TEXT,
         updated_at TEXT NOT NULL,
         dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1))
-    , board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), workspace_root TEXT, session_key TEXT)
+    , board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), session_key TEXT, role TEXT CHECK (role IS NULL OR role IN ('worker', 'review')))
 [index jobs_project_idx jobs]
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at)
 [index jobs_state_finished_idx jobs]
@@ -2479,7 +2641,7 @@ CREATE TABLE phases (
     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number >= 1),
     title TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued', 'waiting', 'accepted')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued')),
     files_json TEXT NOT NULL DEFAULT '[]',
     depends_json TEXT NOT NULL DEFAULT '[]',
     base_checkpoint TEXT,
@@ -2499,7 +2661,7 @@ CREATE TABLE posts (
     phase INTEGER,
     author_kind TEXT NOT NULL CHECK (author_kind IN ('coordinator', 'job', 'user')),
     author_job_id TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer', 'handoff')),
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer')),
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
 )
@@ -2513,17 +2675,6 @@ CREATE TABLE projects (
         root TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL
     )
-[table pulls pulls]
-CREATE TABLE pulls (
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    consumer_phase INTEGER NOT NULL,
-    producer_phase INTEGER NOT NULL,
-    checkpoint_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (board_id, consumer_phase, producer_phase),
-    FOREIGN KEY (board_id, consumer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE,
-    FOREIGN KEY (board_id, producer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 [table questions questions]
 CREATE TABLE questions (
         id INTEGER PRIMARY KEY,
@@ -2570,15 +2721,9 @@ CREATE TABLE session_routes (
 <null>
 [index sqlite_autoindex_projects_2 projects]
 <null>
-[index sqlite_autoindex_pulls_1 pulls]
-<null>
 [index sqlite_autoindex_session_routes_1 session_routes]
 <null>
 [index sqlite_autoindex_target_health_1 target_health]
-<null>
-[index sqlite_autoindex_workspaces_1 workspaces]
-<null>
-[index sqlite_autoindex_workspaces_2 workspaces]
 <null>
 [table target_health target_health]
 CREATE TABLE target_health (
@@ -2589,19 +2734,6 @@ CREATE TABLE target_health (
         cooldown_s INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_s >= 0),
         probe_job_id TEXT NOT NULL DEFAULT ''
     )
-[table workspaces workspaces]
-CREATE TABLE workspaces (
-    id TEXT PRIMARY KEY,
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    phase INTEGER NOT NULL,
-    root TEXT NOT NULL,
-    base_checkpoint TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('creating', 'ready', 'failed', 'removing', 'removed')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (board_id, phase),
-    FOREIGN KEY (board_id, phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 table attempts
 10|'j1'|1|'initial'|'t1'|'claude'|'m1'|'failed'|NULL|0|'now'|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|'high'|NULL|NULL
 11|'j1'|2|'resume'|'t1'|'claude'|'m1'|'failed'|NULL|0|'now'|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|''|NULL|NULL
@@ -2616,7 +2748,7 @@ table boards
 'b1'|'p1'|'plan'|'ACTIVE'|4|'{"current_phase": 2, "next_action": "review phase 2"}'|'t0'|'t1'
 'b2'|'p1'|'other'|'ACTIVE'|4|'{"next_action": "idle"}'|'t0'|'t1'
 table checkpoints
-'c1'|'b1'|1|'base'|'sha'|1|2|'t1'|'checkout'|NULL
+'c1'|'b1'|1|'base'|'sha'|1|2|'t1'
 table claims
 'b1'|1|'src/a.py'|'src/a.py'
 table jobs
@@ -2639,10 +2771,8 @@ table posts
 20|'b2'|1|'job'|'j2'|'decision'|'body 20'|'t20'
 table projects
 'p1'|'/repo'|'now'
-table pulls
 table questions
 20|'j1'|10|'proceed?'|'open'|NULL|'now'|NULL
 table session_routes
 table target_health
-table workspaces
 "####;

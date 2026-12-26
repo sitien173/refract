@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/common.py`: shared HTTP plumbing. It holds the dashboard state, the
+//! Shared HTTP plumbing. It holds the dashboard state, the
 //! response helpers, the loopback guard, the CSRF rules, and the body parser.
 //!
 //! The Python routes are Starlette `Route` objects. Here each route is an axum method router that runs the same guard
@@ -228,6 +228,9 @@ pub struct DashboardOptions {
 /// The state that every dashboard route shares. It ports `DashboardState`.
 pub struct StateInner {
     pub runtime: Option<Arc<Runtime>>,
+    /// The number of calls of `signal_repo_refresh`, for a route test.
+    #[cfg(test)]
+    pub refresh_signals: std::sync::atomic::AtomicUsize,
     pub remote_access: AtomicBool,
     login_token: String,
     pub sessions: SessionStore,
@@ -288,6 +291,8 @@ impl DashboardState {
             sessions: SessionStore::default(),
             shutdown_token: options.shutdown_token,
             ask_token: options.ask_token,
+            #[cfg(test)]
+            refresh_signals: Default::default(),
             request_exit: options.request_exit,
             repos: Arc::new(RepoMap::default()),
             repo_refresher: Mutex::new(None),
@@ -309,6 +314,8 @@ impl DashboardState {
 
     /// Wake the background repo refresher if active, without waiting.
     pub fn signal_repo_refresh(&self) {
+        #[cfg(test)]
+        self.refresh_signals.fetch_add(1, Ordering::SeqCst);
         if let Some(refresher) = locked(&self.repo_refresher).as_ref() {
             refresher.signal();
         }
@@ -1365,6 +1372,48 @@ mod tests {
         let remote = remote_request(Method::POST, "/dashboard/api/x", &headers, b"");
         assert!(check_csrf(&remote_state(), &remote).is_none());
         assert!(check_csrf(&state(), &remote).is_some());
+    }
+
+    #[tokio::test]
+    async fn check_csrf_holds_a_remote_client_to_the_origin_of_its_request() {
+        let state = remote_state();
+        for (origin, accepted) in [
+            ("http://203.0.113.9:8765", true),
+            ("http://evil.example", false),
+            ("http://203.0.113.9:9999", false),
+            ("https://203.0.113.9:8765", false),
+            ("http://203.0.113.10:8765", false),
+        ] {
+            let headers = [
+                ("host", "203.0.113.9:8765"),
+                ("origin", origin),
+                ("x-refract-dashboard", "1"),
+                ("content-type", "application/json"),
+            ];
+            let request = remote_request(Method::POST, "/x", &headers, b"{}");
+            match check_csrf(&state, &request) {
+                None => assert!(accepted, "{origin} was accepted"),
+                Some(response) => {
+                    assert!(!accepted, "{origin} was rejected");
+                    let (status, body) = read_json(response).await;
+                    assert_eq!(status, 403, "{origin}");
+                    assert_eq!(body["code"], "csrf_rejected", "{origin}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn check_same_origin_get_rejects_a_foreign_origin_of_a_remote_client() {
+        let headers = [
+            ("host", "203.0.113.9:8765"),
+            ("origin", "http://evil.example"),
+        ];
+        let request = remote_request(Method::GET, "/x", &headers, b"");
+        let response = check_same_origin_get(&remote_state(), &request).expect("a rejection");
+        let (status, body) = read_json(response).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["code"], "csrf_rejected");
     }
 
     #[tokio::test]

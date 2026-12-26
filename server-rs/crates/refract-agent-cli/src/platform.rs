@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_platform.py`: cross-platform launch and process-tree kill helpers.
+//! Cross-platform launch and process-tree kill helpers.
 //!
 //! Agent CLIs often start child processes (an npm `.cmd` launcher starts Node on Windows). Each CLI
 //! runs in its own process group so the whole tree can be killed.

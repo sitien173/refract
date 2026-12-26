@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/reasoning.py`: the valid reasoning levels of each backend.
+//! The valid reasoning levels of each backend.
 
 /// The valid reasoning levels of one backend, or `None` for an unknown backend.
 pub fn backend_reasoning_values(backend: &str) -> Option<&'static [&'static str]> {

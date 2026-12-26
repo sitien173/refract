@@ -6,6 +6,8 @@ tests run through the product's ``prepare_command`` path.
 
 from __future__ import annotations
 
+import filecmp
+import os
 import shlex
 import shutil
 import sys
@@ -42,3 +44,16 @@ def install_launcher(bin_dir: Path, name: str, script: Path, args: Sequence[str]
     launcher = bin_dir / f"{name}.cmd"
     launcher.write_text(f'@set "FAKE_CLI_NAME={name}"\r\n@{batch} %*\r\n', encoding="utf-8")
     return launcher
+
+
+def install_refract_launcher(bin_dir: Path, binary: str) -> None:
+    """Put the binary that REFRACT_BIN names first on the daemon PATH, under the name `refract`."""
+    link = bin_dir / ("refract.exe" if sys.platform == "win32" else "refract")
+    if link.exists() and filecmp.cmp(binary, link):
+        # Windows can hold the program of a killed process for a moment, so a restart keeps the file.
+        return
+    link.unlink(missing_ok=True)
+    try:
+        os.link(binary, link)
+    except OSError:  # The binary is on another volume.
+        shutil.copy2(binary, link)

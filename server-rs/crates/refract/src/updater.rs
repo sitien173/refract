@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/updater.py`: check GitHub for the latest Refract release and cache the result.
+//! Check GitHub for the latest Refract release and cache the result.
 //!
 //! Python prints the command that installs the server from Git. This module downloads the release binary of the
 //! platform instead, checks its SHA-256, and replaces the running binary. All functions block.
@@ -1097,6 +1097,48 @@ mod tests {
         std::fs::write(&path, r#"{"schema": true, "notified_version": "9.9.9"}"#).unwrap();
         assert!(updater.claim_update_notification("3.1.0"));
         assert_eq!(notified()["notified_version"], "3.1.0");
+    }
+
+    #[test]
+    fn a_linked_notification_file_is_neither_read_nor_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let updater = updater(&Server::latest("v0.0.1"), dir.path());
+        let path = dir.path().join(NOTIFIED_NAME);
+        let target = dir.path().join("real-notified.json");
+        std::fs::write(&target, r#"{"keep": true}"#).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        // Windows needs a privilege for a file link. A junction to a folder stands in when it is refused.
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&target, &path).is_err() {
+            let folder = dir.path().join("real-folder");
+            std::fs::create_dir(&folder).unwrap();
+            junction::create(&folder, &path).unwrap();
+        }
+        assert!(!updater.claim_update_notification("4.0.0"));
+        assert!(is_link(&path));
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            r#"{"keep": true}"#
+        );
+    }
+
+    #[test]
+    fn a_status_read_refuses_a_cache_that_is_a_file_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let updater = updater(&Server::latest("v0.0.1"), dir.path());
+        let target = dir.path().join("real-cache.json");
+        let cache = cache_payload(NOW, Some("99999.0.0"), true);
+        std::fs::write(&target, cache.to_string()).unwrap();
+        let link = dir.path().join(CACHE_NAME);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
+            eprintln!("skipped: file links are not available: {error}");
+            return;
+        }
+        assert_eq!(updater.read_update_status(), None);
     }
 
     // --- release binaries -----------------------------------------------------------

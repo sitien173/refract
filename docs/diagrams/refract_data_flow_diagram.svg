@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg viewBox="0 0 840 332" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="refract_data_flow_diagram-title refract_data_flow_diagram-desc" id="refract_data_flow_diagram-root">
       <title id="refract_data_flow_diagram-title">Refract job data flow</title>
-      <desc id="refract_data_flow_diagram-desc">The Coordinator posts the phase prompt to the plan board and submits a job with an agent, a prompt, and a phase. The daemon resolves the profile to targets, queues the job, and runs a worker CLI. The worker reads its prompt from the board, posts notes and its journal, and can ask the Coordinator a question. The daemon settles each attempt, retries or falls back to the next target inside the same job when the attempt is replay-safe, and the Coordinator collects the result with wait and reviews a checkpoint diff.</desc>
+      <desc id="refract_data_flow_diagram-desc">The Coordinator posts the phase prompt to the plan board and submits a job with an agent, a prompt, and a phase. The daemon resolves the profile to targets, queues the job, and runs a worker CLI. The worker reads its prompt from the board, posts its notes, and can ask the Coordinator a question. The daemon settles each attempt, retries or falls back to the next target inside the same job when the attempt is replay-safe, and the Coordinator collects the result with wait and reviews a checkpoint diff.</desc>
       <defs>
       <style>#refract_data_flow_diagram-root { --paper: #f5f5f5; --paper-2: #ececec; --ink: #2d3142; --muted: #4f5d75;
       --soft: #5a6580; --rule: rgba(45,49,66,0.12); --accent: #bf4520;

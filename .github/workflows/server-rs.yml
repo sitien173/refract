@@ -3,9 +3,9 @@ name: server-rs
 on:
   push:
     branches: ["**"]
-    paths: ["server-rs/**", "server/tests/**", "server/web/**", "server/pyproject.toml", "server/uv.lock", ".github/workflows/server-rs.yml"]
+    paths: ["server-rs/**", "server/tests/**", "server/web/**", "server/pyproject.toml", "server/uv.lock", "plugin/**", "scripts/**", ".github/workflows/**"]
   pull_request:
-    paths: ["server-rs/**", "server/tests/**", "server/web/**", "server/pyproject.toml", "server/uv.lock", ".github/workflows/server-rs.yml"]
+    paths: ["server-rs/**", "server/tests/**", "server/web/**", "server/pyproject.toml", "server/uv.lock", "plugin/**", "scripts/**", ".github/workflows/**"]
   workflow_call:
 
 permissions:
@@ -49,7 +49,46 @@ jobs:
       - run: cargo clippy --manifest-path server-rs/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path server-rs/Cargo.toml
 
-  # The black-box tests of the Python server, run against the Rust release binary.
+  python:
+    name: Lint / Python tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: server/uv.lock
+      - run: uv lock --check
+      - run: uv sync --all-extras --frozen
+      - run: uv run ruff check tests
+
+  web:
+    name: Web / Node
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: server/web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: server/web/.nvmrc
+          cache: pnpm
+          cache-dependency-path: server/web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm exec biome ci .
+      - run: pnpm exec vitest run
+      - run: pnpm run check:bundle
+
+  # The black-box and repository tests of server/tests, run against the Rust release binary.
   harness:
     name: ${{ matrix.os }} / Harness on Rust
     runs-on: ${{ matrix.os }}
@@ -90,14 +129,10 @@ jobs:
           cache-dependency-glob: server/uv.lock
       - run: uv sync --all-extras --frozen
         working-directory: server
-      # -rs prints the reason of each skip. Only python_only tests and platform tests may skip.
+      # -rs prints the reason of each skip. Only platform tests may skip.
       - name: Run the harness
         working-directory: server
-        run: >-
-          uv run pytest -n auto -q -rs
-          tests/contract tests/e2e tests/golden tests/api tests/test_dashboard_api.py tests/test_mcp_auth.py
-          tests/test_mcp_schema_contract.py tests/test_daemon_control.py tests/test_cli_reports.py
-          tests/test_board_cli.py tests/test_smoke.py tests/test_workspace_cli.py tests/test_upgrade_home.py
+        run: uv run pytest -n auto -q -rs
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: server/web/package.json

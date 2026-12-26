@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/telegram/bot.py`: the client of the Telegram Bot API.
+//! The client of the Telegram Bot API.
 
 use std::fmt;
 use std::io::Read;

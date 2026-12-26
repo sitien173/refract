@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/transcripts.py`: transcript and result files. A transcript line counts only once `jobs.events_committed` covers it.
+//! Transcript and result files. A transcript line counts only once `jobs.events_committed` covers it.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -26,7 +26,9 @@ type Lines = Vec<(i64, Vec<u8>)>;
 struct Inner {
     streams_dir: PathBuf,
     results_dir: PathBuf,
-    /// Striped locks that guard the append path and the offsets of the jobs of the stripe.
+    /// Striped locks that an append holds for its whole write.
+    appends: [Mutex<()>; LOCK_STRIPES],
+    /// The offsets of the jobs of each stripe. Held only for one lookup or update, so a tail never waits on an append.
     offsets: [Mutex<HashMap<String, Offset>>; LOCK_STRIPES],
     /// job_id -> (seq, byte offset just after line seq), oldest first. A reader at cursor `seq` seeks instead of scanning.
     /// Guarded by its own lock so reads never wait on an append. `epoch` counts drops.
@@ -81,6 +83,30 @@ fn dumps(event: &Value) -> Result<Vec<u8>, StoreError> {
     Ok(serializer.into_inner())
 }
 
+/// The work that the tail reads of this thread have done, so a test can check that the offset cache bounds it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ReadStats {
+    /// Scans of a file from line 1 by `tail`.
+    scans: usize,
+    /// Scans of a file from line 1 by `append`, to find where the committed lines end.
+    offset_scans: usize,
+    tail_bytes: usize,
+    parsed: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static READ_STATS: std::cell::Cell<ReadStats> = std::cell::Cell::default();
+}
+
+#[cfg(test)]
+fn record(update: impl FnOnce(&mut ReadStats)) {
+    let mut stats = READ_STATS.get();
+    update(&mut stats);
+    READ_STATS.set(stats);
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -115,6 +141,8 @@ fn private_options() -> OpenOptions {
 
 /// `json.loads` of one line, as a row with its `seq`. A line that is not a JSON object becomes an `invalid` event.
 fn parse_line(line: &[u8], seq: i64) -> Row {
+    #[cfg(test)]
+    record(|stats| stats.parsed += 1);
     let text = String::from_utf8_lossy(line);
     let mut payload = match serde_json::from_str::<Value>(&text) {
         Ok(Value::Object(map)) => map,
@@ -141,6 +169,7 @@ impl Transcripts {
             inner: Arc::new(Inner {
                 streams_dir: streams_dir.into(),
                 results_dir: results_dir.into(),
+                appends: std::array::from_fn(|_| Mutex::new(())),
                 offsets: std::array::from_fn(|_| Mutex::new(HashMap::new())),
                 cursors: Mutex::new(HashMap::new()),
                 epoch: AtomicU64::new(0),
@@ -202,7 +231,8 @@ impl Transcripts {
         }
         make_dir(&self.inner.streams_dir)?;
         let path = self.stream_path(job_id);
-        let mut offsets = lock(&self.inner.offsets[Self::stripe(job_id)]);
+        let stripe = Self::stripe(job_id);
+        let _append = lock(&self.inner.appends[stripe]);
         let committed: i64 = conn
             .query_row(
                 "SELECT events_committed FROM jobs WHERE id=?1",
@@ -211,8 +241,9 @@ impl Transcripts {
             )
             .optional()?
             .unwrap_or(0);
-        let offset = match offsets.get(job_id) {
-            Some((count, offset)) if *count == committed => *offset,
+        let cached = lock(&self.inner.offsets[stripe]).get(job_id).copied();
+        let offset = match cached {
+            Some((count, offset)) if count == committed => offset,
             _ => committed_offset(&path, committed),
         };
         let mut handle = private_options()
@@ -229,7 +260,7 @@ impl Transcripts {
             "UPDATE jobs SET events_committed=events_committed+?1 WHERE id=?2",
             rusqlite::params![events.len() as i64, job_id],
         )?;
-        offsets.insert(
+        lock(&self.inner.offsets[stripe]).insert(
             job_id.to_owned(),
             (
                 committed + events.len() as i64,
@@ -466,7 +497,11 @@ impl Transcripts {
     pub fn remove(&self, job_id: &str) -> io::Result<()> {
         remove_if_present(&self.stream_path(job_id))?;
         remove_if_present(&self.result_path(job_id))?;
-        lock(&self.inner.offsets[Self::stripe(job_id)]).remove(job_id);
+        let stripe = Self::stripe(job_id);
+        {
+            let _append = lock(&self.inner.appends[stripe]);
+            lock(&self.inner.offsets[stripe]).remove(job_id);
+        }
         self.drop_cursors(job_id);
         Ok(())
     }
@@ -507,6 +542,8 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 
 /// The byte offset after the first `committed` lines of the file; 0 when it does not exist.
 fn committed_offset(path: &Path, committed: i64) -> u64 {
+    #[cfg(test)]
+    record(|stats| stats.offset_scans += 1);
     let Ok(file) = File::open(path) else {
         return 0;
     };
@@ -542,6 +579,8 @@ fn tail_from_offset(
     }
     handle.seek(SeekFrom::Start(end_offset - 1))?;
     let mut byte = [0u8; 1];
+    #[cfg(test)]
+    record(|stats| stats.tail_bytes += 1);
     if handle.read(&mut byte)? != 1 || byte[0] != b'\n' {
         return Ok(None);
     }
@@ -565,6 +604,8 @@ fn tail_from_offset(
         if filled != chunk.len() {
             return Ok(None);
         }
+        #[cfg(test)]
+        record(|stats| stats.tail_bytes += filled);
         newlines += chunk.iter().filter(|byte| **byte == b'\n').count();
         chunks.push(chunk);
     }
@@ -596,6 +637,8 @@ fn tail_from_offset(
 
 /// Scan the file from line 1. Returns the last `limit` lines and the end offset when all committed lines are complete.
 fn tail_scan(mut handle: File, committed: i64, limit: i64) -> io::Result<(Lines, Option<u64>)> {
+    #[cfg(test)]
+    record(|stats| stats.scans += 1);
     handle.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(handle);
     let mut ring: std::collections::VecDeque<(i64, Vec<u8>)> = std::collections::VecDeque::new();
@@ -607,6 +650,8 @@ fn tail_scan(mut handle: File, committed: i64, limit: i64) -> io::Result<(Lines,
         if line.is_empty() {
             break;
         }
+        #[cfg(test)]
+        record(|stats| stats.tail_bytes += line.len());
         read_lines = seq;
         offset += line.len() as u64;
         last_line.clone_from(&line);
@@ -667,7 +712,7 @@ mod tests {
         row["events_committed"].as_i64().unwrap()
     }
 
-    /// The pre-cursor reader of test_storage_v3.py: scan from line 1 and map each line.
+    /// The pre-cursor reader: scan from line 1 and map each line.
     fn line_scan(path: &Path, committed: i64, after: i64, limit: i64) -> (Vec<Row>, i64, bool) {
         let bytes = fs::read(path).unwrap();
         let mut events = Vec::new();
@@ -689,7 +734,7 @@ mod tests {
         (events, last, false)
     }
 
-    /// Two job IDs in distinct stripes, as test_transcripts.py finds them.
+    /// Two job IDs in distinct stripes.
     fn distinct_stripe_pair() -> (String, String) {
         let first = "job-a".to_owned();
         let stripe = Transcripts::stripe(&first);
@@ -709,7 +754,7 @@ mod tests {
         let (held, held_rx) = mpsc::channel::<()>();
         let (store, stripe) = (store.clone(), Transcripts::stripe(job_id));
         let handle = thread::spawn(move || {
-            let _guard = lock(&store.inner.offsets[stripe]);
+            let _guard = lock(&store.inner.appends[stripe]);
             held.send(()).unwrap();
             let _ = wait.recv_timeout(Duration::from_secs(30));
         });
@@ -721,7 +766,7 @@ mod tests {
     fn transcripts_use_16_striped_locks_keyed_by_the_job_id() {
         let dir = tempfile::tempdir().unwrap();
         let store = Transcripts::new(dir.path().join("streams"), dir.path().join("results"));
-        assert_eq!(store.inner.offsets.len(), 16);
+        assert_eq!(store.inner.appends.len(), 16);
         let (job_a, job_b) = distinct_stripe_pair();
         assert_ne!(Transcripts::stripe(&job_a), Transcripts::stripe(&job_b));
         assert_eq!(Transcripts::stripe(&job_a), Transcripts::stripe(&job_a));
@@ -1431,5 +1476,200 @@ mod tests {
         assert_eq!(events[1]["data"], json!("ok"));
         store.remove("j").unwrap();
         assert!(store.tail(&db, "j", 5, Some(2)).await.unwrap().is_empty());
+    }
+
+    /// Tail on this thread, so that `READ_STATS` counts the work, and return the events with that work.
+    fn counted_tail(
+        store: &Transcripts,
+        db: &Database,
+        job_id: &str,
+        limit: i64,
+        committed: Option<i64>,
+    ) -> (Vec<Row>, ReadStats) {
+        let conn = Connection::open(db.path()).unwrap();
+        READ_STATS.set(ReadStats::default());
+        let events = store.tail_in(&conn, job_id, limit, committed).unwrap();
+        (events, READ_STATS.get())
+    }
+
+    fn cached_offset(store: &Transcripts, job_id: &str) -> Option<Offset> {
+        lock(&store.inner.offsets[Transcripts::stripe(job_id)])
+            .get(job_id)
+            .copied()
+    }
+
+    fn set_cached_offset(store: &Transcripts, job_id: &str, offset: Offset) {
+        lock(&store.inner.offsets[Transcripts::stripe(job_id)]).insert(job_id.to_owned(), offset);
+    }
+
+    async fn commit(db: &Database, job_id: &str, count: i64) {
+        let query = format!("UPDATE jobs SET events_committed={count} WHERE id='{job_id}'");
+        db.write(move |tx| tx.execute_batch(&query)).await.unwrap();
+    }
+
+    fn long_events(count: usize) -> Vec<Value> {
+        (1..=count)
+            .map(|index| json!({"kind": "text", "data": format!("line-{index}-{}", "x".repeat(120))}))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_tail_handles_crlf_lines_on_the_cold_and_the_cached_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["j"]).await;
+        let payload: String = (1..=5)
+            .map(|index| format!("{{\"kind\": \"text\", \"data\": \"win-{index}\"}}\r\n"))
+            .collect();
+        fs::create_dir_all(store.stream_path("j").parent().unwrap()).unwrap();
+        fs::write(
+            store.stream_path("j"),
+            format!("{payload}{{\"kind\": \"partial\""),
+        )
+        .unwrap();
+        commit(&db, "j", 5).await;
+        let expected = [
+            (3, "win-3".to_owned()),
+            (4, "win-4".to_owned()),
+            (5, "win-5".to_owned()),
+        ];
+        let (cold, stats) = counted_tail(&store, &db, "j", 3, None);
+        assert_eq!((tail_view(&cold), stats.scans), (expected.to_vec(), 1));
+        set_cached_offset(&store, "j", (5, payload.len() as u64));
+        let (warm, stats) = counted_tail(&store, &db, "j", 3, None);
+        assert_eq!((tail_view(&warm), stats.scans), (expected.to_vec(), 0));
+    }
+
+    #[tokio::test]
+    async fn a_tail_from_a_known_offset_reads_a_bounded_window_and_parses_only_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["j"]).await;
+        store.append(&db, "j", long_events(1000)).await.unwrap();
+        assert!(fs::metadata(store.stream_path("j")).unwrap().len() > 100_000);
+        let (events, stats) = counted_tail(&store, &db, "j", 3, None);
+        assert_eq!(seqs(&events), [998, 999, 1000]);
+        assert!(stats.tail_bytes < 20_000, "{stats:?}");
+        assert_eq!((stats.scans, stats.parsed), (0, 3));
+        // A new store has no offset, so it scans, but still parses only the lines it returns.
+        let cold = Transcripts::for_database(&db);
+        let (events, stats) = counted_tail(&cold, &db, "j", 3, None);
+        assert_eq!(seqs(&events), [998, 999, 1000]);
+        assert_eq!((stats.scans, stats.parsed), (1, 3));
+    }
+
+    #[tokio::test]
+    async fn a_cold_tail_caches_the_end_offset_so_the_next_tail_reads_a_bounded_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["j"]).await;
+        store.append(&db, "j", long_events(1000)).await.unwrap();
+        let size = fs::metadata(store.stream_path("j")).unwrap().len();
+        let cold = Transcripts::for_database(&db);
+        assert_eq!(cached_offset(&cold, "j"), None);
+        let (first, stats) = counted_tail(&cold, &db, "j", 3, None);
+        assert_eq!((seqs(&first), stats.scans), (vec![998, 999, 1000], 1));
+        assert_eq!(cached_offset(&cold, "j"), Some((1000, size)));
+        let (second, stats) = counted_tail(&cold, &db, "j", 3, None);
+        assert_eq!((seqs(&second), stats.scans), (vec![998, 999, 1000], 0));
+        assert!(stats.tail_bytes < 20_000, "{stats:?}");
+    }
+
+    #[tokio::test]
+    async fn a_tail_keeps_the_read_cursors_and_does_not_wait_for_a_held_stripe() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["j"]).await;
+        store.append(&db, "j", tail_events(1..=10)).await.unwrap();
+        store.read(&db, "j", 0, 5).await.unwrap();
+        let cursors = store.cursor_seqs("j");
+        assert_eq!(cursors, [5]);
+        let (release, holder) = hold_stripe(&store, "j");
+        let events = tokio::time::timeout(LIMIT_WAIT, store.tail(&db, "j", 3, None)).await;
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let events = events.expect("a tail does not wait for an append").unwrap();
+        assert_eq!(seqs(&events), [8, 9, 10]);
+        assert_eq!(store.cursor_seqs("j"), cursors);
+    }
+
+    #[tokio::test]
+    async fn an_offset_cached_by_a_tail_is_reused_by_a_later_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["j"]).await;
+        store.append(&db, "j", tail_events(1..=5)).await.unwrap();
+        let committed_size = fs::metadata(store.stream_path("j")).unwrap().len();
+        OpenOptions::new()
+            .append(true)
+            .open(store.stream_path("j"))
+            .unwrap()
+            .write_all(b"{\"kind\": \"text\", \"data\": \"crash-tail")
+            .unwrap();
+
+        let reopened = Transcripts::for_database(&db);
+        let (first, _) = counted_tail(&reopened, &db, "j", 3, None);
+        assert_eq!(seqs(&first), [3, 4, 5]);
+        assert_eq!(cached_offset(&reopened, "j"), Some((5, committed_size)));
+
+        let mut conn = Connection::open(db.path()).unwrap();
+        let tx = conn.transaction().unwrap();
+        READ_STATS.set(ReadStats::default());
+        reopened.append_in(&tx, "j", &tail_events(6..=7)).unwrap();
+        assert_eq!(READ_STATS.get().offset_scans, 0);
+        tx.commit().unwrap();
+
+        let (after, _) = counted_tail(&reopened, &db, "j", 3, None);
+        assert_eq!(
+            tail_view(&after),
+            [
+                (5, "evt-5".to_owned()),
+                (6, "evt-6".to_owned()),
+                (7, "evt-7".to_owned())
+            ]
+        );
+        let (all, last, more) = reopened.read(&db, "j", 0, 20).await.unwrap();
+        assert_eq!((seqs(&all), last, more), ((1..=7).collect(), 7, false));
+        let bytes = fs::read(reopened.stream_path("j")).unwrap();
+        assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 7);
+        assert!(bytes.ends_with(b"\n"));
+    }
+
+    #[tokio::test]
+    async fn a_tail_of_an_incomplete_or_unterminated_file_caches_no_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["short", "open"]).await;
+        fs::create_dir_all(store.stream_path("short").parent().unwrap()).unwrap();
+        let first = "{\"kind\": \"text\", \"data\": \"1\"}\n";
+        let second = "{\"kind\": \"text\", \"data\": \"2\"}";
+        for (job_id, content, committed) in [
+            ("short", format!("{first}{second}\n"), 5),
+            ("open", format!("{first}{second}"), 2),
+        ] {
+            fs::write(store.stream_path(job_id), content).unwrap();
+            commit(&db, job_id, committed).await;
+            let (events, _) = counted_tail(&store, &db, job_id, 3, None);
+            assert_eq!(
+                tail_view(&events),
+                [(1, "1".to_owned()), (2, "2".to_owned())],
+                "{job_id}"
+            );
+            assert_eq!(cached_offset(&store, job_id), None, "{job_id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tail_scan_replaces_an_older_offset_and_keeps_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, store) = setup(&dir, &["j"]).await;
+        store.append(&db, "j", tail_events(1..=10)).await.unwrap();
+        let size = fs::metadata(store.stream_path("j")).unwrap().len();
+
+        set_cached_offset(&store, "j", (3, 10));
+        let (events, stats) = counted_tail(&store, &db, "j", 3, None);
+        assert_eq!((seqs(&events), stats.scans), (vec![8, 9, 10], 1));
+        assert_eq!(cached_offset(&store, "j"), Some((10, size)));
+
+        // Farther ahead than a tail skips back, so this tail scans.
+        let newer = (100, size + 4096);
+        set_cached_offset(&store, "j", newer);
+        let (events, stats) = counted_tail(&store, &db, "j", 3, Some(10));
+        assert_eq!((seqs(&events), stats.scans), (vec![8, 9, 10], 1));
+        assert_eq!(cached_offset(&store, "j"), Some(newer));
     }
 }

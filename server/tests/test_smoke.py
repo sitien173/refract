@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import subprocess
@@ -11,9 +10,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from refract import cli as _cli  # noqa: F401  # bind the real urlopen before conftest stubs it
-from refract.scheduling.cancel import CancelEvent
-from tests.claude_cli import stub_claude
 from tests.contract.conftest import ContractDaemon, call_tool_json, wait_for_job
 from tests.harness import kill_process_tree, process_group_kwargs, refract_command
 from tests.launchers import install_launcher
@@ -22,249 +18,15 @@ from tests.test_board_cli import TOKEN, FakeDaemon, Result, ask_env, cli_env, fa
 daemon = pytest.fixture(fake_daemon, name="daemon")
 
 
-def test_refract_version_is_1_and_lock_matches_without_dependency_changes() -> None:
+def test_the_lock_file_matches_the_test_project() -> None:
     import tomllib
 
-    
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
-    locked_refract = next(package for package in lock["package"] if package["name"] == "refract")
+    locked = next(package for package in lock["package"] if package["name"] == project["project"]["name"])
 
-    assert locked_refract["version"] == project["project"]["version"]
-
-
-@pytest.mark.python_only
-def test_imports() -> None:
-    import refract.api.mcp.app
-    import refract.cli  # noqa: F401
-
-
-@pytest.mark.python_only
-@pytest.mark.parametrize(
-    ("home_writable", "executable", "exit_code"),
-    [(True, "/usr/bin/codex", 0), (True, None, 1), (False, "/usr/bin/codex", 1)],
-)
-def test_doctor_checks_prerequisites_and_accepts_partial_profiles(
-    monkeypatch, tmp_path, capsys, home_writable, executable, exit_code
-) -> None:
-    from refract.cli import main
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        """schema_version = 4
-
-[daemon]
-default_profile = "balanced"
-
-[[targets]]
-id = "primary"
-backend = "codex"
-
-[profiles.balanced]
-worker = "primary"
-""",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    monkeypatch.setattr("refract.cli.os.access", lambda *_: home_writable)
-    monkeypatch.setattr("refract.cli.shutil.which", lambda _: executable)
-
-    with pytest.raises(SystemExit) as raised:
-        main(["doctor"])
-    captured = capsys.readouterr()
-    assert raised.value.code == exit_code
-    assert "does not map built-in workflows" not in captured.err
-    assert "git" not in json.loads(captured.out)
-
-
-@pytest.mark.python_only
-@pytest.mark.parametrize(
-    ("case", "force", "exit_code", "message"),
-    [
-        ("idle", False, 0, "Stopped the Refract daemon."),
-        ("busy", False, 1, "Refused: 2 running, 3 queued job(s)."),
-        ("forced", True, 0, "Stopped the Refract daemon. Forced stop: 2 running, 3 queued job(s)."),
-        ("missing", False, 0, "Refract daemon is not running."),
-        ("stale", False, 0, "Refract daemon is not running."),
-        ("manual", False, 1, "Cannot stop the Refract daemon automatically. Stop it manually."),
-        ("http", False, 1, "Failed: the daemon rejected shutdown (HTTP 401)."),
-        ("http-404", False, 1, "Failed: the daemon rejected shutdown (HTTP 404)."),
-        ("http-503", False, 1, "Failed: the daemon rejected shutdown (HTTP 503)."),
-        ("post-timeout", False, 1, "Failed: the shutdown request timed out."),
-        ("unreachable", False, 1, "Failed: cannot reach the daemon."),
-        ("wait-timeout", False, 1, "Failed: the daemon may still be stopping."),
-        ("force-refused", True, 1, "Refused: 2 running, 3 queued job(s)."),
-    ],
-    ids=["idle", "busy-no-force", "busy-force", "not-running", "stale-daemon-file", "manual-stop", "http-failure", "http-404", "http-503", "request-timeout", "unreachable", "stop-timeout", "old-daemon-force-refusal"],
-)
-def test_stop_cli_cases(monkeypatch, tmp_path, capsys, case, force, exit_code, message) -> None:
-    from refract import daemon_control
-    from refract.cli import main
-    from refract.daemon_control import ShutdownFailure
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\n'
-        'backend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    daemon = None if case in {"missing", "manual"} else ("token", "127.0.0.1", 9911, 123)
-    monkeypatch.setattr(daemon_control, "read_daemon_file", lambda: daemon)
-    monkeypatch.setattr(daemon_control, "configured_endpoint", lambda: ("127.0.0.1", 9911))
-    monkeypatch.setattr(daemon_control, "port_open", lambda *_: case == "manual")
-    calls = []
-
-    def post(_token, _host, _port, timeout, *, force=False):
-        calls.append((force, timeout))
-        if case == "stale":
-            return True
-        if case in {"busy", "force-refused"}:
-            return b'{"stopping": false, "running": 2, "queued": 3}'
-        if case == "http":
-            return ShutdownFailure("http", 401)
-        if case == "http-404":
-            return ShutdownFailure("http", 404)
-        if case == "http-503":
-            return ShutdownFailure("http", 503)
-        if case == "post-timeout":
-            return ShutdownFailure("timeout")
-        if case == "unreachable":
-            return ShutdownFailure("unreachable")
-        return b'{"stopping": true, "running": 2, "queued": 3}'
-
-    monkeypatch.setattr(daemon_control, "post_shutdown", post)
-    wait_calls = []
-    monkeypatch.setattr(
-        daemon_control, "wait_for_stop",
-        lambda *args: wait_calls.append(args) or case != "wait-timeout",
-    )
-    argv = ["stop"] + (["--force"] if force else [])
-    with pytest.raises(SystemExit) as raised:
-        main(argv)
-
-    assert raised.value.code == exit_code
-    assert capsys.readouterr().out.strip() == message
-    assert calls == (
-        [] if case in {"missing", "manual"}
-        else [(force, daemon_control.SHUTDOWN_POST_TIMEOUT_S)]
-    )
-    assert bool(wait_calls) is (case in {"idle", "forced", "wait-timeout"})
-
-
-@pytest.mark.python_only
-@pytest.mark.parametrize(("force", "expected_wait_s"), [(False, 10.0), (True, 30.0)])
-def test_stop_uses_force_specific_wait_timeout(monkeypatch, force, expected_wait_s) -> None:
-    from refract import daemon_control
-    from refract.cli import _stop_daemon
-
-    monkeypatch.setattr(
-        daemon_control, "read_daemon_file", lambda: ("token", "daemon-host", 8765, 123),
-    )
-    monkeypatch.setattr(
-        daemon_control, "post_shutdown",
-        lambda *_args, **_kwargs: b'{"stopping": true, "running": 1, "queued": 2}',
-    )
-    wait_args = []
-    monkeypatch.setattr(
-        daemon_control, "wait_for_stop", lambda *args: wait_args.append(args) or True,
-    )
-
-    assert _stop_daemon(force, lambda _message: None) is True
-    expected_timeout = (
-        daemon_control.FORCED_STOP_WAIT_S if force else daemon_control.STOP_WAIT_S
-    )
-    assert expected_timeout == expected_wait_s
-    assert wait_args[0][2] == expected_timeout
-    assert wait_args[0][3] == daemon_control.POLL_S
-
-
-@pytest.mark.python_only
-@pytest.mark.parametrize(
-    ("case", "running_daemon", "force", "answers", "exit_code", "spawn_count", "message"),
-    [
-        ("start", False, False, True, 0, 1, "Started the Refract daemon."),
-        ("start-timeout", False, False, False, 1, 1, "Failed: the Refract daemon did not start in time."),
-        ("after-stop", True, False, True, 0, 1, "Started the Refract daemon."),
-        ("forced", True, True, True, 0, 1, "Started the Refract daemon."),
-        ("stale", True, False, True, 0, 1, "Started the Refract daemon."),
-        ("refused", True, False, True, 1, 0, "Refused: 2 running, 3 queued job(s)."),
-        ("stop-failed", True, False, True, 1, 0, "Failed: the daemon rejected shutdown (HTTP 503)."),
-    ],
-    ids=["no-daemon-running", "new-daemon-timeout", "stops-then-starts", "force", "stale-daemon-file", "stop-refused", "stop-failed"],
-)
-def test_restart_cli_cases(
-    monkeypatch, tmp_path, capsys, case, running_daemon, force, answers, exit_code, spawn_count, message
-) -> None:
-    from refract import daemon_control, service
-    from refract.cli import main
-
-    home = tmp_path / "refract"
-    home.mkdir()
-    (home / "config.toml").write_text(
-        'schema_version = 4\n\n[daemon]\ndefault_profile = "balanced"\n\n[[targets]]\nid = "primary"\n'
-        'backend = "codex"\n\n[profiles.balanced]\nimpl = "primary"\n', encoding="utf-8",
-    )
-    monkeypatch.setenv("REFRACT_HOME", str(home))
-    monkeypatch.setattr(
-        daemon_control, "read_daemon_file",
-        lambda: ("token", "daemon-host", 8765, 123) if running_daemon else None,
-    )
-    monkeypatch.setattr(daemon_control, "configured_endpoint", lambda: ("127.0.0.1", 9911))
-    monkeypatch.setattr(daemon_control, "port_open", lambda *_: False)
-    post_calls = []
-    post_args = []
-
-    def post_shutdown(*args, **kwargs):
-        post_calls.append(kwargs.get("force", False))
-        post_args.append(args)
-        if case == "stale":
-            return True
-        return (
-            daemon_control.ShutdownFailure("http", 503) if case == "stop-failed"
-            else b'{"stopping": false, "running": 2, "queued": 3}' if case == "refused"
-            else b'{"stopping": true, "running": 0, "queued": 0}'
-        )
-
-    monkeypatch.setattr(daemon_control, "post_shutdown", post_shutdown)
-    stop_wait_args = []
-    monkeypatch.setattr(
-        daemon_control, "wait_for_stop", lambda *args: stop_wait_args.append(args) or True,
-    )
-    spawned = []
-    monkeypatch.setattr(daemon_control, "spawn_serve", lambda: spawned.append(True))
-    monkeypatch.setattr(service, "start_installed", lambda: False)
-    start_wait_args = []
-    monkeypatch.setattr(
-        daemon_control, "wait_until_answers",
-        lambda *args: start_wait_args.append(args) or answers,
-    )
-
-    with pytest.raises(SystemExit) as raised:
-        main(["restart"] + (["--force"] if force else []))
-
-    assert raised.value.code == exit_code
-    assert post_calls == ([force] if running_daemon else [])
-    assert post_args == (
-        [("token", "daemon-host", 8765, daemon_control.SHUTDOWN_POST_TIMEOUT_S)]
-        if running_daemon else []
-    )
-    assert stop_wait_args == (
-        [(
-            "daemon-host", 8765,
-            daemon_control.FORCED_STOP_WAIT_S if force else daemon_control.STOP_WAIT_S,
-            daemon_control.POLL_S,
-        )]
-        if running_daemon and case not in {"refused", "stop-failed", "stale"} else []
-    )
-    assert start_wait_args == (
-        [("127.0.0.1", 9911, daemon_control.START_WAIT_S, daemon_control.POLL_S)]
-        if spawn_count else []
-    )
-    assert len(spawned) == spawn_count
-    assert capsys.readouterr().out.strip().splitlines()[-1] == message
+    assert locked["version"] == project["project"]["version"]
 
 
 def _process_gone(pid: int) -> bool:
@@ -289,44 +51,6 @@ def _process_gone(pid: int) -> bool:
     except ProcessLookupError:
         return True
     return False
-
-
-@pytest.mark.python_only
-@pytest.mark.asyncio
-async def test_driver_threading_cancel_reaches_worker_child(tmp_path, monkeypatch) -> None:
-    from refract.config import TargetConfig
-    from refract.runner.drivers import DriverRegistry
-
-    pid_file = tmp_path / "pid"
-    stub_claude(monkeypatch, tmp_path, ["started"], sleep_s=30, pid_file=pid_file)
-    cancel_event = CancelEvent()
-
-    def cancel_once_started() -> None:
-        while not pid_file.exists():
-            time.sleep(0.02)
-        cancel_event.set()
-
-    threading.Thread(target=cancel_once_started, daemon=True).start()
-    result = await asyncio.wait_for(
-        DriverRegistry().execute(
-            target=TargetConfig(id="claude", backend="claude"),
-            prompt="p",
-            cwd=tmp_path,
-            session_id="",
-            timeout_s=0,
-            cancel_event=cancel_event,
-        ),
-        timeout=10,
-    )
-
-    assert result.outcome == "CANCELLED"
-    assert result.error_code == "cancelled"
-    pid = int(pid_file.read_text(encoding="utf-8"))
-    # Windows ends a process asynchronously, so poll until it is gone.
-    deadline = time.monotonic() + 5
-    while not _process_gone(pid) and time.monotonic() < deadline:
-        await asyncio.sleep(0.05)
-    assert _process_gone(pid)
 
 
 def _child_pids(parent_pid: int) -> list[int]:
@@ -399,11 +123,6 @@ def _wait_pids_gone(pids: set[int], timeout_s: float = 5.0) -> set[int]:
 
 
 def test_contract_daemon_ends_process_tree_on_start_timeout_and_stop(tmp_path, monkeypatch) -> None:
-    import subprocess
-
-    from refract.runner.processes import kill_process_tree, process_group_kwargs
-    from tests.contract.conftest import ContractDaemon
-
     # 1. Start timeout: the real ContractDaemon tree (launcher + child interpreter) must end.
     timeout_dir = tmp_path / "timeout"
     timeout_dir.mkdir()
@@ -492,108 +211,6 @@ def test_contract_daemon_ends_process_tree_on_start_timeout_and_stop(tmp_path, m
         tree_daemon.stop(kill=True)
 
 
-@pytest.mark.python_only
-@pytest.mark.asyncio
-async def test_driver_cancel_tree_cleanup_platform_contract(tmp_path, monkeypatch) -> None:
-    import coding_agent_cli
-    from coding_agent_cli import Diagnostic, ErrorCode, Outcome, Result
-
-    import refract.runner.drivers as drivers_module
-    from refract.config import TargetConfig
-
-    events: list[str] = []
-    monkeypatch.setattr(drivers_module, "kill_process_tree", lambda pid: events.append(f"kill:{pid}"))
-    cancel_event = CancelEvent()
-
-    async def fake_run(request, *, on_event=None, cancel=None, on_spawn=None):
-        assert on_spawn is not None
-        assert cancel is not None
-        spawned = on_spawn(4242)
-        if spawned is not None:
-            await spawned
-        cancel_event.set()
-        await cancel.wait()
-        events.append("cancel_seen")
-        return Result(
-            outcome=Outcome.RETRYABLE,
-            error=Diagnostic(code=ErrorCode.EXECUTION_ERROR, message="killed"),
-        )
-
-    async def fake_on_spawn(pid: int) -> None:
-        events.append(f"spawn:{pid}")
-
-    monkeypatch.setattr(coding_agent_cli, "run", fake_run)
-    result = await drivers_module.DriverRegistry().execute(
-        target=TargetConfig(id="claude", backend="claude"),
-        prompt="p",
-        cwd=tmp_path,
-        session_id="",
-        timeout_s=0,
-        cancel_event=cancel_event,
-        on_spawn=fake_on_spawn,
-    )
-
-    if sys.platform == "win32":
-        assert events == ["spawn:4242", "kill:4242", "cancel_seen"]
-        assert result.outcome == "CANCELLED"
-        assert result.error_code == "cancelled"
-        assert result.error == "run cancelled"
-    else:
-        assert events == ["spawn:4242", "cancel_seen"]
-        assert result.outcome == "RETRYABLE"
-
-
-@pytest.mark.python_only
-@pytest.mark.asyncio
-async def test_driver_rejects_unrecognized_backend_without_fallthrough(tmp_path) -> None:
-    import refract.runner.drivers as drivers_module
-    from refract.config import TargetConfig
-
-    result = await drivers_module.DriverRegistry().execute(
-        target=TargetConfig(id="unknown", backend="unknown"),
-        prompt="review",
-        cwd=tmp_path,
-        session_id="",
-        timeout_s=0,
-        cancel_event=CancelEvent(),
-    )
-
-    assert result.outcome == "TARGET_FATAL"
-    assert result.error_code == "invalid_args"
-
-
-@pytest.mark.python_only
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "target",
-    [
-        pytest.param(
-            {"id": "unsafe-terminator", "backend": "agy", "args": ("--",)},
-            id="end-of-options",
-        ),
-        pytest.param(
-            {"id": "unsafe-workspace", "backend": "codex", "args": ("-CD:/other",)},
-            id="codex-workspace",
-        ),
-    ],
-)
-async def test_driver_rejects_programmatic_reserved_target_args(tmp_path, target) -> None:
-    from refract.config import TargetConfig
-    from refract.runner.drivers import DriverRegistry
-
-    result = await DriverRegistry().execute(
-        target=TargetConfig(**target),
-        prompt="review",
-        cwd=tmp_path,
-        session_id="",
-        timeout_s=0,
-        cancel_event=CancelEvent(),
-    )
-
-    assert result.outcome == "TARGET_FATAL"
-    assert result.error_code == "invalid_args"
-
-
 # Black-box cases through the command line under test
 
 _STATS_CONFIG = (
@@ -611,6 +228,31 @@ def _stats(tmp_path: Path, daemon: FakeDaemon, reply: object, *argv: str, status
     (tmp_path / "config.toml").write_text(_STATS_CONFIG.replace("PORT", str(daemon.port)), encoding="utf-8")
     daemon.reply = lambda _request: (status, reply)
     return run_cli("stats", *argv, env={"REFRACT_HOME": str(tmp_path)})
+
+
+@pytest.mark.parametrize(
+    ("home_writable", "codex_found", "exit_code"), [(True, True, 0), (True, False, 1), (False, True, 1)]
+)
+def test_doctor_checks_prerequisites_and_accepts_partial_profiles(tmp_path, home_writable, codex_found, exit_code) -> None:
+    home = tmp_path / "refract"
+    home.mkdir()
+    (home / "config.toml").write_text(_STATS_CONFIG.replace("PORT", "1"), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if codex_found:
+        install_launcher(bin_dir, "codex", tmp_path / "never-run.py")
+    if not home_writable:
+        home.chmod(0o500)
+    try:
+        result = run_cli("doctor", env={"REFRACT_HOME": str(home), "PATH": str(bin_dir)})
+    finally:
+        home.chmod(0o700)
+    assert result.code == exit_code, result.err
+    assert "does not map built-in workflows" not in result.err
+    payload = json.loads(result.out)
+    assert "git" not in payload
+    assert payload["home_writable"] is home_writable
+    assert bool(payload["targets"]["primary"]["executable"]) is codex_found
 
 
 @pytest.mark.parametrize("json_output", [True, False], ids=["json", "text"])

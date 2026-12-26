@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/submission.py`: admission. It validates a request, plans it against the live
+//! Admission. It validates a request, plans it against the live
 //! catalog, and writes the queued job row.
 
 use std::path::Path;
@@ -37,7 +37,8 @@ use crate::store::{Database, Row, repr_str};
 pub type JobRecord = Row;
 
 pub const COPYABLE_STATES: [&str; 4] = ["succeeded", "failed", "cancelled", "interrupted"];
-pub const HOST_AGENTS: [&str; 2] = ["worker", "review"];
+pub const HOST_ROLES: [&str; 2] = ["worker", "review"];
+const MAX_HOST_MODEL_BYTES: usize = 128;
 pub const HOST_BACKEND: &str = "claude";
 /// `store.sessions` builds `<session>:phase:<N>` and `<session>:phase:*`. A caller session with this marker would
 /// share them.
@@ -248,6 +249,24 @@ impl From<AdmitError> for ApiError {
     }
 }
 
+/// What a plugin hook sends to open a host job.
+#[derive(Clone, Debug, Default)]
+pub struct HostOpen {
+    pub path: String,
+    /// The slug of the plan board.
+    pub plan: String,
+    pub phase: i64,
+    /// `worker` or `review`.
+    pub role: String,
+    pub agent: String,
+    /// The model alias of the host. It can be empty.
+    pub model: String,
+    pub prompt: String,
+    pub session_id: String,
+    /// The session transcript, or empty.
+    pub transcript_path: String,
+}
+
 /// The parameters of one admission.
 #[derive(Clone, Debug, Default)]
 pub struct SubmitRequest {
@@ -390,7 +409,6 @@ impl Admission {
                     &project.id,
                     if session.is_empty() { &agent } else { &session },
                     phase,
-                    false,
                 )
                 .await?,
             ),
@@ -538,32 +556,41 @@ impl Admission {
         Ok(project)
     }
 
-    /// Write a running host job, its attempt 1, and its plan entry in one transaction. Return the attempt ID.
+    /// Write a running host job, its attempt 1, its plan entry, and its phase row in one transaction. Return the
+    /// attempt ID.
     ///
     /// A host job skips profile routing, target health, and circuit checks. It shares the shutdown and restore
     /// guards and the board phase check with `submit`.
-    #[allow(clippy::too_many_arguments)]
     pub async fn open_host(
         &self,
         job_id: &str,
         project_id: &str,
-        session: &str,
-        phase: i64,
-        agent: &str,
-        model: &str,
-        prompt: &str,
+        host: &HostOpen,
     ) -> Result<i64, ApiError> {
-        let bad = [("model", model), ("prompt", prompt)]
-            .into_iter()
-            .find(|(_, value)| py_strip(value).is_empty())
-            .map(|(name, _)| name);
-        if bad.is_some() || !HOST_AGENTS.contains(&agent) {
+        let (role, agent) = (host.role.as_str(), host.agent.as_str());
+        let (model, prompt) = (py_strip(&host.model), py_strip(&host.prompt));
+        let named = !agent.is_empty()
+            && agent.len() <= 64
+            && agent
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+        let bad = [
+            ("role", !HOST_ROLES.contains(&role)),
+            ("agent", !named),
+            (
+                "model",
+                model.len() > MAX_HOST_MODEL_BYTES || model.chars().any(char::is_control),
+            ),
+            ("prompt", prompt.is_empty()),
+        ]
+        .into_iter()
+        .find_map(|(name, bad)| bad.then_some(name));
+        if let Some(name) = bad {
             return Err(invalid_request(
-                format!("Invalid {} for a host job.", bad.unwrap_or("agent")),
-                "Pass agent worker or review, a non-blank model alias, and a non-blank prompt.",
+                format!("Invalid {name} for a host job."),
+                "Pass role worker or review, an agent name, a short model, and a non-blank prompt.",
             ));
         }
-        let model = py_strip(model);
         let plan = json!({
             "profile": "host",
             "agent": agent,
@@ -572,8 +599,8 @@ impl Admission {
         });
         let _guard = self.lock.lock().await;
         let project = self.open_project(project_id).await?;
-        let slug = py_strip(session);
-        let board_id = self.board_phase(&project.id, slug, phase, true).await?.id;
+        let slug = py_strip(&host.plan);
+        let board_id = self.board_phase(&project.id, slug, host.phase).await?.id;
         self.database
             .open_host_job(
                 NewHostJob {
@@ -581,11 +608,12 @@ impl Admission {
                     project_id: project.id.clone(),
                     agent: agent.to_owned(),
                     profile: "host".to_owned(),
-                    prompt: py_strip(prompt).to_owned(),
+                    prompt: prompt.to_owned(),
                     plan_json: dumps_unicode(&plan),
                     session: slug.to_owned(),
                     board_id,
-                    phase,
+                    phase: host.phase,
+                    role: role.to_owned(),
                 },
                 model,
             )
@@ -594,14 +622,11 @@ impl Admission {
     }
 
     /// The board named by the session slug. `invalid_request` without that board or phase.
-    ///
-    /// A `workspaces` board has no host jobs, and each of its phases needs a `base_checkpoint` to build its workspace.
     async fn board_phase(
         &self,
         project_id: &str,
         slug: &str,
         phase: i64,
-        host: bool,
     ) -> Result<BoardView, ApiError> {
         let Some(board) = self
             .database
@@ -614,32 +639,12 @@ impl Admission {
                 "Create the board with board_write op=create, then pass its slug as session.",
             ));
         };
-        let Some(view) = board.phases.iter().find(|item| item.number == phase) else {
+        if !board.phases.iter().any(|item| item.number == phase) {
             return Err(invalid_request(
                 format!("Phase {phase} does not exist on board {}.", repr_str(slug)),
                 "Pass a phase number from board_read.",
             ));
         };
-        if board.state.get("parallel").and_then(Value::as_str) == Some("workspaces") {
-            if host {
-                return Err(invalid_request(
-                    format!(
-                        "Board {} runs its phases in workspaces, which have no host jobs.",
-                        repr_str(slug)
-                    ),
-                    "Call submit with phase for a job that the server runs in the phase workspace.",
-                ));
-            }
-            if view.base_checkpoint.as_deref().is_none_or(str::is_empty) {
-                return Err(invalid_request(
-                    format!(
-                        "Phase {phase} of board {} has no base_checkpoint, so it has no workspace.",
-                        repr_str(slug)
-                    ),
-                    "Capture a checkpoint and set base_checkpoint of the phase with board_write op=phase, then call submit again.",
-                ));
-            }
-        }
         Ok(board)
     }
 
@@ -669,10 +674,12 @@ impl Admission {
             .map_err(api_error)?
             .unwrap_or_default();
         if record.get("owner").and_then(Value::as_str) == Some("host") {
-            return Err(ApiError::new(ErrorCode::InvalidRequest, "A host job cannot be copied.")
-                .with_next_action(
-                    "Call open_host_job for a new sub-agent, or submit a new job with agent and prompt.",
-                ));
+            return Err(
+                ApiError::new(ErrorCode::InvalidRequest, "A host job cannot be copied.")
+                    .with_next_action(
+                        "Start a new agent in the host, or submit a new job with agent and prompt.",
+                    ),
+            );
         }
         if !COPYABLE_STATES.contains(&job.state.as_str()) {
             return Err(ApiError::new(
@@ -1005,6 +1012,9 @@ mod tests {
     use crate::config::inspection::{LocSeg, Scope, make_issue};
     use crate::config::{TargetConfig, TargetSelection};
     use crate::models::JobState;
+    use crate::runner::agy_catalog::{
+        CatalogRunner, DEFAULT_CACHE_LOCK, load_catalog, reset_cache,
+    };
     use crate::runner::attempts::harness::*;
     use crate::runner::drivers::{DriverOutcome, DriverResult};
     use crate::runner::session_scope::job_session_key;
@@ -1163,7 +1173,7 @@ mod tests {
             .map(|_| request.job_id)
     }
 
-    // test_submit_agents.py: agent names.
+    // Agent names.
 
     #[tokio::test]
     async fn submit_accepts_an_agent_that_the_profile_maps() {
@@ -1241,7 +1251,7 @@ mod tests {
             .unwrap();
     }
 
-    // test_submit_agents.py: review_of.
+    // Review_of.
 
     #[tokio::test]
     async fn review_of_excludes_matching_backend_and_model_across_reasoning_and_keeps_others() {
@@ -1515,8 +1525,6 @@ mod tests {
         }
     }
 
-    // test_session_names.py
-
     fn assert_reserved(error: &ApiError, session: &str) {
         assert_eq!(error.code, ErrorCode::InvalidRequest);
         assert_eq!(error.next_action, RESERVED_ACTION);
@@ -1672,8 +1680,6 @@ mod tests {
             .unwrap();
         assert_eq!(record["session"], "plan");
     }
-
-    // test_phase_sessions.py
 
     fn primary(backend: &str) -> TargetConfig {
         let mut primary = target_with("primary", backend);
@@ -1838,7 +1844,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let drivers = ScriptedDrivers::new((0..3).map(|_| Step::gated(ok(), &gate)).collect());
         let fixture = Arc::new(fixture_with(drivers.clone(), vec![primary("codex")]).await);
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
+        create_board(&fixture, Some(json!({"wave": [1, 2]}))).await;
         let cancel = CancelToken::new();
         let mut jobs = Vec::new();
         for (prompt, phase) in [("one", Some(1)), ("two", Some(2)), ("plain", None)] {
@@ -1885,7 +1891,7 @@ mod tests {
         let steps = (0..6).map(|_| named_session_step()).collect();
         let drivers = ScriptedDrivers::new(steps);
         let fixture = fixture_with(drivers.clone(), vec![primary("codex")]).await;
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
+        create_board(&fixture, Some(json!({"wave": [1, 2]}))).await;
         let key = target_execution_key(&fixture.config.targets[0]);
         let project = fixture.project.id.clone();
 
@@ -1959,7 +1965,7 @@ mod tests {
             },
         )
         .await;
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
+        create_board(&fixture, Some(json!({"wave": [1, 2]}))).await;
         let project = fixture.project.id.clone();
         let digest = Sha256::digest(format!("{project}revision-context").as_bytes());
         let revision: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -2001,7 +2007,7 @@ mod tests {
         let agy = primary("agy");
         let drivers = ScriptedDrivers::of(vec![]);
         let fixture = fixture_with(drivers.clone(), vec![agy.clone()]).await;
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
+        create_board(&fixture, Some(json!({"wave": [1, 2]}))).await;
         let key = target_execution_key(&agy);
         let project = fixture.project.id.clone();
 
@@ -2035,7 +2041,7 @@ mod tests {
             RunnerOptions::default(),
         )
         .await;
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
+        create_board(&fixture, Some(json!({"wave": [1, 2]}))).await;
         let project = fixture.project.id.clone();
         for session in ["plan", "plan:phase:1"] {
             crate::store::sessions::set_sticky_target(
@@ -2073,7 +2079,7 @@ mod tests {
             RunnerOptions::default(),
         )
         .await;
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
+        create_board(&fixture, Some(json!({"wave": [1, 2]}))).await;
         let database = fixture.database();
         let project = fixture.project.id.clone();
 
@@ -2175,47 +2181,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn phase_jobs_of_a_fresh_session_board_use_separate_phase_session_keys() {
-        let drivers = ScriptedDrivers::new((0..2).map(|_| named_session_step()).collect());
-        let fixture = fixture_with(drivers.clone(), vec![primary("claude")]).await;
-        create_board(&fixture, Some(json!({"session": "fresh"}))).await;
-        let key = target_execution_key(&fixture.config.targets[0]);
-        let project = fixture.project.id.clone();
+    async fn sequential_phase_jobs_of_an_auto_session_board_resume_until_a_fresh_submit() {
+        // A stored `fresh` is the old name of `auto`.
+        for mode in ["auto", "fresh"] {
+            let drivers = ScriptedDrivers::new((0..4).map(|_| named_session_step()).collect());
+            let fixture = fixture_with(drivers.clone(), vec![primary("claude")]).await;
+            create_board(&fixture, Some(json!({"session": mode}))).await;
 
-        let p1 = fixture.run(phase_request(&fixture, "p1", Some(1))).await;
-        let p2 = fixture.run(phase_request(&fixture, "p2", Some(2))).await;
+            for (prompt, phase, fresh) in [
+                ("p1", 1, false),
+                ("p2", 2, false),
+                ("p1-fresh", 1, true),
+                ("p2-after", 2, false),
+            ] {
+                let ran = fixture
+                    .run(SubmitRequest {
+                        fresh,
+                        ..phase_request(&fixture, prompt, Some(phase))
+                    })
+                    .await;
+                assert_eq!(ran.state(), "succeeded", "{mode} {prompt}");
+                assert_eq!(
+                    record_of(&fixture, &ran.job_id).await["session_key"],
+                    "plan:phase:*",
+                    "{mode} {prompt}"
+                );
+            }
 
-        assert_eq!(
-            record_of(&fixture, &p1.job_id).await["session_key"],
-            "plan:phase:1"
-        );
-        assert_eq!(
-            record_of(&fixture, &p2.job_id).await["session_key"],
-            "plan:phase:2"
-        );
-        assert_eq!(call_sessions(&drivers)["p2"], "");
-        let database = fixture.database();
-        assert_eq!(
-            database
-                .session(&project, "plan:phase:1", "worker", &key)
-                .await
-                .unwrap(),
-            "sid-p1"
-        );
-        assert_eq!(
-            database
-                .session(&project, "plan:phase:2", "worker", &key)
-                .await
-                .unwrap(),
-            "sid-p2"
-        );
-        assert_eq!(
-            database
-                .session(&project, "plan:phase:*", "worker", &key)
-                .await
-                .unwrap(),
-            ""
-        );
+            let seen = call_sessions(&drivers);
+            assert_eq!(seen["p2"], "sid-p1", "{mode}");
+            assert_eq!(seen["p1-fresh"], "", "{mode}");
+            assert_eq!(seen["p2-after"], "sid-p1-fresh", "{mode}");
+        }
     }
 
     #[tokio::test]
@@ -2239,7 +2236,7 @@ mod tests {
                 &board.id,
                 board.revision,
                 None,
-                Some(json!({"session": "fresh"})),
+                Some(json!({"wave": [1, 2]})),
             )
             .await
             .unwrap();
@@ -2327,15 +2324,209 @@ mod tests {
             .open_host(
                 &job_id,
                 &fixture.project.id,
-                "plan",
-                1,
-                "worker",
-                "sonnet",
-                "host prompt",
+                &HostOpen {
+                    plan: "plan".to_owned(),
+                    phase: 1,
+                    role: "worker".to_owned(),
+                    agent: "worker".to_owned(),
+                    model: "sonnet".to_owned(),
+                    prompt: "host prompt".to_owned(),
+                    ..HostOpen::default()
+                },
             )
             .await
             .unwrap();
 
         assert!(record_of(&fixture, &job_id).await["session_key"].is_null());
+    }
+
+    // Admission order, defaults, and the missing agy model.
+
+    #[test]
+    fn an_unusable_plan_names_the_project_config_file() {
+        let error = plan_error(&PlanError::Invalid("malformed config".to_owned()));
+
+        assert_eq!(error.code, ErrorCode::ConfigInvalid);
+        assert_eq!(
+            error.next_action,
+            "Fix the project configuration in .refract/config.toml."
+        );
+    }
+
+    #[tokio::test]
+    async fn admission_rejects_before_planning_and_writes_no_job() {
+        let fixture = fixture_of(vec![target("primary")]).await;
+        let project = fixture.project.id.as_str();
+        let stopping = (
+            "The daemon is stopping.",
+            ErrorCode::DaemonStopping,
+            "Wait, then call submit again.",
+        );
+        let unknown = (
+            "Project is not registered.",
+            ErrorCode::UnknownProject,
+            "Call submit with a path inside a Git repository.",
+        );
+        let invalid = (
+            "Invalid agent name 'Invalid!'",
+            ErrorCode::InvalidRequest,
+            "Correct the agent or prompt and call submit again.",
+        );
+        for (closing, project_id, agent, (message, code, next_action)) in [
+            (true, "missing", "worker", stopping),
+            (false, "missing", "worker", unknown),
+            (false, "missing", "no-such-workflow", unknown),
+            (false, project, "Invalid!", invalid),
+        ] {
+            fixture
+                .ctx
+                .admission
+                .is_closing
+                .store(closing, Ordering::SeqCst);
+            let request = SubmitRequest {
+                job_id: "job-1".to_owned(),
+                ..SubmitRequest::new(project_id, agent, "do it")
+            };
+
+            let error = fixture.ctx.admission.admit(&request).await.unwrap_err();
+
+            assert!(error.message.contains(message), "{}", error.message);
+            assert_eq!(
+                (error.code, error.next_action.as_str()),
+                (code, next_action)
+            );
+            assert!(fixture.database().job("job-1").await.unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn admission_fills_a_blank_profile_and_session_with_the_defaults() {
+        let fixture = fixture_of(vec![target("primary")]).await;
+        let request = SubmitRequest {
+            job_id: "job-1".to_owned(),
+            profile: "  ".to_owned(),
+            ..SubmitRequest::new(fixture.project.id.clone(), "worker", "do it")
+        };
+
+        let (project, agent, profile) = fixture.ctx.admission.admit(&request).await.unwrap();
+
+        assert_eq!(project.id, fixture.project.id);
+        assert_eq!((agent.as_str(), profile.as_str()), ("worker", "balanced"));
+        let job = fixture.database().job("job-1").await.unwrap().unwrap();
+        assert_eq!(
+            (
+                job.agent.as_str(),
+                job.profile.as_str(),
+                job.session.as_str()
+            ),
+            ("worker", "balanced", "worker")
+        );
+    }
+
+    const AGY_WITHOUT_NEON: &str = "other-high\tOther (High)\n";
+    const AGY_WITH_NEON: &str = "neon-high\tGemini 4 Neon (High)\n";
+
+    /// Run the body on its own runtime over a default agy cache that gives `outputs` in order. A std lock is
+    /// never held across an await.
+    fn with_agy_outputs<F: std::future::Future<Output = ()>>(
+        outputs: &[&'static str],
+        body: impl FnOnce() -> F,
+    ) {
+        let _guard = DEFAULT_CACHE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let queue = std::sync::Mutex::new(std::collections::VecDeque::from(outputs.to_vec()));
+        let runner: CatalogRunner = Arc::new(move |_timeout| {
+            Ok(queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("one more catalog load than expected")
+                .to_owned())
+        });
+        reset_cache(None, Some(runner));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(body());
+        reset_cache(None, None);
+    }
+
+    async fn agy_fixture(with_codex: bool) -> Fixture {
+        let mut targets = vec![model_target("agy-neon", "agy", "Gemini 4 Neon", "high")];
+        if with_codex {
+            targets.push(model_target("codex", "codex", "other", ""));
+        }
+        fixture_of(targets).await
+    }
+
+    #[test]
+    fn admission_refreshes_a_stale_agy_catalog_and_drops_a_missing_target() {
+        for (outputs, stale, expected) in [
+            (
+                &[AGY_WITHOUT_NEON, AGY_WITH_NEON][..],
+                true,
+                &["agy-neon", "codex"][..],
+            ),
+            (&[AGY_WITHOUT_NEON][..], false, &["codex"][..]),
+        ] {
+            with_agy_outputs(outputs, || async move {
+                if stale {
+                    load_catalog().unwrap();
+                }
+                let fixture = agy_fixture(true).await;
+                let request = request_for(&fixture, "worker");
+
+                fixture.ctx.admission.admit(&request).await.unwrap();
+
+                let plan = plan_of(&fixture, &request.job_id).await;
+                assert_eq!(target_ids(&plan), expected);
+                assert_eq!(strings(&plan["selection"]["targets"]), expected);
+            });
+        }
+    }
+
+    #[test]
+    fn admission_of_a_missing_agy_model_with_no_other_choice_is_unavailable() {
+        for pinned in [false, true] {
+            with_agy_outputs(&[AGY_WITHOUT_NEON], || async move {
+                let fixture = agy_fixture(pinned).await;
+                let mut request = request_for(&fixture, "worker");
+                if pinned {
+                    request.from_job = "old".to_owned();
+                    request.target = "agy-neon".to_owned();
+                }
+
+                let error = error_of(&fixture, request).await;
+
+                assert_eq!(error.code, ErrorCode::TargetsUnavailable);
+                assert!(error.message.contains("agy-neon"), "{}", error.message);
+                assert!(error.message.contains("Gemini 4 Neon"), "{}", error.message);
+                assert_eq!(error.retry_after_s, Some(60));
+            });
+        }
+    }
+
+    #[test]
+    fn admission_of_an_agy_level_that_the_catalog_lacks_lists_the_catalog_levels() {
+        with_agy_outputs(&[AGY_WITH_NEON], || async {
+            let fixture = agy_fixture(true).await;
+            let request = SubmitRequest {
+                reasoning: "xhigh".to_owned(),
+                ..request_for(&fixture, "worker")
+            };
+
+            let error = error_of(&fixture, request).await;
+
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert!(error.message.contains("agy-neon"), "{}", error.message);
+            assert!(error.message.contains("Gemini 4 Neon"), "{}", error.message);
+            assert!(
+                error.message.contains("catalog levels: high"),
+                "{}",
+                error.message
+            );
+        });
     }
 }

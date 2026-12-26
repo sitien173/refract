@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/stored_plan.py`: readers of the plan JSON that a job stores. They give the
+//! Readers of the plan JSON that a job stores. They give the
 //! `review_of` IDs, the reasoning, and the target identities.
 
 use std::collections::BTreeMap;

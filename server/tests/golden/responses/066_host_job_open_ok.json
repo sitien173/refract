@@ -1,0 +1,26 @@
+{
+  "kind": "http",
+  "name": "066_host_job_open_ok",
+  "request": {
+    "body": {
+      "agent": "worker",
+      "model": "sonnet",
+      "path": "<PLAIN>",
+      "phase": 2,
+      "plan": "golden",
+      "prompt": "Do phase 2.",
+      "role": "worker",
+      "session_id": "",
+      "transcript_path": ""
+    },
+    "method": "POST",
+    "path": "/host-jobs/open"
+  },
+  "response": {
+    "body": {
+      "job_id": "<uuid:9>"
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

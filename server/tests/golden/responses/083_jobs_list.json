@@ -1,0 +1,258 @@
+{
+  "kind": "http",
+  "name": "083_jobs_list",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/jobs"
+  },
+  "response": {
+    "body": {
+      "jobs": [
+        {
+          "agent": "review",
+          "branch": "",
+          "created_at": "2026-12-24T02:06:15.202336+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "",
+          "host": true,
+          "id": "<uuid:10>",
+          "profile": "host",
+          "project_id": "<uuid:15>",
+          "project_root": "<PLAIN>",
+          "removed": false,
+          "repo_root": "<PLAIN>",
+          "session": "golden",
+          "state": "failed",
+          "target": "host",
+          "title": "golden · Phase 1: Code",
+          "updated_at": "2026-12-24T02:06:15.221308+00:00"
+        },
+        {
+          "agent": "worker",
+          "branch": "",
+          "created_at": "2026-12-24T02:06:14.966025+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "",
+          "host": true,
+          "id": "<uuid:9>",
+          "profile": "host",
+          "project_id": "<uuid:15>",
+          "project_root": "<PLAIN>",
+          "removed": false,
+          "repo_root": "<PLAIN>",
+          "session": "golden",
+          "state": "succeeded",
+          "target": "host",
+          "title": "golden · Phase 2: Docs",
+          "updated_at": "2026-12-24T02:06:15.106981+00:00"
+        },
+        {
+          "agent": "worker",
+          "branch": "",
+          "created_at": "2026-12-24T02:06:13.405436+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "",
+          "host": false,
+          "id": "<uuid:8>",
+          "profile": "contract",
+          "project_id": "<uuid:15>",
+          "project_root": "<PLAIN>",
+          "removed": false,
+          "repo_root": "<PLAIN>",
+          "session": "golden",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "title": "golden · Phase 1: Code",
+          "updated_at": "2026-12-24T02:06:14.637130+00:00"
+        },
+        {
+          "agent": "advise",
+          "branch": "main",
+          "created_at": "2026-12-24T02:06:09.634926+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "",
+          "host": false,
+          "id": "<uuid:6>",
+          "profile": "contract",
+          "project_id": "<uuid:16>",
+          "project_root": "<REPO>",
+          "removed": false,
+          "repo_root": "<REPO>",
+          "session": "golden-ask",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "title": "E2E_MODE=ask E2E_ASK: Choose option",
+          "updated_at": "2026-12-24T02:06:12.017855+00:00"
+        },
+        {
+          "agent": "advise",
+          "branch": "main",
+          "created_at": "2026-12-24T02:06:08.082119+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "",
+          "host": false,
+          "id": "<uuid:5>",
+          "profile": "contract",
+          "project_id": "<uuid:16>",
+          "project_root": "<REPO>",
+          "removed": false,
+          "repo_root": "<REPO>",
+          "session": "golden-serial",
+          "state": "cancelled",
+          "target": "",
+          "title": "Stays queued",
+          "updated_at": "2026-12-24T02:06:08.159280+00:00"
+        },
+        {
+          "agent": "advise",
+          "branch": "main",
+          "created_at": "2026-12-24T02:06:07.140680+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": "cancelled",
+          "from_job": "",
+          "host": false,
+          "id": "<uuid:4>",
+          "profile": "contract",
+          "project_id": "<uuid:16>",
+          "project_root": "<REPO>",
+          "removed": false,
+          "repo_root": "<REPO>",
+          "session": "golden-serial",
+          "state": "cancelled",
+          "target": "claude-primary",
+          "title": "E2E_MODE=block E2E_READY_NAME=golden-head.ready",
+          "updated_at": "2026-12-24T02:06:09.497102+00:00"
+        },
+        {
+          "agent": "advise",
+          "branch": "main",
+          "created_at": "2026-12-24T02:06:05.380513+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": "context_overflow",
+          "from_job": "",
+          "host": false,
+          "id": "<uuid:3>",
+          "profile": "contract",
+          "project_id": "<uuid:16>",
+          "project_root": "<REPO>",
+          "removed": false,
+          "repo_root": "<REPO>",
+          "session": "golden-fail",
+          "state": "failed",
+          "target": "claude-primary",
+          "title": "E2E_MODE=context_overflow",
+          "updated_at": "2026-12-24T02:06:07.080081+00:00"
+        },
+        {
+          "agent": "advise",
+          "branch": "main",
+          "created_at": "2026-12-24T02:06:04.290721+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "<uuid:1>",
+          "host": false,
+          "id": "<uuid:2>",
+          "profile": "contract",
+          "project_id": "<uuid:16>",
+          "project_root": "<REPO>",
+          "removed": false,
+          "repo_root": "<REPO>",
+          "session": "golden-ok",
+          "state": "succeeded",
+          "target": "claude-secondary",
+          "title": "Golden success job",
+          "updated_at": "2026-12-24T02:06:05.329633+00:00"
+        },
+        {
+          "agent": "advise",
+          "branch": "main",
+          "created_at": "2026-12-24T02:06:02.910418+00:00",
+          "dismissed": false,
+          "effective_reasoning": "",
+          "failure_kind": null,
+          "from_job": "",
+          "host": false,
+          "id": "<uuid:1>",
+          "profile": "contract",
+          "project_id": "<uuid:16>",
+          "project_root": "<REPO>",
+          "removed": false,
+          "repo_root": "<REPO>",
+          "session": "golden-ok",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "title": "Golden success job",
+          "updated_at": "2026-12-24T02:06:04.048831+00:00"
+        }
+      ],
+      "next_cursor": null,
+      "options": {
+        "agents": [
+          "advise",
+          "review",
+          "worker"
+        ],
+        "projects": [
+          {
+            "id": "<uuid:15>",
+            "root": "<PLAIN>"
+          },
+          {
+            "id": "<uuid:16>",
+            "root": "<REPO>"
+          }
+        ],
+        "repos": [
+          {
+            "root": "<PLAIN>",
+            "worktrees": [
+              {
+                "branch": "",
+                "project_id": "<uuid:15>",
+                "removed": false,
+                "root": "<PLAIN>"
+              }
+            ]
+          },
+          {
+            "root": "<REPO>",
+            "worktrees": [
+              {
+                "branch": "main",
+                "project_id": "<uuid:16>",
+                "removed": false,
+                "root": "<REPO>"
+              }
+            ]
+          }
+        ],
+        "states": [
+          "cancelled",
+          "failed",
+          "succeeded"
+        ],
+        "targets": [
+          "claude-primary",
+          "claude-secondary",
+          "host"
+        ]
+      }
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

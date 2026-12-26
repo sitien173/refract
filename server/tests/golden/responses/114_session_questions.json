@@ -1,0 +1,16 @@
+{
+  "kind": "http",
+  "name": "114_session_questions",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/session-questions"
+  },
+  "response": {
+    "body": {
+      "items": []
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/insights.py`: local usage analytics from retained jobs and their attempts, and the
+//! Local usage analytics from retained jobs and their attempts, and the
 //! `GET /dashboard/api/stats` route that serves it.
 //!
 //! The Python function reads the database connection directly. Here one reader closure runs the same SQL and the

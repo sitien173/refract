@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/load.py`: config file loading, validation, and the project overlay.
+//! Config file loading, validation, and the project overlay.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -5139,7 +5139,6 @@ mod parity {
     ];
 }
 
-/// Translations of the cases of `server/tests/test_config.py` and `server/tests/test_config_v4.py`.
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -5168,8 +5167,6 @@ mod tests {
         let dir = tmp();
         expect_message(&load_err(dir.path(), text), expected);
     }
-
-    // test_config.py
 
     #[test]
     fn default_builtin_workflows_resolve_to_the_primary_target() {
@@ -5981,6 +5978,63 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_holds_no_environment_name_or_value() {
+        let dir = tmp();
+        let config = load_ok(
+            dir.path(),
+            &with_target("env = { TARGET_SECRET = \"super-secret-target-marker-67890\" }"),
+        );
+        assert!(config.targets[0].env.contains_key("TARGET_SECRET"));
+        for shown in [format!("{config:?}"), format!("{:?}", config.targets[0])] {
+            assert!(
+                !shown.contains("super-secret-target-marker-67890"),
+                "{shown}"
+            );
+            assert!(!shown.contains("TARGET_SECRET"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_empty_project_env_keeps_the_inherited_env() {
+        let dir = tmp();
+        let base = load_ok(dir.path(), &with_target("env = { KEEP_ME = \"val\" }"));
+        let resolved = project_ok(
+            dir.path(),
+            &base,
+            "[[targets]]\nid = \"primary\"\nenv = {}\n",
+        );
+        assert_eq!(
+            resolved.targets[0].env,
+            IndexMap::from([("KEEP_ME".to_owned(), "val".to_owned())])
+        );
+    }
+
+    #[test]
+    fn an_empty_environment_value_is_accepted() {
+        let dir = tmp();
+        let config = load_ok(dir.path(), &with_target("env = { EMPTY = \"\" }"));
+        assert_eq!(
+            config.targets[0].env,
+            IndexMap::from([("EMPTY".to_owned(), String::new())])
+        );
+    }
+
+    #[test]
+    fn names_that_resemble_a_protected_prefix_are_accepted() {
+        let dir = tmp();
+        let names = [
+            "REFRACT_ASK",
+            "REFRACT_ASKED",
+            "refract_ask_token",
+            "XREFRACT_ASK_TOKEN",
+        ];
+        let env = names.map(|name| format!("{name} = \"v\"")).join(", ");
+        let config = load_ok(dir.path(), &with_target(&format!("env = {{ {env} }}")));
+        let found: BTreeSet<&str> = config.targets[0].env.keys().map(String::as_str).collect();
+        assert_eq!(found, BTreeSet::from(names));
+    }
+
+    #[test]
     fn target_env_errors_carry_code() {
         let dir = tmp();
         let cases = [
@@ -6386,8 +6440,6 @@ mod tests {
             vec![pair("extra_forbidden", "workspace_setup")]
         );
     }
-
-    // test_config_v4.py
 
     fn removed_key_cases() -> Vec<(String, &'static str, &'static str, String)> {
         let lf = ["lang", "fuse"].concat();

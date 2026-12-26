@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 
 export type JobDetailContextValue = {
-  /** True for a host sub-agent job: the Coordinator session that opened it manages it. */
+  /** True for a host agent job: the Coordinator session that launched the agent manages it. */
   host: boolean;
 };
 

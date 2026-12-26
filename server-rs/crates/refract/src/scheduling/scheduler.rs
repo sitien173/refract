@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/scheduler.py`: the global worker pool with FIFO admission.
+//! The global worker pool with FIFO admission.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

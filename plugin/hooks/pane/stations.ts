@@ -19,14 +19,19 @@ export const STATIONS: { id: StationId; label: string; icon: string }[] = [
 
 export const labelOf = (id: StationId): string => STATIONS.find(s => s.id === id)?.label ?? id
 
-/** The agent's station and the gate it serves. An agent the plugin does not name stands on general. */
+/**
+ * The agent's station and the gate it serves. A host agent name such as `refract-worker-x` or `review-subagent` counts
+ * as its first role word. An agent the plugin does not name stands on general.
+ */
 export function stationsOf(agent: string): { agent: StationId; gate: StationId | undefined } {
-  switch (agent) {
+  const role = agent.split('-').find(word => word === 'worker' || word === 'review' || word === 'reviewer')
+  switch (role ?? agent) {
     case 'advise':
       return { agent: 'advise', gate: 'plan' }
     case 'worker':
       return { agent: 'worker', gate: 'execute' }
     case 'review':
+    case 'reviewer':
       return { agent: 'review', gate: 'verify' }
     default:
       return { agent: 'general', gate: undefined }

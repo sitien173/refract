@@ -1,0 +1,161 @@
+{
+  "kind": "http",
+  "name": "121_board_journal",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/boards/<uuid:7>/phases/1/journal"
+  },
+  "response": {
+    "body": {
+      "jobs": [
+        {
+          "agent": "worker",
+          "finished_at": "2026-12-24T02:06:14.637130+00:00",
+          "id": "<uuid:8>",
+          "model": "fake-claude",
+          "started_at": "2026-12-24T02:06:13.413726+00:00",
+          "state": "succeeded",
+          "target": "claude-primary",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        },
+        {
+          "agent": "review",
+          "finished_at": "2026-12-24T02:06:15.221308+00:00",
+          "id": "<uuid:10>",
+          "model": "sonnet",
+          "started_at": "2026-12-24T02:06:15.202336+00:00",
+          "state": "failed",
+          "target": "host",
+          "tokens": {
+            "cache_read": null,
+            "cache_write": null,
+            "context_used": null,
+            "context_window": null,
+            "input": null,
+            "output": null
+          }
+        }
+      ],
+      "phase": {
+        "base_checkpoint": null,
+        "claims": [
+          "src/a.py"
+        ],
+        "depends_on": [],
+        "files": [
+          "src/a.py"
+        ],
+        "impl_checkpoint": null,
+        "impl_job": null,
+        "number": 1,
+        "quality_status": null,
+        "review_job": "<uuid:10>",
+        "spec_status": null,
+        "status": "implementing",
+        "summary": null,
+        "title": "Code",
+        "updated_at": "2026-12-24T02:06:12.585017+00:00"
+      },
+      "posts": [
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.797061+00:00",
+          "first_line": "prompt body",
+          "id": 1,
+          "kind": "prompt",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.840276+00:00",
+          "first_line": "note body",
+          "id": 2,
+          "kind": "note",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 9
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.881780+00:00",
+          "first_line": "journal body",
+          "id": 3,
+          "kind": "journal",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 12
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.921606+00:00",
+          "first_line": "review body",
+          "id": 4,
+          "kind": "review",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:12.962613+00:00",
+          "first_line": "message body",
+          "id": 5,
+          "kind": "message",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 12
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:13.006562+00:00",
+          "first_line": "decision body",
+          "id": 6,
+          "kind": "decision",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 13
+        },
+        {
+          "author_job_id": null,
+          "author_kind": "coordinator",
+          "created_at": "2026-12-24T02:06:13.050866+00:00",
+          "first_line": "result body",
+          "id": 7,
+          "kind": "result",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 11
+        },
+        {
+          "author_job_id": "<uuid:8>",
+          "author_kind": "job",
+          "created_at": "2026-12-24T02:06:14.638052+00:00",
+          "first_line": "E2E backend completed",
+          "id": 9,
+          "kind": "result",
+          "mentions": [],
+          "phase": 1,
+          "size_bytes": 21
+        }
+      ]
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/boards.py`: the dashboard board routes: the board list, one board, a phase
+//! The dashboard board routes: the board list, one board, a phase
 //! journal, a checkpoint diff, and mentions for `refract watch`.
 
 use std::collections::HashMap;
@@ -15,7 +15,7 @@ use crate::api::http::common::{
     check_same_origin_get, dashboard_route, handler, internal_server_error, store_failure,
 };
 use crate::api::http::repos::normcase;
-use crate::board_handoffs::checkpoint_store;
+use crate::checkpoint_support::checkpoint_store;
 use crate::checkpoints::{CheckpointError, diff};
 use crate::runtime::Runtime;
 use crate::store::board_views::BoardView;
@@ -443,7 +443,6 @@ mod tests {
                         manifest_sha: taken.manifest_sha.clone(),
                         files: taken.files as i64,
                         bytes: taken.bytes as i64,
-                        ..NewCheckpoint::default()
                     },
                 )
                 .await
@@ -463,8 +462,6 @@ mod tests {
             target: ids[1].clone(),
         }
     }
-
-    // ---- server/tests/api/test_http_boards.py ----
 
     #[tokio::test]
     async fn boards_lists_every_board_with_its_project() {

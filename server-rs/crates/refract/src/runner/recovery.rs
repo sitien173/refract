@@ -1,7 +1,5 @@
-//! Port of `server/src/refract/runner/recovery.py`: startup recovery. It interrupts jobs that a previous daemon left
+//! Startup recovery. It interrupts jobs that a previous daemon left
 //! running and kills their stale worker groups.
-
-use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -12,12 +10,6 @@ use crate::store::{Database, StoreError};
 /// Publishes the events of jobs. It ports the one `Hub.publish` call of recovery.
 pub trait TerminalHub: Send + Sync {
     fn publish(&self, job_id: &str, kind: &str);
-}
-
-/// Rebuilds the workspace state at startup. It ports `WorkspaceManager.recover`.
-pub trait WorkspaceRecovery: Send + Sync {
-    /// Delete each unfinished workspace build, set it `failed`, and retry each blocked removal. It may block.
-    fn recover(&self);
 }
 
 /// Mark `running` jobs `interrupted`, kill their worker groups, notify, and publish `terminal`.
@@ -65,14 +57,9 @@ pub async fn recover_interrupted(
     Ok(interrupted.len())
 }
 
-/// Delete each unfinished workspace build, set it `failed`, and retry each blocked removal.
-pub async fn recover_workspaces(workspaces: Arc<dyn WorkspaceRecovery>) {
-    let _ = tokio::task::spawn_blocking(move || workspaces.recover()).await;
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use refract_agent_cli::transport::BoxFuture;
 
@@ -248,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_run_records_its_process_group_and_runs_with_the_job_id() {
-        // test_worker_groups.py: the worker gets REFRACT_JOB_ID and the job row keeps the process group.
+        // The worker gets REFRACT_JOB_ID and the job row keeps the process group.
         let respond: Respond = Arc::new(|request| {
             let job_id = request
                 .env

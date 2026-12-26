@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/logging_setup.py`: production logging configuration for Refract.
+//! Production logging configuration for Refract.
 //!
 //! The Python module owns one rotating private log file for the `refract` logger tree. This port does the
 //! same through `tracing`. A `tracing_subscriber::Layer` formats each event of a `refract` target as one
@@ -1004,7 +1004,6 @@ pub fn log_context(values: &[(&str, &str)]) -> tracing::Span {
     span
 }
 
-/// Translations of the cases of `server/tests/test_logging.py`.
 #[cfg(test)]
 mod tests {
     use super::*;

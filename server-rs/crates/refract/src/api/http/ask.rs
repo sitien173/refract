@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/http/ask.py`: the worker-facing `POST /ask` route. The question state lives in
+//! The worker-facing `POST /ask` route. The question state lives in
 //! `scheduling/asks.rs`.
 
 use axum::Router;
@@ -258,6 +258,29 @@ mod tests {
             .post_bytes("/ask?job_id=job-2", body.to_string().as_bytes(), &[])
             .await;
         assert_error(&reply, 403, "forbidden", "Forbidden");
+    }
+
+    #[tokio::test]
+    async fn ask_answers_503_without_a_runtime() {
+        use crate::api::http::common::DashboardOptions;
+        use crate::api::http::common::test_util::serve_as;
+        let state = DashboardState::new(DashboardOptions::default());
+        let address = serve_as(ask_routes(&state), None).await;
+        let body = json!({"token": "t", "question": "q"}).to_string();
+        let reply = crate::api::mcp::app::test_http::request(
+            address,
+            "POST",
+            "/ask",
+            &[("Content-Type", "application/json")],
+            body.as_bytes(),
+        )
+        .await;
+        assert_error(
+            &reply,
+            503,
+            "runtime_unavailable",
+            "Refract runtime is not active",
+        );
     }
 
     #[tokio::test]

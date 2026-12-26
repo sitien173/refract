@@ -16,78 +16,48 @@ example config, and credentials. Read it first. This guide covers style only.
 - Keep every change portable across Linux, macOS, and Windows. Server CI runs
   on all three.
 - Launch subprocesses with argv lists. Never use a shell string.
+- Rust in `server-rs/` passes `cargo fmt --check` and
+  `cargo clippy --all-targets -- -D warnings`. `AGENTS.md` gives the commands.
 - Comments explain why. Leave out comments that restate the code.
 
-## 2. Python: `server/`
+## 2. Python: `server/tests/` and `scripts/`
 
 Python 3.12. Ruff (`[tool.ruff]` in `server/pyproject.toml`, default rule set
-without `E501`) checks `src` and `tests`, and Pyright (`[tool.pyright]` in
-`server/pyproject.toml`, `basic` mode) checks `src` in CI. Run
-`uv run ruff check src tests` and `uv run pyright` from `server/` before
-committing. Formatting is not auto-enforced in CI, so formatting rules below
-are enforced by review.
+without `E501`) checks `tests` in CI. Run `uv run ruff check tests` from
+`server/` before committing. Formatting is not auto-enforced in CI, so
+formatting rules below are enforced by review.
 
 ### Formatting
 
 - 4-space indent, double quotes, magic trailing commas on multi-line calls and
   literals.
-- Keep lines under 100 characters. About 97% of current lines comply.
+- Keep lines under 100 characters.
 - Two blank lines between top-level definitions.
 - Imports in three groups separated by blank lines: stdlib, third-party, local
   (enforced by Ruff).
-- Use absolute `from refract...` imports.
+- Import test helpers with absolute `from tests...` imports.
 - Start each module with `from __future__ import annotations`.
 
 ### Naming
 
 | Item | Convention | Example |
 |---|---|---|
-| Modules | `snake_case` | `config_inspection.py` |
-| Functions, methods | `snake_case`; `_` prefix when module-private | `_read_tail` |
-| Classes | `PascalCase` | `DriverResult` |
-| Constants | `UPPER_SNAKE`; `_UPPER_SNAKE` when private | `TAIL_BYTES` |
-| Module logger | `log = get_logger("<area>")` | `drivers.py` |
+| Modules | `snake_case` | `cli_stub.py` |
+| Functions, methods | `snake_case`; `_` prefix when module-private | `_isolate_refract_home` |
+| Classes | `PascalCase` | `ContractDaemon` |
+| Constants | `UPPER_SNAKE`; `_UPPER_SNAKE` when private | `NO_NETWORK_ENV` |
 
-Prefer module-private helpers. About 80% of module-level functions are private.
-
-### Types
+### Types, docstrings, and errors
 
 - Annotate every function, including the return type.
 - Use built-in generics and unions: `list[str]`, `dict[str, int]`,
   `X | None`. Use `collections.abc` for `Callable`, `Sequence`, `Mapping`, and
   `Iterable`.
-- Use `@dataclass(slots=True, frozen=True)` for value objects.
-- Use Pydantic `BaseModel` only for API-facing models in `models.py`.
-- Avoid `# type: ignore` and `# pyright: ignore`. Use a narrow
-  `# type: ignore[code]` or `# pyright: ignore[rule]` with a reason only where
-  a fix would change behavior.
-
-### Docstrings and comments
-
 - Every module starts with a docstring.
 - Function docstrings are plain prose. Skip `Args:` or `:param:` sections.
   Add a docstring when the name and signature do not explain the behavior.
-
-### Errors and logging
-
-- Raise a domain exception: `AskError`, `OrchestrationError`,
-  `ConfigurationLoadError`, or a new subclass next to them. Chain with
-  `raise ... from err` when translating an exception.
-- `DriverRegistry.execute` returns a `DriverResult` for worker failures instead of raising.
-- Catch `Exception` only at boundaries. Log it with `exc_info` or mark it with
-  `# noqa: BLE001` and a reason. Never use a bare `except:`.
-- Log through `log`. Pass structured context with `extra={"event": ...}`.
-  Use lazy `%` arguments, not f-strings, in log calls. Never `print()` in
-  `src/`.
+- Never use a bare `except:`.
 - Use `pathlib.Path` for filesystem paths.
-
-### Backends
-
-The `coding_agent_cli` library runs the worker CLIs. Refract has no backend
-modules. `server/src/refract/runner/drivers.py` is the adapter: it builds the
-library `Request`, adds the Refract-owned permission flags, and maps each
-library outcome to a `DriverOutcome`. Change worker behavior in the library,
-not here.
 
 ### Tests
 
@@ -203,11 +173,6 @@ already editing nearby code. Do not open changes only to fix them.
 
 | Area | Deviation |
 |---|---|
-| Python future import | Missing in `workers.py`, `__init__.py` |
-| Python logger | `scheduler.py` uses `logging.getLogger(__name__)` |
-| Python blank lines | `models.py:16`, `dashboard.py:164`, `config.py:126`, `server.py:321` |
-| Python line length | `server.py:371` is 399 characters |
-| Python broad catches | Most `except Exception` sites lack `# noqa: BLE001` or `exc_info` |
 | TS imports | `JobActions.tsx` mixes `@/` and relative paths |
 | TS schema names | `JobPageSchema`, `OutputPageSchema` lack the `Response` suffix |
 | TS constants | `const base` in `api.ts` is not `UPPER_SNAKE` |

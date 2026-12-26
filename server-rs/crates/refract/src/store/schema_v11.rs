@@ -1,10 +1,10 @@
-//! Port of `server/src/refract/store/schema_v11.py`: the schema v11 migration with workspaces, pulls, `jobs.workspace_root`, `checkpoints.source` and `paths`, and the new post and phase checks.
+//! The schema v11 migration with workspaces, pulls, `jobs.workspace_root`, `checkpoints.source` and `paths`, and the new post and phase checks.
 
 use std::path::Path;
 
 use super::StoreError;
 use super::board_schema::{
-    CHECKPOINT_PATHS_COLUMN, CHECKPOINT_SOURCE_COLUMN, JOB_WORKSPACE_ROOT_COLUMN, PHASES_DDL,
+    CHECKPOINT_PATHS_COLUMN, CHECKPOINT_SOURCE_COLUMN, JOB_WORKSPACE_ROOT_COLUMN, PHASES_DDL_V11,
     POSTS_DDL_V11, POSTS_INDEX_DDL, PULLS_DDL, WORKSPACES_DDL,
 };
 use super::schema::{StepError, migrate_in_place};
@@ -37,7 +37,7 @@ pub(crate) fn migrate_v10_to_v11(path: &Path) -> Result<(), StoreError> {
             "CREATE TEMP TABLE phases_v10 AS SELECT {PHASE_COLUMNS} FROM phases"
         ))?;
         connection.execute_batch("DROP TABLE phases")?;
-        connection.execute_batch(&PHASES_DDL)?;
+        connection.execute_batch(&PHASES_DDL_V11)?;
         connection.execute_batch(&format!(
             "INSERT INTO phases({PHASE_COLUMNS}) SELECT {PHASE_COLUMNS} FROM phases_v10 ORDER BY board_id, number"
         ))?;
@@ -273,7 +273,7 @@ PRAGMA user_version = 10;
 "####;
 
 #[cfg(test)]
-pub(crate) const V10_EXPECTED: &str = r####"user_version=12
+pub(crate) const V10_EXPECTED: &str = r####"user_version=13
 [table attempts attempts]
 CREATE TABLE attempts (
         id INTEGER PRIMARY KEY,
@@ -352,7 +352,7 @@ CREATE TABLE checkpoints (
     files INTEGER NOT NULL CHECK (files >= 0),
     bytes INTEGER NOT NULL CHECK (bytes >= 0),
     created_at TEXT NOT NULL
-, source TEXT NOT NULL DEFAULT 'checkout' CHECK (source IN ('checkout', 'workspace')), paths TEXT)
+)
 [index checkpoints_board_idx checkpoints]
 CREATE INDEX checkpoints_board_idx ON checkpoints(board_id, created_at)
 [table claims claims]
@@ -390,7 +390,7 @@ CREATE TABLE jobs (
         finished_at TEXT,
         updated_at TEXT NOT NULL,
         dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1))
-    , board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), workspace_root TEXT, session_key TEXT)
+    , board_id TEXT, phase INTEGER, owner TEXT NOT NULL DEFAULT 'daemon' CHECK (owner IN ('daemon', 'host')), session_key TEXT, role TEXT CHECK (role IS NULL OR role IN ('worker', 'review')))
 [index jobs_project_idx jobs]
 CREATE INDEX jobs_project_idx ON jobs(project_id, updated_at)
 [index jobs_state_finished_idx jobs]
@@ -410,7 +410,7 @@ CREATE TABLE phases (
     board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number >= 1),
     title TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued', 'waiting', 'accepted')),
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'implementing', 'implemented', 'reviewing', 'done', 'blocked', 'requeued')),
     files_json TEXT NOT NULL DEFAULT '[]',
     depends_json TEXT NOT NULL DEFAULT '[]',
     base_checkpoint TEXT,
@@ -430,7 +430,7 @@ CREATE TABLE posts (
     phase INTEGER,
     author_kind TEXT NOT NULL CHECK (author_kind IN ('coordinator', 'job', 'user')),
     author_job_id TEXT,
-    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer', 'handoff')),
+    kind TEXT NOT NULL CHECK (kind IN ('prompt', 'note', 'journal', 'review', 'message', 'decision', 'result', 'question', 'answer')),
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
 )
@@ -444,17 +444,6 @@ CREATE TABLE projects (
         root TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL
     )
-[table pulls pulls]
-CREATE TABLE pulls (
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    consumer_phase INTEGER NOT NULL,
-    producer_phase INTEGER NOT NULL,
-    checkpoint_id TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (board_id, consumer_phase, producer_phase),
-    FOREIGN KEY (board_id, consumer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE,
-    FOREIGN KEY (board_id, producer_phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 [table questions questions]
 CREATE TABLE questions (
         id INTEGER PRIMARY KEY,
@@ -501,15 +490,9 @@ CREATE TABLE session_routes (
 <null>
 [index sqlite_autoindex_projects_2 projects]
 <null>
-[index sqlite_autoindex_pulls_1 pulls]
-<null>
 [index sqlite_autoindex_session_routes_1 session_routes]
 <null>
 [index sqlite_autoindex_target_health_1 target_health]
-<null>
-[index sqlite_autoindex_workspaces_1 workspaces]
-<null>
-[index sqlite_autoindex_workspaces_2 workspaces]
 <null>
 [table target_health target_health]
 CREATE TABLE target_health (
@@ -520,19 +503,6 @@ CREATE TABLE target_health (
         cooldown_s INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_s >= 0),
         probe_job_id TEXT NOT NULL DEFAULT ''
     )
-[table workspaces workspaces]
-CREATE TABLE workspaces (
-    id TEXT PRIMARY KEY,
-    board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
-    phase INTEGER NOT NULL,
-    root TEXT NOT NULL,
-    base_checkpoint TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('creating', 'ready', 'failed', 'removing', 'removed')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (board_id, phase),
-    FOREIGN KEY (board_id, phase) REFERENCES phases(board_id, number) ON DELETE CASCADE
-)
 table attempts
 10|'j1'|1|'initial'|'t1'|'claude'|'m1'|'failed'|NULL|0|'now'|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|'high'|NULL|NULL
 11|'j1'|2|'resume'|'t1'|'claude'|'m1'|'failed'|NULL|0|'now'|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL|''|NULL|NULL
@@ -547,7 +517,7 @@ table boards
 'b1'|'p1'|'plan'|'ACTIVE'|4|'{"current_phase": 2, "next_action": "review phase 2"}'|'t0'|'t1'
 'b2'|'p1'|'other'|'ACTIVE'|4|'{"next_action": "idle"}'|'t0'|'t1'
 table checkpoints
-'c1'|'b1'|1|'base'|'sha'|1|2|'t1'|'checkout'|NULL
+'c1'|'b1'|1|'base'|'sha'|1|2|'t1'
 table claims
 'b1'|1|'src/a.py'|'src/a.py'
 table jobs
@@ -572,12 +542,10 @@ table posts
 25|'b1'|1|'job'|'j2'|'result'|'done'|'t25'
 table projects
 'p1'|'/repo'|'now'
-table pulls
 table questions
 20|'j1'|10|'proceed?'|'open'|NULL|'now'|NULL
 table session_routes
 table target_health
-table workspaces
 "####;
 
 #[cfg(test)]
@@ -595,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn v10_database_migrates_through_v11_to_v12_like_python_with_a_backup_and_every_row() {
+    fn v10_database_migrates_through_v11_to_v13_like_python_with_a_backup_and_every_row() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("refract.db");
         v10(&path);
@@ -710,11 +678,7 @@ mod tests {
             phases
         );
         assert_eq!(
-            rows(
-                &connection,
-                &["workspace_root", "session_key"],
-                "jobs ORDER BY id"
-            ),
+            rows(&connection, &["session_key", "role"], "jobs ORDER BY id"),
             ["NULL|NULL", "NULL|NULL"]
         );
         assert_eq!(foreign_key_violations(&connection).unwrap(), 0);

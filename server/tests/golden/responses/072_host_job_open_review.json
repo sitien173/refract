@@ -1,0 +1,26 @@
+{
+  "kind": "http",
+  "name": "072_host_job_open_review",
+  "request": {
+    "body": {
+      "agent": "review",
+      "model": "sonnet",
+      "path": "<PLAIN>",
+      "phase": 1,
+      "plan": "golden",
+      "prompt": "Review phase 1.",
+      "role": "review",
+      "session_id": "",
+      "transcript_path": ""
+    },
+    "method": "POST",
+    "path": "/host-jobs/open"
+  },
+  "response": {
+    "body": {
+      "job_id": "<uuid:10>"
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

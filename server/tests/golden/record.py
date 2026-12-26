@@ -4,8 +4,7 @@ Run from the server directory:
 
     uv run python -m tests.golden.record
 
-The command replaces the files in `tests/golden/responses/`. Run it only against the reference (Python) server,
-and review the diff of the saved files. The saved files hold no machine-specific text: the scenario scrubs it.
+The command replaces the files in `tests/golden/responses/`. Review the diff of the saved files. The saved files hold no machine-specific text: the scenario scrubs it.
 """
 
 from __future__ import annotations

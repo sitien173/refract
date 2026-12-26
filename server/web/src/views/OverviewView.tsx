@@ -170,7 +170,9 @@ function ActiveJobRow({ job, nowMs, offsetMs, onNavigate }: { job: OverviewActiv
           <span>{formatActiveState(job.state)}</span>
         </span>
       </td>
-      <td className="py-2.5 pr-3 whitespace-nowrap">{job.agent || "-"}</td>
+      <td className="max-w-48 truncate py-2.5 pr-3" title={job.agent || undefined}>
+        {job.agent || "-"}
+      </td>
       <td className="py-2.5 pr-3 whitespace-nowrap">{job.target || "-"}</td>
       <td className="py-2.5 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
       <td className="py-2.5 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
@@ -496,7 +498,7 @@ function AttentionJobItem({
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2">
           <span className="text-xs font-semibold uppercase tracking-wide">{status}</span>
-          <span className="font-medium text-foreground">{job.agent || "Agent not set"}</span>
+          <span className="min-w-0 break-all font-medium text-foreground">{job.agent || "Agent not set"}</span>
         </span>
         {aside}
       </div>

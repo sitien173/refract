@@ -13,8 +13,6 @@ This skill owns the folder-plan phase procedure. Load
 
 ## Constraints
 
-- Run only Rigor `planned` or `full`. Reject `quick` and `reviewed`, because
-  they have no plan.
 - Execute folder-layout plans only, one wave per invocation. Send a flat plan
   back through `writing-plans` for conversion.
 - A plan folder with `.handover.md` and no board uses the old format. Report that it is not supported, leave it as archive, and offer `writing-plans`.
@@ -25,15 +23,12 @@ This skill owns the folder-plan phase procedure. Load
 1. **Resolve target.** A path or slug argument names the plan. A number names
    the phase. With no argument, use the single `ACTIVE` board from `board_read(path)`.
    With zero or several candidates, list them and ask. An `--executor <value>`
-   argument overrides the Executor per
+   argument, `hybrid` or `external`, overrides the Executor per
    [executors.md](../coordinating-work/references/executors.md#selection). Then select the next
    wave from `Depends on:` lines and phase `accepted` checkpoints per [waves.md](../coordinating-work/references/waves.md).
    A single-phase wave runs steps 2 to 10 unchanged. A multi-phase wave runs
    through `waves.md`, emits one phase report per phase, and
    sets `BLOCKED` for a failed wave phase after the other phases close.
-   When the board `parallel` key is `workspaces`, skip wave selection: one invocation
-   runs every phase through [workspaces.md](../coordinating-work/references/workspaces.md),
-   emits one phase report per phase, and sets `BLOCKED` for a failed phase after the other phases close.
 2. **Check status.** Act on the board `status` per the Coordinator's Board
    table. A requested phase other than `current_phase` needs user
    confirmation.
@@ -68,7 +63,7 @@ This skill owns the folder-plan phase procedure. Load
   has no independent review. Record Quality as open debt, never as `PASS`.
 - A phase that routes no worker still gets its `prompt` and `note` posts, and
   an ERP `result` post. Without them, closeout rebuilds follow-ups from memory.
-  A sub-agent phase gets them from its host job: post no copy.
+  A host agent phase gets them from its host job: post no copy.
 
 ## Output Format
 

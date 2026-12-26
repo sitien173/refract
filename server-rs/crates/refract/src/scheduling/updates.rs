@@ -1,8 +1,9 @@
-//! Port of `server/src/refract/scheduling/updates.py`: the periodic update check and the one-time desktop
+//! The periodic update check and the one-time desktop
 //! notification for a new Refract release.
 //!
 //! `UpdateSource` holds the functions that Python imports from `updater` and `notifications`.
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -29,18 +30,27 @@ pub trait UpdateSource: Send + Sync {
 
 /// Checks for a newer Refract release on a timer and sends a one-time desktop notice.
 pub struct UpdateNotifier {
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     source: Arc<dyn UpdateSource>,
-    notifications_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
-    initial_delay: Duration,
-    interval: Duration,
+    pub(crate) notifications_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub(crate) initial_delay: Duration,
+    pub(crate) interval: Duration,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
-fn warn_notification_failed(version: &str) {
+fn panic_text(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
+fn warn_notification_failed(version: &str, error: &str) {
     tracing::warn!(
         event = "update.desktop_notification_failed",
         version,
+        error,
         "Update desktop notification failed"
     );
 }
@@ -98,11 +108,22 @@ impl UpdateNotifier {
             tokio::time::sleep(initial_delay).await;
             loop {
                 let (home, source, enabled) = (home.clone(), source.clone(), enabled.clone());
-                let checked =
-                    tokio::task::spawn_blocking(move || check_once(&home, &*source, &*enabled))
-                        .await;
-                if checked.is_err() {
-                    tracing::warn!(event = "update.check_failed", "Update check failed");
+                // A thread of its own: the tokio runtime waits for its blocking tasks when it shuts down, and a
+                // slow check must not delay the daemon exit.
+                let (done, checked) = tokio::sync::oneshot::channel();
+                let spawned = std::thread::Builder::new()
+                    .name("refract-update-check".to_owned())
+                    .spawn(move || {
+                        let check = || check_once(&home, &*source, &*enabled);
+                        let result = catch_unwind(AssertUnwindSafe(check));
+                        let _ = done.send(result.map_err(|panic| panic_text(&*panic)));
+                    });
+                let error = match spawned {
+                    Ok(_) => checked.await.ok().and_then(Result::err),
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(error) = error {
+                    tracing::warn!(event = "update.check_failed", error, "Update check failed");
                 }
                 tokio::time::sleep(interval).await;
             }
@@ -115,6 +136,11 @@ impl UpdateNotifier {
             task.abort();
             let _ = task.await;
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        self.slot().as_ref().is_some_and(|task| !task.is_finished())
     }
 
     /// Run one check on the calling thread.
@@ -145,15 +171,20 @@ fn check_once(
         source.send_update_notification(&version)
     })) {
         Ok(true) => {}
-        Ok(false) | Err(_) => warn_notification_failed(&version),
+        Ok(false) => warn_notification_failed(&version, ""),
+        Err(panic) => warn_notification_failed(&version, &panic_text(&*panic)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::thread::ThreadId;
+    use std::time::Instant;
 
     use super::*;
+    use crate::runner::test_support::{capture_logs, events_named};
 
     #[derive(Default)]
     struct Fake {
@@ -164,6 +195,11 @@ mod tests {
         send_panics: AtomicBool,
         checks: AtomicUsize,
         sent: Mutex<Vec<String>>,
+        /// Each claimed version, when `claim_once` is set.
+        claimed: Mutex<Vec<String>>,
+        claim_once: AtomicBool,
+        check_panics_once: AtomicBool,
+        check_threads: Mutex<Vec<ThreadId>>,
     }
 
     impl UpdateSource for Fake {
@@ -172,12 +208,28 @@ mod tests {
         }
         fn run_check(&self, _home: &Path) {
             self.checks.fetch_add(1, Ordering::SeqCst);
+            self.check_threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+            assert!(
+                !self.check_panics_once.swap(false, Ordering::SeqCst),
+                "transient check failure"
+            );
         }
         fn read_update_status(&self, _home: &Path) -> Option<String> {
             self.version.lock().unwrap().clone()
         }
-        fn claim_update_notification(&self, _home: &Path, _version: &str) -> bool {
-            self.claim.load(Ordering::SeqCst)
+        fn claim_update_notification(&self, _home: &Path, version: &str) -> bool {
+            if !self.claim.load(Ordering::SeqCst) {
+                return false;
+            }
+            let mut claimed = self.claimed.lock().unwrap();
+            if self.claim_once.load(Ordering::SeqCst) && claimed.iter().any(|old| old == version) {
+                return false;
+            }
+            claimed.push(version.to_owned());
+            true
         }
         fn send_update_notification(&self, version: &str) -> bool {
             assert!(!self.send_panics.load(Ordering::SeqCst), "boom");
@@ -258,5 +310,194 @@ mod tests {
         let after_stop = fake.checks.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert!(fake.checks.load(Ordering::SeqCst) <= after_stop + 1);
+    }
+
+    async fn until(done: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn the_default_timing_is_fifteen_seconds_then_hourly() {
+        let notifier = UpdateNotifier::new(PathBuf::from("home"), fake(None), Arc::new(|| true));
+        assert_eq!(notifier.initial_delay, Duration::from_secs(15));
+        assert_eq!(notifier.interval, Duration::from_secs(3600));
+    }
+
+    #[tokio::test]
+    async fn the_timer_sends_one_notification_per_version_off_the_runtime_thread() {
+        let fake = fake(Some("2.6.0"));
+        fake.claim_once.store(true, Ordering::SeqCst);
+        let notifier = notifier(&fake, true);
+        let checks = || fake.checks.load(Ordering::SeqCst);
+        notifier.start();
+        until(|| checks() >= 4).await;
+        assert_eq!(*fake.sent.lock().unwrap(), ["2.6.0"]);
+        *fake.version.lock().unwrap() = Some("2.7.0".to_owned());
+        let seen = checks();
+        until(|| checks() >= seen + 3).await;
+        notifier.stop().await;
+        assert_eq!(*fake.sent.lock().unwrap(), ["2.6.0", "2.7.0"]);
+        let this = std::thread::current().id();
+        assert!(
+            fake.check_threads
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|id| *id != this)
+        );
+    }
+
+    #[tokio::test]
+    async fn no_claim_is_taken_while_notifications_are_off() {
+        let fake = fake(Some("2.6.0"));
+        fake.claim_once.store(true, Ordering::SeqCst);
+        let on = Arc::new(AtomicBool::new(false));
+        let enabled = on.clone();
+        let notifier = UpdateNotifier::with_timing(
+            PathBuf::from("home"),
+            fake.clone(),
+            Arc::new(move || enabled.load(Ordering::SeqCst)),
+            Duration::ZERO,
+            Duration::from_millis(5),
+        );
+        notifier.start();
+        until(|| fake.checks.load(Ordering::SeqCst) >= 2).await;
+        assert!(fake.claimed.lock().unwrap().is_empty());
+        assert!(fake.sent.lock().unwrap().is_empty());
+        on.store(true, Ordering::SeqCst);
+        until(|| !fake.sent.lock().unwrap().is_empty()).await;
+        notifier.stop().await;
+        assert_eq!(*fake.sent.lock().unwrap(), ["2.6.0"]);
+        assert_eq!(*fake.claimed.lock().unwrap(), ["2.6.0"]);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_check_is_logged_and_the_next_one_still_notifies() {
+        let (_guard, events) = capture_logs();
+        let fake = fake(Some("2.6.0"));
+        fake.check_panics_once.store(true, Ordering::SeqCst);
+        let notifier = notifier(&fake, true);
+        notifier.start();
+        until(|| !fake.sent.lock().unwrap().is_empty()).await;
+        notifier.stop().await;
+        let warnings = events_named(&events, "update.check_failed");
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].level, tracing::Level::WARN);
+        assert_eq!(warnings[0].field("error"), "transient check failure");
+    }
+
+    #[test]
+    fn a_failed_notification_is_logged_and_keeps_its_claim() {
+        let (_guard, events) = capture_logs();
+        let fake = fake(Some("2.6.0"));
+        fake.claim_once.store(true, Ordering::SeqCst);
+        let notifier = notifier(&fake, true);
+        fake.send_panics.store(true, Ordering::SeqCst);
+        notifier.check_once();
+        notifier.check_once();
+        fake.send_panics.store(false, Ordering::SeqCst);
+        fake.send_ok.store(false, Ordering::SeqCst);
+        *fake.version.lock().unwrap() = Some("2.7.0".to_owned());
+        notifier.check_once();
+        notifier.check_once();
+        assert_eq!(*fake.claimed.lock().unwrap(), ["2.6.0", "2.7.0"]);
+        assert_eq!(*fake.sent.lock().unwrap(), ["2.7.0"]);
+        let warnings = events_named(&events, "update.desktop_notification_failed");
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().all(|w| w.level == tracing::Level::WARN));
+        assert_eq!(warnings[0].field("error"), "boom");
+    }
+
+    #[tokio::test]
+    async fn nothing_runs_before_the_initial_delay_and_a_second_start_keeps_the_task() {
+        let fake = fake(None);
+        let notifier = UpdateNotifier::new(PathBuf::from("home"), fake.clone(), Arc::new(|| true));
+        notifier.stop().await;
+        notifier.start();
+        let first = notifier.slot().as_ref().map(JoinHandle::id);
+        notifier.start();
+        assert_eq!(notifier.slot().as_ref().map(JoinHandle::id), first);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        notifier.stop().await;
+        assert!(notifier.slot().is_none());
+        assert_eq!(fake.checks.load(Ordering::SeqCst), 0);
+    }
+
+    /// A source whose check blocks until the test drops the sender. It records the name of the check thread.
+    struct Blocking {
+        entered: Mutex<mpsc::Sender<Option<String>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl UpdateSource for Blocking {
+        fn update_check_disabled(&self) -> bool {
+            false
+        }
+        fn run_check(&self, _home: &Path) {
+            let name = std::thread::current().name().map(str::to_owned);
+            self.entered.lock().unwrap().send(name).unwrap();
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(4));
+        }
+        fn read_update_status(&self, _home: &Path) -> Option<String> {
+            None
+        }
+        fn claim_update_notification(&self, _home: &Path, _version: &str) -> bool {
+            false
+        }
+        fn send_update_notification(&self, _version: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_blocked_check_delays_neither_stop_nor_the_runtime_shutdown() {
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let source = Arc::new(Blocking {
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+        });
+        let started = Instant::now();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let name = runtime.block_on(async {
+            let notifier = UpdateNotifier::with_timing(
+                PathBuf::from("home"),
+                source,
+                Arc::new(|| true),
+                Duration::ZERO,
+                Duration::from_secs(60),
+            );
+            notifier.start();
+            let name = loop {
+                if let Ok(name) = entered.try_recv() {
+                    break name;
+                }
+                assert!(started.elapsed() < Duration::from_secs(5), "no check");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let stopping = Instant::now();
+            notifier.stop().await;
+            assert!(stopping.elapsed() < Duration::from_secs(1));
+            name
+        });
+        drop(runtime);
+        let elapsed = started.elapsed();
+        drop(release);
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        assert_eq!(name.as_deref(), Some("refract-update-check"));
     }
 }

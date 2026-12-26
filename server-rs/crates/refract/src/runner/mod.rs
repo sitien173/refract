@@ -1,5 +1,4 @@
-//! The runner package. It ports `server/src/refract/runner/__init__.py`, an empty package marker, and holds the
-//! worker process, driver adapter, and token modules that Phase 9 ports.
+//! The runner module. It holds the worker process, driver adapter, and token modules.
 
 /// Skip the calling test, with a message, when no Python interpreter can run the fake CLIs.
 #[cfg(test)]
@@ -33,7 +32,6 @@ pub mod stored_plan;
 pub mod submission;
 pub mod targets;
 pub mod tokens;
-pub mod workspaces;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -45,9 +43,7 @@ use crate::config::catalog::Catalog;
 use crate::models::ApiError;
 use crate::runner::attempts::{AskRegistry, EnvResolver, TargetExecutor};
 use crate::runner::drivers::Drivers;
-use crate::runner::jobs::{
-    HandoffWriter, JobOutcome, JobRunner, StartedCallback, TerminalCallback, WorkspaceProvider,
-};
+use crate::runner::jobs::{JobOutcome, JobRunner, StartedCallback, TerminalCallback};
 use crate::runner::notify::JobNotifier;
 use crate::runner::routing::QuotaReader;
 use crate::runner::submission::Admission;
@@ -62,8 +58,6 @@ pub struct RunnerOptions {
     pub notifier: Option<Arc<dyn JobNotifier>>,
     pub on_terminal: Option<TerminalCallback>,
     pub on_started: Option<StartedCallback>,
-    pub workspaces: Option<Arc<dyn WorkspaceProvider>>,
-    pub handoffs: Option<Arc<dyn HandoffWriter>>,
 }
 
 /// What the job execution needs: admission, the target executor, and the job runner. The scheduler of a later
@@ -109,8 +103,6 @@ impl RunnerContext {
         }
         runner.on_terminal = options.on_terminal;
         runner.on_started = options.on_started;
-        runner.workspaces = options.workspaces;
-        runner.handoffs = options.handoffs;
         Self {
             database,
             executor,
@@ -406,7 +398,7 @@ pub(crate) mod test_support {
 
     /// Install a launcher that runs `python script args...` plus the caller arguments and sets
     /// `FAKE_CLI_NAME`. On Windows it is an npm-style `.cmd` and `.ps1` pair, so the tests run
-    /// through `prepare_command`. It ports `server/tests/launchers.py`.
+    /// through `prepare_command`.
     pub(crate) fn install_launcher(
         bin_dir: &Path,
         name: &str,
@@ -466,8 +458,8 @@ pub(crate) mod test_support {
 
     /// Install the fake backend CLI `name` in a new folder under `dir`, and return that folder.
     ///
-    /// `settings` holds the keys of `fake_cli.py` (for example `lines`, `exit_code`, `sleep_s`, `record`, and
-    /// `log_text`). It ports `stub_cli` of `server/tests/cli_stub.py`. A request that sets `PATH` to the
+    /// `settings` holds the keys that the fake CLI reads (for example `lines`, `exit_code`, `sleep_s`, `record`, and
+    /// `log_text`). A request that sets `PATH` to the
     /// returned folder resolves `name` to the fake.
     pub(crate) fn stub_cli(dir: &Path, name: &str, settings: Value) -> PathBuf {
         let bin_dir = dir.join(format!("fake-{name}-bin"));

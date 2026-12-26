@@ -1,0 +1,19 @@
+{
+  "kind": "http",
+  "name": "126_api_unknown_route",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/no-such-route"
+  },
+  "response": {
+    "body": {
+      "code": "not_found",
+      "error": "Not found",
+      "recovery": "Check the API URL.",
+      "unchanged": "Nothing was modified."
+    },
+    "content_type": "application/json",
+    "status": 404
+  }
+}

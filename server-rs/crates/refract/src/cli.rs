@@ -1,5 +1,4 @@
-//! Port of `server/src/refract/cli.py`: the `refract` command line. It also ports the hidden-console relaunch of
-//! `server/src/refract/__main__.py` for the Windows service.
+//! The `refract` command line. It also relaunches itself with a hidden console for the Windows service.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -24,9 +23,6 @@ use crate::service::{self, Action, Control, SERVICE_LOG, ServiceHost, SystemHost
 const MAX_REPLY: u64 = 64 * 1024 * 1024;
 const STEPS_TIMEOUT: Duration = Duration::from_secs(10);
 const BOARD_TIMEOUT: Duration = Duration::from_secs(10);
-const PRUNE_TIMEOUT: Duration = Duration::from_secs(300);
-const PRUNE_PATH: &str = "/dashboard/api/workspaces/prune";
-const PRUNE_DAYS: &str = "7";
 const MORE_POSTS: &str = "more posts remain: run refract board context again\n";
 
 #[derive(Parser, Debug)]
@@ -129,11 +125,6 @@ enum CliCommand {
         #[command(subcommand)]
         command: BoardCommand,
     },
-    /// Manage the phase workspaces of plan boards
-    Workspace {
-        #[command(subcommand)]
-        command: WorkspaceCommand,
-    },
     /// Install the latest Refract release and print the plugin update command
     Update {
         /// Check for updates and update the cache quietly
@@ -196,38 +187,6 @@ enum BoardCommand {
         #[command(flatten)]
         job: JobOption,
     },
-    /// Capture the claimed paths of this phase workspace as a handoff
-    Handoff(JobOption),
-    /// Write the claimed paths of a dependency handoff into this workspace
-    Pull {
-        /// The dependency phase to pull
-        #[arg(long, value_name = "N", allow_negative_numbers = true)]
-        phase: i64,
-        #[command(flatten)]
-        job: JobOption,
-    },
-    /// Write a patch file and print its path
-    Diff {
-        /// Patch from the base of phase N to its latest handoff
-        #[arg(long, value_name = "N", allow_negative_numbers = true)]
-        phase: Option<i64>,
-        #[command(flatten)]
-        job: JobOption,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum WorkspaceCommand {
-    /// Remove the workspaces of abandoned plans
-    Prune {
-        /// Take boards that were last updated at least DAYS days ago
-        #[arg(long, value_name = "DAYS", default_value = PRUNE_DAYS, value_parser = older_than_value,
-              allow_negative_numbers = true)]
-        older_than: u64,
-        /// Remove the workspaces; without it the command only lists them
-        #[arg(long)]
-        yes: bool,
-    },
 }
 
 /// A value that starts with a dash is a question only when it holds a space, as Python argparse reads it.
@@ -236,14 +195,6 @@ fn question_value(value: &str) -> Result<String, String> {
         return Err(format!("unrecognized arguments: {value}"));
     }
     Ok(value.to_owned())
-}
-
-fn older_than_value(value: &str) -> Result<u64, String> {
-    let digits = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-    digits
-        .then(|| value.parse().ok())
-        .flatten()
-        .ok_or_else(|| format!("'{value}' is not a whole number of days, 0 or more"))
 }
 
 fn days_value(value: &str) -> Result<u32, String> {
@@ -348,6 +299,15 @@ fn error_detail(body: &[u8]) -> Option<String> {
     (!detail.is_empty()).then(|| detail.to_owned())
 }
 
+/// How long `ask` waits for the reply: the ask timeout of the daemon plus ten seconds, or None for a bad value.
+fn ask_client_timeout(configured: Option<&str>) -> Option<Duration> {
+    let seconds = match configured {
+        Some(text) => text.trim().parse::<u64>().ok()?,
+        None => DEFAULT_ASK_TIMEOUT_S,
+    };
+    Some(Duration::from_secs(seconds.saturating_add(10)))
+}
+
 fn ask(question: &str, job: Option<&str>) -> u8 {
     let (url, token) = match worker_endpoint("ask", job, env_value) {
         Ok(found) => found,
@@ -357,15 +317,11 @@ fn ask(question: &str, job: Option<&str>) -> u8 {
         return fail("Question must not be empty.");
     }
     let invalid = "Coordinator response or ask environment is invalid.";
-    let timeout = match std::env::var("REFRACT_ASK_TIMEOUT_S") {
-        Ok(text) => text.trim().parse::<u64>().ok(),
-        Err(_) => Some(DEFAULT_ASK_TIMEOUT_S),
-    };
+    let timeout = ask_client_timeout(std::env::var("REFRACT_ASK_TIMEOUT_S").ok().as_deref());
     let Some(timeout) = timeout.filter(|_| url.contains("://")) else {
         return fail(invalid);
     };
     let payload = json!({"token": token, "question": question});
-    let timeout = Duration::from_secs(timeout.saturating_add(10));
     match post_worker(&url, &payload, timeout) {
         Err(_) => fail("Coordinator connection failed."),
         Ok(reply) if !reply.is_success() => fail(&format!(
@@ -449,10 +405,6 @@ fn joined(items: &[Value]) -> String {
     items.iter().map(shown).collect::<Vec<_>>().join(", ")
 }
 
-fn more(total: u64, listed: usize) -> Option<u64> {
-    total.checked_sub(listed as u64).filter(|left| *left > 0)
-}
-
 fn format_post(post: &Value) -> Option<String> {
     let author = match post.get("author_job_id") {
         None | Some(Value::Null) => field(post, "author_kind")?,
@@ -475,67 +427,6 @@ fn format_post(post: &Value) -> Option<String> {
     ))
 }
 
-fn format_handoff(reply: &Value) -> Option<String> {
-    let mut output = format!(
-        "handoff {} post {}: {} files, {} bytes\n",
-        field(reply, "checkpoint")?,
-        field(reply, "post")?,
-        field(reply, "files")?,
-        field(reply, "bytes")?
-    );
-    let outside = list(reply, "outside_claims")?;
-    if !outside.is_empty() {
-        let total = reply.get("outside_claims_total")?.as_u64()?;
-        let rest = more(total, outside.len())
-            .map_or_else(String::new, |left| format!(", and {left} more"));
-        output.push_str(&format!(
-            "changed outside your claims, not in the handoff: {}{rest}\n",
-            joined(outside)
-        ));
-    }
-    Some(output)
-}
-
-fn format_pull(reply: &Value) -> Option<String> {
-    let written = list(reply, "written")?;
-    let total = reply.get("written_total")?.as_u64()?;
-    let pull = reply.get("pull")?;
-    let mut output = format!(
-        "pull phase {} handoff {}: {total} paths written\n",
-        field(pull, "from_phase")?,
-        field(pull, "checkpoint")?
-    );
-    for path in written {
-        output.push_str(&format!("  {}\n", shown(path)));
-    }
-    if let Some(left) = more(total, written.len()) {
-        output.push_str(&format!("  and {left} more\n"));
-    }
-    Some(output)
-}
-
-fn format_diff(reply: &Value) -> Option<String> {
-    let total = reply.get("changed_total")?.as_u64()?;
-    let changed = list(reply, "changed")?;
-    let mut output = format!(
-        "patch {}\n{total} changed paths\n",
-        field(reply, "patch_path")?
-    );
-    for item in changed {
-        let binary = item.get("binary")?.as_bool()?;
-        output.push_str(&format!(
-            "  {} {}{}\n",
-            field(item, "status")?,
-            field(item, "path")?,
-            if binary { " (binary)" } else { "" }
-        ));
-    }
-    if let Some(left) = more(total, changed.len()) {
-        output.push_str(&format!("  and {left} more\n"));
-    }
-    Some(output)
-}
-
 /// The output of one board command for its reply, or None when the reply has another shape.
 fn format_board(command: &str, reply: &Value) -> Option<String> {
     match command {
@@ -553,9 +444,6 @@ fn format_board(command: &str, reply: &Value) -> Option<String> {
             }
             Some(output)
         }
-        "handoff" => format_handoff(reply),
-        "pull" => format_pull(reply),
-        "diff" => format_diff(reply),
         _ => Some(format!("post {}\n", field(reply.get("post")?, "id")?)),
     }
 }
@@ -565,9 +453,6 @@ fn board(command: BoardCommand) -> u8 {
         BoardCommand::Prompt(job) => ("prompt", job),
         BoardCommand::Context(job) => ("context", job),
         BoardCommand::Post { job, .. } => ("post", job),
-        BoardCommand::Handoff(job) => ("handoff", job),
-        BoardCommand::Pull { job, .. } => ("pull", job),
-        BoardCommand::Diff { job, .. } => ("diff", job),
     };
     let (ask_url, token) = match worker_endpoint("board", job.job.as_deref(), env_value) {
         Ok(found) => found,
@@ -578,29 +463,18 @@ fn board(command: BoardCommand) -> u8 {
     };
     let mut payload = Map::new();
     payload.insert("token".to_owned(), json!(token));
-    match &command {
-        BoardCommand::Post { kind, to, .. } => {
-            let Some(body) = read_stdin() else {
-                return fail("Standard input must be UTF-8 text.");
-            };
-            let mentions: Vec<&str> = to
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-                .collect();
-            payload.insert("kind".to_owned(), json!(kind));
-            payload.insert("body".to_owned(), json!(body));
-            payload.insert("mentions".to_owned(), json!(mentions));
-        }
-        BoardCommand::Pull { phase, .. } => {
-            payload.insert("phase".to_owned(), json!(phase));
-        }
-        BoardCommand::Diff {
-            phase: Some(phase), ..
-        } => {
-            payload.insert("phase".to_owned(), json!(phase));
-        }
-        _ => {}
+    if let BoardCommand::Post { kind, to, .. } = &command {
+        let Some(body) = read_stdin() else {
+            return fail("Standard input must be UTF-8 text.");
+        };
+        let mentions: Vec<&str> = to
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .collect();
+        payload.insert("kind".to_owned(), json!(kind));
+        payload.insert("body".to_owned(), json!(body));
+        payload.insert("mentions".to_owned(), json!(mentions));
     }
     let reply = match post_worker(&url, &Value::Object(payload), BOARD_TIMEOUT) {
         Ok(reply) => reply,
@@ -1108,133 +982,6 @@ fn format_stats(days: u32, payload: &Value) -> Option<String> {
     ))
 }
 
-/// The workspace entries of a prune reply, or None when the reply has another shape.
-fn prune_entries(raw: &[u8]) -> Option<Vec<Value>> {
-    let reply: Value = serde_json::from_slice(raw).ok()?;
-    let entries = reply.get("workspaces")?.as_array()?;
-    let valid = entries.iter().all(|entry| {
-        [
-            "project_root",
-            "board",
-            "state",
-            "root",
-            "board_updated_at",
-            "outcome",
-            "detail",
-        ]
-        .iter()
-        .all(|name| entry.get(name).is_some_and(Value::is_string))
-            && entry
-                .get("phase")
-                .is_some_and(|phase| phase.is_i64() || phase.is_u64() || phase.is_boolean())
-    });
-    valid.then(|| entries.clone())
-}
-
-fn plural(count: usize, noun: &str) -> String {
-    let ending = if count == 1 { "" } else { "s" };
-    format!("{count} {noun}{ending}")
-}
-
-fn prune_line(entry: &Value) -> String {
-    let text = |name: &str| field(entry, name).unwrap_or_default();
-    let mut fields = vec![
-        text("outcome").replace('_', " "),
-        text("project_root"),
-        text("board"),
-        text("phase"),
-        text("state"),
-        text("root"),
-        text("board_updated_at"),
-    ];
-    if !text("detail").is_empty() {
-        fields.push(text("detail"));
-    }
-    fields.join("\t")
-}
-
-/// The output of a prune reply and the exit code.
-fn prune_report(entries: &[Value], days: u64, remove: bool) -> (String, u8) {
-    if entries.is_empty() {
-        let text = format!(
-            "No workspaces to prune. No workspace that is not removed belongs to a board last updated {days} or more days ago.\n"
-        );
-        return (text, 0);
-    }
-    let count = |outcome: &str| {
-        entries
-            .iter()
-            .filter(|entry| entry.get("outcome").and_then(Value::as_str) == Some(outcome))
-            .count()
-    };
-    let mut lines: Vec<String> = entries.iter().map(prune_line).collect();
-    if remove {
-        lines.push(format!(
-            "Removed {}, skipped {}, blocked {}.",
-            plural(count("removed"), "workspace"),
-            count("skipped"),
-            count("blocked")
-        ));
-    } else {
-        lines.insert(
-            0,
-            format!(
-                "{} would be removed (boards last updated {days} or more days ago).",
-                plural(count("would_remove"), "workspace")
-            ),
-        );
-        lines.push(if count("would_remove") > 0 {
-            format!(
-                "Nothing was removed. Run refract workspace prune --older-than {days} --yes to remove them."
-            )
-        } else {
-            "Nothing was removed.".to_owned()
-        });
-    }
-    (lines.join("\n") + "\n", u8::from(count("blocked") > 0))
-}
-
-/// Run `refract workspace prune` through the daemon, which owns the database and the workspace locks.
-fn prune(days: u64, remove: bool) -> u8 {
-    let Some(info) = daemon_control::read_daemon_file() else {
-        return fail(
-            "The Refract daemon is not running. Start it with refract serve, then run the command again.",
-        );
-    };
-    let reply = daemon_control::post_json(
-        &info.token,
-        &info.host,
-        info.port,
-        PRUNE_PATH,
-        &json!({"older_than_days": days, "remove": remove}),
-        PRUNE_TIMEOUT,
-    );
-    let raw = match reply {
-        Ok(raw) => raw,
-        Err(ShutdownFailure::Http(code)) => {
-            return fail(&format!(
-                "Failed: the daemon rejected the request (HTTP {code})."
-            ));
-        }
-        Err(ShutdownFailure::Timeout) => {
-            return fail(
-                "Failed: the request timed out. Run the command again to see which workspaces remain.",
-            );
-        }
-        Err(ShutdownFailure::Unreachable) => {
-            return fail(
-                "Cannot reach the Refract daemon. Start it with refract serve, then run the command again.",
-            );
-        }
-    };
-    let Some(entries) = prune_entries(&raw) else {
-        return fail("Failed: the daemon sent an unreadable reply.");
-    };
-    let (text, code) = prune_report(&entries, days, remove);
-    out(&text);
-    code
-}
-
 fn install_command(action: InstallAction, args: &InstallArgs, source: Option<&str>) -> u8 {
     crate::installer::run(
         action,
@@ -1265,9 +1012,6 @@ fn run(command: CliCommand) -> u8 {
         CliCommand::Ask { question, job } => ask(&question, job.job.as_deref()),
         CliCommand::UpdateSteps(job) => update_steps(job.job.as_deref()),
         CliCommand::Board { command } => board(command),
-        CliCommand::Workspace {
-            command: WorkspaceCommand::Prune { older_than, yes },
-        } => prune(older_than, yes),
         CliCommand::Update { check } => crate::updater::run(check, &mut |text| line(text)),
         CliCommand::Install { args, source } => {
             install_command(InstallAction::Install, &args, source.as_deref())
@@ -1338,7 +1082,9 @@ mod tests {
             &["service"],
             &["install"],
             &["stats", "--days", "2"],
-            &["workspace", "prune", "--older-than", "-1"],
+            &["workspace", "prune"],
+            &["board", "pull", "--phase", "2"],
+            &["board", "diff"],
         ] {
             assert_eq!(parse(args).unwrap_err().exit_code(), 2, "{args:?}");
         }
@@ -1355,7 +1101,7 @@ mod tests {
             &["service", "uninstall", "--force", "--dry-run"],
             &["ask", "- a list item?"],
             &["update-steps", "--job", "j"],
-            &["board", "diff", "--phase", "2"],
+            &["board", "context"],
             &["update", "--check"],
             &[
                 "install", "-p", "claude", "--host", "all", "--scope", "local", "--source", "x",
@@ -1425,7 +1171,7 @@ mod tests {
         );
     }
 
-    // Cases of server/tests/test_main_entry.py.
+    // The relaunch and entry cases.
     #[test]
     fn only_a_background_serve_on_windows_relaunches() {
         let args: Vec<OsString> = ["serve", "--background", "--port", "1"]
@@ -1435,6 +1181,98 @@ mod tests {
         assert_eq!(relaunch_args(&args, true), Some(rest.clone()));
         assert_eq!(relaunch_args(&args, false), None);
         assert_eq!(relaunch_args(&rest, true), None);
+    }
+
+    #[test]
+    fn the_ask_client_timeout_is_the_ask_timeout_plus_ten() {
+        let seconds = |value| ask_client_timeout(value).map(|timeout| timeout.as_secs());
+        assert_eq!(seconds(Some("45")), Some(55));
+        assert_eq!(seconds(None), Some(310));
+        assert_eq!(seconds(Some("soon")), None);
+    }
+
+    const RELAUNCH_HOME_PROBE: &str = "relaunch-home-probe";
+    const RELAUNCHED_PROBE: &str = "relaunched-probe";
+
+    fn probe_requested(marker: &str) -> bool {
+        std::env::args().any(|argument| argument == marker)
+    }
+
+    /// The child of the relaunch test. It calls `relaunch` under the REFRACT_HOME that the test set.
+    #[test]
+    fn relaunch_home_probe() {
+        if !probe_requested(RELAUNCH_HOME_PROBE) {
+            return;
+        }
+        let args = [
+            "--exact",
+            "cli::tests::relaunched_probe",
+            RELAUNCHED_PROBE,
+            "--nocapture",
+        ]
+        .map(OsString::from);
+        relaunch(&args).unwrap();
+    }
+
+    /// The process that `relaunch` starts. It reports its standard input on both output streams.
+    #[test]
+    fn relaunched_probe() {
+        if !probe_requested(RELAUNCHED_PROBE) {
+            return;
+        }
+        let mut input = Vec::new();
+        std::io::stdin().read_to_end(&mut input).unwrap();
+        let _ = writeln!(std::io::stdout(), "relaunched stdin={}", input.len());
+        let _ = writeln!(std::io::stderr(), "relaunched stderr");
+    }
+
+    #[test]
+    fn a_relaunch_runs_with_an_empty_input_and_logs_to_the_service_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cli::tests::relaunch_home_probe",
+                RELAUNCH_HOME_PROBE,
+            ])
+            .env("REFRACT_HOME", &home)
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+        let log = home.join(SERVICE_LOG);
+        let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+        let complete = crate::runner::test_support::wait_until(Duration::from_secs(30), || {
+            logged().contains("test result:")
+        });
+        assert!(complete, "{}", logged());
+        assert!(logged().contains("relaunched stdin=0"), "{}", logged());
+        assert!(logged().contains("relaunched stderr"), "{}", logged());
+    }
+
+    #[test]
+    fn doctor_lists_profile_issues_and_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::test_support::load_ok(
+            dir.path(),
+            "schema_version = 4\n\n[daemon]\ndefault_profile = \"b\"\n\n\
+             [[targets]]\nid = \"t1\"\nbackend = \"codex\"\n\n[[targets]]\nid = \"t2\"\nbackend = \"pi\"\n\n\
+             [profiles.b]\nworker = \"t1\"\nadvise = \"t2\"\n\n\
+             [profiles.a]\nadvise = \"t1\"\nx = \"zzz\"\n\n[profiles.c]\nextends = \"nope\"\n",
+        );
+        let (payload, code) = doctor_report(&config);
+        assert_eq!(code, 1);
+        assert_eq!(
+            payload["profile_issues"],
+            json!([
+                {"profile": "c", "agent": "", "loc": "profiles.c.extends",
+                 "message": "Profile extends unknown parent"},
+                {"profile": "a", "agent": "x", "loc": "profiles.a.x.targets.0",
+                 "message": "Profile agent has invalid targets"},
+            ])
+        );
     }
 
     #[test]
@@ -1450,18 +1288,6 @@ mod tests {
                 ),
                 1
             )
-        );
-    }
-
-    #[test]
-    fn a_blocked_workspace_gives_exit_code_one() {
-        let entry = json!({"project_root": "/p", "board": "b", "phase": 1, "state": "ready", "root": "/r",
-                           "board_updated_at": "t", "outcome": "blocked", "detail": "locked"});
-        let (text, code) = prune_report(&[entry], 7, true);
-        assert_eq!(code, 1);
-        assert_eq!(
-            text,
-            "blocked\t/p\tb\t1\tready\t/r\tt\tlocked\nRemoved 0 workspaces, skipped 0, blocked 1.\n"
         );
     }
 }

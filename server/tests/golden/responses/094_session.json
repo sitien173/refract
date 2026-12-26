@@ -1,0 +1,17 @@
+{
+  "kind": "http",
+  "name": "094_session",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/session"
+  },
+  "response": {
+    "body": {
+      "authenticated": false,
+      "login_required": false
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

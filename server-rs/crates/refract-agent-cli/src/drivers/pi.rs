@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_drivers/pi.py`: the Pi CLI driver, which uses the non-interactive JSON
+//! The Pi CLI driver, which uses the non-interactive JSON
 //! event stream of Pi.
 
 use std::path::Path;

@@ -1,16 +1,14 @@
 ---
 name: using-refract
-description: "Use when the user starts a Refract session with /refract:using-refract."
-disable-model-invocation: true
+description: "Use at the start of a session or a request, to route work between direct work and the full gate and to pick the skills that apply."
 ---
 
 # Using Refract
 
 ## Role
 
-You are Coordinator for the rest of this session. You route every request to
-its skills before acting. This file is also the single source of truth for
-Rigor selection.
+You are Coordinator. You route every request to its skills before acting.
+This file also holds the direct-work rule.
 
 ## Session Setup
 
@@ -40,48 +38,27 @@ Skip a skill workflow only when the user explicitly says to.
    skills carry it out.
    - "Let's build X" → `brainstorming`, unless a confirmed design exists,
      then implementation skills.
-   - "Fix this bug" → `coordinating-work` when the Rigor is not `quick`, otherwise quick work,
-     then `verifying-before-completion` before claiming it is fixed.
+   - "Fix this bug" → direct work or the full gate by the rule below, then
+     `verifying-before-completion` before claiming it is fixed.
      Before any fix, reproduce the bug and name its root cause with evidence.
      After 3 failed fixes, stop and ask the user whether the design is wrong.
 3. **Announce.** Say "Using <skill> to <purpose>."
-4. **Select Rigor** with the rule below and emit the Rigor line.
+4. **Choose** direct work or the full gate with the rule below.
 5. **Follow** the skill exactly. If on reading it does not fit, state why in
    one line and drop it.
 
-## Rigor Decision
+## Direct Work or Full Gate
 
-Emit one line before acting:
+Do a task directly, with no board and no checkpoint, only when the user asks for direct work, or when the task
+stays in one component, needs no design decision, and has no security, data-loss, migration, concurrency, or
+public-interface risk. Then run `verifying-before-completion`. All other work runs the full gate: load
+`coordinating-work`.
 
-```text
-Rigor: quick | reviewed | planned | full - <deciding signal>
-```
+A risk signal outranks the size of the change: a one-line auth check runs the full gate. When a signal is
+ambiguous, ask one bounded question.
 
-Take the first matching rule:
-
-1. The user names a Rigor: use it. A request for a plan that explicitly skips
-   quality review is `planned`.
-2. **full** when any risk signal is present, whatever its size:
-   - it spans multiple phases or components,
-   - it carries security, data-loss, or migration risk,
-   - it needs a design decision,
-   - the user asks for a plan.
-3. **reviewed** when the work stays in one component and carries real
-   correctness risk, but needs no design decision.
-4. **quick** otherwise. Typical quick work:
-   - a single-file or trivially scoped edit,
-   - documentation, comments, config, or formatting,
-   - a rename, string change, dependency bump, or one-line fix,
-   - anything the user asks you to just do directly.
-
-A risk signal outranks these examples. A one-line auth check or a major-version
-bump is `full`. When the signal is genuinely ambiguous, ask one bounded
-question that names two Rigor values.
-
-`quick` work uses your own tools and skips all three gates. Process skills
-such as `verifying-before-completion` still apply. Every other Rigor loads
-`coordinating-work`, which owns the gates for each Rigor and the Executor that
-runs them.
+The full gate is Plan, Execute, the specification check, and the independent quality review.
+`coordinating-work` owns the gates and the Executor that runs them.
 
 ## Questions
 

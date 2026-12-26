@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runtime.py`: the wiring for durable direct-directory jobs. It constructs the parts,
+//! The wiring for durable direct-directory jobs. It constructs the parts,
 //! starts and stops them, and delegates to them.
 //!
 //! The Rust runtime owns the task cancel path of its jobs. `cancel_job` sets the cancel token of the job. `shutdown`
@@ -17,24 +17,22 @@ use refract_agent_cli::transport::BoxFuture;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use crate::board_handoffs::HandoffService;
 use crate::config::Config;
 use crate::config::catalog::Catalog;
 use crate::models::{
     ActionResult, ApiError, ConfigHealth, DaemonStatus, DaemonStatusResult, ErrorCode, JobState,
     JobView, LIST_JOB_ID_ACTION, ProjectView, TargetView, UNKNOWN_JOB_MESSAGE,
 };
+use crate::runner::api_error;
 use crate::runner::attempts::{AskRegistry as AttemptAskRegistry, EnvResolver, TargetExecutor};
 use crate::runner::drivers::{DriverRegistry, Drivers};
-use crate::runner::jobs::{HandoffWriter, JobRunner, TerminalCallback};
+use crate::runner::jobs::{JobRunner, TerminalCallback};
 use crate::runner::notify::{DesktopNotifier, JobNotifier, notify_job};
 use crate::runner::projects::resolve_project;
-use crate::runner::recovery::{WorkspaceRecovery, recover_interrupted, recover_workspaces};
+use crate::runner::recovery::recover_interrupted;
 use crate::runner::routing::QuotaReader;
 use crate::runner::session_scope::job_session_key;
-use crate::runner::submission::{Admission, SubmitRequest};
-use crate::runner::workspaces::WorkspaceManager;
-use crate::runner::{api_error, jobs::WorkspaceProvider};
+use crate::runner::submission::{Admission, HostOpen, SubmitRequest};
 use crate::scheduling::asks::{AskRegistry, Clock, answer_job, monotonic_clock};
 use crate::scheduling::cancellation::{CancelStatus, Canceller, NotifyFn};
 use crate::scheduling::hub::Hub;
@@ -42,13 +40,14 @@ use crate::scheduling::progress::{ProgressBoard, ProgressStep, now_secs, repo_co
 use crate::scheduling::retention::{self, RetentionSweep};
 use crate::scheduling::scheduler::{ProjectScheduler, RunJob};
 use crate::scheduling::session_asks::{SessionAsk, SessionAskRegistry};
+use crate::scheduling::transcripts::{seconds_since_agent_activity, session_transcript};
 use crate::scheduling::updates::{UpdateNotifier, UpdateSource};
 use crate::scheduling::waiting::{WaitResult, wait_jobs};
-use crate::store::{Database, text_of};
+use crate::store::{Database, py_strip, text_of};
 
 pub const SESSION_ASK_SWEEP_INTERVAL_S: f64 = 1.0;
 pub const HOST_LEASE_SWEEP_INTERVAL_S: f64 = 1.0;
-pub const HOST_CLOSE_STATES: [&str; 3] = ["succeeded", "failed", "cancelled"];
+pub const HOST_CLOSE_STATES: [&str; 2] = ["succeeded", "failed"];
 const HOST_TOKEN_FILE_ERROR: &str = "The host token file could not be written.";
 
 /// The token files of the host jobs. The MCP phase supplies the real files. A host token lives in memory only, so
@@ -126,7 +125,6 @@ pub struct RuntimeOptions {
     pub update_source: Option<Arc<dyn UpdateSource>>,
     pub relay: Option<RelayFactory>,
     pub on_reload: Option<ReloadHook>,
-    pub handoffs: Option<Arc<dyn HandoffWriter>>,
     /// The seconds after completion and after the last update at which a progress snapshot expires.
     pub progress_expiry: Option<(f64, f64)>,
     pub retention_interval: Option<Duration>,
@@ -198,7 +196,6 @@ pub struct Runtime {
     pub catalogs: Arc<Mutex<Catalog>>,
     pub drivers: Arc<dyn Drivers>,
     pub target_executor: Arc<TargetExecutor>,
-    pub workspaces: Arc<WorkspaceManager>,
     pub runner: Arc<JobRunner>,
     pub scheduler: Arc<ProjectScheduler>,
     pub admission: Arc<Admission>,
@@ -320,13 +317,6 @@ impl Runtime {
                 options.quota_reader.clone(),
                 Some(environment_resolver),
             );
-            let workspaces = Arc::new(WorkspaceManager::new(
-                database.clone(),
-                database
-                    .results_dir()
-                    .parent()
-                    .map_or_else(|| home.clone(), Path::to_path_buf),
-            ));
             let notifier: Arc<dyn JobNotifier> = options
                 .notifier
                 .clone()
@@ -351,14 +341,6 @@ impl Runtime {
             runner.on_started = Some(Arc::new(move |job_id| {
                 started_hub.publish(job_id, "running")
             }));
-            let workspace_provider: Arc<dyn WorkspaceProvider> = workspaces.clone();
-            runner.workspaces = Some(workspace_provider);
-            runner.handoffs = Some(
-                options
-                    .handoffs
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(HandoffService::new(database.clone()))),
-            );
             let runner = Arc::new(runner);
             let run_runner = me.clone();
             let run_job: RunJob = Arc::new(move |job_id, cancel| {
@@ -476,7 +458,6 @@ impl Runtime {
                 catalogs,
                 drivers,
                 target_executor,
-                workspaces,
                 runner,
                 scheduler,
                 admission: Arc::new(admission),
@@ -525,8 +506,6 @@ impl Runtime {
         let interrupted = recover_interrupted(&self.database, &*self.hub, &notifier)
             .await
             .map_err(api_error)?;
-        let recovery: Arc<dyn WorkspaceRecovery> = self.workspaces.clone();
-        recover_workspaces(recovery).await;
         for target in &self.current().targets {
             self.drivers
                 .supports_structured_streaming(target, None)
@@ -617,10 +596,27 @@ impl Runtime {
 
     /// Mark each host job past its lease `interrupted` and return the IDs that this call moved.
     pub async fn expire_host_leases(&self) -> Result<Vec<String>, ApiError> {
+        for check in self.ask_registry.lease_checks() {
+            let transcript = check.transcript.clone();
+            let age =
+                tokio::task::spawn_blocking(move || seconds_since_agent_activity(&transcript))
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(age) = age {
+                self.ask_registry.renew_from_activity(&check, age);
+            }
+        }
         let mut expired = Vec::new();
         for job_id in self.ask_registry.expired_jobs() {
             if self
-                .finish_host(&job_id, "interrupted", "", "The host job lease expired.")
+                .finish_host(
+                    &job_id,
+                    "interrupted",
+                    "",
+                    "The host job lease expired.",
+                    "",
+                )
                 .await?
             {
                 tracing::info!(
@@ -787,7 +783,7 @@ impl Runtime {
     }
 
     /// Run `restore` while the project has no queued or running checkout job. Admission refuses the project until
-    /// it ends. A job that runs in a workspace does not read or write the checkout, so it does not block the restore.
+    /// it ends.
     pub async fn restore_checkpoint<R: Send + 'static>(
         &self,
         project_id: &str,
@@ -907,7 +903,16 @@ impl Runtime {
         .await
     }
 
+    /// Cancel a queued or running job. A running host job closes at once; the daemon holds no process of it.
     pub async fn cancel_job(&self, job_id: &str) -> Result<CancelStatus, ApiError> {
+        if self.is_host_job(job_id).await? {
+            let won = self.finish_host(job_id, "cancelled", "", "", "").await?;
+            return Ok(if won {
+                CancelStatus::Terminated
+            } else {
+                CancelStatus::AlreadyTerminal
+            });
+        }
         let canceller = self.canceller.clone();
         canceller.cancel_job(job_id).await
     }
@@ -932,60 +937,71 @@ impl Runtime {
         })
     }
 
-    /// Open a running host job for a sub-agent and write its token file. No response or log holds the token.
-    pub async fn open_host_job(
-        &self,
-        path: &str,
-        session: &str,
-        phase: i64,
-        agent: &str,
-        model: &str,
-        prompt: &str,
-    ) -> Result<JobView, ApiError> {
-        let project = self.resolve_project(path).await?;
+    /// Open a running host job for an agent of the host and write its token file. No response or log holds the token.
+    pub async fn open_host_job(&self, host: HostOpen) -> Result<JobView, ApiError> {
+        let transcript = match host.transcript_path.as_str() {
+            "" => None,
+            text => Some(session_transcript(text).ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "transcript_path must be an absolute local .jsonl path without '..'.",
+                )
+                .with_next_action("Pass the transcript path of the session, or an empty string.")
+            })?),
+        };
+        let project = self.resolve_project(&host.path).await?;
         let job_id = uuid::Uuid::new_v4().to_string();
         let attempt_id = self
             .admission
-            .open_host(&job_id, &project.id, session, phase, agent, model, prompt)
+            .open_host(&job_id, &project.id, &host)
             .await?;
         let lease_s = self.current().host_job_lease_s as f64;
         let token =
             self.ask_registry
                 .issue_token_with(&job_id, 0.0, None, Some(attempt_id), lease_s);
+        if let Some(transcript) = transcript {
+            self.ask_registry.watch_transcript(&job_id, transcript);
+        }
         let (files, home, id) = (self.host_tokens.clone(), self.home.clone(), job_id.clone());
         let written = tokio::task::spawn_blocking(move || files.write_token(&home, &id, &token))
             .await
             .map_err(|error| error.to_string())
             .and_then(|result| result.map_err(|error| error.to_string()));
         if written.is_err() {
-            self.finish_host(&job_id, "failed", "", HOST_TOKEN_FILE_ERROR)
+            self.finish_host(&job_id, "failed", "", HOST_TOKEN_FILE_ERROR, "")
                 .await?;
             return Err(ApiError::internal(HOST_TOKEN_FILE_ERROR));
         }
         self.hub.publish(&job_id, "running");
+        self.hub.publish("", "board");
         let job = self
             .database
             .job(&job_id)
             .await
             .map_err(api_error)?
             .ok_or_else(unknown_job)?;
+        // A cancel can end the job before its token exists. That token must not work.
+        if job.state != JobState::Running {
+            self.finish_host(&job_id, "cancelled", "", "", "").await?;
+        }
         tracing::info!(
             event = "host_job.opened",
             project_id = project.id.as_str(),
             job_id = job_id.as_str(),
-            agent,
+            agent = host.agent.as_str(),
             "Host job opened"
         );
         Ok(job)
     }
 
-    /// Move a running host job to `state`, revoke its token, and delete its token file.
+    /// Move a running host job to `state`, revoke its token, and delete its token file. A `model` that is not empty
+    /// replaces the alias of the job.
     pub async fn close_host_job(
         &self,
         job_id: &str,
         state: &str,
         result: &str,
-        error: &str,
+        model: &str,
     ) -> Result<JobView, ApiError> {
         if !HOST_CLOSE_STATES.contains(&state) {
             return Err(ApiError::new(
@@ -995,7 +1011,7 @@ impl Runtime {
                     crate::store::repr_str(state)
                 ),
             )
-            .with_next_action("Pass state succeeded, failed, or cancelled."));
+            .with_next_action("Pass state succeeded or failed."));
         }
         let record = self
             .database
@@ -1010,7 +1026,16 @@ impl Runtime {
             )
             .with_next_action("Use cancel for a queued or running external job."));
         }
-        if !self.finish_host(job_id, state, result, error).await? {
+        // The reply of a failed agent is also the error, so each surface that shows failures shows it.
+        let error = match state {
+            "failed" if !py_strip(result).is_empty() => result,
+            "failed" => "The host agent failed.",
+            _ => "",
+        };
+        if !self
+            .finish_host(job_id, state, result, error, py_strip(model))
+            .await?
+        {
             return Err(ApiError::new(
                 ErrorCode::InvalidState,
                 format!(
@@ -1018,13 +1043,19 @@ impl Runtime {
                     self.state_of(job_id).await?
                 ),
             )
-            .with_next_action("Use the reply that you hold; the job is already closed."));
+            .with_next_action("The job is already closed; do not close it again."));
         }
         self.database
             .job(job_id)
             .await
             .map_err(api_error)?
             .ok_or_else(unknown_job)
+    }
+
+    /// Whether the job runs in the host, so only the host can stop its agent.
+    pub async fn is_host_job(&self, job_id: &str) -> Result<bool, ApiError> {
+        let record = self.database.job_record(job_id).await.map_err(api_error)?;
+        Ok(record.is_some_and(|record| text_of(&record, "owner") == "host"))
     }
 
     async fn state_of(&self, job_id: &str) -> Result<String, ApiError> {
@@ -1043,11 +1074,12 @@ impl Runtime {
         state: &str,
         result: &str,
         error: &str,
+        model: &str,
     ) -> Result<bool, ApiError> {
         self.ask_registry.revoke_token(job_id);
         let changed = self
             .database
-            .finish_host_job(job_id, state, result, error)
+            .finish_host_job(job_id, state, result, error, model)
             .await
             .map_err(api_error)?;
         let (files, home, id) = (
@@ -1206,7 +1238,7 @@ async fn sweep_host_leases(runtime: Weak<Runtime>) {
 #[cfg(test)]
 #[allow(dead_code)]
 pub(crate) mod test_support {
-    //! The closure-based drivers and the runtime fixture of the runtime tests. They port `tests/orchestration_helpers.py`.
+    //! The closure-based drivers and the runtime fixture of the runtime tests.
 
     use std::sync::atomic::AtomicUsize;
 
@@ -1567,8 +1599,6 @@ mod tests {
         Duration::from_secs(seconds)
     }
 
-    // ---- scheduling/test_runtime_wait_cancel.py ----
-
     #[tokio::test]
     async fn wait_returns_a_job_that_finished_before_the_call() {
         let harness = Harness::start(ClosureDrivers::succeeding()).await;
@@ -1774,62 +1804,6 @@ mod tests {
         assert_eq!(hub.subscriber_count(), 0);
         harness.runtime.shutdown().await;
     }
-
-    // ---- scheduling/test_cancel.py: the runtime case ----
-
-    #[tokio::test]
-    async fn cancel_rejects_a_running_host_job_and_leaves_its_token_valid() {
-        let harness = Harness::build(
-            ClosureDrivers::succeeding(),
-            |_| {},
-            RuntimeOptions {
-                host_tokens: Some(Arc::new(FileTokens)),
-                ..RuntimeOptions::default()
-            },
-            true,
-        )
-        .await;
-        let runtime = &harness.runtime;
-        runtime
-            .database
-            .create_board(
-                &harness.project.id,
-                "s",
-                vec![json!({"number": 1, "title": "One", "files": ["one"], "depends_on": []})],
-            )
-            .await
-            .unwrap();
-        let job = runtime
-            .open_host_job(&harness.project.root, "s", 1, "worker", "sonnet", "go")
-            .await
-            .unwrap();
-        let token = std::fs::read_to_string(harness.home.join("host-tokens").join(&job.id))
-            .unwrap()
-            .trim()
-            .to_owned();
-        let error = runtime.cancel_job(&job.id).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::InvalidState);
-        assert_eq!(
-            error.next_action,
-            "Stop the sub-agent in the host, then call close_host_job with state=cancelled."
-        );
-        assert_eq!(
-            runtime.ask_registry.validate_token(&token, None).unwrap(),
-            job.id
-        );
-        assert_eq!(harness.state(&job.id).await, JobState::Running);
-        runtime
-            .close_host_job(&job.id, "cancelled", "", "")
-            .await
-            .unwrap();
-        assert_eq!(
-            runtime.cancel_job(&job.id).await.unwrap(),
-            CancelStatus::AlreadyTerminal
-        );
-        runtime.shutdown().await;
-    }
-
-    // ---- test_shutdown.py: the runtime cases ----
 
     /// Assert that a latch and the jobs that were admitted agree.
     async fn assert_latch_consistent(
@@ -2244,8 +2218,6 @@ mod tests {
         assert_eq!(stored_state(&harness.runtime.config, &id), "interrupted");
         assert!(!crate::runner::test_support::process_alive(worker_pid));
     }
-
-    // ---- test_runtime_v3.py ----
 
     use crate::config::TargetConfig;
     use crate::runner::attempts::harness::{open_circuit, target, target_with};
@@ -2736,7 +2708,7 @@ mod tests {
 
 #[cfg(test)]
 mod execution_cases {
-    //! The Runtime cases of tests/test_execution.py. They run the real runtime over closure drivers.
+    //! The Runtime execution cases. They run the real runtime over closure drivers.
 
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -4168,8 +4140,6 @@ mod execution_cases {
         reloaded.shutdown().await;
     }
 
-    // ---- tests/test_runtime.py: a runtime over a config file ----
-
     const SINGLE: &str = "schema_version = 4\n\n[daemon]\ndefault_profile = \"balanced\"\n\n[[targets]]\nid = \"primary\"\nbackend = \"codex\"\n\n[profiles.balanced]\nworker = \"primary\"\nreview = \"primary\"\nadvise = \"primary\"\n";
     const TWO: &str = "schema_version = 4\n\n[daemon]\ndefault_profile = \"balanced\"\n\n[[targets]]\nid = \"a\"\nbackend = \"codex\"\n\n[[targets]]\nid = \"b\"\nbackend = \"claude\"\n\n[profiles.balanced]\nadvise = [\"a\", \"b\"]\nreview = [\"a\", \"b\"]\n\n[profiles.alternate]\nadvise = [\"a\", \"b\"]\nreview = [\"a\", \"b\"]\n";
     const ROUND_ROBIN: &str = "schema_version = 4\n\n[daemon]\ndefault_profile = \"balanced\"\n\n[[targets]]\nid = \"a\"\nbackend = \"codex\"\n\n[[targets]]\nid = \"b\"\nbackend = \"claude\"\n\n[profiles.balanced]\nadvise = { targets = [\"a\", \"b\"], strategy = \"round-robin\" }\n";
@@ -5014,8 +4984,6 @@ mod execution_cases {
         fr.runtime.shutdown().await;
     }
 
-    // ---- tests/scheduling/test_fix_cycle1.py, test_fix_cycle2.py, test_hub_overflow.py ----
-
     #[tokio::test]
     async fn wait_is_correct_when_its_signals_were_evicted() {
         let gate = Arc::new(Semaphore::new(0));
@@ -5147,8 +5115,6 @@ mod execution_cases {
         let _ = tokio::time::timeout(secs(5), asker).await.unwrap().unwrap();
         runtime.shutdown().await;
     }
-
-    // ---- tests/scheduling/test_progress.py: the runtime cases ----
 
     fn progress_steps(statuses: &[&str]) -> Vec<crate::scheduling::progress::ProgressStep> {
         statuses
@@ -5316,7 +5282,7 @@ mod execution_cases {
 
 #[cfg(test)]
 mod session_ask_sweep_cases {
-    //! The runtime sweep case of tests/scheduling/test_session_asks.py.
+    //! The runtime sweep of session asks.
 
     use std::sync::Mutex as StdMutex;
 
@@ -5382,5 +5348,665 @@ mod session_ask_sweep_cases {
 
         runtime.shutdown().await;
         assert!(locked(&runtime.session_asks_task).is_none());
+    }
+}
+
+#[cfg(test)]
+mod ported_cases {
+    use std::collections::BTreeMap;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use serde_json::{Value, json};
+    use tokio::sync::Semaphore;
+
+    use super::test_support::*;
+    use super::*;
+    use crate::runner::attempts::harness::{ok, target, target_with};
+    use crate::runner::planning::target_execution_key;
+    use crate::runner::submission::SubmitRequest;
+    use crate::runner::test_support::{capture_logs, install_launcher};
+    use crate::scheduling::asks::{AskError, NO_ANSWER_TEXT};
+
+    // ---- environment binding through the real driver ----
+
+    const FAKE_CODEX: &str = r#"import json, os, pathlib, sys
+if '--help' in sys.argv:
+    print('--json')
+    raise SystemExit(0)
+keys = ('HOME', 'SystemRoot', 'SHARED_ONLY', 'PROJECT_ONLY', 'LOCAL_ONLY', 'LAYERED', 'REFRACT_ASK_URL', 'REFRACT_ASK_TOKEN')
+pathlib.Path(sys.argv[1]).write_text(json.dumps({key: os.environ.get(key) for key in keys}))
+if '-o' in sys.argv:
+    pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_text('fake provider response')
+print(json.dumps({'type': 'thread.started', 'thread_id': '00000000-0000-4000-8000-000000000001'}))
+print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'synthetic success'}}))
+"#;
+
+    #[tokio::test]
+    async fn the_project_environment_overlay_reaches_the_worker_process_and_is_not_stored_or_logged()
+     {
+        let (_guard, events) = capture_logs();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let root = dir.path().join("project");
+        let bin_dir = dir.path().join("bin");
+        let codex_home = dir.path().join("codex-home");
+        for folder in [
+            &home,
+            &root.join(".refract"),
+            &bin_dir,
+            &codex_home.join("sessions"),
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let script = dir.path().join("fake_codex.py");
+        let captured = dir.path().join("child-environment.json");
+        std::fs::write(&script, FAKE_CODEX).unwrap();
+        install_launcher(
+            &bin_dir,
+            "codex",
+            &script,
+            &[captured.to_string_lossy().into_owned()],
+        );
+        let source = format!(
+            "schema_version = 4\n\n[daemon]\ndefault_profile = \"balanced\"\n\n[[targets]]\nid = \"primary\"\nbackend = \"codex\"\nenv = {{ SHARED_ONLY = \"SYNTHETIC_global\", LOCAL_ONLY = \"SYNTHETIC_local\", LAYERED = \"SYNTHETIC_target\", CODEX_HOME = '{}' }}\n\n[profiles.balanced]\nworker = \"primary\"\nreview = \"primary\"\nadvise = \"primary\"\n",
+            codex_home.display()
+        );
+        std::fs::write(home.join("config.toml"), source).unwrap();
+        std::fs::write(
+            root.join(".refract").join("config.toml"),
+            "[[targets]]\nid = \"primary\"\nenv = { SHARED_ONLY = \"SYNTHETIC_project\", PROJECT_ONLY = \"SYNTHETIC_project_only\", LAYERED = \"SYNTHETIC_project_layer\" }\n",
+        )
+        .unwrap();
+        let config = crate::config::load_config_at(&home.join("config.toml"), &home).unwrap();
+        let options = RuntimeOptions {
+            drivers: Some(FakeCliDrivers::new(&bin_dir)),
+            ..RuntimeOptions::default()
+        };
+        let runtime = Runtime::build(config, home, options).unwrap();
+        runtime.start_services().await.unwrap();
+        let project = runtime
+            .resolve_project(&root.to_string_lossy())
+            .await
+            .unwrap();
+
+        let id = runtime
+            .submit(SubmitRequest::new(
+                project.id.clone(),
+                "worker",
+                "exercise fake codex",
+            ))
+            .await
+            .unwrap()
+            .job_id;
+        let job = runtime
+            .wait_job(&id, Duration::from_secs(60))
+            .await
+            .unwrap();
+
+        assert_eq!(job.state, JobState::Succeeded, "{:?}", job.result.error);
+        let child: BTreeMap<String, Option<String>> =
+            serde_json::from_str(&std::fs::read_to_string(&captured).unwrap()).unwrap();
+        let value = |key: &str| child[key].as_deref().unwrap_or_default();
+        let inherited = if cfg!(windows) { "SystemRoot" } else { "HOME" };
+        assert_eq!(value(inherited), std::env::var(inherited).unwrap());
+        assert_eq!(value("SHARED_ONLY"), "SYNTHETIC_project");
+        assert_eq!(value("PROJECT_ONLY"), "SYNTHETIC_project_only");
+        assert_eq!(value("LOCAL_ONLY"), "SYNTHETIC_local");
+        assert_eq!(value("LAYERED"), "SYNTHETIC_project_layer");
+        assert_eq!(
+            value("REFRACT_ASK_URL"),
+            format!("http://{}:{}/ask", runtime.config.host, runtime.config.port)
+        );
+        assert!(!value("REFRACT_ASK_TOKEN").is_empty());
+        let record = runtime.database.job_record(&id).await.unwrap().unwrap();
+        assert!(
+            !serde_json::to_string(&record)
+                .unwrap()
+                .contains("SYNTHETIC_")
+        );
+        assert!(!format!("{:?}", events.lock().unwrap()).contains("SYNTHETIC_"));
+        assert!(std::env::var_os("PROJECT_ONLY").is_none());
+        runtime.shutdown().await;
+    }
+
+    // ---- ask token ----
+
+    #[tokio::test]
+    async fn the_ask_token_is_revoked_and_absent_from_the_logs_and_the_job_row() {
+        let (_guard, events) = capture_logs();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = seen.clone();
+        let drivers = ClosureDrivers::new(move |call| {
+            locked(&sink).push(call.request.env["REFRACT_ASK_TOKEN"].clone());
+            Box::pin(async { ok() })
+        });
+        let harness = Harness::start(drivers).await;
+        let id = harness.submit("do work").await;
+        assert_eq!(harness.finish(&id).await, JobState::Succeeded);
+        let runtime = &harness.runtime;
+
+        let token = locked(&seen)[0].clone();
+        assert!(matches!(
+            runtime.ask_registry.validate_token(&token, None),
+            Err(AskError::Auth(_))
+        ));
+        let logs = format!("{:?}", events.lock().unwrap());
+        assert!(logs.contains("target.attempt_started"));
+        assert!(!logs.contains(&token));
+        let record = runtime.database.job_record(&id).await.unwrap().unwrap();
+        assert!(!serde_json::to_string(&record).unwrap().contains(&token));
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_ask_token_of_an_attempt_is_bound_to_that_attempt() {
+        let slot: Arc<OnceLock<Weak<Runtime>>> = Arc::default();
+        let source = slot.clone();
+        let drivers = ClosureDrivers::new(move |call| {
+            let runtime = source.get().and_then(Weak::upgrade).unwrap();
+            Box::pin(async move {
+                let token = call.request.env["REFRACT_ASK_TOKEN"].clone();
+                let steps = json!([{"title": "bound", "status": "in_progress"}]);
+                assert!(
+                    runtime
+                        .ask_registry
+                        .update_steps(&token, steps)
+                        .await
+                        .unwrap()
+                );
+                ok()
+            })
+        });
+        let harness = Harness::start(drivers).await;
+        slot.set(Arc::downgrade(&harness.runtime)).unwrap();
+        let id = harness.submit("do work").await;
+        assert_eq!(harness.finish(&id).await, JobState::Succeeded);
+
+        let job_id = id.clone();
+        let stored: Vec<Option<String>> = harness
+            .runtime
+            .database
+            .read(move |conn| {
+                let mut statement =
+                    conn.prepare("SELECT steps FROM attempts WHERE job_id=? ORDER BY seq")?;
+                statement.query_map([job_id], |row| row.get(0))?.collect()
+            })
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].as_deref().unwrap().contains("bound"));
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_runtime_cancel_releases_the_pending_ask_and_rejects_its_token() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let runtime = &harness.runtime;
+        let id = harness.submit("work").await;
+        runtime.database.start_job(&id).await.unwrap();
+        let token = runtime
+            .ask_registry
+            .issue_token_with(&id, 0.0, None, None, 0.0);
+        let asking = runtime.clone();
+        let ask_token = token.clone();
+        let asker = tokio::spawn(async move {
+            asking
+                .ask_registry
+                .ask(&ask_token, "Pending question", 10.0, None)
+                .await
+        });
+        eventually(|| async { runtime.ask_registry.has_pending(&id).await.unwrap() }).await;
+
+        runtime.cancel(&id).await.unwrap();
+
+        assert_eq!(asker.await.unwrap().unwrap(), NO_ANSWER_TEXT);
+        assert!(!runtime.ask_registry.has_pending(&id).await.unwrap());
+        assert!(matches!(
+            runtime
+                .ask_registry
+                .ask(&token, "After cancellation", 1.0, None)
+                .await,
+            Err(AskError::Auth(_))
+        ));
+        runtime.shutdown().await;
+    }
+
+    // ---- admission ----
+
+    #[tokio::test]
+    async fn a_submit_dropped_mid_call_still_commits_and_runs_the_job() {
+        let harness = Harness::start(ClosureDrivers::succeeding()).await;
+        let runtime = harness.runtime.clone();
+        let parked = park_writer(&runtime.database).await;
+        let request = harness.request("advise", "cancel mid submit");
+        let submitting = runtime.clone();
+        let caller = tokio::spawn(async move { submitting.submit(request).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!caller.is_finished());
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        let project = harness.project.id.clone();
+        assert!(runtime.database.jobs(&project).await.unwrap().is_empty());
+
+        parked.release();
+
+        eventually(|| async {
+            let jobs = runtime.database.jobs(&project).await.unwrap();
+            jobs.len() == 1 && jobs[0].state == JobState::Succeeded
+        })
+        .await;
+        runtime.shutdown().await;
+    }
+
+    // ---- checkpoint restore guard ----
+
+    #[tokio::test]
+    async fn a_restore_is_refused_while_a_checkout_job_runs() {
+        let drivers = ClosureDrivers::blocking();
+        let harness = Harness::start(drivers.clone()).await;
+        let runtime = &harness.runtime;
+        let id = harness.submit("block").await;
+        drivers.wait_calls(1).await;
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+
+        let error = runtime
+            .restore_checkpoint(&harness.project.id, move || {
+                flag.store(true, Ordering::SeqCst)
+            })
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(error.message.contains("checkout job"), "{}", error.message);
+        assert!(!ran.load(Ordering::SeqCst));
+        runtime.cancel(&id).await.unwrap();
+        harness.finish(&id).await;
+        let flag = ran.clone();
+        runtime
+            .restore_checkpoint(&harness.project.id, move || {
+                flag.store(true, Ordering::SeqCst)
+            })
+            .await
+            .unwrap();
+        assert!(ran.load(Ordering::SeqCst));
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_submit_is_refused_while_a_restore_runs() {
+        let harness = Harness::start(ClosureDrivers::succeeding()).await;
+        let runtime = harness.runtime.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let restoring = runtime.clone();
+        let project = harness.project.id.clone();
+        let restore = tokio::spawn(async move {
+            restoring
+                .restore_checkpoint(&project, move || {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                })
+                .await
+        });
+        entered_rx.await.unwrap();
+
+        let error = runtime
+            .submit(harness.request("advise", "x"))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::InvalidState);
+        assert!(error.message.contains("restore"), "{}", error.message);
+        release_tx.send(()).unwrap();
+        restore.await.unwrap().unwrap();
+        let id = harness.submit("after").await;
+        assert_eq!(harness.finish(&id).await, JobState::Succeeded);
+        runtime.shutdown().await;
+    }
+
+    // ---- quota gate and phase sessions ----
+
+    #[tokio::test]
+    async fn the_runtime_gates_targets_with_its_quota_reader() {
+        let drivers = ClosureDrivers::succeeding();
+        let options = RuntimeOptions {
+            quota_reader: Some(Arc::new(|provider| {
+                let full = provider == "codex";
+                let windows: Vec<Value> = full
+                    .then(|| json!({"id": "5h", "label": "5h", "used_percent": 99, "window_minutes": 300, "resets_at": null}))
+                    .into_iter()
+                    .collect();
+                Ok(json!({
+                    "id": provider, "label": provider, "status": if full { "ok" } else { "disabled" },
+                    "stale": false, "fetched_at": null, "hint": "", "windows": windows,
+                }))
+            })),
+            ..RuntimeOptions::default()
+        };
+        let harness = Harness::build_with(
+            vec![target_with("a", "codex"), target("b")],
+            drivers.clone(),
+            |_| {},
+            options,
+            true,
+        )
+        .await;
+
+        let id = harness.submit("gated").await;
+
+        assert_eq!(harness.finish(&id).await, JobState::Succeeded);
+        let called: Vec<String> = locked(&drivers.calls)
+            .iter()
+            .map(|(target, _)| target.clone())
+            .collect();
+        assert_eq!(called, ["b"]);
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn two_wave_phases_run_at_once_and_a_second_job_of_one_phase_waits() {
+        let release = Arc::new(Semaphore::new(0));
+        let gate = release.clone();
+        let drivers = ClosureDrivers::new(move |call| {
+            let gate = gate.clone();
+            Box::pin(async move {
+                let label = ["p1a", "p2a", "p1b"]
+                    .into_iter()
+                    .find(|label| call.request.prompt.contains(&format!("LABEL:{label}")))
+                    .unwrap();
+                // A closed semaphore is an open gate.
+                let _ = gate.acquire().await;
+                let mut result = ok();
+                result.session_id = format!("sid-{label}");
+                result
+            })
+        });
+        let mut primary = target("primary");
+        primary.max_concurrency = 4;
+        let harness = Harness::build_with(
+            vec![primary.clone()],
+            drivers.clone(),
+            |config| config.max_jobs = 4,
+            RuntimeOptions::default(),
+            true,
+        )
+        .await;
+        let runtime = &harness.runtime;
+        let project = &harness.project.id;
+        let phases = [1, 2]
+            .map(|number| json!({"number": number, "title": "Phase", "files": [format!("f{number}")], "depends_on": []}));
+        let board = runtime
+            .database
+            .create_board(project, "plan", phases.to_vec())
+            .await
+            .unwrap();
+        runtime
+            .database
+            .write_board_state(
+                &board.id,
+                board.revision,
+                None,
+                Some(json!({"wave": [1, 2]})),
+            )
+            .await
+            .unwrap();
+        let submit = |label: &str, phase: i64| {
+            let mut request = harness.request("worker", &format!("LABEL:{label}"));
+            request.session = "plan".to_owned();
+            request.phase = Some(phase);
+            async move { runtime.submit(request).await.unwrap().job_id }
+        };
+
+        let first = submit("p1a", 1).await;
+        let second = submit("p2a", 2).await;
+        drivers.wait_calls(2).await;
+        assert_eq!(harness.state(&first).await, JobState::Running);
+        assert_eq!(harness.state(&second).await, JobState::Running);
+        let third = submit("p1b", 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(harness.state(&third).await, JobState::Queued);
+        assert_eq!(drivers.call_count(), 2);
+
+        release.close();
+
+        for id in [&first, &second, &third] {
+            assert_eq!(harness.finish(id).await, JobState::Succeeded);
+            let record = runtime.database.job_record(id).await.unwrap().unwrap();
+            assert_eq!(record["session"], "plan");
+        }
+        let key = target_execution_key(&primary);
+        for (session, stored) in [("plan:phase:1", "sid-p1b"), ("plan:phase:2", "sid-p2a")] {
+            assert_eq!(
+                runtime
+                    .database
+                    .session(project, session, "worker", &key)
+                    .await
+                    .unwrap(),
+                stored
+            );
+        }
+        runtime.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod notification_cases {
+    //! The session ask notifications and the update notifier inside a runtime.
+
+    use std::sync::OnceLock;
+    use std::sync::mpsc;
+
+    use serde_json::json;
+
+    use super::test_support::*;
+    use super::*;
+    use crate::runner::test_support::{capture_logs, events_named};
+    use crate::scheduling::session_asks::SessionAskState;
+    use crate::scheduling::updates::{UPDATE_INITIAL_DELAY_S, UPDATE_POLL_INTERVAL_S};
+
+    #[derive(Default)]
+    struct Asks {
+        sent: Mutex<Vec<(String, String)>>,
+        panics: AtomicBool,
+        /// Each send waits for a message or for the end of the sender.
+        gate: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl SessionAskNotifier for Asks {
+        fn send(&self, kind: &str, project_name: &str) -> bool {
+            locked(&self.sent).push((kind.to_owned(), project_name.to_owned()));
+            if let Some(gate) = locked(&self.gate).as_ref() {
+                let _ = gate.recv_timeout(Duration::from_secs(5));
+            }
+            assert!(
+                !self.panics.load(Ordering::SeqCst),
+                "no notification daemon"
+            );
+            true
+        }
+    }
+
+    async fn sweeping(asks: &Arc<Asks>, enabled: bool, clock: Option<Clock>) -> Harness {
+        Harness::build(
+            ClosureDrivers::succeeding(),
+            move |config| {
+                config.session_ask_timeout_s = 600;
+                config.notifications.enabled = enabled;
+            },
+            RuntimeOptions {
+                sweep_interval: Some(Duration::from_millis(20)),
+                session_ask_notifier: Some(asks.clone()),
+                session_ask_clock: clock,
+                ..RuntimeOptions::default()
+            },
+            true,
+        )
+        .await
+    }
+
+    fn ask(harness: &Harness, session: &str, cwd: &str) -> String {
+        let question = json!({
+            "question": "Secret question text?",
+            "options": [{"label": "A"}],
+            "multiSelect": false,
+        });
+        harness
+            .runtime
+            .session_asks
+            .create_question(session, cwd, vec![question])
+            .id
+    }
+
+    fn pause() -> tokio::time::Sleep {
+        tokio::time::sleep(Duration::from_millis(200))
+    }
+
+    fn pair(kind: &str, name: &str) -> (String, String) {
+        (kind.to_owned(), name.to_owned())
+    }
+
+    #[tokio::test]
+    async fn each_due_ask_sends_one_notification_without_its_text() {
+        let asks = Arc::new(Asks::default());
+        let harness = sweeping(&asks, true, None).await;
+        ask(&harness, "s1", "/work/alpha");
+        ask(&harness, "s2", "/work/beta");
+        eventually(|| async { locked(&asks.sent).len() >= 2 }).await;
+        pause().await;
+        harness.runtime.shutdown().await;
+
+        let mut sent = locked(&asks.sent).clone();
+        sent.sort();
+        assert_eq!(sent, [pair("question", "alpha"), pair("question", "beta")]);
+    }
+
+    #[tokio::test]
+    async fn disabled_notifications_send_nothing_and_still_mark_the_ask() {
+        let asks = Arc::new(Asks::default());
+        let harness = sweeping(&asks, false, None).await;
+        let id = ask(&harness, "s1", "/work/alpha");
+        let notified = || harness.runtime.session_asks.get(&id).unwrap().notified;
+        eventually(|| async { notified() }).await;
+        pause().await;
+        harness.runtime.shutdown().await;
+
+        assert!(locked(&asks.sent).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failing_ask_notification_is_logged_and_the_sweep_continues() {
+        let (_guard, events) = capture_logs();
+        let asks = Arc::new(Asks::default());
+        asks.panics.store(true, Ordering::SeqCst);
+        let harness = sweeping(&asks, true, None).await;
+        ask(&harness, "s1", "/work/alpha");
+        let warnings = || events_named(&events, "session_ask.desktop_notification_failed");
+        eventually(|| async { warnings().len() == 1 }).await;
+        ask(&harness, "s2", "/work/beta");
+        eventually(|| async { warnings().len() == 2 }).await;
+        harness.runtime.shutdown().await;
+
+        assert_eq!(
+            *locked(&asks.sent),
+            [pair("question", "alpha"), pair("question", "beta")]
+        );
+        assert_eq!(
+            warnings()[0].field("message"),
+            "Desktop notification failed"
+        );
+        assert!(!format!("{:?}", events.lock().unwrap()).contains("Secret"));
+    }
+
+    #[tokio::test]
+    async fn a_blocked_ask_notification_does_not_stall_the_sweep() {
+        let asks = Arc::new(Asks::default());
+        let (release, gate) = mpsc::channel();
+        *locked(&asks.gate) = Some(gate);
+        let now = Arc::new(Mutex::new(1000.0));
+        let source = now.clone();
+        let harness = sweeping(&asks, true, Some(Arc::new(move || *locked(&source)))).await;
+        ask(&harness, "s1", "/work/alpha");
+        eventually(|| async { !locked(&asks.sent).is_empty() }).await;
+
+        let other = ask(&harness, "s2", "/work/beta");
+        *locked(&now) += 601.0;
+        let state = || {
+            harness
+                .runtime
+                .session_asks
+                .get(&other)
+                .map(|ask| ask.state)
+        };
+        eventually(|| async { state() == Some(SessionAskState::Expired) }).await;
+
+        drop(release);
+        harness.runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_update_notifier_gets_the_home_and_the_live_configuration() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let runtime = &harness.runtime;
+        let notifier = &runtime.update_notifier;
+        assert_eq!(notifier.home, harness.home);
+        assert_eq!(
+            notifier.initial_delay,
+            Duration::from_secs_f64(UPDATE_INITIAL_DELAY_S)
+        );
+        assert_eq!(
+            notifier.interval,
+            Duration::from_secs_f64(UPDATE_POLL_INTERVAL_S)
+        );
+        assert!(!(notifier.notifications_enabled)());
+
+        let mut config = (*runtime.current()).clone();
+        config.notifications.enabled = true;
+        runtime.catalogs().current = Arc::new(config);
+        assert!((notifier.notifications_enabled)());
+    }
+
+    /// Records, at each job notification, whether the update notifier still runs.
+    #[derive(Default)]
+    struct Watch {
+        runtime: OnceLock<Weak<Runtime>>,
+        running: Mutex<Vec<bool>>,
+    }
+
+    impl JobNotifier for Watch {
+        fn notify<'a>(&'a self, _job_id: &'a str) -> BoxFuture<'a, Result<(), String>> {
+            if let Some(runtime) = self.runtime.get().and_then(Weak::upgrade) {
+                locked(&self.running).push(runtime.update_notifier.is_running());
+            }
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_update_notifier_starts_with_the_runtime_and_stops_before_the_scheduler() {
+        let watch = Arc::new(Watch::default());
+        let drivers = ClosureDrivers::blocking();
+        let harness = Harness::build(
+            drivers.clone(),
+            |_| {},
+            RuntimeOptions {
+                notifier: Some(watch.clone()),
+                ..RuntimeOptions::default()
+            },
+            true,
+        )
+        .await;
+        watch.runtime.set(Arc::downgrade(&harness.runtime)).unwrap();
+        assert!(harness.runtime.update_notifier.is_running());
+        harness.submit("wait").await;
+        drivers.wait_calls(1).await;
+        locked(&watch.running).clear();
+
+        harness.runtime.shutdown().await;
+
+        assert!(!harness.runtime.update_notifier.is_running());
+        let running = locked(&watch.running).clone();
+        assert!(!running.is_empty() && running.iter().all(|running| !running));
     }
 }

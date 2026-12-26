@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/store/database.py`: `Database`, the store behind one object with a pool and the transcript directories.
+//! `Database`, the store behind one object with a pool and the transcript directories.
 //!
 //! The open path, the async `read` and `write` entry points, and the facade methods of the Python class (projects,
 //! jobs, attempts, questions, sessions, transcripts, retention, and target health). The board, post, checkpoint, and
@@ -205,20 +205,29 @@ impl Database {
         );
         super::write(self, move |conn| {
             jobs::sync::create_host(conn, &job)?;
+            super::boards::sync::bind_host_job(
+                conn,
+                &job.board_id,
+                job.phase,
+                &job.role,
+                &job.job_id,
+            )?;
             attempts::sync::begin_host(conn, &job.job_id, &model)
         })
         .await
     }
 
-    /// Finish a running host job. Return false when it is not a running host job.
+    /// Finish a running host job. A `model` that is not empty replaces the alias. Return false when it is not a running
+    /// host job.
     pub async fn finish_host_job(
         &self,
         job_id: &str,
         state: &str,
         text: &str,
         error: &str,
+        model: &str,
     ) -> Result<bool, StoreError> {
-        let changed = jobs::finish_host(self, job_id, state, text, error).await?;
+        let changed = jobs::finish_host(self, job_id, state, text, error, model).await?;
         if changed {
             self.transcripts.write_result(job_id, text)?;
         }
@@ -254,11 +263,6 @@ impl Database {
 
     pub async fn set_pgid(&self, job_id: &str, pgid: i64) -> Result<(), StoreError> {
         jobs::set_pgid(self, job_id, pgid).await
-    }
-
-    /// Record the workspace directory that the job runs in. A job without one runs in the checkout.
-    pub async fn set_job_workspace_root(&self, job_id: &str, root: &str) -> Result<(), StoreError> {
-        jobs::set_workspace_root(self, job_id, root).await
     }
 
     pub async fn set_job_dismissed(
@@ -494,7 +498,7 @@ impl Database {
         jobs::overview(self, project_id, recent_limit).await
     }
 
-    /// True when a queued or running job of the project runs in the checkout, not in a workspace.
+    /// True when a queued or running job of the project runs in the checkout.
     pub async fn checkout_job_active(&self, project_id: &str) -> Result<bool, StoreError> {
         jobs::checkout_active(self, project_id).await
     }
@@ -948,15 +952,15 @@ mod tests {
     #[tokio::test]
     async fn opening_retires_a_database_with_another_schema_version() {
         let dir = tempfile::tempdir().unwrap();
-        make_legacy(&dir.path().join("refract.db"), 13, true);
+        make_legacy(&dir.path().join("refract.db"), 14, true);
         let db = open(&dir);
         assert_eq!(scalar(&db, "PRAGMA user_version").await, SCHEMA_VERSION);
         assert_eq!(
             backup_names(dir.path()),
             [
-                "refract.db.13.bak",
-                "refract.db.13.bak-shm",
-                "refract.db.13.bak-wal"
+                "refract.db.14.bak",
+                "refract.db.14.bak-shm",
+                "refract.db.14.bak-wal"
             ]
         );
     }
@@ -1098,7 +1102,7 @@ mod facade_tests {
 
     use super::super::boards::{NewCheckpoint, NewPost};
     use super::super::jobs::{FinishJob, NewJob};
-    use super::super::testing::{add_job, db_with_project, job, open};
+    use super::super::testing::{add_job, db_with_project, job, open, sql};
     use super::super::{boards, text_of};
     use super::*;
 
@@ -1125,7 +1129,7 @@ mod facade_tests {
         assert!(db.start_job(job_id).await.unwrap());
     }
 
-    /// The Python scenario of test_storage_v3.py: a job with one finished attempt.
+    /// A job with one finished attempt.
     async fn started_job(dir: &tempfile::TempDir, job_id: &str) -> Database {
         let db = db_with_project(dir).await;
         running(&db, job_id).await;
@@ -1155,7 +1159,7 @@ mod facade_tests {
         row.keys().map(String::as_str).collect()
     }
 
-    /// The pre-cursor reader of test_storage_v3.py.
+    /// The pre-cursor reader.
     fn line_scan(path: &Path, committed: i64, after: i64, limit: i64) -> (Vec<Value>, i64, bool) {
         let text = fs::read_to_string(path).unwrap();
         let mut events = Vec::new();
@@ -1890,6 +1894,7 @@ mod facade_tests {
             session: "s".to_owned(),
             board_id: board.id.clone(),
             phase: 1,
+            role: String::new(),
         };
         let attempt = db.open_host_job(host.clone(), "sonnet").await.unwrap();
         let row = db.job_record("host").await.unwrap().unwrap();
@@ -1916,12 +1921,12 @@ mod facade_tests {
         assert_eq!(db.job_attempts("host").await.unwrap().len(), 1);
 
         assert!(
-            db.finish_host_job("host", "succeeded", "all done", "")
+            db.finish_host_job("host", "succeeded", "all done", "", "")
                 .await
                 .unwrap()
         );
         assert!(
-            !db.finish_host_job("host", "failed", "late", "")
+            !db.finish_host_job("host", "failed", "late", "", "")
                 .await
                 .unwrap()
         );
@@ -1949,7 +1954,7 @@ mod facade_tests {
         // A daemon job is not a host job.
         running(&db, "daemon").await;
         assert!(
-            !db.finish_host_job("daemon", "succeeded", "x", "")
+            !db.finish_host_job("daemon", "succeeded", "x", "", "")
                 .await
                 .unwrap()
         );
@@ -2012,6 +2017,48 @@ mod facade_tests {
         assert!(!db.finish_fresh_job_success(again).await.unwrap());
         assert_eq!(db.session("p", "s", "advise", "k1").await.unwrap(), "b-new");
         assert_eq!(fs::read_to_string(db.result_path("j")).unwrap(), "fresh");
+    }
+
+    #[tokio::test]
+    async fn a_fresh_success_writes_a_complete_attempt_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db_with_project(&dir).await;
+        add_job(&db, "j").await;
+        sql(
+            &db,
+            r#"UPDATE jobs SET plan_json='{"targets":[{"id":"target","backend":"claude"}]}', fresh=1"#,
+        )
+        .await;
+        let success = FreshSuccess {
+            job_id: "j".to_owned(),
+            project_id: "p".to_owned(),
+            session: "s".to_owned(),
+            agent: "advise".to_owned(),
+            target: "target".to_owned(),
+            target_key: "target-key".to_owned(),
+            backend_session_id: "backend-session".to_owned(),
+            text: "done".to_owned(),
+            model: "model-x".to_owned(),
+            tokens: Tokens {
+                input: Some(11),
+                output: Some(3),
+                ..Tokens::default()
+            },
+            ..FreshSuccess::default()
+        };
+        assert!(db.finish_fresh_job_success(success).await.unwrap());
+        let row: String = db
+            .read(|c| {
+                c.query_row(
+                    "SELECT state || '|' || target || '|' || backend || '|' || model || '|' || tok_input \
+                     || '|' || tok_output FROM attempts WHERE job_id='j'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(row, "succeeded|target|claude|model-x|11|3");
     }
 
     #[tokio::test]
@@ -2168,12 +2215,8 @@ mod facade_tests {
             .await
             .unwrap();
         db.set_pgid("b", 4242).await.unwrap();
-        db.set_job_workspace_root("b", "/w").await.unwrap();
         let record = db.job_record("b").await.unwrap().unwrap();
-        assert_eq!(
-            (int_of(&record, "pgid"), text_of(&record, "workspace_root")),
-            (Some(4242), "/w")
-        );
+        assert_eq!(int_of(&record, "pgid"), Some(4242));
 
         assert_eq!(db.queued_jobs().await.unwrap().len(), 1);
         let counts = db.active_job_counts().await.unwrap();
@@ -2424,10 +2467,11 @@ mod facade_tests {
             session: "hs".to_owned(),
             board_id: board.id.clone(),
             phase: 2,
+            role: String::new(),
         };
         db.open_host_job(host, "sonnet").await.unwrap();
         assert!(
-            db.finish_host_job("host", "succeeded", "host text", "")
+            db.finish_host_job("host", "succeeded", "host text", "", "")
                 .await
                 .unwrap()
         );
@@ -2443,7 +2487,7 @@ mod facade_tests {
             .await
             .unwrap();
 
-        // The board: state, a phase, claims, debt, posts, a checkpoint, and a workspace.
+        // The board: state, a phase, claims, debt, posts, and a checkpoint.
         let board = db
             .write_board_state(
                 &board.id,
@@ -2497,13 +2541,8 @@ mod facade_tests {
             manifest_sha: "abc123".to_owned(),
             files: 3,
             bytes: 10,
-            source: "workspace".to_owned(),
-            paths: Some(vec!["src/a.py".to_owned(), "src/b.py".to_owned()]),
         };
         let checkpoint = db.add_checkpoint(&board.id, checkpoint).await.unwrap();
-        db.create_workspace(&board.id, 1, "/ws/1", &checkpoint.id)
-            .await
-            .unwrap();
         db.close();
         println!("REFRACT_RS_CROSSCHECK_DB={}", path.display());
         println!(

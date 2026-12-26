@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/tasks.py`: the `io.modelcontextprotocol/tasks` extension, which lets a `wait`
+//! The `io.modelcontextprotocol/tasks` extension, which lets a `wait`
 //! call return a task that the client polls with `tasks/get`.
 //!
 //! This module holds the task store and its rules. It knows no wire type. `app` turns a [`TaskView`] into the rmcp

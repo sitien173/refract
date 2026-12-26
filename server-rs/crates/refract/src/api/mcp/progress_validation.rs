@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/api/mcp/progress_validation.py`: validation of the title and steps that the
+//! Validation of the title and steps that the
 //! Coordinator publishes with `publish_progress`.
 
 use serde_json::Value;
@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::models::{ApiError, ErrorCode};
 use crate::scheduling::progress::ProgressStep;
 
-/// The statuses of a step (`api/http/steps.py` `STEP_STATUSES`).
+/// The statuses of a step that `refract update-steps` accepts.
 pub const STEP_STATUSES: [&str; 5] = ["pending", "in_progress", "done", "skipped", "failed"];
 /// The most steps of one checklist.
 pub const MAX_STEPS: usize = 12;

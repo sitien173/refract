@@ -12,7 +12,7 @@ const bundles = [
   {
     name: "Dashboard",
     config: "vite.config.ts",
-    committed: resolve(webRoot, "../src/refract/dashboard_static/app"),
+    committed: resolve(webRoot, "../../server-rs/crates/refract/dashboard"),
     output: join(tempRoot, "app"),
   },
 ];

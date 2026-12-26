@@ -1,7 +1,7 @@
-//! Port of `server/src/refract/runner/jobs.py`: `JobRunner` runs one queued job through the `TargetExecutor` and
+//! `JobRunner` runs one queued job through the `TargetExecutor` and
 //! commits its terminal state.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -9,8 +9,7 @@ use std::time::Instant;
 use refract_agent_cli::transport::{BoxFuture, CancelToken};
 use serde_json::Value;
 
-use crate::config::Config;
-use crate::models::{ApiError, ProjectView};
+use crate::models::ProjectView;
 use crate::runner::attempts::{
     ExecError, ExecuteParams, TargetExecutionResult, TargetExecutor, tokens_of,
 };
@@ -19,32 +18,9 @@ use crate::runner::notify::JobNotifier;
 use crate::runner::outcomes::{AttemptOutcome, attempt_outcome};
 use crate::runner::planning::parse_execution_plan;
 use crate::runner::session_scope::job_session_key;
-use crate::store::boards::NewPost;
 use crate::store::database::FreshSuccess;
 use crate::store::jobs::FinishJob;
 use crate::store::{Database, Row, StoreError};
-
-/// Builds the workspace of a phase job on a `workspaces` board. It ports `WorkspaceManager.prepare`.
-pub trait WorkspaceProvider: Send + Sync {
-    fn prepare<'a>(
-        &'a self,
-        board_id: &'a str,
-        phase: i64,
-    ) -> BoxFuture<'a, Result<PathBuf, ApiError>>;
-}
-
-/// Writes the final handoff of a succeeded worker job. It ports `checkpoint_policy` and `handoff` of
-/// `board_handoffs`.
-pub trait HandoffWriter: Send + Sync {
-    fn final_handoff<'a>(
-        &'a self,
-        board_id: &'a str,
-        phase: i64,
-        job_id: &'a str,
-        project_root: &'a Path,
-        config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), String>>;
-}
 
 /// Called with the job ID, the terminal state, and whether this call committed the transition.
 pub type TerminalCallback =
@@ -87,8 +63,6 @@ pub struct JobRunner {
     pub notifier: Arc<dyn JobNotifier>,
     pub on_terminal: Option<TerminalCallback>,
     pub on_started: Option<StartedCallback>,
-    pub workspaces: Option<Arc<dyn WorkspaceProvider>>,
-    pub handoffs: Option<Arc<dyn HandoffWriter>>,
 }
 
 fn finish_with(outcome: &AttemptOutcome) -> FinishJob {
@@ -122,8 +96,6 @@ impl JobRunner {
             notifier: Arc::new(NoopNotifier),
             on_terminal: None,
             on_started: None,
-            workspaces: None,
-            handoffs: None,
         }
     }
 
@@ -282,38 +254,6 @@ impl JobRunner {
         }
         self.started(job_id);
         self.notify(job_id).await;
-        let cwd = match self.job_cwd(job_id, record, &root).await {
-            Ok(cwd) => cwd,
-            Err(error) => {
-                // The workspace build runs before the first attempt, so no attempt row exists. The failure is
-                // the request's.
-                let committed = self.failure_state(cancel);
-                state.committed_state = Some(committed.to_owned());
-                let message = error.to_string();
-                let fatal = if cancel.is_cancelled() {
-                    DriverResult::new(DriverOutcome::Cancelled, "", "", "cancelled", "cancelled")
-                } else {
-                    DriverResult::new(
-                        DriverOutcome::RequestFatal,
-                        "",
-                        "",
-                        message.clone(),
-                        "workspace_build",
-                    )
-                };
-                let outcome = attempt_outcome(&fatal, None, None, None, false, &[]);
-                let mut finish = finish_with(&outcome);
-                finish.error = message;
-                let changed = self.database.finish_job(job_id, committed, finish).await?;
-                drop(session_guard.take());
-                self.terminal(job_id, committed, changed).await;
-                self.notify(job_id).await;
-                return Ok(JobOutcome::Finished {
-                    state: committed.to_owned(),
-                    changed,
-                });
-            }
-        };
         let plan_value: Value = serde_json::from_str(&text_of(record, "plan_json"))
             .map_err(|error| ExecError::new(error.to_string()))?;
         let plan =
@@ -328,7 +268,7 @@ impl JobRunner {
                 session: text_of(record, "session"),
                 plan,
                 prompt: text_of(record, "prompt"),
-                cwd: cwd.clone(),
+                cwd: root.to_path_buf(),
                 cancel: cancel.clone(),
                 fresh,
                 phase: record.get("phase").and_then(Value::as_i64),
@@ -356,7 +296,6 @@ impl JobRunner {
                 changed,
             });
         }
-        self.final_handoff(job_id, project, record, &cwd).await;
         let changed = self
             .finish_success(job_id, project, record, &execution)
             .await?;
@@ -369,89 +308,6 @@ impl JobRunner {
             state: "succeeded".to_owned(),
             changed,
         })
-    }
-
-    /// The ready workspace of a phase job on a `workspaces` board, recorded on the job. Else the checkout.
-    async fn job_cwd(&self, job_id: &str, record: &Row, root: &Path) -> Result<PathBuf, ApiError> {
-        let board_id = text_of(record, "board_id");
-        let phase = record.get("phase").and_then(Value::as_i64);
-        let (Some(workspaces), Some(phase), false) = (&self.workspaces, phase, board_id.is_empty())
-        else {
-            return Ok(root.to_path_buf());
-        };
-        let board = self
-            .database
-            .board_by_id(&board_id)
-            .await
-            .map_err(crate::runner::api_error)?;
-        let Some(board) = board else {
-            return Ok(root.to_path_buf());
-        };
-        if board.state.get("parallel").and_then(Value::as_str) != Some("workspaces") {
-            return Ok(root.to_path_buf());
-        }
-        let path = workspaces.prepare(&board_id, phase).await?;
-        self.database
-            .set_job_workspace_root(job_id, &path.to_string_lossy())
-            .await
-            .map_err(crate::runner::api_error)?;
-        Ok(path)
-    }
-
-    /// Write one more handoff for a succeeded worker job that ran in a phase workspace.
-    ///
-    /// It runs before the terminal commit, so a Coordinator that sees the job succeeded also sees the handoff. A
-    /// failure is logged and posted as a note. It never fails the job.
-    async fn final_handoff(&self, job_id: &str, project: &ProjectView, record: &Row, cwd: &Path) {
-        let root = PathBuf::from(&project.root);
-        let board_id = text_of(record, "board_id");
-        let phase = record.get("phase").and_then(Value::as_i64);
-        let (Some(handoffs), Some(phase)) = (&self.handoffs, phase) else {
-            return;
-        };
-        if self.workspaces.is_none()
-            || text_of(record, "agent") != "worker"
-            || cwd == root
-            || board_id.is_empty()
-        {
-            return;
-        }
-        let failure = match self.database.board_by_id(&board_id).await {
-            Ok(None) => return,
-            Ok(Some(_)) => {
-                let config = self.targets.config();
-                match handoffs
-                    .final_handoff(&board_id, phase, job_id, &root, &config)
-                    .await
-                {
-                    Ok(()) => return,
-                    Err(message) => message,
-                }
-            }
-            Err(error) => error.to_string(),
-        };
-        tracing::warn!(
-            event = "job.final_handoff_failed",
-            job_id,
-            error = failure.as_str(),
-            "Final handoff failed"
-        );
-        let _ = self
-            .database
-            .add_post(
-                &board_id,
-                NewPost {
-                    phase: Some(phase),
-                    author_kind: "job".to_owned(),
-                    author_job_id: Some(job_id.to_owned()),
-                    kind: "note".to_owned(),
-                    body: format!(
-                        "The server could not write the final handoff of phase {phase}: {failure}"
-                    ),
-                    mentions: vec!["role:coordinator".to_owned()],
-                },
-            )
-            .await;
     }
 
     /// The project of a queued job, or `None` when the job must not run.
@@ -590,16 +446,11 @@ impl JobRunner {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-    use std::sync::{Mutex, OnceLock};
-
-    use serde_json::json;
+    use std::sync::Mutex;
 
     use super::*;
     use crate::runner::attempts::harness::*;
-    use crate::runner::submission::SubmitRequest;
     use crate::runner::{RunnerOptions, run_job, run_job_with};
-    use crate::store::boards::PostQuery;
 
     type Terminals = Arc<Mutex<Vec<(String, String, bool)>>>;
 
@@ -948,353 +799,5 @@ mod tests {
         assert_eq!(text(&row, "failure_kind"), "request_fatal");
         assert!(drivers.calls().is_empty());
         assert_eq!(spy.terminals(), vec![(job_id, "failed".to_owned(), true)]);
-    }
-
-    // Phase workspaces and the final handoff.
-
-    struct StubWorkspaces {
-        path: PathBuf,
-        fails: bool,
-        prepared: Mutex<Vec<(String, i64)>>,
-    }
-
-    impl WorkspaceProvider for StubWorkspaces {
-        fn prepare<'a>(
-            &'a self,
-            board_id: &'a str,
-            phase: i64,
-        ) -> BoxFuture<'a, Result<PathBuf, ApiError>> {
-            self.prepared
-                .lock()
-                .unwrap()
-                .push((board_id.to_owned(), phase));
-            Box::pin(async move {
-                if self.fails {
-                    Err(ApiError::internal("workspace could not be built"))
-                } else {
-                    Ok(self.path.clone())
-                }
-            })
-        }
-    }
-
-    /// What the handoff writer saw: the board, the phase, the job, the root, and the state of the job.
-    type HandoffCall = (String, i64, String, PathBuf, String);
-
-    #[derive(Default)]
-    struct StubHandoffs {
-        fails: bool,
-        database: OnceLock<Arc<Database>>,
-        calls: Mutex<Vec<HandoffCall>>,
-    }
-
-    impl HandoffWriter for StubHandoffs {
-        fn final_handoff<'a>(
-            &'a self,
-            board_id: &'a str,
-            phase: i64,
-            job_id: &'a str,
-            project_root: &'a Path,
-            _config: &'a Config,
-        ) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async move {
-                let state = match self.database.get() {
-                    Some(database) => database
-                        .job_record(job_id)
-                        .await
-                        .unwrap()
-                        .map(|row| text_of(&row, "state"))
-                        .unwrap_or_default(),
-                    None => String::new(),
-                };
-                self.calls.lock().unwrap().push((
-                    board_id.to_owned(),
-                    phase,
-                    job_id.to_owned(),
-                    project_root.to_path_buf(),
-                    state,
-                ));
-                if self.fails {
-                    Err("the checkpoint is missing".to_owned())
-                } else {
-                    Ok(())
-                }
-            })
-        }
-    }
-
-    struct PhaseRun {
-        fixture: Fixture,
-        board_id: String,
-        workspaces: Arc<StubWorkspaces>,
-        handoffs: Arc<StubHandoffs>,
-        spy: Spy,
-        workspace_dir: tempfile::TempDir,
-    }
-
-    /// A `plan` board with one phase, in the parallel mode `mode`, and a runner that has a workspace provider
-    /// and a handoff writer.
-    async fn phase_run(
-        drivers: Arc<ScriptedDrivers>,
-        mode: Option<&str>,
-        workspace_fails: bool,
-        handoff_fails: bool,
-    ) -> PhaseRun {
-        let workspace_dir = tempfile::tempdir().unwrap();
-        let workspaces = Arc::new(StubWorkspaces {
-            path: workspace_dir.path().to_path_buf(),
-            fails: workspace_fails,
-            prepared: Mutex::new(Vec::new()),
-        });
-        let handoffs = Arc::new(StubHandoffs {
-            fails: handoff_fails,
-            ..StubHandoffs::default()
-        });
-        let spy = Spy::default();
-        let options = RunnerOptions {
-            workspaces: Some(workspaces.clone()),
-            handoffs: Some(handoffs.clone()),
-            ..spy.options(false)
-        };
-        let fixture = fixture_with(drivers, options).await;
-        handoffs.database.set(fixture.database().clone()).ok();
-        let phases: Vec<Value> = serde_json::from_value(json!([
-            {"number": 1, "title": "One", "files": ["one"], "depends_on": []}
-        ]))
-        .unwrap();
-        let board = fixture
-            .database()
-            .create_board(&fixture.project.id, "plan", phases)
-            .await
-            .unwrap();
-        if let Some(mode) = mode {
-            let board = fixture
-                .database()
-                .write_board_state(
-                    &board.id,
-                    board.revision,
-                    None,
-                    Some(json!({"parallel": mode})),
-                )
-                .await
-                .unwrap();
-            let fields: serde_json::Map<String, Value> =
-                serde_json::from_value(json!({"base_checkpoint": "cp-1"})).unwrap();
-            fixture
-                .database()
-                .update_phase(&board.id, board.revision, 1, fields)
-                .await
-                .unwrap();
-        }
-        PhaseRun {
-            fixture,
-            board_id: board.id,
-            workspaces,
-            handoffs,
-            spy,
-            workspace_dir,
-        }
-    }
-
-    fn phase_request(run: &PhaseRun, agent: &str) -> SubmitRequest {
-        SubmitRequest {
-            agent: agent.to_owned(),
-            phase: Some(1),
-            ..run.fixture.session_request("plan")
-        }
-    }
-
-    #[tokio::test]
-    async fn a_workspace_build_failure_fails_the_job_before_any_attempt() {
-        let drivers = ScriptedDrivers::of(vec![ok()]);
-        let run = phase_run(drivers.clone(), Some("workspaces"), true, false).await;
-
-        let ran = run.fixture.run(phase_request(&run, "worker")).await;
-
-        assert_eq!(
-            ran.outcome,
-            JobOutcome::Finished {
-                state: "failed".to_owned(),
-                changed: true
-            }
-        );
-        assert!(ran.rows.is_empty());
-        assert!(drivers.calls().is_empty());
-        let row = record(&run.fixture, &ran.job_id).await;
-        assert!(text(&row, "error").contains("workspace could not be built"));
-        assert_eq!(text(&row, "failure_kind"), "request_fatal");
-        assert_eq!(
-            run.spy.terminals(),
-            vec![(ran.job_id.clone(), "failed".to_owned(), true)]
-        );
-        assert_eq!(run.spy.notified.lock().unwrap().len(), 2);
-        assert!(run.handoffs.calls.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_workspace_build_failure_after_a_cancel_is_cancelled() {
-        let run = phase_run(
-            ScriptedDrivers::of(vec![ok()]),
-            Some("workspaces"),
-            true,
-            false,
-        )
-        .await;
-        let job_id = run.fixture.submit_job(phase_request(&run, "worker")).await;
-        // The cancel arrives while the workspace builds: the provider cancels the token.
-        let cancel = CancelToken::new();
-        let late = cancel.clone();
-        let provider = Arc::new(CancellingWorkspaces(late));
-        let mut runner = JobRunner::new(
-            run.fixture.database().clone(),
-            run.fixture.ctx.executor.clone(),
-            run.fixture.ctx.is_closing.clone(),
-        );
-        runner.workspaces = Some(provider);
-
-        let outcome = runner.run(&job_id, &cancel).await;
-
-        assert_eq!(
-            outcome,
-            JobOutcome::Finished {
-                state: "cancelled".to_owned(),
-                changed: true
-            }
-        );
-        assert_eq!(
-            text(&record(&run.fixture, &job_id).await, "failure_kind"),
-            "cancelled"
-        );
-    }
-
-    struct CancellingWorkspaces(CancelToken);
-
-    impl WorkspaceProvider for CancellingWorkspaces {
-        fn prepare<'a>(
-            &'a self,
-            _board_id: &'a str,
-            _phase: i64,
-        ) -> BoxFuture<'a, Result<PathBuf, ApiError>> {
-            self.0.cancel();
-            Box::pin(async { Err(ApiError::internal("workspace could not be built")) })
-        }
-    }
-
-    #[tokio::test]
-    async fn a_phase_job_in_workspaces_mode_runs_in_its_workspace_and_records_it() {
-        let drivers = ScriptedDrivers::of(vec![ok()]);
-        let run = phase_run(drivers, Some("workspaces"), false, false).await;
-
-        let ran = run.fixture.run(phase_request(&run, "worker")).await;
-
-        assert_eq!(ran.state(), "succeeded");
-        assert_eq!(
-            *run.workspaces.prepared.lock().unwrap(),
-            vec![(run.board_id.clone(), 1)]
-        );
-        let row = record(&run.fixture, &ran.job_id).await;
-        assert_eq!(
-            PathBuf::from(text(&row, "workspace_root")),
-            run.workspace_dir.path()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_phase_job_without_workspaces_mode_runs_in_the_checkout() {
-        for mode in [None, Some("sequential")] {
-            let run = phase_run(ScriptedDrivers::of(vec![ok()]), mode, false, false).await;
-
-            let ran = run.fixture.run(phase_request(&run, "worker")).await;
-
-            assert_eq!(ran.state(), "succeeded");
-            assert!(run.workspaces.prepared.lock().unwrap().is_empty());
-            assert!(run.handoffs.calls.lock().unwrap().is_empty());
-            let row = record(&run.fixture, &ran.job_id).await;
-            assert_eq!(text(&row, "workspace_root"), "");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_final_handoff_is_written_before_the_terminal_commit() {
-        let run = phase_run(
-            ScriptedDrivers::of(vec![ok()]),
-            Some("workspaces"),
-            false,
-            false,
-        )
-        .await;
-
-        let ran = run.fixture.run(phase_request(&run, "worker")).await;
-
-        assert_eq!(ran.state(), "succeeded");
-        let calls = run.handoffs.calls.lock().unwrap().clone();
-        assert_eq!(
-            calls,
-            vec![(
-                run.board_id.clone(),
-                1,
-                ran.job_id.clone(),
-                PathBuf::from(&run.fixture.project.root),
-                "running".to_owned()
-            )]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_final_handoff_posts_a_note_and_does_not_fail_the_job() {
-        let run = phase_run(
-            ScriptedDrivers::of(vec![ok()]),
-            Some("workspaces"),
-            false,
-            true,
-        )
-        .await;
-
-        let ran = run.fixture.run(phase_request(&run, "worker")).await;
-
-        assert_eq!(ran.state(), "succeeded");
-        let posts = run
-            .fixture
-            .database()
-            .posts(&run.board_id, PostQuery::default())
-            .await
-            .unwrap();
-        let notes: Vec<_> = posts.iter().filter(|post| post.kind == "note").collect();
-        assert_eq!(notes.len(), 1);
-        assert_eq!(
-            notes[0].body,
-            "The server could not write the final handoff of phase 1: the checkpoint is missing"
-        );
-        assert_eq!(notes[0].phase, Some(1));
-        assert_eq!(notes[0].author_kind, "job");
-        assert_eq!(notes[0].author_job_id.as_deref(), Some(ran.job_id.as_str()));
-        assert_eq!(notes[0].mentions, vec!["role:coordinator".to_owned()]);
-    }
-
-    #[tokio::test]
-    async fn no_final_handoff_for_a_job_that_is_not_a_succeeded_worker() {
-        let mut seen = HashSet::new();
-        // A review job, and a worker job that fails.
-        for (agent, step) in [("review", ok()), ("worker", fatal())] {
-            let run = phase_run(
-                ScriptedDrivers::of(vec![step]),
-                Some("workspaces"),
-                false,
-                false,
-            )
-            .await;
-
-            let ran = run.fixture.run(phase_request(&run, agent)).await;
-
-            seen.insert((agent, ran.state()));
-            assert!(run.handoffs.calls.lock().unwrap().is_empty());
-        }
-        assert_eq!(
-            seen,
-            HashSet::from([
-                ("review", "succeeded".to_owned()),
-                ("worker", "failed".to_owned())
-            ])
-        );
     }
 }

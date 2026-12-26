@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/runner/processes.py`: worker launch and process-tree teardown.
+//! Worker launch and process-tree teardown.
 //!
 //! Backend CLIs often launch child processes (for example, an npm `.cmd` launcher starts Node on Windows).
 //! Keeping process-group creation and teardown in one module prevents cancellation from leaking those children.
@@ -768,7 +768,6 @@ mod tests {
 
     const RECORD_ARGV: &str = "import json\nimport sys\n\ncode, record, *rest = sys.argv[1:]\nwith open(record, 'w', encoding='utf-8') as handle:\n    json.dump(rest, handle)\nsys.exit(int(code))\n";
 
-    /// Port of `test_launcher_preserves_arguments_and_exit_code` of `server/tests/test_launchers.py`.
     #[test]
     fn a_launcher_preserves_arguments_and_the_exit_code() {
         require_python!();
@@ -803,7 +802,6 @@ mod tests {
 
     const RECORD_STDIN: &str = "import json\nimport sys\n\nrecord = sys.argv[1]\nraw = sys.stdin.buffer.read()\nwith open(record, 'w', encoding='utf-8') as handle:\n    json.dump({'hex': raw.hex(), 'text': raw.decode('utf-8')}, handle)\n";
 
-    /// Port of `test_launcher_delivers_stdin_unchanged` of `server/tests/test_launchers.py`.
     #[test]
     fn a_launcher_delivers_stdin_unchanged() {
         use std::io::Write;

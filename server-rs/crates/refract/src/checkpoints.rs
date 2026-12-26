@@ -1,9 +1,8 @@
-//! Port of `server/src/refract/checkpoints.py`: content-addressed project checkpoints. It captures a tree, diffs two
-//! captures, restores paths with a safety check, builds a workspace from a manifest, and pulls paths of a manifest.
+//! Content-addressed project checkpoints. It captures a tree, diffs two
+//! captures, and restores paths with a safety check.
 //!
-//! The functions block on the file system, so an async caller runs them on a blocking thread. Each function has the
-//! parameters of its Python twin. A manifest is the JSON object that Python writes, byte for byte, so a store that one
-//! server wrote works for the other.
+//! The functions block on the file system, so an async caller runs them on a blocking thread. A manifest is a JSON
+//! object with a fixed byte layout, so a store that an earlier release wrote still loads.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -54,7 +53,7 @@ pub const SECRET_PATTERNS: [&str; 11] = [
     ".pypirc",
     ".netrc",
 ];
-/// File systems that ignore case by default. Claims and pulls compare paths in lower case there.
+/// File systems that ignore case by default. Claims compare paths in lower case there.
 pub const CASEFOLD_PATHS: bool = cfg!(any(windows, target_os = "macos"));
 /// The mode that a manifest gives a symbolic link.
 pub const LINK_MODE: u32 = 0o120000;
@@ -709,11 +708,6 @@ fn is_junction(path: &Path) -> bool {
     }
 }
 
-/// Python `Path.is_symlink`: a symbolic link, not a junction.
-fn is_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) && !is_junction(path)
-}
-
 /// A symbolic link or a junction.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) || is_junction(path)
@@ -886,33 +880,11 @@ fn drain<R: Read + Send + 'static>(stream: Option<R>) -> std::thread::JoinHandle
     })
 }
 
-/// The default-excluded directories that hold a base path: every prefix of a path whose last name is excluded.
-fn kept_excluded_dirs<S: AsRef<str>>(base_paths: &[S]) -> HashSet<String> {
-    let mut kept = HashSet::new();
-    for path in base_paths {
-        let parts = segments(path.as_ref());
-        let parents = &parts[..parts.len() - 1];
-        for (index, name) in parents.iter().enumerate() {
-            if DEFAULT_EXCLUDES.contains(name) {
-                kept.insert(parents[..=index].join("/"));
-            }
-        }
-    }
-    kept
-}
-
-/// Collect the files under `root`, relative to it. `prefix` is the path of `root` below the project root, for
-/// `kept_dirs`. A symbolic link counts as a file. A directory that `DEFAULT_EXCLUDES` names stays out, and `excluded`
-/// counts it. A junction is never entered.
-fn walk_files(
-    root: &Path,
-    excluded: &mut usize,
-    kept_dirs: &HashSet<String>,
-    prefix: &str,
-    fold: Fold,
-) -> Vec<String> {
+/// Collect the files under `root`, relative to it. A symbolic link counts as a file. A directory that
+/// `DEFAULT_EXCLUDES` names stays out, and `excluded` counts it. A junction is never entered.
+fn walk_files(root: &Path, excluded: &mut usize) -> Vec<String> {
     let mut found = Vec::new();
-    walk_directory(root, "", excluded, kept_dirs, prefix, fold, &mut found);
+    walk_directory(root, "", excluded, &mut found);
     found
 }
 
@@ -920,9 +892,6 @@ fn walk_directory(
     directory: &Path,
     relative_dir: &str,
     excluded: &mut usize,
-    kept_dirs: &HashSet<String>,
-    prefix: &str,
-    fold: Fold,
     found: &mut Vec<String>,
 ) {
     let Ok(entries) = fs::read_dir(directory) else {
@@ -949,33 +918,22 @@ fn walk_directory(
         };
         if !is_directory {
             found.push(below);
-            continue;
-        }
-        let folded = if prefix.is_empty() {
-            fold.apply(&below)
-        } else {
-            fold.apply(&format!("{prefix}/{below}"))
-        };
-        if DEFAULT_EXCLUDES.contains(&name.as_str()) && !kept_dirs.contains(&folded) {
+        } else if DEFAULT_EXCLUDES.contains(&name.as_str()) {
             *excluded += 1;
         } else if !file_type.is_symlink() {
             subdirectories.push((full, below));
         }
     }
     for (full, below) in subdirectories {
-        walk_directory(&full, &below, excluded, kept_dirs, prefix, fold, found);
+        walk_directory(&full, &below, excluded, found);
     }
 }
 
-fn candidates(
-    root: &Path,
-    store: &Path,
-    kept_dirs: &HashSet<String>,
-) -> Result<(Vec<String>, usize)> {
+fn candidates(root: &Path, store: &Path) -> Result<(Vec<String>, usize)> {
     let mut excluded = 0;
     let paths = match git_files(root)? {
         Some(files) => files,
-        None => walk_files(root, &mut excluded, kept_dirs, "", Fold(false)),
+        None => walk_files(root, &mut excluded),
     };
     let store_prefix = relative_posix(&resolve_path(root), &resolve_path(store));
     let result = paths
@@ -1069,13 +1027,11 @@ fn link_parent(
     None
 }
 
-/// How `capture` runs. The default uses the stat cache `stat-cache.json` and has no base paths.
+/// How `capture` runs. The default uses the stat cache `stat-cache.json`.
 #[derive(Clone, Debug)]
 pub struct CaptureOptions {
     pub use_cache: bool,
     pub cache_name: String,
-    /// The paths of the base of a workspace. They keep each default-excluded directory that holds one.
-    pub base_paths: Vec<String>,
 }
 
 impl Default for CaptureOptions {
@@ -1083,7 +1039,6 @@ impl Default for CaptureOptions {
         Self {
             use_cache: true,
             cache_name: "stat-cache.json".to_owned(),
-            base_paths: Vec::new(),
         }
     }
 }
@@ -1092,9 +1047,7 @@ impl Default for CaptureOptions {
 ///
 /// A path under a symlinked or junction parent is skipped, so a capture never reads outside `root`. Without
 /// `use_cache`, every file is hashed again. The stat cache is keyed by path only, so each root that shares one store
-/// needs its own `cache_name`. A root outside Git skips the default-excluded directories. A tracked file of a Git
-/// checkout can sit in one, so `base_paths` keeps each such directory in the walk. Secrets and the exclude globs
-/// still apply there.
+/// needs its own `cache_name`. A root outside Git skips the default-excluded directories.
 pub fn capture(
     root: &Path,
     store: &Path,
@@ -1104,8 +1057,7 @@ pub fn capture(
     let cache_path = cache_file(store, &options.cache_name)?;
     let root = resolve_path(root);
     ensure_store(store)?;
-    let kept_dirs = kept_excluded_dirs(&options.base_paths);
-    let (paths, mut excluded) = candidates(&root, store, &kept_dirs)?;
+    let (paths, mut excluded) = candidates(&root, store)?;
     let mut selected: Vec<(String, Stat)> = Vec::new();
     let mut linked: HashMap<String, bool> = HashMap::new();
     for path in paths {
@@ -1790,275 +1742,7 @@ pub fn restore(
     Ok((before, work))
 }
 
-// Materialize and pull
-
-fn refuse_unstored(entries: &Manifest, paths: &[String]) -> Result<()> {
-    let unavailable: Vec<String> = paths
-        .iter()
-        .filter(|path| entries.get(*path).is_some_and(Entry::is_unstored))
-        .cloned()
-        .collect();
-    if unavailable.is_empty() {
-        Ok(())
-    } else {
-        Err(CheckpointError::conflict(unavailable, UNSTORED_REASON))
-    }
-}
-
-/// The entries that sit under another entry. A capture never lists such a pair.
-fn nested(entries: &Manifest) -> Vec<String> {
-    entries
-        .keys()
-        .filter(|path| {
-            let parts = segments(path);
-            (1..parts.len()).any(|count| entries.contains_key(&parts[..count].join("/")))
-        })
-        .cloned()
-        .collect()
-}
-
-/// Write every entry of a manifest into `dest`, which must be missing or an empty directory. Return the count.
-pub fn materialize(store: &Path, manifest_sha: &str, dest: &Path) -> Result<usize> {
-    let entries = load_manifest(store, manifest_sha)?;
-    let shown = || vec![dest.to_string_lossy().into_owned()];
-    if is_symlink(dest) || (dest.exists() && !dest.is_dir()) {
-        return Err(CheckpointError::conflict(
-            shown(),
-            "Destination is not a directory",
-        ));
-    }
-    if dest.exists() && fs::read_dir(dest)?.next().is_some() {
-        return Err(CheckpointError::conflict(
-            shown(),
-            "Destination directory is not empty",
-        ));
-    }
-    let names: Vec<String> = entries.keys().cloned().collect();
-    refuse_unstored(&entries, &names)?;
-    let inside = nested(&entries);
-    if !inside.is_empty() {
-        return Err(CheckpointError::conflict(
-            inside,
-            "A manifest entry sits under another entry",
-        ));
-    }
-    fs::create_dir_all(dest)?;
-    for (path, entry) in &entries {
-        write_entry(store, dest, path, entry)?;
-    }
-    Ok(entries.len())
-}
-
-/// True when a capture of a root outside Git lists this file path. `kept_dirs` are the default-excluded directories that
-/// it walks.
-fn is_captured(path: &str, exclude: &[String], kept_dirs: &HashSet<String>, fold: Fold) -> bool {
-    let parts = segments(path);
-    let parents = &parts[..parts.len() - 1];
-    let skipped = parents.iter().enumerate().any(|(index, name)| {
-        DEFAULT_EXCLUDES.contains(name)
-            && !kept_dirs.contains(&fold.apply(&parents[..=index].join("/")))
-    });
-    !(is_secret(path) || matches_exclude(path, exclude) || skipped)
-}
-
-/// The files and symlinks under the keys that a capture of `root` would list.
-///
-/// A junction and everything below a junction or a symlinked directory stay out, so a pull never deletes outside root.
-fn present(
-    root: &Path,
-    keys: &[String],
-    exclude: &[String],
-    kept_dirs: &HashSet<String>,
-    fold: Fold,
-) -> HashSet<String> {
-    let mut found: HashSet<String> = HashSet::new();
-    for key in keys {
-        let start = join(root, key);
-        if !lexists(&start) || is_junction(&start) {
-            continue;
-        }
-        if is_link(&start) || !start.is_dir() {
-            found.insert(key.clone());
-            continue;
-        }
-        let mut ignored = 0;
-        for name in walk_files(&start, &mut ignored, kept_dirs, key, fold) {
-            found.insert(format!("{key}/{name}"));
-        }
-    }
-    let mut linked: HashMap<String, bool> = HashMap::new();
-    found
-        .into_iter()
-        .filter(|path| {
-            is_captured(path, exclude, kept_dirs, fold)
-                && link_parent(root, path, Some(&mut linked)).is_none()
-        })
-        .collect()
-}
-
-/// The comparable entry of a file or link at `path`. A missing path, a directory, or a linked parent gives `None`.
-///
-/// A file where `path` has a parent directory also gives `None`, so a pull can replace that file with the directory.
-fn current_entry(root: &Path, path: &str) -> Result<Option<Entry>> {
-    if link_parent(root, path, None).is_some() {
-        return Ok(None);
-    }
-    let full = join(root, path);
-    let info = match lstat(&full) {
-        Ok(info) => info,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let blank = |mode: u32, sha256: Option<String>, link: Option<String>| Entry {
-        path: String::new(),
-        mode,
-        size: 0,
-        sha256,
-        link,
-        stored: None,
-    };
-    match info.kind {
-        Kind::Symlink => Ok(Some(blank(LINK_MODE, None, Some(read_link_text(&full)?)))),
-        Kind::File => Ok(Some(blank(
-            file_mode(&info),
-            Some(hash_file(&full, None)?),
-            None,
-        ))),
-        _ => Ok(None),
-    }
-}
-
-/// How `pull_paths` runs.
-#[derive(Clone, Debug)]
-pub struct PullOptions {
-    pub exclude: Vec<String>,
-    pub casefold: bool,
-    pub base_paths: Vec<String>,
-}
-
-impl Default for PullOptions {
-    fn default() -> Self {
-        Self {
-            exclude: Vec::new(),
-            casefold: CASEFOLD_PATHS,
-            base_paths: Vec::new(),
-        }
-    }
-}
-
-/// Make the given paths of `root` match a manifest, deletes included. Return the paths that changed.
-///
-/// A file under the paths that a capture skips stays: secrets, default excludes, and the exclude globs. The pull
-/// writes only under `root` and refuses a symlinked or junction parent. `base_paths`, the paths of the base of a
-/// workspace, keeps each default-excluded directory that holds one of them, as capture does, so a pull deletes a base
-/// file that the producer removed there and replaces one that it changed. With `casefold`, the paths, the files
-/// present, and the manifest paths compare in lower case, as the claims do on a file system that ignores case. A
-/// present file whose folded path is in the manifest is never deleted, and the pull writes each file with the spelling
-/// of the manifest.
-pub fn pull_paths(
-    store: &Path,
-    root: &Path,
-    manifest_sha: &str,
-    paths: &[String],
-    options: &PullOptions,
-) -> Result<Vec<String>> {
-    let root = resolve_path(root);
-    let target = load_manifest(store, manifest_sha)?;
-    let fold = Fold(options.casefold);
-    let mut sorted_paths: Vec<&String> = paths.iter().collect();
-    sorted_paths.sort();
-    let mut spelled: BTreeMap<String, String> = BTreeMap::new();
-    for item in sorted_paths {
-        let key = safe_relative(item)?.trim_end_matches('/').to_owned();
-        spelled.entry(fold.apply(&key)).or_insert(key);
-    }
-    let mut keys: Vec<String> = spelled.into_values().collect();
-    keys.sort();
-    let linked: Vec<String> = keys
-        .iter()
-        .filter(|key| link_parent(&root, key, None).is_some())
-        .cloned()
-        .collect();
-    if !linked.is_empty() {
-        return Err(CheckpointError::conflict(
-            linked,
-            "A parent directory is a symlink or a junction",
-        ));
-    }
-    let kept_dirs: HashSet<String> = kept_excluded_dirs(&options.base_paths)
-        .iter()
-        .map(|path| fold.apply(path))
-        .collect();
-    let present_files = present(&root, &keys, &options.exclude, &kept_dirs, fold);
-    let manifest_keys: HashSet<String> = target.keys().map(|path| fold.apply(path)).collect();
-    let deletes: BTreeSet<String> = present_files
-        .iter()
-        .filter(|path| !manifest_keys.contains(&fold.apply(path)))
-        .cloned()
-        .collect();
-    let deleted: HashSet<String> = deletes.iter().map(|path| fold.apply(path)).collect();
-    let cover = cover_keys(Some(&keys), fold)?;
-    let mut work: Vec<String> = Vec::new();
-    for (path, entry) in &target {
-        if covered(path, &cover, fold) && !same(current_entry(&root, path)?.as_ref(), Some(entry)) {
-            work.push(path.clone());
-        }
-    }
-    refuse_unstored(&target, &work)?;
-    let unsafe_paths: Vec<String> = work
-        .iter()
-        .filter(|path| {
-            link_parent(&root, path, None)
-                .is_some_and(|parent| !deleted.contains(&fold.apply(&parent)))
-        })
-        .cloned()
-        .collect();
-    if !unsafe_paths.is_empty() {
-        return Err(CheckpointError::conflict(
-            unsafe_paths,
-            "A parent directory is a symlink or a junction",
-        ));
-    }
-    let current: HashSet<String> = present_files.iter().map(|path| fold.apply(path)).collect();
-    let in_current = |key: &str| current.contains(key);
-    // A path below a link that the pull deletes does not exist after the delete, so only the other paths can be blocked.
-    let in_the_way: Vec<String> = work
-        .iter()
-        .filter(|path| {
-            link_parent(&root, path, None).is_none()
-                && blocked(&root, path, &in_current, &deleted, fold)
-        })
-        .cloned()
-        .collect();
-    if !in_the_way.is_empty() {
-        return Err(CheckpointError::conflict(
-            in_the_way,
-            "Files outside the current capture are in the way",
-        ));
-    }
-    for path in deletes.iter().rev() {
-        unlink(&join(&root, path))?;
-    }
-    for path in &work {
-        let full = join(&root, path);
-        if full.is_dir() && !is_link(&full) {
-            remove_empty_tree(&full)?;
-        }
-        write_entry(store, &root, path, &target[path])?;
-    }
-    let mut changed: BTreeSet<String> = deletes;
-    changed.extend(work);
-    Ok(changed.into_iter().collect())
-}
-
-/// Helpers that the tests of this module, of `runner::workspaces`, and of `board_handoffs` share.
+/// Helpers that the tests of this module and of other modules share.
 #[cfg(test)]
 pub(crate) mod fixtures {
     use std::path::{Path, PathBuf};
@@ -3789,7 +3473,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(written, ["src", "src/app.py"]);
-        assert!(!is_symlink(&root.join("src")));
+        assert!(!is_link(&root.join("src")));
         assert_eq!(
             std::fs::read(root.join("src/app.py")).unwrap(),
             b"print('a')\n"
@@ -3963,694 +3647,6 @@ mod tests {
         assert_eq!(
             std::fs::read(root.join("src/debug.log")).unwrap(),
             b"user log\n"
-        );
-    }
-
-    // Materialize
-
-    fn source_tree(dir: &Path) -> PathBuf {
-        let root = tree(
-            &dir.join("source"),
-            &[
-                ("src/app.py", b"print('a')\n"),
-                ("src/deep/mod.py", b"x = 1\n"),
-                ("README.md", b"line\r\nwith crlf\r\n"),
-                ("bin/blob.dat", b"\x00\x01\x02\x03"),
-                ("empty.txt", b""),
-            ],
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(
-                root.join("src/app.py"),
-                std::fs::Permissions::from_mode(0o755),
-            )
-            .unwrap();
-            std::os::unix::fs::symlink("src/app.py", root.join("link-to-app")).unwrap();
-        }
-        root
-    }
-
-    fn materialize_gives_an_equal_capture(existing: bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let source = snap(&source_tree(dir.path()), &store, &policy());
-        let dest = dir.path().join("workspace");
-        if existing {
-            std::fs::create_dir(&dest).unwrap();
-        }
-        let count = materialize(&store, &source.manifest_sha, &dest).unwrap();
-        assert_eq!(count, source.files);
-        assert_eq!(
-            snap(&dest, &dir.path().join("other-store"), &policy()).manifest_sha,
-            source.manifest_sha
-        );
-        assert_eq!(
-            std::fs::read(dest.join("src/deep/mod.py")).unwrap(),
-            b"x = 1\n"
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::read_link(dest.join("link-to-app")).unwrap(),
-                Path::new("src/app.py")
-            );
-            assert_eq!(
-                std::fs::metadata(dest.join("src/app.py"))
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o111,
-                0o111
-            );
-        }
-    }
-
-    #[test]
-    fn materialize_gives_a_directory_whose_capture_equals_the_manifest() {
-        materialize_gives_an_equal_capture(false);
-        materialize_gives_an_equal_capture(true);
-    }
-
-    #[test]
-    fn materialize_refuses_a_destination_that_is_not_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let source = snap(&source_tree(dir.path()), &store, &policy());
-        let dest = tree(&dir.path().join("workspace"), &[("keep.txt", b"mine")]);
-        let error = materialize(&store, &source.manifest_sha, &dest).unwrap_err();
-        assert!(error.to_string().contains("not empty"));
-        let names: Vec<_> = std::fs::read_dir(&dest)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name())
-            .collect();
-        assert_eq!(names, ["keep.txt"]);
-    }
-
-    #[test]
-    fn materialize_refuses_a_destination_that_is_a_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let source = snap(&source_tree(dir.path()), &store, &policy());
-        let dest = dir.path().join("workspace");
-        std::fs::write(&dest, b"file").unwrap();
-        let error = materialize(&store, &source.manifest_sha, &dest).unwrap_err();
-        assert!(error.to_string().contains("not a directory"));
-        assert_eq!(std::fs::read(&dest).unwrap(), b"file");
-    }
-
-    #[test]
-    fn materialize_refuses_files_without_stored_content_and_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let limits = CheckpointPolicy::new(10_000, 12, Vec::new());
-        let source = snap(&source_tree(dir.path()), &store, &limits);
-        let dest = dir.path().join("workspace");
-        let error = materialize(&store, &source.manifest_sha, &dest).unwrap_err();
-        match error {
-            CheckpointError::Conflict { paths, reason } => {
-                assert!(paths.contains(&"README.md".to_owned()));
-                assert!(reason.contains("max_file_bytes"));
-            }
-            other => panic!("expected a conflict, got {other}"),
-        }
-        assert!(!dest.exists());
-    }
-
-    #[test]
-    fn materialize_refuses_an_entry_that_sits_under_another_entry() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let blob = write_object_bytes(&store, b"x").unwrap();
-        let text = format!(
-            r#"{{"version": 1, "entries": [{{"path": "a", "mode": 420, "size": 1, "sha256": "{blob}"}}, {{"path": "a/b", "mode": 420, "size": 1, "sha256": "{blob}"}}]}}"#
-        );
-        let manifest = write_object_bytes(&store, text.as_bytes()).unwrap();
-        let dest = dir.path().join("workspace");
-        let error = materialize(&store, &manifest, &dest).unwrap_err();
-        assert_eq!(conflict_paths(error), ["a/b"]);
-        assert!(!dest.exists());
-    }
-
-    #[test]
-    fn materialize_names_a_manifest_that_is_not_in_the_store() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("workspace");
-        let error = materialize(&dir.path().join("store"), &"0".repeat(64), &dest).unwrap_err();
-        assert!(matches!(error, CheckpointError::Missing(_)));
-        assert!(!dest.exists());
-    }
-
-    // Pull
-
-    const PAIR: &[(&str, &[u8])] = &[
-        ("src/a.py", b"a = 1\n"),
-        ("src/old.py", b"old\n"),
-        ("src/same.py", b"same\n"),
-        ("docs/guide.md", b"guide\n"),
-        ("other/x.txt", b"x\n"),
-    ];
-
-    /// A store, plus a consumer workspace and a producer workspace that start from the same tree.
-    fn pair(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
-        (
-            dir.join("store"),
-            tree(&dir.join("consumer"), PAIR),
-            tree(&dir.join("producer"), PAIR),
-        )
-    }
-
-    fn pull(store: &Path, consumer: &Path, sha: &str, paths: &[&str]) -> Result<Vec<String>> {
-        pull_paths(
-            store,
-            consumer,
-            sha,
-            &strings(paths),
-            &PullOptions {
-                casefold: false,
-                ..PullOptions::default()
-            },
-        )
-    }
-
-    #[test]
-    fn pull_paths_writes_changes_and_deletes_removals_inside_the_paths_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        std::fs::remove_file(producer.join("src/old.py")).unwrap();
-        tree(
-            &producer,
-            &[
-                ("src/new.py", b"new\n"),
-                ("docs/guide.md", b"producer guide\n"),
-                ("other/x.txt", b"producer x\n"),
-            ],
-        );
-        let handoff = snap(&producer, &store, &policy());
-        tree(
-            &consumer,
-            &[
-                ("docs/mine.md", b"consumer file\n"),
-                ("other/x.txt", b"consumer x\n"),
-            ],
-        );
-        let changed = pull(&store, &consumer, &handoff.manifest_sha, &["src"]).unwrap();
-        assert_eq!(changed, ["src/a.py", "src/new.py", "src/old.py"]);
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 2\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("src/new.py")).unwrap(),
-            b"new\n"
-        );
-        assert!(!consumer.join("src/old.py").exists());
-        assert_eq!(
-            std::fs::read(consumer.join("src/same.py")).unwrap(),
-            b"same\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("docs/guide.md")).unwrap(),
-            b"guide\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("docs/mine.md")).unwrap(),
-            b"consumer file\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("other/x.txt")).unwrap(),
-            b"consumer x\n"
-        );
-    }
-
-    fn file_system_ignores_case(dir: &Path) -> bool {
-        std::fs::create_dir(dir.join("CaseProbe")).unwrap();
-        dir.join("caseprobe").exists()
-    }
-
-    #[test]
-    fn pull_paths_with_a_claim_in_another_case_writes_the_manifest_spelling_and_deletes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        if !file_system_ignores_case(dir.path()) {
-            eprintln!("skipped: the file system tells src and SRC apart");
-            return;
-        }
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        let options = PullOptions {
-            casefold: true,
-            ..PullOptions::default()
-        };
-        let changed = pull_paths(
-            &store,
-            &consumer,
-            &handoff.manifest_sha,
-            &strings(&["SRC"]),
-            &options,
-        )
-        .unwrap();
-        assert_eq!(changed, ["src/a.py"]);
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 2\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("src/old.py")).unwrap(),
-            b"old\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("src/same.py")).unwrap(),
-            b"same\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_with_a_claim_in_another_case_still_deletes_what_the_handoff_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        if !file_system_ignores_case(dir.path()) {
-            eprintln!("skipped: the file system tells src and SRC apart");
-            return;
-        }
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        std::fs::remove_file(producer.join("src/old.py")).unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        let options = PullOptions {
-            casefold: true,
-            ..PullOptions::default()
-        };
-        let changed = pull_paths(
-            &store,
-            &consumer,
-            &handoff.manifest_sha,
-            &strings(&["SRC"]),
-            &options,
-        )
-        .unwrap();
-        let mut folded: Vec<String> = changed.iter().map(|item| item.to_lowercase()).collect();
-        folded.sort();
-        assert_eq!(folded, ["src/a.py", "src/old.py"]);
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 2\n"
-        );
-        assert!(!consumer.join("src/old.py").exists());
-        assert_eq!(
-            std::fs::read(consumer.join("src/same.py")).unwrap(),
-            b"same\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_accepts_a_single_file_and_ignores_the_rest_of_its_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        std::fs::remove_file(producer.join("src/old.py")).unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        assert_eq!(
-            pull(&store, &consumer, &handoff.manifest_sha, &["src/a.py"]).unwrap(),
-            ["src/a.py"]
-        );
-        assert!(consumer.join("src/old.py").exists());
-    }
-
-    #[test]
-    fn pull_paths_with_no_paths_changes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        assert!(
-            pull(&store, &consumer, &handoff.manifest_sha, &[])
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 1\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_keeps_secret_excluded_and_default_excluded_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::remove_file(producer.join("src/old.py")).unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        let local = ["src/.env", "src/node_modules/pkg/index.js", "src/debug.log"];
-        for name in local {
-            tree(&consumer, &[(name, b"local")]);
-        }
-        let options = PullOptions {
-            exclude: strings(&["*.log"]),
-            casefold: false,
-            base_paths: Vec::new(),
-        };
-        let changed = pull_paths(
-            &store,
-            &consumer,
-            &handoff.manifest_sha,
-            &strings(&["src"]),
-            &options,
-        )
-        .unwrap();
-        assert_eq!(changed, ["src/old.py"]);
-        for name in local {
-            assert_eq!(std::fs::read(consumer.join(name)).unwrap(), b"local");
-        }
-    }
-
-    const BUILD_BASE: &[(&str, &[u8])] = &[
-        ("build/keep.py", b"keep\n"),
-        ("build/old.py", b"old\n"),
-        ("src/a.py", b"a\n"),
-    ];
-
-    fn base_paths() -> Vec<String> {
-        BUILD_BASE
-            .iter()
-            .map(|(name, _)| (*name).to_owned())
-            .collect()
-    }
-
-    fn build_pair(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
-        let producer = tree(&dir.join("producer"), BUILD_BASE);
-        std::fs::remove_file(producer.join("build/old.py")).unwrap();
-        std::fs::write(producer.join("build/keep.py"), b"new keep\n").unwrap();
-        (
-            dir.join("store"),
-            tree(&dir.join("consumer"), BUILD_BASE),
-            producer,
-        )
-    }
-
-    fn with_base(exclude: &[&str]) -> PullOptions {
-        PullOptions {
-            exclude: strings(exclude),
-            casefold: false,
-            base_paths: base_paths(),
-        }
-    }
-
-    fn capture_with_base(root: &Path, store: &Path) -> Capture {
-        let options = CaptureOptions {
-            base_paths: base_paths(),
-            ..CaptureOptions::default()
-        };
-        capture(root, store, &policy(), &options).unwrap()
-    }
-
-    #[test]
-    fn pull_paths_with_base_paths_deletes_and_writes_files_under_a_default_excluded_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = build_pair(dir.path());
-        let handoff = capture_with_base(&producer, &store);
-        tree(
-            &consumer,
-            &[
-                ("node_modules/pkg/index.js", b"local"),
-                ("build/node_modules/x.js", b"local"),
-                ("build/.env", b"S=1"),
-            ],
-        );
-        let changed = pull_paths(
-            &store,
-            &consumer,
-            &handoff.manifest_sha,
-            &strings(&["build"]),
-            &with_base(&[]),
-        )
-        .unwrap();
-        assert_eq!(changed, ["build/keep.py", "build/old.py"]);
-        assert!(!consumer.join("build/old.py").exists());
-        assert_eq!(
-            std::fs::read(consumer.join("build/keep.py")).unwrap(),
-            b"new keep\n"
-        );
-        for name in [
-            "node_modules/pkg/index.js",
-            "build/node_modules/x.js",
-            "build/.env",
-        ] {
-            assert!(consumer.join(name).is_file(), "{name}");
-        }
-    }
-
-    #[test]
-    fn pull_paths_without_base_paths_leaves_a_default_excluded_directory_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = build_pair(dir.path());
-        std::fs::write(producer.join("build/keep.py"), b"keep\n").unwrap();
-        let handoff = capture_with_base(&producer, &store);
-        assert!(
-            pull(&store, &consumer, &handoff.manifest_sha, &["build"])
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("build/old.py")).unwrap(),
-            b"old\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_with_base_paths_keeps_a_file_that_matches_an_exclude_glob() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = build_pair(dir.path());
-        let handoff = capture_with_base(&producer, &store);
-        let changed = pull_paths(
-            &store,
-            &consumer,
-            &handoff.manifest_sha,
-            &strings(&["build"]),
-            &with_base(&["old*"]),
-        )
-        .unwrap();
-        assert_eq!(changed, ["build/keep.py"]);
-        assert_eq!(
-            std::fs::read(consumer.join("build/old.py")).unwrap(),
-            b"old\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_with_base_paths_reaches_a_default_excluded_directory_below_a_claimed_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let base: &[(&str, &[u8])] = &[
-            ("pkg/dist/old.py", b"old\n"),
-            ("pkg/dist/keep.py", b"keep\n"),
-            ("pkg/mod.py", b"mod\n"),
-        ];
-        let producer = tree(&dir.path().join("producer"), base);
-        std::fs::remove_file(producer.join("pkg/dist/old.py")).unwrap();
-        let listed: Vec<String> = base.iter().map(|(name, _)| (*name).to_owned()).collect();
-        let options = CaptureOptions {
-            base_paths: listed.clone(),
-            ..CaptureOptions::default()
-        };
-        let handoff = capture(&producer, &store, &policy(), &options).unwrap();
-        let consumer = tree(&dir.path().join("consumer"), base);
-        tree(&consumer, &[("pkg/dist/node_modules/x.js", b"local")]);
-        let pulled = PullOptions {
-            casefold: false,
-            base_paths: listed,
-            ..PullOptions::default()
-        };
-        let changed = pull_paths(
-            &store,
-            &consumer,
-            &handoff.manifest_sha,
-            &strings(&["pkg"]),
-            &pulled,
-        )
-        .unwrap();
-        assert_eq!(changed, ["pkg/dist/old.py"]);
-        assert_eq!(
-            std::fs::read(consumer.join("pkg/dist/node_modules/x.js")).unwrap(),
-            b"local"
-        );
-    }
-
-    #[test]
-    fn pull_paths_refuses_unsafe_paths_and_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        for unsafe_path in ["../outside", "/abs", "src/../../outside"] {
-            let error = pull(
-                &store,
-                &consumer,
-                &handoff.manifest_sha,
-                &["src", unsafe_path],
-            )
-            .unwrap_err();
-            assert!(
-                matches!(&error, CheckpointError::Value(text) if text.contains("unsafe checkpoint path")),
-                "{unsafe_path}"
-            );
-        }
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 1\n"
-        );
-    }
-
-    /// A directory link: a symlink on Unix, and a junction on Windows, which needs no privilege.
-    fn link_dir(link: &Path, target: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        junction::create(target, link).unwrap();
-    }
-
-    #[test]
-    fn pull_paths_refuses_to_write_through_a_linked_parent() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        let outside = tree(&dir.path().join("outside"), &[("a.py", b"outside\n")]);
-        std::fs::remove_dir_all(consumer.join("src")).unwrap();
-        link_dir(&consumer.join("src"), &outside);
-        let error = pull(&store, &consumer, &handoff.manifest_sha, &["src/a.py"]).unwrap_err();
-        assert_eq!(conflict_paths(error), ["src/a.py"]);
-        assert_eq!(std::fs::read(outside.join("a.py")).unwrap(), b"outside\n");
-    }
-
-    #[test]
-    fn pull_paths_never_deletes_or_writes_outside_the_root_through_a_nested_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(producer.join("src/a.py"), b"a = 2\n").unwrap();
-        let handoff = snap(&producer, &store, &policy());
-        let outside = tree(&dir.path().join("outside"), &[("keep.txt", b"outside\n")]);
-        link_dir(&consumer.join("src/linked"), &outside);
-        let changed = pull(&store, &consumer, &handoff.manifest_sha, &["src"]).unwrap();
-        let expected: &[&str] = if cfg!(unix) {
-            &["src/a.py", "src/linked"]
-        } else {
-            &["src/a.py"]
-        };
-        assert_eq!(changed, expected);
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 2\n"
-        );
-        assert_eq!(
-            std::fs::read(outside.join("keep.txt")).unwrap(),
-            b"outside\n"
-        );
-        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pull_paths_replaces_a_symlink_at_the_path_and_leaves_its_target_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        let handoff = snap(&producer, &store, &policy());
-        let outside = tree(&dir.path().join("outside"), &[("a.py", b"outside\n")]);
-        std::fs::remove_dir_all(consumer.join("src")).unwrap();
-        link_dir(&consumer.join("src"), &outside);
-        let changed = pull(&store, &consumer, &handoff.manifest_sha, &["src"]).unwrap();
-        assert_eq!(changed, ["src", "src/a.py", "src/old.py", "src/same.py"]);
-        assert!(!is_symlink(&consumer.join("src")));
-        assert_eq!(
-            std::fs::read(consumer.join("src/a.py")).unwrap(),
-            b"a = 1\n"
-        );
-        assert_eq!(std::fs::read(outside.join("a.py")).unwrap(), b"outside\n");
-    }
-
-    #[test]
-    fn pull_paths_replaces_a_file_with_a_directory_of_the_same_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, consumer, producer) = pair(dir.path());
-        std::fs::write(consumer.join("pkg"), b"old file\n").unwrap();
-        tree(&producer, &[("pkg/mod.py", b"mod = 1\n")]);
-        let handoff = snap(&producer, &store, &policy());
-        assert_eq!(
-            pull(&store, &consumer, &handoff.manifest_sha, &["pkg"]).unwrap(),
-            ["pkg", "pkg/mod.py"]
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("pkg/mod.py")).unwrap(),
-            b"mod = 1\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_refuses_content_that_the_store_does_not_hold() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let limits = CheckpointPolicy::new(10_000, 6, Vec::new());
-        let consumer = tree(&dir.path().join("consumer"), &[("src/a.py", b"1\n")]);
-        let producer = tree(
-            &dir.path().join("producer"),
-            &[("src/a.py", b"larger than six bytes\n")],
-        );
-        let handoff = snap(&producer, &store, &limits);
-        let error = pull(&store, &consumer, &handoff.manifest_sha, &["src"]).unwrap_err();
-        assert_eq!(conflict_paths(error), ["src/a.py"]);
-        assert_eq!(std::fs::read(consumer.join("src/a.py")).unwrap(), b"1\n");
-    }
-
-    #[test]
-    fn pull_paths_replaces_a_directory_with_a_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let producer = tree(
-            &dir.path().join("producer"),
-            &[("src/pkg", b"now a file\n")],
-        );
-        let consumer = tree(
-            &dir.path().join("consumer"),
-            &[("src/pkg/mod.py", b"old\n")],
-        );
-        let handoff = snap(&producer, &store, &policy());
-        assert_eq!(
-            pull(&store, &consumer, &handoff.manifest_sha, &["src"]).unwrap(),
-            ["src/pkg", "src/pkg/mod.py"]
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("src/pkg")).unwrap(),
-            b"now a file\n"
-        );
-    }
-
-    #[test]
-    fn pull_paths_refuses_a_directory_swap_that_would_remove_a_secret_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("store");
-        let producer = tree(
-            &dir.path().join("producer"),
-            &[("src/pkg", b"now a file\n")],
-        );
-        let consumer = tree(
-            &dir.path().join("consumer"),
-            &[
-                ("src/pkg/mod.py", b"old\n"),
-                ("src/pkg/.env", b"SECRET=1\n"),
-            ],
-        );
-        let handoff = snap(&producer, &store, &policy());
-        let error = pull(&store, &consumer, &handoff.manifest_sha, &["src"]).unwrap_err();
-        assert_eq!(conflict_paths(error), ["src/pkg"]);
-        assert_eq!(
-            std::fs::read(consumer.join("src/pkg/.env")).unwrap(),
-            b"SECRET=1\n"
-        );
-        assert_eq!(
-            std::fs::read(consumer.join("src/pkg/mod.py")).unwrap(),
-            b"old\n"
         );
     }
 }

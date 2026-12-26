@@ -1,0 +1,46 @@
+{
+  "kind": "http",
+  "name": "092_quotas",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/quotas"
+  },
+  "response": {
+    "body": {
+      "poll_interval_s": 300,
+      "probing": false,
+      "providers": [
+        {
+          "fetched_at": null,
+          "hint": "Quota probes are off",
+          "id": "claude",
+          "label": "Claude",
+          "stale": false,
+          "status": "disabled",
+          "windows": []
+        },
+        {
+          "fetched_at": null,
+          "hint": "Quota probes are off",
+          "id": "codex",
+          "label": "Codex",
+          "stale": false,
+          "status": "disabled",
+          "windows": []
+        },
+        {
+          "fetched_at": null,
+          "hint": "Quota probes are off",
+          "id": "antigravity",
+          "label": "Antigravity",
+          "stale": false,
+          "status": "disabled",
+          "windows": []
+        }
+      ]
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

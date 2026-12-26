@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/config/__init__.py`: daemon configuration models, loading, and safe error
+//! Daemon configuration models, loading, and safe error
 //! inspection.
 
 pub mod catalog;

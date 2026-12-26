@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/watch.py`: print one line for each job event and coordinator mention of the current
+//! Print one line for each job event and coordinator mention of the current
 //! project.
 
 use std::collections::HashSet;

@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/_args.py`: shared validation of raw `args` and portable options.
+//! Shared validation of raw `args` and portable options.
 
 use crate::types::{Diagnostic, ErrorCode, Request};
 

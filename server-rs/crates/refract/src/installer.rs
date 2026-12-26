@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/installer.py`: install and remove the Refract plugin through the Claude Code CLI.
+//! Install and remove the Refract plugin through the Claude Code CLI.
 //! It also holds the file lock that the updater shares.
 //!
 //! The Python module also reads the Git root, the commit, and the version of each install that it finds. No code uses

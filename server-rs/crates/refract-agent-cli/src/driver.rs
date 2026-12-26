@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/driver.py`: the public extension API for coding-agent CLI drivers.
+//! The public extension API for coding-agent CLI drivers.
 //!
 //! This file holds the driver types and traits. `run` and `check` follow in the same module.
 

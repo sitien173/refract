@@ -1,4 +1,4 @@
-//! Port of `coding_agent_cli/types.py`: public value types for requests, results, usage, diagnostics, and capabilities.
+//! Public value types for requests, results, usage, diagnostics, and capabilities.
 
 use std::collections::BTreeMap;
 use std::fmt;

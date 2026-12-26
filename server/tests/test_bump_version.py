@@ -8,9 +8,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "bump_version.py"
 
+SOURCE = "server-rs/crates/refract/Cargo.toml"
 TARGETS = [
-    "server/pyproject.toml",
-    "server/uv.lock",
     ".claude-plugin/marketplace.json",
     "plugin/.claude-plugin/plugin.json",
     "README.md",
@@ -66,7 +65,7 @@ def tree(tmp_path):
 
 @pytest.fixture
 def current(tree):
-    text = (tree / "server/pyproject.toml").read_text(encoding="utf-8")
+    text = (tree / SOURCE).read_text(encoding="utf-8")
     return re.search(r'^version = "([^"]+)"$', text, re.MULTILINE).group(1)
 
 
@@ -93,8 +92,7 @@ def test_bump_math_and_last_stdout_line(bump, tree, current, part, capsys):
     assert bump.main([part], root=tree, today=TODAY) == 0
     expected = _next(current, part)
     assert capsys.readouterr().out.strip().splitlines()[-1] == expected
-    pyproject = (tree / "server/pyproject.toml").read_text(encoding="utf-8")
-    assert f'version = "{expected}"' in pyproject
+    assert f'version = "{expected}"' in (tree / SOURCE).read_text(encoding="utf-8")
 
 
 def test_every_target_changes_and_nothing_else(bump, tree, current):
@@ -151,7 +149,7 @@ def test_changelog_result_with_injected_date(bump, tree, current):
     assert new.startswith(f"# Changelog\n\n## Unreleased\n\n## {new_version} - {TODAY}\n\n- ")
 
 
-@pytest.mark.parametrize("rel", [t for t in TARGETS if t not in ("server/pyproject.toml", "CHANGELOG.md")])
+@pytest.mark.parametrize("rel", [t for t in TARGETS if t not in (SOURCE, "CHANGELOG.md")])
 def test_drift_refused_naming_file_and_writing_nothing(bump, tree, current, rel, capsys):
     path = tree / rel
     text = path.read_text(encoding="utf-8")
@@ -163,6 +161,14 @@ def test_drift_refused_naming_file_and_writing_nothing(bump, tree, current, rel,
     captured = capsys.readouterr()
     assert rel in captured.err + captured.out
     assert _snapshot(tree) == before
+
+
+def test_the_cargo_manifest_is_the_version_source(bump, tree, current, capsys):
+    path = tree / SOURCE
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace(f'version = "{current}"', 'version = "0.0.1"', 1), encoding="utf-8")
+    assert bump.main(["minor"], root=tree, today=TODAY) != 0
+    assert f"README.md: holds {current}, expected 0.0.1" in capsys.readouterr().err
 
 
 def _set_changelog(tree, text):
@@ -306,7 +312,7 @@ def test_crate_pattern_ignores_every_other_version_line(bump, rel, text):
     assert not re.search(dict(bump.TARGETS)[rel], text, re.MULTILINE)
 
 
-def test_crate_manifests_hold_the_server_version(current):
+def test_the_repository_holds_one_version(current):
     for rel in CRATE_MANIFESTS:
         assert _holds(REPO, rel, r'^version = "([^"]+)"$') == [current], rel
 
@@ -318,8 +324,6 @@ def _holds(root, rel, pattern):
 def _assert_all_hold(tree, new):
     json_version = r'^\s*"version": "([^"]+)"'
     expected = {
-        "server/pyproject.toml": r'^version = "([^"]+)"$',
-        "server/uv.lock": r'^name = "refract"\nversion = "([^"]+)"$',
         ".claude-plugin/marketplace.json": json_version,
         "plugin/.claude-plugin/plugin.json": json_version,
         "README.md": r"\A# Refract (.+)$",

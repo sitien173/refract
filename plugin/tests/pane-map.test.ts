@@ -49,6 +49,11 @@ test('agents map to their station and gate, and other agents go to general', () 
   expect(stationsOf('worker')).toEqual({ agent: 'worker', gate: 'execute' });
   expect(stationsOf('review')).toEqual({ agent: 'review', gate: 'verify' });
   expect(stationsOf('docs')).toEqual({ agent: 'general', gate: undefined });
+  for (const name of ['refract-worker-x', 'refract-worker-review-page-2', 'worker-subagent']) {
+    expect(stationsOf(name)).toEqual({ agent: 'worker', gate: 'execute' });
+  }
+  for (const name of ['review-subagent', 'refract-reviewer-x']) expect(stationsOf(name)).toEqual({ agent: 'review', gate: 'verify' });
+  expect(stationsOf('example-mate')).toEqual({ agent: 'general', gate: undefined });
 });
 
 test('the SVG map shows every station and the REFRACT core', () => {

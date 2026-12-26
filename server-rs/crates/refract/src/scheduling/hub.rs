@@ -1,4 +1,4 @@
-//! Port of `server/src/refract/scheduling/hub.py`: in-process wake signals. The database stays the source of truth.
+//! In-process wake signals. The database stays the source of truth.
 //!
 //! A signal carries only `(job_id, kind)`. Subscribers read the database again on every wake-up, so signals can
 //! coalesce and a subscriber never trusts a signal as state. A subscription is removed when it is dropped, so it
