@@ -180,6 +180,40 @@ pub fn configure_process_group(command: &mut tokio::process::Command) {
     }
 }
 
+/// Keeps the ID of a process from being given to another process while this value lives.
+///
+/// Windows frees a process ID when the last handle to the process closes, so a kill by a bare ID can end an
+/// unrelated process. This holds such a handle. POSIX has no such handle, and there the value holds only the ID.
+#[derive(Debug)]
+pub struct ProcessHold {
+    id: u32,
+    #[cfg(windows)]
+    _handle: std::os::windows::io::OwnedHandle,
+}
+
+impl ProcessHold {
+    /// The process ID that this value keeps.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+}
+
+/// Hold the ID of a process. Take it while the `Child` of the process is still alive, so that the ID cannot name
+/// another process yet. `None` when Windows cannot open the process.
+pub fn hold_process(process_id: u32) -> Option<ProcessHold> {
+    #[cfg(windows)]
+    {
+        windows_job::open(process_id).map(|handle| ProcessHold {
+            id: process_id,
+            _handle: handle,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        Some(ProcessHold { id: process_id })
+    }
+}
+
 /// Put a Windows process in a job object so descendants it orphans can still be killed.
 ///
 /// `taskkill /T` finds descendants through their parent, so it misses a grandchild whose parent
@@ -221,6 +255,57 @@ pub async fn kill_process_tree(process_id: u32, grace: Duration) {
     #[cfg(not(any(unix, windows)))]
     {
         let _ = (process_id, grace);
+    }
+}
+
+/// Kill a Windows process and everything below it by parent and child, also outside its job. A no-op on POSIX.
+///
+/// A Store (MSIX) `pwsh` puts its children outside the job, so the job alone leaves them running. Call this
+/// while the process still runs and before the job ends it: a child is found only through a live parent. The
+/// caller holds the ID with [`hold_process`], so that it cannot name an unrelated process.
+pub async fn kill_tree_by_parent(process_id: u32) {
+    #[cfg(windows)]
+    taskkill(process_id).await;
+    #[cfg(not(windows))]
+    let _ = process_id;
+}
+
+/// Kill the process tree from a destructor, when a run is dropped before its cleanup.
+///
+/// POSIX sends `SIGKILL` to the group. Windows runs `taskkill /T /F`, waits at most 5 s, and ends the job.
+pub(crate) fn kill_process_tree_on_drop(process_id: u32) {
+    #[cfg(windows)]
+    {
+        taskkill_blocking(process_id);
+        if let Some(job) = windows_job::take(process_id) {
+            windows_job::terminate_and_close(job);
+        }
+    }
+    #[cfg(unix)]
+    {
+        posix::signal_group(process_id, posix::Sig::Kill);
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = process_id;
+}
+
+#[cfg(windows)]
+fn taskkill_blocking(process_id: u32) {
+    let Some(taskkill) = which("taskkill", &process_path()) else {
+        return;
+    };
+    let mut command = std::process::Command::new(taskkill);
+    command
+        .args(["/PID", &process_id.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + TASKKILL_TIMEOUT;
+    while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -298,6 +383,7 @@ mod posix {
 mod windows_job {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use std::sync::Mutex;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -307,7 +393,7 @@ mod windows_job {
         SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
     };
 
     /// The job handle of each tracked process ID. A handle is stored as an integer so the map is `Send`.
@@ -349,6 +435,14 @@ mod windows_job {
                 CloseHandle(job);
             }
         }
+    }
+
+    /// A handle that only keeps the process object, and so its ID, alive.
+    pub fn open(process_id: u32) -> Option<OwnedHandle> {
+        // SAFETY: the call takes no pointer. It returns null or a new handle.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        // SAFETY: a handle that is not null is new, and nothing else owns it.
+        (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
     }
 
     pub fn take(process_id: u32) -> Option<usize> {

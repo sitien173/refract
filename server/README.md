@@ -422,15 +422,15 @@ A loopback client with a Host header that is not loopback gets HTTP 403 on the w
 Login:
 
 - The dashboard shows a login screen with one password field to a client that is not loopback and has no session. Enter the content of `~/.refract/mcp_token` on the daemon host. A loopback browser sees no login screen.
-- `POST /dashboard/api/login` takes JSON `{"token": "<mcp_token>"}`. A correct token returns HTTP 204 and sets the cookie `refract_session` (`HttpOnly`, `SameSite=Strict`, `Path=/dashboard`, `Max-Age=604800`, and `Secure` when the request scheme is https). A wrong token returns HTTP 401 with code `invalid_token`. Login and logout use the dashboard CSRF rule. In remote mode, an Origin that is not loopback is accepted only from a client that is not loopback, and only when its scheme, host, and port equal the request.
+- `POST /dashboard/api/login` takes JSON `{"token": "<mcp_token>"}`. A correct token returns HTTP 204 and sets the cookie `refract_session` (`HttpOnly`, `SameSite=Strict`, `Path=/dashboard`, `Max-Age=604800`; the daemon sets no `Secure` attribute, also behind a reverse proxy with TLS). A wrong token returns HTTP 401 with code `invalid_token`. Login and logout use the dashboard CSRF rule. In remote mode, an Origin that is not loopback is accepted only from a client that is not loopback, and only when its scheme, host, and port equal the request.
 - A session lasts 7 days and lives in daemon memory, so a daemon restart ends every session. The dashboard shows a **Log out** control for an authenticated remote session. `POST /dashboard/api/logout` ends the session and clears the cookie.
 - The login has no rate limit. The token has 256 bits.
 - To rotate the token, delete `~/.refract/mcp_token` and restart the daemon. The daemon creates a new token, and every client must use it, including `REFRACT_TOKEN` or `refract_token` for the plugin.
 
 Security notes:
 
-- The daemon serves plain HTTP and has no TLS. Plain HTTP exposes the token and the session cookie to anyone on the network path. Reach the daemon through a VPN, an SSH tunnel, or a reverse proxy with TLS.
-- A reverse proxy on the same host as the daemon must send `X-Forwarded-For`. Without it, Uvicorn sees every proxied client as loopback, and the loopback rule applies to it.
+- The daemon serves plain HTTP and has no TLS. Plain HTTP exposes the token and the session cookie to anyone on the network path. Reach the daemon through a VPN or an SSH tunnel. A reverse proxy with TLS serves `/mcp` with the bearer token, but not the dashboard login: the daemon sees an http request, so it rejects an `https` Origin with HTTP 403 and code `csrf_rejected`.
+- A reverse proxy on the same host as the daemon must send `X-Forwarded-For`, and needs `remote_access = true`. The daemon treats a request from its own host that carries this header as a client that is not loopback. With `remote_access = false`, such a request gets HTTP 403. Without the header, the daemon treats every proxied client as loopback, and the loopback rule applies to it.
 - Anyone who has `mcp_token` can log in to the dashboard, cancel and retry jobs, and call `/mcp`. Keep the file private and share it only with people who may control the daemon.
 
 ### Recovery and Routing

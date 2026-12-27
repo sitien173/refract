@@ -561,6 +561,16 @@ mod tests {
         driver: Arc<Scripted>,
         streaming: bool,
     ) -> (DriverResult, bool, Vec<TokenCounters>) {
+        invoke_with_flush(fixture, driver, streaming, TEXT_FLUSH).await
+    }
+
+    /// `invoke` with another text batch window, for a test that must not depend on how fast the store writes.
+    async fn invoke_with_flush(
+        fixture: &Fixture,
+        driver: Arc<Scripted>,
+        streaming: bool,
+        text_flush: Duration,
+    ) -> (DriverResult, bool, Vec<TokenCounters>) {
         let tokens = Arc::new(StdMutex::new(Vec::new()));
         let mut target = TargetConfig::new("t1", "claude");
         target.model = "m".into();
@@ -568,7 +578,8 @@ mod tests {
         params.supports_streaming = streaming;
         params.timeout_s = 7;
         params.env.insert("K".into(), "V".into());
-        let invocation = Invocation::new(fixture.db.clone(), driver);
+        let mut invocation = Invocation::new(fixture.db.clone(), driver);
+        invocation.text_flush = text_flush;
         let (result, tool) = invocation
             .run_target_invocation(tokens.clone(), params)
             .await;
@@ -783,7 +794,9 @@ mod tests {
             (0, text("b", None)),
         ];
 
-        invoke(&fixture, Scripted::new(steps, success()), true).await;
+        // The window must not end between the two deltas, however slow the telemetry write is.
+        let driver = Scripted::new(steps, success());
+        invoke_with_flush(&fixture, driver, true, Duration::from_secs(60)).await;
 
         assert_eq!(
             kinds_and_text(&rows(&fixture)),

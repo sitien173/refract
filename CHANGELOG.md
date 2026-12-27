@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Update the `vite` development dependency of the dashboard from 7.3.7 to 7.3.8, which fixes CVE-2026-140097 (GHSA-p4f5-76q4-ffq7), a remote code execution through a network-exposed development server.
+- On Windows, stop the processes that a Store (MSIX) `pwsh` starts when a worker times out. Before, they kept running after the job ended. An npm `.cmd` launcher runs through `pwsh`.
+- Stop the whole process tree of a worker CLI whose run is abandoned, for example a capability check that takes too long. Before, processes below the CLI kept running.
+- On Windows, keep the process ID of a worker taken until its run ends, so that a cancel or a cleanup cannot end an unrelated process that received the same ID.
+- On Windows, keep a working binary when `refract update` cannot put the new one in place. The old binary now moves aside and back by rename, and the error names it when the restore fails too. Before, a failed update could leave no binary.
+- On Linux and macOS, only the user can read or change the temporary folder of `refract update`.
+- Remove user names and passwords from URLs in the output of `refract install` and `refract uninstall`.
+- End a helper command at its timeout when a process that it started keeps its output open, for example a version check during `refract update`. Before, Refract waited for that process.
+- A request from the daemon host that carries `X-Forwarded-For`, such as a request from a reverse proxy, is no longer treated as local. With `remote_access = true` it needs a dashboard login or the bearer token; with `remote_access = false` it gets HTTP 403. Before, a proxy that sent a loopback `Host` gave remote users the dashboard and `/mcp` without a login. A proxy that sends no `X-Forwarded-For` is still treated as local.
+- A dashboard event stream of a remote client now ends before its next event after a logout or a session expiry.
+- Read a `[daemon].host` IPv6 address in brackets, such as `[::1]`, correctly in `refract status` and the start and stop checks.
+- Keep the database intact when a second daemon on the same Refract home runs a schema migration that the first one already did. Before, the schema 4 step could run again on a current database, remove the recorded worker session of each attempt, and leave a database that no longer opens.
+- Correct the Remote access section of `server/README.md`: a reverse proxy on the daemon host needs `remote_access = true` and `X-Forwarded-For`, the session cookie has no `Secure` attribute, and the dashboard login does not work through a proxy with TLS. Use a VPN or an SSH tunnel for the dashboard.
+
 ## 5.0.10 - 2026-12-26
 
 - Fix a job page of the dashboard that could hide a new question, state, or result for up to 30 seconds when the change arrived during the first read of the page.

@@ -3,13 +3,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use refract_agent_cli::DriverRegistry as LibraryRegistry;
 use refract_agent_cli::driver::{EventSink, Launch, RunOptions};
 use refract_agent_cli::events::Event;
-use refract_agent_cli::platform::{process_path, which};
+use refract_agent_cli::platform::{ProcessHold, hold_process, process_path, which};
 use refract_agent_cli::transport::{BoxFuture, CancelToken, SpawnCallback};
 use refract_agent_cli::types::{Capabilities, Outcome, Request, RunResult, Usage};
 use serde_json::{Map, Value, json};
@@ -701,7 +701,7 @@ impl DriverRegistry {
             on_spawn,
         } = hooks;
         let library_cancel = CancelToken::new();
-        let spawned_pid = Arc::new(AtomicU32::new(0));
+        let spawned_pid = Arc::new(SpawnedWorker::default());
         let killed_tree = Arc::new(AtomicBool::new(false));
 
         // Cancel kills the tree by parent and child first on Windows. MSIX pwsh.exe places children outside the
@@ -711,9 +711,14 @@ impl DriverRegistry {
             let (spawned_pid, killed_tree) = (spawned_pid.clone(), killed_tree.clone());
             async move {
                 cancel.cancelled().await;
-                let pid = spawned_pid.load(Ordering::SeqCst);
-                if cfg!(windows) && pid != 0 && !killed_tree.swap(true, Ordering::SeqCst) {
-                    let _ = tokio::task::spawn_blocking(move || kill_process_tree(pid)).await;
+                if cfg!(windows)
+                    && spawned_pid.id() != 0
+                    && !killed_tree.swap(true, Ordering::SeqCst)
+                {
+                    // The closure owns the hold until the kill ends, also when this task is aborted.
+                    let _ =
+                        tokio::task::spawn_blocking(move || kill_process_tree(spawned_pid.id()))
+                            .await;
                 }
                 library_cancel.cancel();
             }
@@ -722,13 +727,17 @@ impl DriverRegistry {
             let (spawned_pid, killed_tree, cancel) =
                 (spawned_pid.clone(), killed_tree.clone(), cancel.clone());
             Box::new(move |pid| {
+                spawned_pid.record(pid);
                 Box::pin(async move {
-                    spawned_pid.store(pid, Ordering::SeqCst);
                     if cfg!(windows)
+                        && spawned_pid.id() != 0
                         && cancel.is_cancelled()
                         && !killed_tree.swap(true, Ordering::SeqCst)
                     {
-                        kill_process_tree(pid);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            kill_process_tree(spawned_pid.id());
+                        })
+                        .await;
                     }
                     if let Some(on_spawn) = on_spawn {
                         on_spawn(pid).await;
@@ -778,6 +787,25 @@ impl DriverRegistry {
     }
 }
 
+/// The worker process that a cancel kills. It holds the process ID, so that the ID cannot name an unrelated
+/// process after the worker exits.
+#[derive(Default)]
+struct SpawnedWorker(OnceLock<ProcessHold>);
+
+impl SpawnedWorker {
+    /// Call this while the run still keeps the worker process, in the first part of its spawn callback.
+    fn record(&self, pid: u32) {
+        if let Some(hold) = hold_process(pid) {
+            let _ = self.0.set(hold);
+        }
+    }
+
+    /// The held process ID, or 0 before the spawn and when Windows could not open the process.
+    fn id(&self) -> u32 {
+        self.0.get().map_or(0, ProcessHold::id)
+    }
+}
+
 impl Drivers for DriverRegistry {
     fn available(&self, target: &TargetConfig) -> bool {
         DriverRegistry::available(self, target)
@@ -816,6 +844,25 @@ mod tests {
 
     use super::*;
     use crate::runner::test_support::stub_cli;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_recorded_worker_keeps_its_pid_from_reuse_after_it_exits() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "exit"])
+            .spawn()
+            .unwrap();
+        let worker = SpawnedWorker::default();
+        worker.record(child.id());
+        child.wait().unwrap();
+        drop(child);
+
+        // The process object, and so its ID, lives only while a handle is open.
+        assert!(
+            refract_agent_cli::platform::hold_process(worker.id()).is_some(),
+            "Windows can give the worker ID to another process"
+        );
+    }
 
     fn secret() -> String {
         format!("sk-ant-api03-{}", "A".repeat(40))
