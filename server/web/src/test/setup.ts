@@ -5,10 +5,18 @@ import { afterEach } from "vitest";
 
 notifyManager.setScheduler((cb) => cb());
 
+// Node 26 defines global storages that shadow the jsdom ones, and `window` is `globalThis` here.
+// Only the JSDOM instance that Vitest exposes still holds the real storages.
+const { window: dom } = (globalThis as unknown as { jsdom: { window: Window } }).jsdom;
+for (const name of ["localStorage", "sessionStorage"] as const) {
+  Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom[name] });
+}
+
 afterEach(() => {
   cleanup();
   try {
     window.localStorage.clear();
+    window.sessionStorage.clear();
   } catch {
     /* Tests may stub localStorage to throw; ignore cleanup failures. */
   }

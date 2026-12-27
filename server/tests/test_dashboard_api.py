@@ -380,8 +380,12 @@ def test_get_jobs_q_matches_all_seven_fields_case_insensitive_escaped_and_max_le
 
 def _mapped_jobs(daemon: Any) -> dict[str, Any] | None:
     """The job list with removed worktrees, once the repository refresher has mapped every project root."""
-    body = _get(daemon, "/dashboard/api/jobs?show_removed=1")
-    return body if all(job["repo_root"] is not None for job in body["jobs"]) else None
+    path = "/dashboard/api/jobs?show_removed=1"
+    if any(job["repo_root"] is None for job in _get(daemon, path)["jobs"]):
+        return None
+    # The route reads the map for the options before the jobs, so a refresh between the two reads leaves the options
+    # of the first mapped response stale. The next response reads the new map for both.
+    return _get(daemon, path)
 
 
 def test_get_jobs_repo_metadata_options_filter_and_pagination(daemon: Any, tmp_path: Path) -> None:

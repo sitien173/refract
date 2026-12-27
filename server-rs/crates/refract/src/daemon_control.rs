@@ -160,6 +160,8 @@ pub fn read_daemon_endpoint() -> Option<(String, u16)> {
 }
 
 pub fn netloc(host: &str, port: u16) -> String {
+    // A configured IPv6 host can come with its brackets.
+    let host = host.trim_matches(['[', ']']);
     if host.contains(':') {
         format!("[{host}]:{port}")
     } else {
@@ -440,6 +442,7 @@ mod tests {
     fn netloc_brackets_an_ipv6_host() {
         assert_eq!(netloc("localhost", 80), "localhost:80");
         assert_eq!(netloc("::1", 80), "[::1]:80");
+        assert_eq!(netloc("[::1]", 80), "[::1]:80");
     }
 
     #[test]

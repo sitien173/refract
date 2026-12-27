@@ -12,10 +12,11 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 
 use crate::api::http::common::{
-    DashboardState, Req, api_runtime, check_same_origin_get, dashboard_route, handler,
+    DashboardState, Req, SESSION_COOKIE, api_runtime, check_same_origin_get, dashboard_route,
+    handler,
 };
 use crate::scheduling::hub::Subscription;
 
@@ -112,6 +113,16 @@ async fn events(state: DashboardState, request: Req) -> Response {
         move || runtime.closing(),
         Duration::from_secs_f64(KEEPALIVE_S),
     );
+    // The access rule ran at the start only. A logout or an expiry ends the stream before its next frame.
+    let session = request
+        .remote_client(&state)
+        .then(|| request.cookie(SESSION_COOKIE));
+    let stream = stream.take_while(move |_| {
+        let open = session
+            .as_ref()
+            .is_none_or(|id| state.sessions.valid(id.as_deref()));
+        std::future::ready(open)
+    });
     let mut response = Response::new(Body::from_stream(stream));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
@@ -142,7 +153,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use futures_util::StreamExt;
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -231,6 +241,44 @@ mod tests {
         {}
         drop(stream);
         assert_eq!(hub.subscriber_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_remote_stream_ends_when_its_session_ends() {
+        let harness = Harness::idle(ClosureDrivers::succeeding()).await;
+        let state = DashboardState::new(DashboardOptions {
+            runtime: Some(harness.runtime.clone()),
+            remote_access: true,
+            ..DashboardOptions::default()
+        });
+        let client = IpAddr::from([203, 0, 113, 5]);
+        let address = serve_as(dashboard_router(state.clone()), Some(client)).await;
+        let session = state.sessions.create();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "GET /dashboard/api/events HTTP/1.1\r\nHost: {address}\r\nCookie: refract_session={session}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut seen = Vec::new();
+        let mut chunk = [0; 1024];
+        while !String::from_utf8_lossy(&seen).contains(": connected") {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0);
+            seen.extend_from_slice(&chunk[..read]);
+        }
+        state.sessions.revoke(Some(&session));
+        harness.runtime.hub.publish("job-after-logout", "queued");
+        // The last chunk of a chunked response ends the stream.
+        while !seen.ends_with(b"0\r\n\r\n") {
+            let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk))
+                .await
+                .expect("the stream ends after the session ends")
+                .unwrap();
+            assert_ne!(read, 0);
+            seen.extend_from_slice(&chunk[..read]);
+        }
+        let text = String::from_utf8_lossy(&seen);
+        assert!(!text.contains("job-after-logout"), "{text}");
     }
 
     #[tokio::test]

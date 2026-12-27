@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -18,8 +18,8 @@ use futures_util::StreamExt;
 use crate::api::http::common::{DashboardOptions, DashboardState, MAX_CSRF_DRAIN_BYTES};
 use crate::api::http::routes::dashboard_router;
 use crate::api::mcp::app::{
-    McpAuth, RefractServer, connect_host, is_loopback_bind, new_token, remove_daemon_file,
-    router_for, write_daemon_file,
+    McpAuth, RefractServer, connect_host, is_loopback_bind, is_loopback_request, new_token,
+    remove_daemon_file, router_for, write_daemon_file,
 };
 use crate::config::{Config, refract_home};
 use crate::daemon_control::poll_until;
@@ -58,8 +58,14 @@ pub fn daemon_router_with(
     loopback_bind: bool,
     dashboard: DashboardState,
 ) -> Router {
+    let remote_access = auth.remote_access;
     dashboard_router(dashboard)
         .merge(router_for(RefractServer::new(runtime), auth, loopback_bind))
+        .layer(axum::middleware::from_fn_with_state(
+            remote_access,
+            forwarded_client,
+        ))
+        // The last layer runs first, so the body is read before a refusal.
         .layer(axum::middleware::from_fn(read_body_first))
 }
 
@@ -103,6 +109,25 @@ async fn read_body_first(request: Request, next: Next) -> Response {
         }
     }
     next.run(Request::from_parts(parts, Body::from(read))).await
+}
+
+/// A reverse proxy on this host connects from loopback, so a proxied client looks local. A request that looks local but
+/// carries `X-Forwarded-For` loses that trust: it needs what a client that is not loopback needs. The value is never
+/// read, because any client can send it, so the header can only take access away.
+async fn forwarded_client(
+    State(remote_access): State<bool>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if is_loopback_request(&request) && request.headers().contains_key("x-forwarded-for") {
+        if !remote_access {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([0, 0, 0, 0], 0))));
+    }
+    next.run(request).await
 }
 
 async fn shutdown_signal() {
@@ -174,6 +199,9 @@ pub async fn serve_until(
     let home = config.home.clone();
     let mcp_auth = config.mcp_auth;
     let remote_access = config.remote_access;
+    if let Some(message) = bind_refusal(remote_access, &host.to_string()) {
+        return Err(startup_error(message));
+    }
     let auth = McpAuth::load(mcp_auth, remote_access, &home)
         .map_err(|error| startup_error(format!("The MCP token file is not usable: {error}")))?;
     let listener = tokio::net::TcpListener::bind(SocketAddr::new(host, port))
@@ -1022,6 +1050,75 @@ mod tests {
         for host in ["127.0.0.1", "localhost", "::1"] {
             assert!(bind_refusal(false, host).is_none(), "{host}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_forwarded_request_is_not_treated_as_loopback() {
+        let harness = Harness::start(ClosureDrivers::succeeding()).await;
+        let remote_access_off = daemon_router(
+            harness.runtime.clone(),
+            McpAuth::load(false, false, harness.home.as_path()).unwrap(),
+            true,
+        );
+        let address = serve_router(remote_access_off).await;
+        // The value is never read: a client can send any text.
+        for forwarded in ["203.0.113.5", "127.0.0.1", "unknown", ""] {
+            let headers = [("X-Forwarded-For", forwarded)];
+            for path in ["/dashboard/api/jobs", "/mcp"] {
+                let reply = request(address, "GET", path, &headers, b"").await;
+                assert_eq!(reply.status, 403, "{path} {forwarded:?}");
+            }
+        }
+        let reply = request(address, "GET", "/dashboard/api/jobs", &[], b"").await;
+        assert_eq!(reply.status, 200);
+
+        let remote_access_on = daemon_router(
+            harness.runtime.clone(),
+            McpAuth::load(false, true, harness.home.as_path()).unwrap(),
+            true,
+        );
+        let address = serve_router(remote_access_on).await;
+        let forwarded = [("X-Forwarded-For", "127.0.0.1")];
+        for (method, path, status) in [
+            ("GET", "/dashboard/api/jobs", 401),
+            ("GET", "/mcp", 401),
+            ("POST", "/ask", 403),
+        ] {
+            let reply = request(address, method, path, &forwarded, b"").await;
+            assert_eq!(reply.status, status, "{path}");
+        }
+        // The header opens nothing: a foreign Host and a foreign Origin are still refused.
+        let foreign_host = [("X-Forwarded-For", "x"), ("Host", "rebind.example")];
+        let reply = request(address, "GET", "/dashboard", &foreign_host, b"").await;
+        assert_eq!(reply.status, 403);
+        let foreign_origin = [
+            ("X-Forwarded-For", "x"),
+            ("Origin", "http://rebind.example"),
+            ("X-Refract-Dashboard", "1"),
+            ("Content-Type", "application/json"),
+        ];
+        let reply = request(
+            address,
+            "POST",
+            "/dashboard/api/login",
+            &foreign_origin,
+            b"{}",
+        )
+        .await;
+        assert_eq!(reply.status, 403);
+        assert!(reply.body.contains("csrf_rejected"), "{}", reply.body);
+    }
+
+    #[tokio::test]
+    async fn serve_until_refuses_a_non_loopback_bind_without_remote_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new(dir.path().join("home"));
+        let served = serve_until(config, IpAddr::from([0, 0, 0, 0]), 0, None, async {}).await;
+        let error = served.expect_err("a bind outside loopback needs remote_access");
+        assert!(
+            error.to_string().contains("remote_access = true"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

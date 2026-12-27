@@ -123,6 +123,16 @@ pub fn run_captured(
         }
         return Err(CommandError::TimedOut);
     };
+    // A process below the command can hold the pipes open after the command exits. That run also outlives its
+    // timeout. The readers get at least 1 s after a late exit.
+    let drain_deadline = deadline.max(Instant::now() + Duration::from_secs(1));
+    while !(stdout.is_finished() && stderr.is_finished()) {
+        if Instant::now() >= drain_deadline {
+            kill_process_tree(child.id());
+            return Err(CommandError::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let decode = |data: Vec<u8>| String::from_utf8_lossy(&data).into_owned();
     let stdout = decode(stdout.join().unwrap_or_default());
     let stderr = decode(stderr.join().unwrap_or_default());
@@ -311,6 +321,9 @@ pub fn status_bound_to_this_process(
 /// Kill a POSIX process group or a Windows process tree. A process that is gone is no error.
 ///
 /// POSIX sends `SIGKILL` to the group and does not wait. Windows runs `taskkill /T /F` and waits at most 5 s.
+///
+/// On Windows the caller must hold a handle to the process, such as its `Child` or a `ProcessHold`. A bare ID
+/// can name an unrelated process once the last handle closes.
 pub fn kill_process_tree(pid: u32) {
     #[cfg(windows)]
     taskkill(pid, true, std::time::Duration::from_secs(5));
@@ -469,13 +482,22 @@ impl WorkerProcess {
         self.child.wait().await.map(drop)
     }
 
+    /// Whether the worker process itself still runs. While it does, the child handle keeps `pid` from reuse.
+    ///
+    /// This asks the leader, not the Job Object: the `try_wait` of the job stays `None` while a descendant lives,
+    /// although it has already reaped an exited leader, after which Windows can give `pid` to another process.
+    #[cfg(windows)]
+    fn leader_runs(&mut self) -> bool {
+        matches!(self.child.inner_mut().try_wait(), Ok(None))
+    }
+
     /// Kill the whole process tree of the worker and wait for the worker to exit.
     ///
     /// A worker that already exited is no error. A grandchild that outlives its parent is still killed.
     #[cfg(not(unix))]
     pub async fn kill(&mut self) -> io::Result<()> {
         #[cfg(windows)]
-        let leader_runs = matches!(self.child.try_wait(), Ok(None));
+        let leader_runs = self.leader_runs();
         if let Err(error) = self.child.start_kill()
             && !is_gone(&error)
         {
@@ -698,6 +720,157 @@ mod tests {
 
         worker.kill().await.unwrap();
         worker.kill().await.unwrap();
+    }
+
+    /// The argv of a parent that starts a long-sleeping grandchild, records its PID, prints, and exits. The reuse
+    /// loop can run for minutes, so the grandchild must outlive it.
+    #[cfg(windows)]
+    fn orphaning_parent(dir: &Path, pid_file: &Path) -> Vec<OsString> {
+        let script = dir.join("orphan.py");
+        std::fs::write(
+            &script,
+            "import subprocess, sys\nchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], creationflags=subprocess.DETACHED_PROCESS)\nopen(sys.argv[1], 'w').write(str(child.pid))\nprint('parent-done', flush=True)\n",
+        )
+        .unwrap();
+        vec![
+            OsString::from(python().expect("a Python interpreter")),
+            script.into_os_string(),
+            pid_file.as_os_str().to_owned(),
+        ]
+    }
+
+    /// Start suspended processes until one gets `pid`. A suspended process never runs, so a try is cheap.
+    #[cfg(windows)]
+    fn process_with_reused_pid(pid: u32) -> Option<std::process::Child> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let mut attempts = 0u32;
+        while std::time::Instant::now() < deadline {
+            attempts += 1;
+            let mut child = std::process::Command::new("cmd.exe")
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            if child.id() == pid {
+                println!("PID {pid} reused after {attempts} attempts");
+                return Some(child);
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        println!("PID {pid} not reused after {attempts} attempts");
+        None
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kill_process_tree_of_a_reused_pid_kills_the_new_owner_but_not_older_orphans() {
+        require_python!();
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let command = orphaning_parent(dir.path(), &pid_file);
+        let mut parent = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let stale = parent.id();
+        assert!(parent.wait().unwrap().success());
+        drop(parent);
+        let orphan = read_pid(&pid_file);
+        assert!(process_alive(orphan), "the orphan outlives its parent");
+
+        let Some(mut unrelated) = process_with_reused_pid(stale) else {
+            kill_process_tree(orphan);
+            return;
+        };
+        kill_process_tree(stale);
+        std::thread::sleep(Duration::from_secs(1));
+        let unrelated_survives = unrelated.try_wait().unwrap().is_none();
+        let orphan_survives = process_alive(orphan);
+        println!("unrelated survives: {unrelated_survives}, orphan survives: {orphan_survives}");
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        if orphan_survives {
+            kill_process_tree(orphan);
+        }
+        // A bare PID names whatever process holds it now, so a caller must pass only a PID that it still holds.
+        assert!(
+            !unrelated_survives,
+            "taskkill spared the new owner of the PID"
+        );
+        // The tree walk does not adopt a process that is older than its parent.
+        assert!(orphan_survives, "taskkill killed an older orphan");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn killing_a_worker_whose_pid_was_reused_spares_the_new_process() {
+        require_python!();
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let mut worker = spawn_worker(
+            &orphaning_parent(dir.path(), &pid_file),
+            dir.path(),
+            &HashMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first_line(&mut worker).await, "parent-done");
+        let grandchild = read_pid(&pid_file);
+        // The grandchild has no console. A console that it shared with the leader would keep the leader's PID taken.
+        // The live grandchild keeps the job busy, so `try_wait` stays `None` after it reaps the leader.
+        assert!(
+            wait_until(Duration::from_secs(20), || {
+                assert!(worker.try_wait().unwrap().is_none());
+                !process_alive(worker.id())
+            }),
+            "the parent exits"
+        );
+        assert!(worker.try_wait().unwrap().is_none());
+        // Checked here too, because Windows does not always give the PID back below.
+        assert!(!worker.leader_runs(), "an exited leader counts as running");
+        let Some(mut unrelated) = process_with_reused_pid(worker.id()) else {
+            worker.kill().await.unwrap();
+            return;
+        };
+        assert!(process_alive(grandchild), "the job still holds a process");
+
+        worker.kill().await.unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let survives = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+
+        assert!(survives, "the new owner of the PID was killed");
+        assert_gone(grandchild, "grandchild");
+    }
+
+    #[test]
+    fn run_captured_times_out_when_a_grandchild_keeps_the_pipes_open() {
+        require_python!();
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let argv = argv("grandchild", &[&pid_file]);
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        let started = std::time::Instant::now();
+
+        let result = run_captured(process_group_command(&mut command), Duration::from_secs(5));
+
+        kill_process_tree(read_pid(&pid_file));
+        assert!(
+            matches!(result, Err(CommandError::TimedOut)),
+            "{result:?} after {:?}",
+            started.elapsed()
+        );
+        assert!(started.elapsed() < Duration::from_secs(40));
     }
 
     #[test]

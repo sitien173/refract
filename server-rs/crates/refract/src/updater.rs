@@ -415,18 +415,57 @@ fn verify_binary(binary: &Path, version: &str) -> Result<(), String> {
     }
 }
 
-/// Replace the binary of this process with `candidate`. Windows moves a running binary away before it copies the
-/// new one, so a failure in between restores the old binary from a copy.
+/// Replace the binary of this process with `candidate`. `self_replace` renames a complete copy over the running
+/// binary, so the old binary stays until the new one is in place.
+#[cfg(not(windows))]
 fn replace_binary(candidate: &Path) -> io::Result<()> {
-    let current = std::env::current_exe()?;
-    let backup = candidate.with_file_name("previous-binary");
-    std::fs::copy(&current, &backup)?;
-    self_replace::self_replace(candidate).or_else(|error| {
-        if !current.exists() {
-            std::fs::copy(&backup, &current)?;
-        }
-        Err(error)
-    })
+    self_replace::self_replace(candidate)
+}
+
+/// Replace the binary of this process with `candidate`. Windows cannot overwrite a running binary, so the old one
+/// moves aside first and Windows deletes it after this process exits.
+#[cfg(windows)]
+fn replace_binary(candidate: &Path) -> io::Result<()> {
+    let current = std::env::current_exe()?.canonicalize()?;
+    let old = swap_binary(&current, candidate, &|from, to| std::fs::rename(from, to))?;
+    // The new binary is in place. An old file that stays behind does no harm.
+    let _ = self_replace::self_delete_at(&old);
+    Ok(())
+}
+
+/// Part of the error text when the installed path holds no binary.
+const MOVED_BINARY: &str = "the previous binary is now at";
+
+/// Put a copy of `candidate` at `current` and return where the old file went. The copy is complete before anything
+/// moves, and each move is a rename, so a failure leaves the old binary whole. It is never deleted here.
+#[cfg(any(windows, test))]
+fn swap_binary(
+    current: &Path,
+    candidate: &Path,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    let folder = current
+        .parent()
+        .ok_or_else(|| io::Error::other("the binary has no parent folder"))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".refract-new-")
+        .tempfile_in(folder)?
+        .into_temp_path();
+    std::fs::copy(candidate, &staged)?;
+    let mut old = current.as_os_str().to_owned();
+    old.push(format!(".{}.previous", std::process::id()));
+    let old = PathBuf::from(old);
+    rename(current, &old)?;
+    if let Err(error) = rename(&staged, current) {
+        return Err(match rename(&old, current) {
+            Ok(()) => error,
+            Err(restore) => io::Error::other(format!(
+                "{error}; cannot restore it ({restore}), {MOVED_BINARY} {}",
+                old.display()
+            )),
+        });
+    }
+    Ok(old)
 }
 
 type Verify = Box<dyn Fn(&Path, &str) -> Result<(), String>>;
@@ -487,7 +526,7 @@ impl Updater {
     }
 
     /// Download the binary of `release`, check it, and replace the binary of this process. An error leaves the
-    /// installed binary as it is.
+    /// installed binary as it is, unless the error names where the previous binary went.
     pub fn apply(&self, release: &Release) -> Result<(), String> {
         let target = release_target().ok_or("this platform has no release binary")?;
         let _lock = file_lock(&update_lock_path(&self.home))
@@ -508,8 +547,15 @@ impl Updater {
         if sha256_hex(&archive) != expected {
             return Err(format!("the checksum of {asset} does not match"));
         }
-        let folder = tempfile::Builder::new()
-            .prefix(".update-")
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".update-");
+        // Nobody else may change the binary between its check and its installation.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let folder = builder
             .tempdir_in(&self.home)
             .map_err(|error| format!("cannot create a temporary folder: {error}"))?;
         let candidate = folder.path().join(binary);
@@ -626,9 +672,12 @@ impl Updater {
                     )),
                     Err(reason) => {
                         code = 1;
-                        out(&format!(
-                            "server: failed: {reason}. The installed binary is unchanged."
-                        ));
+                        let state = if reason.contains(MOVED_BINARY) {
+                            "Move that file back to restore Refract."
+                        } else {
+                            "The installed binary is unchanged."
+                        };
+                        out(&format!("server: failed: {reason}. {state}"));
                     }
                 }
             }
@@ -1455,5 +1504,64 @@ mod tests {
         assert_eq!(on_disk(), sha256_hex(new));
         let names = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(names, 2, "the binary and the home");
+    }
+
+    /// Run `swap_binary` with a move into place that fails. `block` also stops the restore. Returns the error text and
+    /// the contents of the files that stay beside the binary after the temporary folder is gone.
+    fn failed_swap(block: bool) -> (String, Vec<Vec<u8>>) {
+        let bin = tempfile::tempdir().unwrap();
+        let current = bin.path().join("refract");
+        std::fs::write(&current, b"old").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let candidate = folder.path().join("refract");
+        std::fs::write(&candidate, b"new").unwrap();
+        let error = swap_binary(&current, &candidate, &|from, to| {
+            if to == current && std::fs::read(from).is_ok_and(|data| data == b"new") {
+                if block {
+                    std::fs::create_dir(&current)?;
+                }
+                return Err(io::Error::other("injected"));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+        drop(folder);
+        let left = std::fs::read_dir(bin.path())
+            .unwrap()
+            .filter_map(|entry| std::fs::read(entry.unwrap().path()).ok())
+            .collect();
+        (error.to_string(), left)
+    }
+
+    #[test]
+    fn a_failed_move_into_place_restores_the_old_binary() {
+        let (error, left) = failed_swap(false);
+        assert_eq!(error, "injected");
+        assert_eq!(left, [b"old".to_vec()]);
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_old_binary_and_names_it() {
+        let (error, left) = failed_swap(true);
+        assert_eq!(left, [b"old".to_vec()], "{error}");
+        assert!(error.contains("the previous binary is now at"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_enter_the_update_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        if release_target().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut updater = updater(&release_server(b"new binary", None), dir.path());
+        updater.verify = Box::new(|binary, _| {
+            let folder = std::fs::metadata(binary.parent().unwrap()).unwrap();
+            assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+            Ok(())
+        });
+        updater.replace = Box::new(|_| Ok(()));
+        assert_eq!(run_update(&updater).0, 0);
     }
 }

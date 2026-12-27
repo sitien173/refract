@@ -19,8 +19,8 @@ use tokio::time::Instant;
 use crate::classify::StopCause;
 use crate::events::Stream;
 use crate::platform::{
-    TERM_GRACE, configure_process_group, force_kill_process_tree, kill_process_tree,
-    prepare_command, track_process_tree,
+    TERM_GRACE, configure_process_group, force_kill_process_tree, hold_process, kill_process_tree,
+    kill_process_tree_on_drop, kill_tree_by_parent, prepare_command, track_process_tree,
 };
 use crate::types::ErrorCode;
 
@@ -301,6 +301,20 @@ async fn write_stdin(mut stdin: ChildStdin, payload: Vec<u8>) -> io::Result<()> 
     // Dropping the pipe closes it and signals the end of the input.
 }
 
+/// Kills the tree of a run that is dropped before its cleanup finished, for example by a timeout around it.
+struct DropGuard {
+    pid: u32,
+    armed: bool,
+}
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            kill_process_tree_on_drop(self.pid);
+        }
+    }
+}
+
 async fn wait_child(
     mut child: Child,
     exit: oneshot::Sender<io::Result<ExitStatus>>,
@@ -510,7 +524,12 @@ pub async fn run_transport(
         }
     };
     let pid = child.id().unwrap_or(0);
+    // Windows can give the ID of an exited leader to another process. The cleanup still kills by this ID, so
+    // the ID stays held until the run ends. Take the hold now, while `child` still keeps the process.
+    let hold = hold_process(pid);
     track_process_tree(pid);
+    // The callback runs its first part here, also while `child` still keeps the process.
+    let spawned = on_spawn.map(|callback| callback(pid));
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
     let stdin_pipe = child.stdin.take();
@@ -548,10 +567,12 @@ pub async fn run_transport(
     let (exit_sender, mut exit_receiver) = oneshot::channel();
     let (kill_sender, kill_receiver) = oneshot::channel::<()>();
     tokio::spawn(wait_child(child, exit_sender, kill_receiver));
+    // Declared after the kill sender, so that it drops first and the tree still has its leader.
+    let mut guard = DropGuard { pid, armed: true };
     let mut leader_exited = false;
     let mut exit_status: Option<io::Result<ExitStatus>> = None;
     let mut cancel_receiver = cancel.as_ref().map(CancelToken::subscribe);
-    let spawn_task = on_spawn.map(|callback| tokio::spawn(callback(pid)));
+    let spawn_task = spawned.map(tokio::spawn);
 
     let wall_deadline = timeout_s.map(|value| started + seconds(value));
     let mut dispatcher = std::pin::pin!(dispatch(&mut receiver, handler, &shared));
@@ -634,6 +655,9 @@ pub async fn run_transport(
     let mut kill_sender = Some(kill_sender);
     let cleanup = async {
         let stop_process = async {
+            if !leader_exited {
+                kill_tree_by_parent(pid).await;
+            }
             kill_process_tree(pid, TERM_GRACE).await;
             if !leader_exited {
                 if let Some(kill) = kill_sender.take() {
@@ -657,7 +681,11 @@ pub async fn run_transport(
     };
     let incomplete = tokio::time::timeout_at(deadline, cleanup).await.is_err();
     if incomplete {
-        tokio::spawn(force_kill_process_tree(pid));
+        tokio::spawn(async move {
+            // The task keeps the hold until the kill ends.
+            let _hold = hold;
+            force_kill_process_tree(pid).await;
+        });
         if let Some(kill) = kill_sender.take() {
             let _ = kill.send(());
         }
@@ -666,6 +694,7 @@ pub async fn run_transport(
             handle.abort();
         }
     }
+    guard.armed = false;
     drop(kill_sender);
     run_hook();
 
@@ -1318,6 +1347,99 @@ mod tests {
             wait_until(Duration::from_secs(10), || !process_alive(grandchild)),
             "grandchild {grandchild} lives"
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_the_run_kills_the_process_tree() {
+        let dir = TempDir::new();
+        let pid_file = dir.path().join("grandchild.pid");
+        let (mut handler, lines) = collector();
+        let argv = command("spawn_and_sleep", &[&pid_file.to_string_lossy()]);
+        tokio::select! {
+            outcome = run_transport(&argv, &mut handler, TransportOptions::default(), None) => {
+                panic!("the run ended: {outcome:?}")
+            }
+            () = async {
+                while stdout_lines(&lines).is_empty() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } => {}
+        }
+        let grandchild: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            wait_until(Duration::from_secs(10), || !process_alive(grandchild)),
+            "grandchild {grandchild} lives"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_leader_pid_stays_reserved_until_the_run_ends() {
+        let (mut handler, _) = collector();
+        let pid = Arc::new(Mutex::new(0u32));
+        let slot = pid.clone();
+        let on_spawn: SpawnCallback = Box::new(move |process_id| {
+            *slot.lock().unwrap() = process_id;
+            Box::pin(async {})
+        });
+        let options = TransportOptions {
+            on_spawn: Some(on_spawn),
+            ..TransportOptions::default()
+        };
+        let mut reserved = false;
+        let hook: CleanupHook<'_> = Box::new(|| {
+            // The leader is reaped here. Its process object, and so its ID, lives only while a handle is open.
+            std::thread::sleep(Duration::from_millis(200));
+            reserved = crate::platform::hold_process(*pid.lock().unwrap()).is_some();
+        });
+        run_transport(&command("exit_now", &[]), &mut handler, options, Some(hook)).await;
+        assert!(
+            reserved,
+            "Windows can give the leader ID to another process"
+        );
+    }
+
+    /// A Store (MSIX) `pwsh` puts its children outside the Job Object of the run.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_timeout_kills_a_child_of_pwsh() {
+        let Some(pwsh) = crate::platform::which("pwsh", &crate::platform::process_path()) else {
+            return;
+        };
+        let dir = TempDir::new();
+        let pid_file = dir.path().join("child.pid");
+        let script = format!(
+            "& '{}' -c 'import os, sys, time; open(sys.argv[1], \"w\").write(str(os.getpid())); time.sleep(60)' '{}'",
+            python(),
+            pid_file.display()
+        );
+        let argv = vec![
+            pwsh.to_string_lossy().into_owned(),
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            script,
+        ];
+        let (mut handler, _) = collector();
+        let options = TransportOptions {
+            timeout_s: Some(10.0),
+            ..TransportOptions::default()
+        };
+        let outcome = run_transport(&argv, &mut handler, options, None).await;
+        assert_eq!(outcome.stop_cause, StopCause::Timeout);
+        let child: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let gone = wait_until(Duration::from_secs(10), || !process_alive(child));
+        if !gone {
+            crate::platform::force_kill_process_tree(child).await;
+        }
+        assert!(gone, "child {child} of pwsh lives");
     }
 
     #[tokio::test]

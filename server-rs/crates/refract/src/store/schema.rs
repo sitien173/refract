@@ -339,6 +339,8 @@ pub(crate) enum StepError {
     Other(Box<dyn std::error::Error + Send + Sync>),
     /// A database or board state check that blocks the migration. The message joins the failure text.
     Check(String),
+    /// The database is already at this version, past the start of the step.
+    Superseded(i64),
 }
 
 impl From<rusqlite::Error> for StepError {
@@ -349,17 +351,29 @@ impl From<rusqlite::Error> for StepError {
 
 /// Back up a database at version `from` to `<name>.<from>.bak*`, run `body` and the version bump in one transaction.
 ///
-/// A failure rolls the transaction back and names the backup in the error.
+/// A failure rolls the transaction back and names the backup in the error. A second daemon can run this step after
+/// another one migrated the database, so a database past `from` is left alone, and one past `SCHEMA_VERSION` is an error.
 pub(crate) fn migrate_in_place(
     path: &Path,
     from: i64,
     body: impl FnOnce(&Connection) -> Result<(), StepError>,
 ) -> Result<(), StoreError> {
     let to = from + 1;
+    // Test before the backup, so that no newer database is copied to a backup name of the old version.
+    if let Some(found) = probe_version(path)?
+        && found > from
+    {
+        return already_migrated(found, from);
+    }
     let (backup, _) = backup_files(path, from)?;
     let connection = open_raw(path)?;
     let outcome = (|| -> Result<(), StepError> {
         connection.execute_batch("BEGIN IMMEDIATE")?;
+        // Read again under the write lock. Another writer can have migrated the database since the test above.
+        let found: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if found > from {
+            return Err(StepError::Superseded(found));
+        }
         body(&connection)?;
         connection.execute_batch(&format!("PRAGMA user_version = {to}"))?;
         connection.execute_batch("COMMIT")?;
@@ -370,6 +384,7 @@ pub(crate) fn migrate_in_place(
             let _ = connection.execute_batch("ROLLBACK");
         }
         let (reason, source) = match step {
+            StepError::Superseded(found) => return already_migrated(found, from),
             StepError::Check(text) => (format!(": {text}"), None),
             StepError::Sql(error) => (
                 String::new(),
@@ -392,6 +407,19 @@ pub(crate) fn migrate_in_place(
         "Migrated database from schema {from} to {to} (backup at {backup})"
     );
     Ok(())
+}
+
+/// The result of the step from `from` on a database that is already at version `found`.
+fn already_migrated(found: i64, from: i64) -> Result<(), StoreError> {
+    if found <= SCHEMA_VERSION {
+        return Ok(());
+    }
+    Err(StoreError::Migration {
+        message: format!(
+            "Database migration from v{from} stopped; schema {found} is newer than {SCHEMA_VERSION}"
+        ),
+        source: None,
+    })
 }
 
 /// The legacy agent names that schema 2 replaced.
@@ -1848,6 +1876,63 @@ mod tests {
                 "CHECK",
             );
         }
+    }
+
+    /// A second daemon can read the old version before the first one finishes, and then run the old step.
+    #[test]
+    fn a_stale_migration_step_leaves_a_migrated_database_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        initialize(&path).unwrap();
+        migrate_v4_to_v5(&path).unwrap();
+        assert_eq!(user_version(&path), SCHEMA_VERSION);
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT count(*) FROM pragma_table_info('attempts') WHERE name = 'backend_session_id'"
+            ),
+            1
+        );
+        assert!(backup_names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_migration_step_that_waits_for_another_writer_reads_the_version_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        initialize(&path).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        // A rollback journal, because Windows cannot copy the -shm of a WAL database while a writer holds its lock.
+        connection
+            .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA user_version = 4")
+            .unwrap();
+        // The other daemon holds the write lock and finishes its migration after this step probed version 4.
+        connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        connection
+            .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+            .unwrap();
+        let other = path.clone();
+        let step = std::thread::spawn(move || migrate_v4_to_v5(&other));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        connection.execute_batch("COMMIT").unwrap();
+        step.join().unwrap().unwrap();
+        assert_eq!(user_version(&path), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_stale_migration_step_fails_on_a_newer_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        initialize(&path).unwrap();
+        let newer = SCHEMA_VERSION + 1;
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA user_version = {newer}"))
+            .unwrap();
+        let error = migrate_v4_to_v5(&path).unwrap_err();
+        assert!(error.to_string().contains("newer"), "{error}");
+        assert_eq!(user_version(&path), newer);
     }
 
     #[test]

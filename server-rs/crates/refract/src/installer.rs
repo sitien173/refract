@@ -32,6 +32,15 @@ const SOURCE_KEYS: [&str; 4] = ["repo", "path", "url", "source"];
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The user information of a URL, which can hold a password or a token.
+static USERINFO_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"://[^/\s"'?#]*@"#).expect("a valid pattern"));
+
+/// `text` without the user information of its URLs, for output.
+fn redact(text: &str) -> std::borrow::Cow<'_, str> {
+    USERINFO_RE.replace_all(text, "://")
+}
+
 static GITHUB_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(?:(?:git\+)?https://(?:www\.)?|git:|ssh://git@|git@)?github\.com[/:]sitien173/refract(?:\.git)?/?\z",
@@ -454,7 +463,8 @@ impl Installer<'_> {
             Err(CommandError::Io(_)) => Err(format!("cannot run {}", argv[0])),
             Ok((0, _, _)) => Ok(()),
             Ok((code, _, stderr)) => {
-                let detail: String = stderr
+                // Redact before the cut, so that the cut cannot leave half of a credential.
+                let detail: String = redact(&stderr)
                     .trim()
                     .lines()
                     .next_back()
@@ -473,7 +483,7 @@ impl Installer<'_> {
     }
 
     fn say(&mut self, host: &str, text: &str) {
-        (self.out)(&format!("{host}: {text}"));
+        (self.out)(&format!("{host}: {}", redact(text)));
     }
 
     fn execute(&mut self, host: &str, plan: Plan, dry_run: bool) -> bool {
@@ -1062,5 +1072,19 @@ mod tests {
 
         let missing = command_for(&["no-such-host".to_owned()], path, false);
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_credential_in_a_source_url_is_not_printed() {
+        let source = "https://user:example-secret@example.com/fork";
+        let markets = json!([{"name": "refract", "url": source}]);
+        let (code, lines) = Host::new(json!([]), markets).run(Action::Install);
+        assert_eq!(code, 1);
+        assert!(!lines.join("\n").contains("example-secret"), "{lines:?}");
+        assert!(lines[1].contains("https://example.com/fork"), "{lines:?}");
+
+        let host = Host::new(json!([]), json!([]));
+        let (_, lines) = host.run_with(Action::Install, &["claude"], "user", Some(source), true);
+        assert!(!lines.join("\n").contains("example-secret"), "{lines:?}");
     }
 }
