@@ -1,34 +1,23 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import type {
-  answerSessionAsk as AnswerSessionAsk,
-  BoardSummary,
-  CoordinatorProgress,
-  Overview,
-  OverviewActiveJob,
-  OverviewFailureJob,
-  SessionAsk,
-  SessionAsks,
-  Step,
-} from "../api";
+import type { answerSessionAsk as AnswerSessionAsk, BoardSummary, CoordinatorProgress, Overview, OverviewActiveJob, SessionAsk, SessionAsks, Step } from "../api";
 import { DashboardApiError } from "../api";
 import { BoardList } from "../components/BoardList";
 import { CoordinatorProgressCard } from "../components/CoordinatorProgressCard";
+import { InAppLink } from "../components/InAppLink";
 import { SessionAskCard } from "../components/SessionAskCard";
+import { BADGE_TONE, Badge } from "../components/ui/badge";
 import { useAnswerSessionAsk, useSessionAsks } from "../hooks/queries";
+import { type AttentionItem, attentionItems } from "../lib/attention";
+import { openBoards } from "../lib/board";
 import { formatReasoning, type JobStateTone, jobStateTone, normalizePathCompare, pathFolderName } from "../lib/jobs";
 import {
-  type AttentionPath,
-  boardStatusCounts,
   closesInText,
-  currentPlanStep,
   elapsedMs,
   formatDurationCompact,
   formatRelativeFromServer,
-  groupAttention,
   isBoardBlocked,
-  isBoardDone,
   isNearTimeout,
   planBoard,
   planConsolePath,
@@ -104,21 +93,6 @@ function stateToneDotClass(tone: JobStateTone): string {
   }
 }
 
-function stateBadgeClass(tone: JobStateTone): string {
-  switch (tone) {
-    case "success":
-      return "bg-success/12 text-success";
-    case "destructive":
-      return "bg-error-surface text-error-foreground";
-    case "warning":
-      return "bg-warning-surface text-warning-foreground";
-    case "primary":
-      return "bg-primary/12 text-primary";
-    case "muted":
-      return "bg-muted text-muted-foreground";
-  }
-}
-
 function formatActiveState(state: string): string {
   switch (state) {
     case "running":
@@ -147,8 +121,8 @@ function ActiveJobRow({ job, nowMs, offsetMs, onNavigate }: { job: OverviewActiv
   const left = hasTimeout ? formatDurationCompact(timeLeftMs(job.deadline_at, nowMs, offsetMs)) : "-";
   const nearTimeout = isNearTimeout(job, nowMs, offsetMs);
   return (
-    <tr className="border-t border-border">
-      <td className="py-2.5 pr-3">
+    <tr className="h-9 border-t border-border">
+      <td className="py-1 pr-3">
         <a
           href={href}
           onClick={(e) => handleLinkClick(e, href, onNavigate)}
@@ -164,19 +138,19 @@ function ActiveJobRow({ job, nowMs, offsetMs, onNavigate }: { job: OverviewActiv
           </span>
         </a>
       </td>
-      <td className="py-2.5 pr-3 whitespace-nowrap">
-        <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium", stateBadgeClass(tone))}>
+      <td className="py-1 pr-3 whitespace-nowrap">
+        <Badge tone={BADGE_TONE[tone]} className={cn("gap-1.5 font-medium", tone === "muted" && "text-muted-foreground")}>
           <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateToneDotClass(tone))} />
           <span>{formatActiveState(job.state)}</span>
-        </span>
+        </Badge>
       </td>
-      <td className="max-w-48 truncate py-2.5 pr-3" title={job.agent || undefined}>
+      <td className="max-w-48 truncate py-1 pr-3" title={job.agent || undefined}>
         {job.agent || "-"}
       </td>
-      <td className="py-2.5 pr-3 whitespace-nowrap">{job.target || "-"}</td>
-      <td className="py-2.5 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
-      <td className="py-2.5 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
-      <td className="py-2.5 pr-3">
+      <td className="py-1 pr-3 whitespace-nowrap">{job.target || "-"}</td>
+      <td className="py-1 pr-3 whitespace-nowrap">{formatReasoning(job.effective_reasoning)}</td>
+      <td className="py-1 pr-3 tabular-nums whitespace-nowrap">{elapsed}</td>
+      <td className="py-1 pr-3">
         {job.steps ? (
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="shrink-0 tabular-nums font-medium">
@@ -195,7 +169,7 @@ function ActiveJobRow({ job, nowMs, offsetMs, onNavigate }: { job: OverviewActiv
           <span className="text-muted-foreground">-</span>
         )}
       </td>
-      <td className="py-2.5 tabular-nums whitespace-nowrap">
+      <td className="py-1 tabular-nums whitespace-nowrap">
         <span className="inline-flex items-center gap-1.5">
           <span>{left}</span>
           {nearTimeout && (
@@ -310,25 +284,17 @@ function groupActiveJobs(snapshots: readonly CoordinatorProgress[], active: read
 
 const ACTION_LINK = "inline-flex items-center gap-0.5 text-sm font-medium text-primary underline-offset-4 hover:underline active:scale-[0.97] motion-reduce:active:scale-100";
 
-function InAppLink({ href, onNavigate, className, children }: { href: string; onNavigate: (path: string) => void; className?: string; children: React.ReactNode }) {
-  return (
-    <a href={href} onClick={(e) => handleLinkClick(e, href, onNavigate)} className={className ?? ACTION_LINK}>
-      {children}
-    </a>
-  );
-}
-
 /** Open console, and Open board when exactly one unfinished board belongs to the plan's repository. */
 function PlanLinks({ snapshot, boards, onNavigate }: { snapshot: CoordinatorProgress; boards: BoardSummary[] | null; onNavigate: (path: string) => void }) {
   const board = planBoard(boards, snapshot);
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-      <InAppLink href={planConsolePath(snapshot)} onNavigate={onNavigate}>
+      <InAppLink href={planConsolePath(snapshot)} onNavigate={onNavigate} className={ACTION_LINK}>
         Open console <span className="sr-only">for {snapshot.title}</span>
         <ChevronRight aria-hidden="true" className="size-4" />
       </InAppLink>
       {board && (
-        <InAppLink href={boardPath(board.id)} onNavigate={onNavigate}>
+        <InAppLink href={boardPath(board.id)} onNavigate={onNavigate} className={ACTION_LINK}>
           Open board <span className="sr-only">{board.slug}</span>
           <ChevronRight aria-hidden="true" className="size-4" />
         </InAppLink>
@@ -380,7 +346,7 @@ function NowRunningCard({
   };
 
   return (
-    <section aria-labelledby="now-running-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
+    <section aria-labelledby="now-running-heading" className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
         <h2 id="now-running-heading" className="text-lg font-semibold tracking-tight">
           Now running
@@ -447,31 +413,24 @@ function NowRunningCard({
   );
 }
 
-type AttentionItem =
-  | { kind: "session"; ask: SessionAsk }
-  | { kind: "question"; job: OverviewActiveJob }
-  | { kind: "timeout"; job: OverviewActiveJob }
-  | { kind: "failure"; job: OverviewFailureJob };
-
 const WORKER_CLOSE_HINT = "The question times out at this time if nobody answers it.";
+
+const SECTION_HEADING = "text-lg font-semibold tracking-tight";
 
 /** The failure kind and the first error line, or "Cause unknown" when the server reports neither. */
 function FailureCause({ kind, errorHead }: { kind: string | null; errorHead: string | null | undefined }) {
-  if (!kind && !errorHead) return <p className="text-foreground">Cause unknown</p>;
+  if (!kind && !errorHead) return <span className="min-w-0 flex-1 truncate">Cause unknown</span>;
   return (
-    <p className="break-words text-foreground">
+    <span className="min-w-0 flex-1 truncate" title={errorHead ?? undefined}>
       <span className="font-medium">Cause:</span> {kind && <span className="rounded bg-destructive/12 px-1.5 py-0.5 text-xs font-semibold text-error-foreground">{kind}</span>}
       {kind && errorHead ? " " : null}
-      {errorHead && <span className="[overflow-wrap:anywhere]">{errorHead}</span>}
-    </p>
+      {errorHead}
+    </span>
   );
 }
 
-type AttentionJob = Pick<OverviewActiveJob, "id" | "agent" | "target" | "title">;
-
-/** One job in Needs attention: status, agent, title, age, details such as the question or cause, and a Details link. */
-function AttentionJobItem({
-  tone,
+/** One job that waits for the user: status, agent, title, age, the question or time left, and a Details link. */
+function WaitingJobItem({
   status,
   job,
   age,
@@ -479,26 +438,25 @@ function AttentionJobItem({
   children,
   onNavigate,
 }: {
-  tone: "warning" | "destructive";
   status: string;
-  job: AttentionJob;
+  job: OverviewActiveJob;
   age: string;
   aside?: React.ReactNode;
   children?: React.ReactNode;
   onNavigate: (path: string) => void;
 }) {
-  const href = jobPath(job.id);
+  const root = job.repo_root || job.project_root;
   return (
-    <li
-      className={cn(
-        "flex flex-col gap-1.5 rounded-md p-3 text-sm ring-1",
-        tone === "warning" ? "bg-warning-surface text-warning-foreground ring-warning/25" : "bg-error-surface text-error-foreground ring-destructive/20",
-      )}
-    >
+    <li className="flex max-w-[720px] flex-col gap-1.5 rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="flex min-w-0 flex-wrap items-center gap-x-2">
           <span className="text-xs font-semibold uppercase tracking-wide">{status}</span>
           <span className="min-w-0 break-all font-medium text-foreground">{job.agent || "Agent not set"}</span>
+          {root && (
+            <span title={root} className="truncate font-mono text-xs">
+              {pathFolderName(root)}
+            </span>
+          )}
         </span>
         {aside}
       </div>
@@ -509,7 +467,7 @@ function AttentionJobItem({
           <span className="font-mono [overflow-wrap:anywhere]">{job.id}</span>
           {job.target ? ` · ${job.target}` : ""} · <span className="tabular-nums">{age}</span>
         </span>
-        <InAppLink href={href} onNavigate={onNavigate}>
+        <InAppLink href={jobPath(job.id)} onNavigate={onNavigate} className={ACTION_LINK}>
           Details <span className="sr-only">for job {job.id}</span>
           <ChevronRight aria-hidden="true" className="size-4" />
         </InAppLink>
@@ -518,20 +476,13 @@ function AttentionJobItem({
   );
 }
 
-/** A job groups under its main repository, so worktrees join it. A session joins the project that holds its folder. */
-function attentionPath(item: AttentionItem): AttentionPath {
-  if (item.kind === "session") return { path: item.ask.cwd, nest: true };
-  return { path: item.job.repo_root || item.job.project_root };
-}
-
-function NeedsAttentionCard({
+/** Asks, job questions, and near timeouts in the order of `attentionItems`, which also gives the sidebar count. */
+function WaitingSection({
   overview,
   loading,
   error,
-  questionJobs,
   sessionAsks,
   onAnswerSessionAsk,
-  nearTimeoutJobs,
   nowMs,
   offsetMs,
   onNavigate,
@@ -539,10 +490,8 @@ function NeedsAttentionCard({
   overview: Overview | null;
   loading: boolean;
   error: string | null;
-  questionJobs: OverviewActiveJob[];
   sessionAsks: SessionAsk[];
   onAnswerSessionAsk: (id: string, body: Parameters<typeof AnswerSessionAsk>[1]) => Promise<unknown>;
-  nearTimeoutJobs: OverviewActiveJob[];
   nowMs: number;
   offsetMs: number;
   onNavigate: (path: string) => void;
@@ -550,23 +499,18 @@ function NeedsAttentionCard({
   const [answeredElsewhere, setAnsweredElsewhere] = useState<string[]>([]);
   const missingAnsweredAsks = answeredElsewhere.filter((id) => !sessionAsks.some((ask) => ask.id === id));
   const hasData = overview !== null;
-  const failuresCount = overview?.recent_failures.count ?? 0;
-  const failureJobs = overview?.recent_failures.jobs ?? [];
-  const isEmpty = hasData && questionJobs.length === 0 && sessionAsks.length === 0 && missingAnsweredAsks.length === 0 && nearTimeoutJobs.length === 0 && failuresCount === 0;
-  const items: AttentionItem[] = [
-    ...sessionAsks.map((ask) => ({ kind: "session" as const, ask })),
-    ...questionJobs.map((job) => ({ kind: "question" as const, job })),
-    ...nearTimeoutJobs.map((job) => ({ kind: "timeout" as const, job })),
-    ...failureJobs.map((job) => ({ kind: "failure" as const, job })),
-  ];
-  const groups = groupAttention(items, attentionPath);
+  const active = overview?.active ?? [];
+  const items = attentionItems(sessionAsks, active, nowMs + offsetMs);
+  const isEmpty = items.length === 0 && missingAnsweredAsks.length === 0;
+  const asksById = new Map(sessionAsks.map((ask) => [`ask:${ask.id}`, ask]));
+  const jobsById = new Map<string, OverviewActiveJob>(active.flatMap((job) => [[`question:${job.id}`, job] as const, [`timeout:${job.id}`, job] as const]));
   const closesIn = (deadlineAt: string | null | undefined) => closesInText(timeLeftMs(deadlineAt, nowMs, offsetMs));
 
   const renderItem = (item: AttentionItem) => {
-    if (item.kind === "session") {
-      const { ask } = item;
+    const ask = asksById.get(item.id);
+    if (ask) {
       return (
-        <li key={`session-ask-${ask.id}`}>
+        <li key={item.id}>
           <SessionAskCard
             ask={ask}
             closesIn={closesIn(ask.deadline_at)}
@@ -582,205 +526,181 @@ function NeedsAttentionCard({
         </li>
       );
     }
-    const { job } = item;
-    const age =
-      item.kind === "failure"
-        ? `Finished ${formatRelativeFromServer(item.job.finished_at, nowMs, offsetMs)}`
-        : item.job.started_at
-          ? `Started ${formatRelativeFromServer(item.job.started_at, nowMs, offsetMs)}`
-          : `Created ${formatRelativeFromServer(item.job.created_at, nowMs, offsetMs)}`;
-    if (item.kind === "question") {
-      const closes = closesIn(item.job.pending_question?.expires_at);
-      return (
-        <AttentionJobItem
-          key={`question-${job.id}`}
-          tone="warning"
-          status="Pending question"
-          job={job}
-          age={age}
-          aside={
-            closes ? (
-              <span title={WORKER_CLOSE_HINT} className="shrink-0 text-sm font-medium tabular-nums">
-                {closes}
-              </span>
-            ) : null
-          }
-          onNavigate={onNavigate}
-        >
-          <p className="line-clamp-3 break-words font-medium text-foreground">{item.job.pending_question?.text}</p>
-        </AttentionJobItem>
-      );
-    }
+    const job = jobsById.get(item.id);
+    if (!job) return null;
+    const age = job.started_at ? `Started ${formatRelativeFromServer(job.started_at, nowMs, offsetMs)}` : `Created ${formatRelativeFromServer(job.created_at, nowMs, offsetMs)}`;
     if (item.kind === "timeout") {
-      const left = formatDurationCompact(timeLeftMs(item.job.deadline_at, nowMs, offsetMs));
       return (
-        <AttentionJobItem
-          key={`timeout-${job.id}`}
-          tone="warning"
+        <WaitingJobItem
+          key={item.id}
           status="Near timeout"
           job={job}
           age={age}
-          aside={<span className="shrink-0 font-semibold tabular-nums">{left} left</span>}
+          aside={<span className="shrink-0 font-semibold tabular-nums">{formatDurationCompact(timeLeftMs(job.deadline_at, nowMs, offsetMs))} left</span>}
           onNavigate={onNavigate}
         />
       );
     }
-    const failure = item.job;
+    const closes = closesIn(item.deadlineAt);
     return (
-      <AttentionJobItem key={`failure-${failure.id}`} tone="destructive" status="Failed" job={failure} age={age} onNavigate={onNavigate}>
-        <FailureCause kind={failure.failure_kind} errorHead={failure.error_head} />
-      </AttentionJobItem>
+      <WaitingJobItem
+        key={item.id}
+        status="Pending question"
+        job={job}
+        age={age}
+        aside={
+          closes ? (
+            <span title={WORKER_CLOSE_HINT} className="shrink-0 text-sm font-medium tabular-nums">
+              {closes}
+            </span>
+          ) : null
+        }
+        onNavigate={onNavigate}
+      >
+        <p className="line-clamp-3 break-words font-medium text-foreground">{job.pending_question?.text}</p>
+      </WaitingJobItem>
     );
   };
 
+  const collapsed = hasData && isEmpty && !error;
   return (
-    <section aria-labelledby="needs-attention-heading" className="flex flex-col gap-3 rounded-lg bg-card p-5 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="needs-attention-heading" className="text-lg font-semibold tracking-tight">
-          Needs attention
-        </h2>
-        {failuresCount > 0 && (
-          <a
-            href="/dashboard/jobs?state=failed"
-            onClick={(e) => handleLinkClick(e, "/dashboard/jobs?state=failed", onNavigate)}
-            className="text-sm font-medium text-error-foreground hover:underline tabular-nums active:scale-[0.97] motion-reduce:active:scale-100"
-          >
-            {count(failuresCount)} failed in last 24h
-          </a>
-        )}
-      </div>
+    <section aria-labelledby="waiting-heading" className={collapsed ? "flex flex-wrap items-baseline gap-x-3" : "flex flex-col gap-2"}>
+      <h2 id="waiting-heading" className={SECTION_HEADING}>
+        Waiting for you
+      </h2>
       <CardError error={error} hasData={hasData} />
       {loading && !hasData && (
         <p role="status" className="text-sm text-muted-foreground">
           Loading attention items…
         </p>
       )}
-      {isEmpty && <p className="text-sm text-muted-foreground">Nothing needs you.</p>}
-      {((hasData && !isEmpty) || sessionAsks.length > 0 || missingAnsweredAsks.length > 0) && (
-        <div className="flex flex-col gap-4">
-          {missingAnsweredAsks.length > 0 && (
-            <ul className="flex flex-col gap-2">
-              {missingAnsweredAsks.map((id) => (
-                <li key={`answered-session-ask-${id}`} role="status" className="rounded-md bg-warning-surface p-3 text-sm font-medium text-foreground ring-1 ring-warning/25">
-                  Answered elsewhere
-                </li>
-              ))}
-            </ul>
-          )}
-          {groups.map((group) => {
-            const label = group.root ? pathFolderName(group.root) : "Other";
-            return (
-              <div key={group.root === null ? "other" : `project-${normalizePathCompare(group.root)}`} className="flex flex-col gap-2">
-                <h3 className="flex items-center justify-between gap-2 text-sm font-semibold text-foreground">
-                  <span title={group.root ?? "Items without a project path"} className="truncate font-mono">
-                    {label}
-                  </span>
-                  <span className="shrink-0 tabular-nums">
-                    {count(group.items.length)}
-                    <span className="sr-only"> items</span>
-                  </span>
-                </h3>
-                <ul aria-label={`${label} items`} className="flex flex-col gap-2">
-                  {group.items.map((item) => renderItem(item))}
-                </ul>
-              </div>
-            );
-          })}
-        </div>
+      {hasData && isEmpty && <p className="text-sm text-muted-foreground">Nothing waits for you.</p>}
+      {missingAnsweredAsks.length > 0 && (
+        <ul className="flex max-w-[720px] flex-col gap-2">
+          {missingAnsweredAsks.map((id) => (
+            <li key={`answered-session-ask-${id}`} role="status" className="rounded-md bg-warning-surface p-3 text-sm font-medium text-foreground ring-1 ring-warning/25">
+              Answered elsewhere
+            </li>
+          ))}
+        </ul>
+      )}
+      {items.length > 0 && (
+        <ul aria-label="Waiting items" className="flex flex-col gap-2">
+          {items.map(renderItem)}
+        </ul>
       )}
     </section>
   );
 }
 
-type SummaryItemProps = { label: string; value: string; tone?: "destructive" | "warning"; children?: React.ReactNode };
+const FAILURE_ROW_LIMIT = 3;
+const FAILED_PATH = "/dashboard/jobs?state=failed";
 
-function SummaryItem({ label, value, tone, children }: SummaryItemProps) {
+function RecentFailuresSection({
+  overview,
+  loading,
+  error,
+  nowMs,
+  offsetMs,
+  onNavigate,
+}: {
+  overview: Overview | null;
+  loading: boolean;
+  error: string | null;
+  nowMs: number;
+  offsetMs: number;
+  onNavigate: (path: string) => void;
+}) {
+  const hasData = overview !== null;
+  const total = overview?.recent_failures.count ?? 0;
+  const jobs = overview?.recent_failures.jobs.slice(0, FAILURE_ROW_LIMIT) ?? [];
+  const none = hasData && total === 0 && jobs.length === 0;
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-4 shadow-card">
-      <dt className="text-sm font-medium text-muted-foreground">{label}</dt>
-      <dd
-        className={cn("text-2xl font-semibold tabular-nums", tone === "destructive" ? "text-error-foreground" : tone === "warning" ? "text-warning-foreground" : "text-foreground")}
-      >
-        {value}
-      </dd>
-      {children && <dd className="min-w-0 text-sm break-words text-foreground">{children}</dd>}
+    <section aria-labelledby="failures-heading" className={none && !error ? "flex flex-wrap items-baseline gap-x-3" : "flex flex-col gap-2"}>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 id="failures-heading" className={SECTION_HEADING}>
+          Recent failures
+        </h2>
+        {total > 0 && (
+          <InAppLink href={FAILED_PATH} onNavigate={onNavigate} className="text-sm font-medium text-error-foreground tabular-nums hover:underline">
+            {count(total)} failed in last 24h
+          </InAppLink>
+        )}
+      </div>
+      <CardError error={error} hasData={hasData} />
+      {loading && !hasData && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading failures…
+        </p>
+      )}
+      {none && <p className="text-sm text-muted-foreground">No failures in the last 24 hours.</p>}
+      {jobs.length > 0 && (
+        <ul className="flex flex-col divide-y divide-border rounded-lg bg-card px-3 shadow-card">
+          {jobs.map((job) => (
+            <li key={job.id} className="flex h-9 min-w-0 items-center gap-3 text-sm">
+              {job.title && (
+                <span title={job.title} className="min-w-0 max-w-[30%] truncate font-medium">
+                  {job.title}
+                </span>
+              )}
+              <span title={job.id} className="min-w-0 max-w-[20%] truncate font-mono text-xs">
+                {job.id}
+              </span>
+              <span className="shrink-0 text-muted-foreground max-md:hidden">
+                {job.agent || "Agent not set"}
+                {job.target ? ` · ${job.target}` : ""}
+              </span>
+              <FailureCause kind={job.failure_kind} errorHead={job.error_head} />
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums max-sm:hidden">Finished {formatRelativeFromServer(job.finished_at, nowMs, offsetMs)}</span>
+              <InAppLink href={jobPath(job.id)} onNavigate={onNavigate} className={cn(ACTION_LINK, "shrink-0")}>
+                Details <span className="sr-only">for job {job.id}</span>
+                <ChevronRight aria-hidden="true" className="size-4" />
+              </InAppLink>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function CountItem({ label, value, tone, children }: { label: string; value: string; tone?: "destructive"; children?: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-1.5 whitespace-nowrap">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className={cn("font-semibold tabular-nums", tone ? "text-error-foreground" : "text-foreground")}>{value}</dd>
+      {children && <dd>{children}</dd>}
     </div>
   );
 }
 
-/** Running plans, failures in the last 24 hours, and boards that are not done, with an explicit state when data is missing. */
-function SummaryStrip({
+/** Running plans, failures in the last 24 hours, and boards that are not done, on one line. */
+function CountsLine({
   overview,
   overviewLoading,
   boards,
   boardsLoading,
-  onNavigate,
 }: {
   overview: Overview | null;
   overviewLoading: boolean;
   boards: BoardSummary[] | null;
   boardsLoading?: boolean;
-  onNavigate: (path: string) => void;
 }) {
-  const missing = (loading: boolean | undefined) => (loading ? "Loading…" : "Not available");
-  const runningPlans = (overview?.coordinator_progress ?? []).filter((snapshot) => snapshot.finished_at === null);
-  const firstPlan = runningPlans[0];
-  const firstStep = firstPlan ? currentPlanStep(firstPlan.steps) : null;
+  const missing = (loading: boolean | undefined) => (loading ? "Loading…" : "Unknown");
+  const runningPlans = (overview?.coordinator_progress ?? []).filter((snapshot) => snapshot.finished_at === null).length;
   const failures = overview?.recent_failures.count ?? 0;
-  const openBoards = (boards ?? []).filter((board) => !isBoardDone(board.status)).length;
-  const statusCounts = boardStatusCounts(boards ?? []);
   const blocked = (boards ?? []).filter((board) => isBoardBlocked(board.status)).length;
 
   return (
     <section aria-label="Summary">
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <SummaryItem label="Running plans" value={overview ? count(runningPlans.length) : "Unknown"}>
-          {!overview ? (
-            missing(overviewLoading)
-          ) : firstPlan ? (
-            <>
-              <span className="block truncate font-medium" title={firstPlan.title}>
-                {firstPlan.title}
-              </span>
-              <span className="text-muted-foreground">Current step: </span>
-              <span className="font-medium">{firstStep ? firstStep.title : "None"}</span>
-            </>
-          ) : (
-            "No plan is running."
+      <dl className="flex min-h-8 flex-wrap items-center gap-x-4 text-sm">
+        <CountItem label="Running plans" value={overview ? count(runningPlans) : missing(overviewLoading)} />
+        <CountItem label="Errors in 24 h" value={overview ? count(failures) : missing(overviewLoading)} tone={failures > 0 ? "destructive" : undefined} />
+        <CountItem label="Active boards" value={boards ? count(openBoards(boards).length) : missing(boardsLoading)}>
+          {blocked > 0 && (
+            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-xs font-medium text-warning-foreground ring-1 ring-warning/40">{count(blocked)} blocked</span>
           )}
-        </SummaryItem>
-        <SummaryItem label="Errors in the last 24 hours" value={overview ? count(failures) : "Unknown"} tone={failures > 0 ? "destructive" : undefined}>
-          {!overview ? (
-            missing(overviewLoading)
-          ) : (
-            <InAppLink href="/dashboard/jobs?state=failed" onNavigate={onNavigate}>
-              View failed jobs
-              <ChevronRight aria-hidden="true" className="size-4" />
-            </InAppLink>
-          )}
-        </SummaryItem>
-        <SummaryItem label="Active boards" value={boards ? count(openBoards) : "Unknown"}>
-          {!boards ? (
-            missing(boardsLoading)
-          ) : statusCounts.length === 0 ? (
-            "No boards yet."
-          ) : (
-            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              {statusCounts.map(({ status, count: n }) => (
-                <span
-                  key={status}
-                  className={cn(
-                    "rounded px-1.5 py-0.5 text-sm font-medium tabular-nums",
-                    isBoardBlocked(status) ? "bg-warning-surface text-warning-foreground ring-1 ring-warning/40" : "bg-muted text-foreground",
-                  )}
-                >
-                  {count(n)} {status.toLowerCase()}
-                </span>
-              ))}
-              {blocked > 0 && <span className="sr-only">Warning: {count(blocked)} blocked.</span>}
-            </span>
-          )}
-        </SummaryItem>
+        </CountItem>
       </dl>
     </section>
   );
@@ -807,40 +727,35 @@ export function OverviewView({
   const nowMs = useNow(hasActive || hasLiveRun || sessionAsks.length > 0, overrideNowMs);
   const offsetMs = overview ? serverClockOffsetMs(overview.now, overviewFetchedAt ?? nowMs) : 0;
 
-  const active = overview?.active ?? [];
-  const questionJobs = active.filter((job) => job.pending_question !== null);
-  const nearTimeoutJobs = active.filter((job) => isNearTimeout(job, nowMs, offsetMs));
-
   return (
-    <main className="mx-auto flex max-w-[1600px] flex-col gap-6 p-4 sm:p-6">
+    <main className="mx-auto flex w-full max-w-[1200px] flex-col gap-6 p-4 sm:p-6">
       <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
 
-      <SummaryStrip overview={overview} overviewLoading={overviewLoading} boards={boards} boardsLoading={boardsLoading} onNavigate={onNavigate} />
+      <CountsLine overview={overview} overviewLoading={overviewLoading} boards={boards} boardsLoading={boardsLoading} />
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <NowRunningCard
-          overview={overview}
-          loading={overviewLoading}
-          error={overviewError}
-          boards={boards}
-          nowMs={nowMs}
-          offsetMs={offsetMs}
-          onNavigate={onNavigate}
-          onCloseProgress={onCloseProgress}
-        />
-        <NeedsAttentionCard
-          overview={overview}
-          loading={overviewLoading}
-          error={overviewError}
-          questionJobs={questionJobs}
-          sessionAsks={sessionAsks}
-          onAnswerSessionAsk={(id, body) => answerAsk({ id, body })}
-          nearTimeoutJobs={nearTimeoutJobs}
-          nowMs={nowMs}
-          offsetMs={offsetMs}
-          onNavigate={onNavigate}
-        />
-      </div>
+      <WaitingSection
+        overview={overview}
+        loading={overviewLoading}
+        error={overviewError}
+        sessionAsks={sessionAsks}
+        onAnswerSessionAsk={(id, body) => answerAsk({ id, body })}
+        nowMs={nowMs}
+        offsetMs={offsetMs}
+        onNavigate={onNavigate}
+      />
+
+      <RecentFailuresSection overview={overview} loading={overviewLoading} error={overviewError} nowMs={nowMs} offsetMs={offsetMs} onNavigate={onNavigate} />
+
+      <NowRunningCard
+        overview={overview}
+        loading={overviewLoading}
+        error={overviewError}
+        boards={boards}
+        nowMs={nowMs}
+        offsetMs={offsetMs}
+        onNavigate={onNavigate}
+        onCloseProgress={onCloseProgress}
+      />
 
       <BoardList boards={boards} loading={boardsLoading} error={boardsError} headingLevel={2} onNavigate={onNavigate} />
     </main>

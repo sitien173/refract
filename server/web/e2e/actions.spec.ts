@@ -123,7 +123,7 @@ test("dismiss hides a failed job, Show dismissed shows it with Undismiss, and a 
   });
 
   const listNav = page.getByRole("navigation", { name: "Jobs" });
-  const jobRow = listNav.getByRole("button", { name: /failed-row-s/ });
+  const jobRow = listNav.getByRole("button", { name: /consult · e2e-dism/ });
 
   await page.goto("/dashboard/jobs/e2e-dismiss-failed");
   await expect(openedJob(page, "e2e-dismiss-failed")).toBeVisible();
@@ -159,10 +159,8 @@ test("dismiss and undismiss persist against the server for a cancelled job", asy
   const jobId = await submitJob(request, "E2E_MODE=block\nE2E dismissable cancelled job");
   try {
     await expect.poll(() => jobState(request, jobId), { timeout: 20_000 }).toBe("running");
-    const detailResp = await request.get(`/dashboard/api/jobs/${encodeURIComponent(jobId)}`);
-    const { session } = (await detailResp.json()) as { session: string };
     const listNav = page.getByRole("navigation", { name: "Jobs" });
-    const jobRow = listNav.getByRole("button", { name: new RegExp(session) });
+    const jobRow = listNav.locator(`[data-job-id="${jobId}"]`);
 
     await page.goto(`/dashboard/jobs/${encodeURIComponent(jobId)}`);
     await expect(openedJob(page, jobId)).toBeVisible();

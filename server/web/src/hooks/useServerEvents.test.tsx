@@ -62,6 +62,12 @@ describe("useServerEvents", () => {
     expect(keys(invalidate)).toEqual([["session-asks"]]);
   });
 
+  it("refreshes the attention and job queries for a question event", () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "job-1", kind: "question" }));
+    expect(keys(invalidate)).toEqual([["attention"], ["job", "job-1"], ["jobs"], ["overview"]]);
+  });
+
   it("refreshes only the boards queries for a board event", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "board" }));
@@ -91,12 +97,12 @@ describe("useServerEvents", () => {
   it("invalidates job, job list, overview, and session-asks queries immediately on resync and nothing later", async () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "resync" }));
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"]]);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"]]);
   });
 
   it("invalidates only overview on progress events without invalidating job or jobs", () => {
@@ -150,7 +156,7 @@ describe("useServerEvents", () => {
 
     invalidate.mockClear();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"]]);
   });
 
   it("leaves a connecting stream to the browser's own reconnect", async () => {
@@ -170,7 +176,7 @@ describe("useServerEvents", () => {
   it("refetches job and overview queries on the first open, since queries may have read before the stream opened", () => {
     const { invalidate, source } = setup();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"]]);
   });
 
   describe("while the first read of a job is in progress", () => {

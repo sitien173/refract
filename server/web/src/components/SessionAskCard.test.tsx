@@ -182,4 +182,10 @@ describe("SessionAskCard", () => {
     expect(screen.getByText("[link](http://x)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: /<i>one<\/i>/ }));
   });
+
+  it("is at most 720 px wide and titles itself one level below the section heading", () => {
+    render(<SessionAskCard ask={makeAsk()} onSubmit={vi.fn()} />);
+    expect(screen.getByRole("article")).toHaveClass("max-w-[720px]");
+    expect(screen.getByRole("heading", { level: 3, name: "Session question" })).toBeInTheDocument();
+  });
 });

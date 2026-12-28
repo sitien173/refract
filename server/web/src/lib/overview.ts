@@ -78,49 +78,6 @@ export function closesInText(msLeft: number | null): string | null {
   return msLeft <= 0 ? "closing" : `closes in ${formatDurationCompact(msLeft)}`;
 }
 
-export type AttentionPath = { path: string | null | undefined; nest?: boolean };
-export type AttentionGroup<T> = { root: string | null; items: T[] };
-
-/**
- * Groups items by project path and keeps their order. The groups come in the order of their first item, and the group without a path comes last.
- * An item with `nest` joins the deepest group whose path holds its own path, so a session in a subfolder joins its project.
- */
-export function groupAttention<T>(items: readonly T[], pathOf: (item: T) => AttentionPath): AttentionGroup<T>[] {
-  const roots = new Map<string, string>();
-  for (const item of items) {
-    const { path, nest } = pathOf(item);
-    if (!path || nest) continue;
-    const key = normalizePathCompare(path);
-    if (!roots.has(key)) roots.set(key, path);
-  }
-  const keyOf = ({ path, nest }: AttentionPath): string | null => {
-    if (!path) return null;
-    const key = normalizePathCompare(path);
-    if (nest) {
-      let best: string | null = null;
-      for (const root of roots.keys()) {
-        const holds = key === root || key.startsWith(root.endsWith("/") ? root : `${root}/`);
-        if (holds && (best === null || root.length > best.length)) best = root;
-      }
-      if (best !== null) return best;
-      if (!roots.has(key)) roots.set(key, path);
-    }
-    return key;
-  };
-  const groups = new Map<string | null, AttentionGroup<T>>();
-  for (const item of items) {
-    const key = keyOf(pathOf(item));
-    let group = groups.get(key);
-    if (!group) {
-      group = { root: key === null ? null : (roots.get(key) ?? key), items: [] };
-      groups.set(key, group);
-    }
-    group.items.push(item);
-  }
-  const list = [...groups.values()];
-  return [...list.filter((group) => group.root !== null), ...list.filter((group) => group.root === null)];
-}
-
 /** The step a plan works on: the first `in_progress` step, else the first `failed` step, else the first `pending` step, else null. */
 export function currentPlanStep(steps: readonly Step[]): Step | null {
   for (const status of ["in_progress", "failed", "pending"] as const) {
@@ -162,22 +119,6 @@ export function planBoard(boards: readonly BoardSummary[] | null | undefined, sn
   const roots = new Set([snapshot.repo_root, snapshot.main_repo_root].filter((root): root is string => Boolean(root)).map(normalizePathCompare));
   const matches = (boards ?? []).filter((board) => board.project && roots.has(normalizePathCompare(board.project)) && !isBoardDone(board.status));
   return matches.length === 1 ? matches[0] : null;
-}
-
-const BOARD_STATUS_ORDER = ["ACTIVE", "BLOCKED", "DONE"];
-
-/** Board counts by status: ACTIVE, BLOCKED, and DONE first, then any other status in name order. Statuses compare without case. */
-export function boardStatusCounts(boards: readonly BoardSummary[]): { status: string; count: number }[] {
-  const counts = new Map<string, number>();
-  for (const board of boards) {
-    const status = board.status.toUpperCase();
-    counts.set(status, (counts.get(status) ?? 0) + 1);
-  }
-  const rank = (status: string) => {
-    const index = BOARD_STATUS_ORDER.indexOf(status);
-    return index < 0 ? BOARD_STATUS_ORDER.length : index;
-  };
-  return [...counts].map(([status, count]) => ({ status, count })).sort((a, b) => rank(a.status) - rank(b.status) || a.status.localeCompare(b.status));
 }
 
 /** "Active" for "ACTIVE": a board status in sentence case. */

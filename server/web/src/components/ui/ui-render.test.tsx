@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { InAppLink } from "../InAppLink";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from "./alert-dialog";
+import { Badge } from "./badge";
 import { Button } from "./button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "./dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select";
@@ -154,4 +156,59 @@ it("renders tabs with tablist, tab, and tabpanel roles and switches on click", (
   fireEvent.click(screen.getByRole("tab", { name: "Beta" }));
   expect(screen.getByRole("tab", { name: "Beta" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("tabpanel")).toHaveTextContent("Beta body");
+});
+
+it.each([
+  ["neutral", "bg-muted text-foreground"],
+  ["running", "bg-primary/12 text-primary"],
+  ["success", "bg-success/12 text-success"],
+  ["warning", "bg-warning-surface text-warning-foreground"],
+  ["error", "bg-error-surface text-error-foreground"],
+] as const)("paints a %s badge", (tone, classes) => {
+  render(<Badge tone={tone}>Word</Badge>);
+  expect(screen.getByText("Word")).toHaveClass("rounded-full", "text-xs", ...classes.split(" "));
+});
+
+it("lets a badge class override the default weight", () => {
+  render(
+    <Badge tone="neutral" className="font-medium">
+      Word
+    </Badge>,
+  );
+  expect(screen.getByText("Word")).toHaveClass("font-medium");
+  expect(screen.getByText("Word")).not.toHaveClass("font-semibold");
+});
+
+it("fills the default button with the foreground color, not the accent", () => {
+  render(<Button>Go</Button>);
+  expect(screen.getByRole("button", { name: "Go" })).toHaveClass("bg-foreground", "text-background");
+  expect(screen.getByRole("button", { name: "Go" })).not.toHaveClass("bg-primary");
+});
+
+it("navigates in the app on a plain click and leaves modified clicks to the browser", () => {
+  const onNavigate = vi.fn();
+  render(
+    <InAppLink href="/dashboard/jobs" onNavigate={onNavigate} aria-label="All jobs">
+      Jobs
+    </InAppLink>,
+  );
+  const link = screen.getByRole("link", { name: "All jobs" });
+  expect(link).toHaveAttribute("href", "/dashboard/jobs");
+  expect(link).toHaveClass("underline-offset-4");
+  expect(fireEvent.click(link)).toBe(false);
+  expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs");
+
+  onNavigate.mockClear();
+  // jsdom cannot open a new tab, so the test stops the default action after reading it.
+  let prevented = true;
+  const read = (event: Event) => {
+    prevented = event.defaultPrevented;
+    event.preventDefault();
+  };
+  for (const modifier of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    document.addEventListener("click", read, { once: true });
+    fireEvent.click(link, modifier);
+    expect(prevented).toBe(false);
+  }
+  expect(onNavigate).not.toHaveBeenCalled();
 });

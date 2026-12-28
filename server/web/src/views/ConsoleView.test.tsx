@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConsoleView, type ConsoleViewProps } from "./ConsoleView";
 
@@ -111,4 +111,42 @@ it("shows only the job detail and an All jobs button on a narrow screen with a s
   expect(screen.getByRole("status", { name: "Announcements" })).toHaveTextContent("Retry started");
   fireEvent.click(screen.getByRole("button", { name: "All jobs" }));
   expect(onBack).toHaveBeenCalledTimes(1);
+});
+
+it("splits at 768 px and saves the split size", () => {
+  const queries: string[] = [];
+  vi.stubGlobal("matchMedia", (query: string) => {
+    queries.push(query);
+    return { matches: true, media: query, addEventListener() {}, removeEventListener() {} };
+  });
+  // The library writes only after a layout change, so this checks that it reads the saved layout.
+  const getItem = vi.spyOn(Storage.prototype, "getItem");
+  render(<ConsoleView {...narrowProps} />);
+  expect(queries).toContain("(min-width: 48rem)");
+  expect(getItem).toHaveBeenCalledWith("react-resizable-panels:refract-console-split");
+  getItem.mockRestore();
+});
+
+const job = (id: string, state: string) => ({ id, state, agent: "worker", target: "e2e", title: `Title ${id}`, finished_at: "2026-12-08T09:00:00Z" });
+const overview = (active: unknown[], failures: unknown[]) =>
+  ({ now: "2026-12-08T10:00:00Z", counts: { running: 0, queued: 0 }, active, recent_failures: { since: "2026-12-07T10:00:00Z", count: failures.length, jobs: failures } }) as never;
+
+it("lists at most 5 running jobs and recent failures while no job is selected", () => {
+  const onSelect = vi.fn();
+  const running = Array.from({ length: 7 }, (_, i) => job(`run-${i}`, "running"));
+  render(<ConsoleView {...narrowProps} onSelect={onSelect} overview={overview([...running, job("queued-1", "queued")], [job("fail-1", "failed")])} />);
+
+  const detail = screen.getByRole("region", { name: "Job detail" });
+  expect(detail).toHaveTextContent("Select a job to view its details.");
+  expect(within(within(detail).getByRole("list", { name: "Running jobs" })).getAllByRole("link")).toHaveLength(5);
+  const failed = within(within(detail).getByRole("list", { name: "Recent failures" })).getByRole("link", { name: "Title fail-1" });
+  expect(failed).toHaveAttribute("href", "/dashboard/jobs/fail-1");
+  fireEvent.click(failed);
+  expect(onSelect).toHaveBeenCalledWith("fail-1");
+});
+
+it("shows one line for each empty list", () => {
+  render(<ConsoleView {...narrowProps} overview={overview([], [])} />);
+  expect(screen.getByText("No jobs are running.")).toBeInTheDocument();
+  expect(screen.getByText("No failures in the last 24 hours.")).toBeInTheDocument();
 });

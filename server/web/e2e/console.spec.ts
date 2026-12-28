@@ -839,7 +839,7 @@ test("keeps the Jobs page in a fixed 1280x800 frame where only panel content scr
   await expect.poll(() => transcriptPanel.evaluate((el) => el.scrollTop)).toBe(savedScrollTop);
 
   // On a short viewport with wrapped filters, the panel group keeps its minimum height and the console shell scrolls instead of clipping.
-  await page.setViewportSize({ width: 640, height: 420 });
+  await page.setViewportSize({ width: 800, height: 420 });
   const shortMetrics = await page.evaluate(() => {
     const shell = document.querySelector("#root > div") as HTMLElement | null;
     const panelGroup = document.querySelector("[data-panel-group]") as HTMLElement | null;
@@ -983,14 +983,14 @@ test("visibility switches persist in the URL across reload and reveal dismissed 
 
   await expect(dismissedSwitch).not.toBeChecked();
   await expect(removedSwitch).not.toBeChecked();
-  await expect(nav.getByRole("button", { name: /main-s/ })).toBeVisible();
-  await expect(nav.getByRole("button", { name: /dismissed-s/ })).toHaveCount(0);
+  await expect(nav.getByRole("button", { name: /j-main/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /j-dismis/ })).toHaveCount(0);
   await expect(nav.locator("summary", { hasText: "wt-gone" })).toHaveCount(0);
 
   await dismissedSwitch.click();
   await expect(page).toHaveURL(/[?&]show_dismissed=1/);
   await expect(dismissedSwitch).toBeChecked();
-  await expect(nav.getByRole("button", { name: /dismissed-s/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /j-dismis/ })).toBeVisible();
 
   await removedSwitch.click();
   await expect(page).toHaveURL(/[?&]show_removed=1/);
@@ -1006,13 +1006,54 @@ test("visibility switches persist in the URL across reload and reveal dismissed 
   await expect(page).toHaveURL(/[?&]show_removed=1/);
   await expect(dismissedSwitch).toBeChecked();
   await expect(removedSwitch).toBeChecked();
-  await expect(nav.getByRole("button", { name: /dismissed-s/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /j-dismis/ })).toBeVisible();
   await expect(nav.locator("summary", { hasText: "wt-gone" })).toBeVisible();
 
-  await nav.getByRole("button", { name: /dismissed-s/ }).click();
+  await nav.getByRole("button", { name: /j-dismis/ }).click();
   await expect(openedJob(page, "j-dismissed")).toBeVisible();
 
   await dismissedSwitch.click();
   await expect(page).toHaveURL(/\/dashboard\/jobs\?show_removed=1$/);
   await expect(page.getByText("Select a job to view its details.")).toBeVisible();
+});
+
+test("a job row is 52 px high and the split starts at 768 px", async ({ page }) => {
+  const handle = page.getByRole("separator", { name: "Resize job list and detail" });
+  await page.setViewportSize({ width: 800, height: 700 });
+  await page.goto("/dashboard/jobs");
+  const row = jobButton(page, "e2e-seed-100");
+  await expect(row).toBeVisible();
+  expect((await row.boundingBox())?.height).toBe(52);
+  await expect(handle).toBeVisible();
+
+  await page.setViewportSize({ width: 760, height: 700 });
+  await expect(row).toBeVisible();
+  await expect(handle).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Job detail" })).toHaveCount(0);
+});
+
+test("a dragged split size stays after a reload", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/dashboard/jobs");
+  const handle = page.getByRole("separator", { name: "Resize job list and detail" });
+  await expect(handle).toBeVisible();
+  const before = Number(await handle.getAttribute("aria-valuenow"));
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("the separator has no box");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 160, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await handle.getAttribute("aria-valuenow"))).toBeGreaterThan(before + 5);
+  const dragged = await handle.getAttribute("aria-valuenow");
+  // The library writes the layout after a short delay, so wait for the dragged size.
+  const savedSize = () =>
+    page.evaluate(() => {
+      const saved = JSON.parse(localStorage.getItem("react-resizable-panels:refract-console-split") ?? "{}") as Record<string, { layout: number[] }>;
+      return String(Math.round(Object.values(saved)[0]?.layout[0] ?? 0));
+    });
+  await expect.poll(savedSize).toBe(dragged);
+
+  await page.reload();
+  await expect(handle).toHaveAttribute("aria-valuenow", dragged ?? "");
 });

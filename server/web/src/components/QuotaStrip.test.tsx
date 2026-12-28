@@ -199,3 +199,15 @@ it("shows each phone provider as plain text with no link", () => {
   expect(strip).toHaveTextContent("Claude");
   expect(strip).toHaveTextContent("5h 22% used");
 });
+
+it("stacks the providers as full-width rows in the sidebar", () => {
+  const quotas: Quotas = {
+    probing: false,
+    providers: ["claude", "codex"].map((id) => ({ id, label: id, status: "ok", stale: false, fetched_at: null, hint: null, windows: [] })),
+  };
+  render(<QuotaStrip quotas={quotas} now={NOW} />);
+
+  const strip = screen.getByRole("region", { name: "Quota summary" });
+  expect(strip).toHaveClass("lg:flex-col", "lg:items-stretch");
+  for (const trigger of within(strip).getAllByRole("button")) expect(trigger).toHaveClass("lg:w-full");
+});

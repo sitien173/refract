@@ -4,7 +4,7 @@ import { createEvent, fireEvent, render, screen, within } from "@testing-library
 import { expect, it, vi } from "vitest";
 import { ViewNav } from "./ViewNav";
 
-it("renders a sticky translucent top bar with exactly the Overview and Jobs links and no removed view links", () => {
+it("renders a sticky translucent top bar with the Overview, Jobs, and Boards links and no removed view links", () => {
   render(<ViewNav current="overview" onNavigate={vi.fn()} />);
 
   const header = screen.getByRole("banner");
@@ -12,10 +12,12 @@ it("renders a sticky translucent top bar with exactly the Overview and Jobs link
 
   const nav = within(header).getByRole("navigation", { name: "Views" });
   const links = within(nav).getAllByRole("link");
-  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs"]);
+  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Boards"]);
   expect(links[0]).toHaveAttribute("href", "/dashboard/");
   expect(links[1]).toHaveAttribute("href", "/dashboard/jobs");
-  for (const name of ["Boards", "Insights", "Targets", "Usage", /card/i]) {
+  expect(links[2]).toHaveAttribute("href", "/dashboard/boards");
+  expect(header).toHaveClass("lg:fixed", "lg:left-0", "lg:w-56");
+  for (const name of ["Insights", "Targets", "Usage", /card/i]) {
     expect(within(nav).queryByRole("link", { name })).not.toBeInTheDocument();
   }
 });
@@ -36,7 +38,8 @@ it("marks only the active view link with aria-current and applies pressable acti
   expect(overview).not.toHaveAttribute("aria-current");
 
   rerender(<ViewNav current="boards" onNavigate={vi.fn()} />);
-  expect(overview).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("link", { name: "Boards" })).toHaveAttribute("aria-current", "page");
+  expect(overview).not.toHaveAttribute("aria-current");
   expect(jobs).not.toHaveAttribute("aria-current");
 });
 
@@ -117,4 +120,21 @@ it("shows a Log out button in the header that calls the handler and disables whi
 
   rerender(<ViewNav current="overview" onNavigate={vi.fn()} onLogout={onLogout} loggingOut />);
   expect(screen.getByRole("button", { name: "Log out" })).toBeDisabled();
+});
+
+it("shows the waiting count beside the Overview link and not inside it", () => {
+  const { rerender } = render(<ViewNav current="console" onNavigate={vi.fn()} attentionCount={2} />);
+  const nav = screen.getByRole("navigation", { name: "Views" });
+  expect(
+    within(nav)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toEqual(["Overview", "Jobs", "Boards"]);
+  const count = within(nav).getByText("2");
+  expect(count).toHaveTextContent("2 waiting");
+  expect(within(nav).getByRole("link", { name: "Overview" })).not.toContainElement(count);
+  expect(within(nav).getByRole("link", { name: "Overview" }).compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  rerender(<ViewNav current="console" onNavigate={vi.fn()} attentionCount={0} />);
+  expect(nav).toHaveTextContent(/^OverviewJobsBoards$/);
 });

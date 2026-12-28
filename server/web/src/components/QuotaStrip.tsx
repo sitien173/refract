@@ -152,7 +152,7 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
   }
 
   return (
-    <section aria-label="Quota summary" className="flex flex-wrap items-center gap-2">
+    <section aria-label="Quota summary" className="flex flex-wrap items-center gap-2 lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-1">
       <TooltipProvider>
         {quotas.providers.map((provider) => {
           const peak = headerWindow(provider.windows);
@@ -163,7 +163,11 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
 
           return (
             <Tooltip key={provider.id}>
-              <TooltipTrigger type="button" data-stale={provider.stale ? "true" : undefined} className={triggerClass}>
+              <TooltipTrigger
+                type="button"
+                data-stale={provider.stale ? "true" : undefined}
+                className={cn(triggerClass, "lg:w-full lg:flex-wrap lg:justify-between lg:gap-x-1.5 lg:gap-y-0.5 lg:px-2")}
+              >
                 <span className="font-medium">{provider.label}</span>
                 {peak ? (
                   <>
@@ -171,7 +175,7 @@ export function QuotaStrip({ quotas, loading, error, now }: QuotaStripProps) {
                       value={clampPercent(peak.used_percent)}
                       aria-label={`${provider.label} quota`}
                       aria-valuetext={`${peak.window_minutes === FIVE_HOUR_MINUTES ? "5h " : ""}${formatPercentUsed(peak.used_percent)}${provider.stale ? " (stale)" : ""}`}
-                      className="w-16"
+                      className="w-16 lg:w-8"
                       indicatorClassName={quotaIndicatorClass(peak.used_percent, provider.stale)}
                     />
                     <span className="tabular-nums text-muted-foreground">{`${peak.window_minutes === FIVE_HOUR_MINUTES ? "5h " : ""}${formatPercentUsed(peak.used_percent)}`}</span>

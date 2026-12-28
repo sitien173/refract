@@ -2,7 +2,7 @@ import { vi } from "vitest";
 
 export const mockMotion = ({ reduced = false, transitions = true } = {}) => {
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query.includes("min-width: 40rem") || (reduced && query.includes("reduce")),
+    matches: /min-width: (40|48)rem/.test(query) || (reduced && query.includes("reduce")),
     media: query,
     addEventListener() {},
     removeEventListener() {},

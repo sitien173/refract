@@ -19,14 +19,15 @@ test("overview loads seeded data without fetching jobs, shows only the two panes
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
   await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
 
   const main = page.getByRole("main");
-  await expect(main.getByRole("heading", { level: 2 })).toHaveText(["Now running", "Needs attention", "Boards"]);
+  await expect(main.getByRole("heading", { level: 2 })).toHaveText(["Waiting for you", "Recent failures", "Now running", "Open boards"]);
   await expect(page.getByRole("region", { name: "Now running" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Needs attention" })).toBeVisible();
-  const boards = page.getByRole("region", { name: "Boards", exact: true });
+  await expect(page.getByRole("region", { name: "Waiting for you" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Recent failures" })).toBeVisible();
+  const boards = page.getByRole("region", { name: "Open boards", exact: true });
   await expect(boards.getByRole("link", { name: "e2e-board", exact: true })).toHaveAttribute("href", /\/dashboard\/boards\/[^/]+$/);
   await expect(boards.getByRole("link", { name: "Open board e2e-board" })).toHaveAttribute("href", /\/dashboard\/boards\/[^/]+$/);
   const summary = page.getByRole("region", { name: "Summary", exact: true });
@@ -53,14 +54,14 @@ test("overview loads seeded data without fetching jobs, shows only the two panes
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Filter by state" })).toContainText("failed");
 
-  for (const path of ["/dashboard/unknown-view", "/dashboard/boards", "/dashboard/boards/"]) {
+  for (const path of ["/dashboard/unknown-view"]) {
     await page.goto(path);
     await expect(page).toHaveURL(/\/dashboard\/$/);
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
   }
 });
 
-test("overview surfaces a live pending question under Needs attention and links directly to the job", async ({ page, request }) => {
+test("overview surfaces a live pending question under Waiting for you and links directly to the job", async ({ page, request }) => {
   const question = "Should the overview test proceed?";
   await page.goto("/dashboard/");
   await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
@@ -69,7 +70,7 @@ test("overview surfaces a live pending question under Needs attention and links 
 
   const jobId = await submitJob(request, `E2E_MODE=ask\nE2E_ASK: ${question}`);
   try {
-    const needsAttention = page.getByRole("region", { name: "Needs attention" });
+    const needsAttention = page.getByRole("region", { name: "Waiting for you" });
     const questionItem = needsAttention.getByRole("listitem").filter({ hasText: question });
     await expect(questionItem).toBeVisible({ timeout: 20_000 });
     await expect(questionItem).toContainText("Pending question");
@@ -91,7 +92,7 @@ test("overview surfaces a live pending question under Needs attention and links 
   }
 });
 
-test("Overview skips the job list query, the navigation has 2 links, and back and forward follow the views", async ({ page }) => {
+test("Overview skips the job list query, the navigation has 3 links, and back and forward follow the views", async ({ page }) => {
   const jobListRequests: string[] = [];
   page.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
@@ -105,7 +106,7 @@ test("Overview skips the job list query, the navigation has 2 links, and back an
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
   await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current", "page");
   expect(jobListRequests).toEqual([]);
@@ -126,13 +127,47 @@ test("Overview skips the job list query, the navigation has 2 links, and back an
   await expect(page.getByRole("region", { name: "Job console" })).toBeVisible();
 });
 
+test("a direct load of /dashboard/boards opens the Boards page", async ({ page }) => {
+  await page.goto("/dashboard/boards");
+  await expect(page).toHaveURL(/\/dashboard\/boards$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Boards" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Boards" })).toHaveAttribute("aria-current", "page");
+});
+
+test("the shell is a 224 px left sidebar at 1440 px and a top bar at 900 px", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/dashboard/");
+  const header = page.getByRole("banner");
+  const openBoards = page.getByRole("navigation", { name: "Open boards" });
+  await expect(openBoards.getByRole("link", { name: /^e2e-board/ })).toBeVisible();
+  expect(await header.boundingBox()).toEqual({ x: 0, y: 0, width: 224, height: 900 });
+  expect((await page.getByRole("main").boundingBox())?.x).toBeGreaterThanOrEqual(224);
+  // The sidebar never scrolls sideways, so the quota rows fit inside it.
+  expect(await header.evaluate((el) => [...el.querySelectorAll("*")].every((node) => node.getBoundingClientRect().right <= 224))).toBe(true);
+
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect(openBoards).toBeHidden();
+  const bar = await header.boundingBox();
+  expect(bar?.width).toBe(900);
+  expect((await page.getByRole("main").boundingBox())?.y).toBeGreaterThanOrEqual(bar?.height ?? 900);
+});
+
+test("Overview keeps its counts line at 32 px and fits a 390 px screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/dashboard/");
+  const counts = page.getByRole("region", { name: "Summary", exact: true });
+  await expect(counts).toContainText("Active boards");
+  expect((await counts.boundingBox())?.height).toBe(32);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("the old Insights, Targets, and Usage paths open Overview at /dashboard/", async ({ page }) => {
   for (const path of ["/dashboard/insights?days=30", "/dashboard/targets", "/dashboard/usage"]) {
     await page.goto(path);
     await expect(page).toHaveURL(/\/dashboard\/$/);
     await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Views" }).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByRole("region", { name: "Boards", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Open boards", exact: true })).toBeVisible();
   }
 });
 
@@ -412,4 +447,33 @@ test("overview nests running jobs under Coordinator steps inside Now running", a
   await card.getByText("Step 1 done").click();
   await expect(card.getByRole("listitem").filter({ hasText: "Schemas" }).last()).toBeVisible();
   await expect(nowRunning.getByRole("table", { name: "Now running jobs" })).toHaveCount(0);
+});
+
+test("a waiting session question shows in the nav and the tab title on the Jobs page", async ({ page }) => {
+  await page.route("**/dashboard/api/session-questions", async (route) => {
+    const now = Date.now();
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            id: "e2e-ask",
+            kind: "reply",
+            session_id: "s1",
+            cwd: "/work/refract-demo",
+            questions: [],
+            message: "Ship it?",
+            created_at: new Date(now).toISOString(),
+            deadline_at: new Date(now + 600_000).toISOString(),
+          },
+        ],
+      },
+    });
+  });
+
+  await page.goto("/dashboard/jobs");
+
+  const nav = page.getByRole("navigation", { name: "Views" });
+  await expect(nav).toContainText("1 waiting");
+  await expect(page).toHaveTitle("(1) Refract");
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
 });

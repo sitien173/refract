@@ -30,7 +30,7 @@ const seededJob = (page: Page) => jobsNav(page).getByRole("button", { name: /^Se
 test("overview fits a 414 px screen", async ({ page }) => {
   await page.goto("/dashboard/");
   await expect(page.getByRole("heading", { name: "Now running" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Boards", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Open boards", exact: true })).toBeVisible();
   await expectNoHorizontalScroll(page);
 });
 
@@ -58,7 +58,7 @@ test("job detail works on a 414 px screen", async ({ page }) => {
   await seededJob(page).tap();
   await expect(page).toHaveURL(/\/dashboard\/jobs\/[^/?]+/);
   await expect(jobsNav(page)).toBeHidden();
-  await expect(page.getByRole("heading", { name: "Refract dashboard" })).toBeHidden();
+  await expect(page.getByRole("heading", { level: 1, name: "Jobs" })).toBeHidden();
   await expect(page.getByRole("button", { name: "All jobs" })).toBeVisible();
   await expectNoHorizontalScroll(page);
 

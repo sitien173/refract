@@ -1,6 +1,6 @@
 export const TABS = ["transcript", "prompt", "result", "metadata", "attempts"] as const;
 export type DashboardTab = (typeof TABS)[number];
-export type DashboardView = "overview" | "console" | "boards";
+export type DashboardView = "overview" | "console" | "boards" | "boards-index";
 
 export type DashboardRoute = {
   view: DashboardView;
@@ -16,6 +16,7 @@ const CONSOLE_REDIRECT_KEYS = [...FILTER_KEYS, "cursor"] as const;
 const OVERVIEW_PATH = /^\/dashboard\/?$/;
 const JOBS_LIST_PATH = /^\/dashboard\/jobs\/?$/;
 const JOB_PATH = /^\/dashboard\/jobs\/([^/]+)\/?$/;
+const BOARDS_PATH = /^\/dashboard\/boards\/?$/;
 const BOARD_PATH = /^\/dashboard\/boards\/([^/]+)\/?$/;
 const DASHBOARD_PREFIX = /^\/dashboard(?:\/|$)/;
 
@@ -28,7 +29,7 @@ export function routeRedirect(url = new URL(window.location.href)): string | nul
   if (OVERVIEW_PATH.test(url.pathname)) {
     return hasConsoleRedirectParam(url) ? `/dashboard/jobs${url.search}${url.hash}` : null;
   }
-  if (JOBS_LIST_PATH.test(url.pathname) || JOB_PATH.test(url.pathname) || BOARD_PATH.test(url.pathname)) {
+  if (JOBS_LIST_PATH.test(url.pathname) || JOB_PATH.test(url.pathname) || BOARDS_PATH.test(url.pathname) || BOARD_PATH.test(url.pathname)) {
     return null;
   }
   if (DASHBOARD_PREFIX.test(url.pathname)) {
@@ -41,6 +42,9 @@ export function readRoute(url = new URL(window.location.href)): DashboardRoute {
   const boardMatch = url.pathname.match(BOARD_PATH);
   if (boardMatch?.[1]) {
     return { view: "boards", jobId: null, boardId: decodeURIComponent(boardMatch[1]), filters: {}, tab: "transcript" };
+  }
+  if (BOARDS_PATH.test(url.pathname)) {
+    return { view: "boards-index", jobId: null, filters: {}, tab: "transcript" };
   }
   const jobMatch = url.pathname.match(JOB_PATH);
   const isConsole = JOBS_LIST_PATH.test(url.pathname) || jobMatch !== null || (OVERVIEW_PATH.test(url.pathname) && hasConsoleRedirectParam(url));

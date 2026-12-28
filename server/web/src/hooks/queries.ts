@@ -120,6 +120,22 @@ export function useOverview(options?: { load?: (signal?: AbortSignal) => Promise
   });
 }
 
+/**
+ * The active jobs for the attention count. The overview reply is the only one with questions and timeouts. Its own key keeps job state events
+ * from reading it again; question events, a resync, and the fallback poll do.
+ */
+export function useAttentionJobs(options?: { load?: (signal?: AbortSignal) => Promise<Overview>; enabled?: boolean }) {
+  const load = options?.load ?? getOverview;
+  const enabled = options?.enabled ?? true;
+
+  return useQuery({
+    queryKey: ["attention"],
+    queryFn: ({ signal }) => load(signal),
+    enabled,
+    refetchInterval: enabled ? FALLBACK_POLL_MS : false,
+  });
+}
+
 export function useSessionAsks(options?: { load?: (signal?: AbortSignal) => Promise<SessionAsks>; enabled?: boolean }) {
   const load = options?.load ?? getSessionAsks;
   const enabled = options?.enabled ?? true;

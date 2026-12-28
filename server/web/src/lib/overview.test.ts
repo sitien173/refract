@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardSummary } from "../api";
 import {
-  boardStatusCounts,
   boardStatusLabel,
   closesInText,
   completedPrefixLength,
@@ -10,7 +9,6 @@ import {
   elapsedMs,
   formatDurationCompact,
   formatRelativeFromServer,
-  groupAttention,
   isNearTimeout,
   planBoard,
   planConsolePath,
@@ -99,45 +97,6 @@ describe("closesInText", () => {
   });
 });
 
-describe("groupAttention", () => {
-  type Item = { id: string; path?: string | null; nest?: boolean };
-  const group = (items: Item[]) => groupAttention(items, (item) => ({ path: item.path, nest: item.nest })).map((g) => ({ root: g.root, ids: g.items.map((item) => item.id) }));
-
-  it("groups by path in the order of the first item and puts items without a path last", () => {
-    expect(group([{ id: "a", path: "/work/api" }, { id: "none" }, { id: "b", path: "/work/web" }, { id: "c", path: "/work/api/" }])).toEqual([
-      { root: "/work/api", ids: ["a", "c"] },
-      { root: "/work/web", ids: ["b"] },
-      { root: null, ids: ["none"] },
-    ]);
-  });
-
-  it("treats backslash and slash paths as one project", () => {
-    expect(
-      group([
-        { id: "a", path: "C:\\work\\api" },
-        { id: "b", path: "C:/work/api" },
-      ]),
-    ).toEqual([{ root: "C:\\work\\api", ids: ["a", "b"] }]);
-  });
-
-  it("puts a nested item in the deepest project that holds its path, and in its own group otherwise", () => {
-    expect(
-      group([
-        { id: "session-sub", path: "/work/api/pkg/core", nest: true },
-        { id: "session-alone", path: "/work/docs", nest: true },
-        { id: "session-sibling", path: "/work/api-old", nest: true },
-        { id: "job", path: "/work/api" },
-        { id: "job-pkg", path: "/work/api/pkg" },
-      ]),
-    ).toEqual([
-      { root: "/work/api/pkg", ids: ["session-sub", "job-pkg"] },
-      { root: "/work/docs", ids: ["session-alone"] },
-      { root: "/work/api-old", ids: ["session-sibling"] },
-      { root: "/work/api", ids: ["job"] },
-    ]);
-  });
-});
-
 describe("plan and board helpers", () => {
   const board = (id: string, project: string, status: string): BoardSummary => ({ id, project, slug: id, status, current_phase: null, updated_at: "2026-12-08T10:00:00Z" });
 
@@ -202,16 +161,6 @@ describe("plan and board helpers", () => {
     expect(planBoard([board("b1", "/work/main", "ACTIVE")], { repo_root: "/work/main/.worktrees/p1", main_repo_root: "/work/main" })?.id).toBe("b1");
     expect(planBoard(null, plan)).toBeNull();
     expect(planBoard([board("b1", "", "ACTIVE")], { repo_root: "", main_repo_root: null })).toBeNull();
-  });
-
-  it("counts boards by status in ACTIVE, BLOCKED, DONE order, then other statuses, ignoring case", () => {
-    expect(boardStatusCounts([board("a", "/p", "done"), board("b", "/p", "BLOCKED"), board("c", "/p", "ACTIVE"), board("d", "/p", "active"), board("e", "/p", "PAUSED")])).toEqual([
-      { status: "ACTIVE", count: 2 },
-      { status: "BLOCKED", count: 1 },
-      { status: "DONE", count: 1 },
-      { status: "PAUSED", count: 1 },
-    ]);
-    expect(boardStatusCounts([])).toEqual([]);
   });
 
   it("labels a board status in sentence case and an empty status as Unknown", () => {

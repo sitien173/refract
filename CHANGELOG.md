@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Press Ctrl+K or Cmd+K, or select "Open command palette", to go to a page, board, repository, or loaded job, or to search all jobs. The palette changes nothing.
+- The current page link in the sidebar now stands out in the light theme.
+- The board page shows one status line and one "Next action" line in place of six summary cards. At 1280 px and wider, the phase list is beside the selected phase.
+- The "Agents" section of the board page is gone. Each phase lists its jobs with a link to the console, and its journal loads when you select it.
+- An implementing phase on a board with no running or queued job now says "No job is running for this phase".
+- The job detail links to the board of the job when the plan name and the repository match exactly one board.
+- The Jobs page heading is "Jobs". The filters have no visible labels.
+- A job row has two lines. The session, the reasoning level, and the ID are now in the job detail, and a succeeded job shows a dot without a text badge.
+- The Jobs page splits into list and detail from 768 px, keeps the split size after a reload, and lists running jobs and recent failures while no job is selected.
+- Overview shows what waits for you first: one list of session questions, job questions, and near timeouts, with the nearest deadline first. "Needs attention" is now "Waiting for you" and "Recent failures", which shows 3 failures.
+- On Overview, one counts line replaces the three summary cards, and "Now running" is below the items that wait. The board list is named "Open boards".
+- At 1024 px and wider, the dashboard shows a left sidebar in place of the top bar, with the navigation, counts, up to 5 open boards, the quotas, the theme control, and "Log out".
+- The dashboard has a new Boards page at `/dashboard/boards`, with open boards first and one collapsed "Done" group for each repository. Before, this address opened Overview.
+- The Boards list on Overview shows only boards that are not done, and links to the Boards page.
+- The dashboard shows how many session questions, job questions, and near timeouts wait for you, beside the Overview link and in the browser tab title, on every page. A failed read shows no count.
+- The dashboard has a new visual system in dark and light, with smaller 13 px body text, smaller corners, and an indigo accent.
+- Add a Dark, Light, and System theme control to the dashboard header. The default is System, which follows the color preference of the operating system.
+- The default dashboard button now uses the text color as its fill. The accent color marks links, focus, and running work.
 - Update the `vite` development dependency of the dashboard from 7.3.7 to 7.3.8, which fixes CVE-2026-140097 (GHSA-p4f5-76q4-ffq7), a remote code execution through a network-exposed development server.
 - On Windows, stop the processes that a Store (MSIX) `pwsh` starts when a worker times out. Before, they kept running after the job ended. An npm `.cmd` launcher runs through `pwsh`.
 - Stop the whole process tree of a worker CLI whose run is abandoned, for example a capability check that takes too long. Before, processes below the CLI kept running.

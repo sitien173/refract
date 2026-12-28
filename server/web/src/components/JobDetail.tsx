@@ -2,11 +2,12 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { type JobDetail as Detail, isTerminalJobState, type OutputPage } from "../api";
-import { abbreviateId, jobStateTone, jobTitle, stateBadgeClass, stateDotClass } from "../lib/jobs";
+import { abbreviateId, formatReasoning, jobStateTone, jobTitle, stateBadgeClass, stateDotClass } from "../lib/jobs";
 import { type DashboardTab, TABS } from "../router";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
 import { AttemptsPanel } from "./AttemptsPanel";
 import { CopyButton } from "./CopyButton";
+import { InAppLink } from "./InAppLink";
 import { JobProgress } from "./JobProgress";
 import { JobDetailContext } from "./job/JobDetailContext";
 import { JobOutcomeSummary } from "./job/JobOutcomeSummary";
@@ -26,6 +27,11 @@ type JobDetailProps = {
   actions: React.ReactNode;
   loading?: boolean;
   error?: DetailError | null;
+  /** Shows below the hint while no job is selected. */
+  emptyContent?: React.ReactNode;
+  /** The URL of the job's board, or null when no single board matches. */
+  boardHref?: string | null;
+  onNavigate?: (path: string) => void;
   outputStatus?: OutputPage | null;
   outputLoading?: boolean;
   outputError?: string | null;
@@ -91,11 +97,26 @@ function ErrorPanel({ error }: { error: DetailError }) {
   );
 }
 
-export function JobDetail({ detail, events, stats, tab, onTabChange, actions, loading, error, outputStatus, outputLoading, outputError }: JobDetailProps) {
+export function JobDetail({
+  detail,
+  events,
+  stats,
+  tab,
+  onTabChange,
+  actions,
+  loading,
+  error,
+  emptyContent,
+  boardHref,
+  onNavigate,
+  outputStatus,
+  outputLoading,
+  outputError,
+}: JobDetailProps) {
   const stepsSlotRef = useRef<HTMLDivElement>(null);
   const transcriptPanelRef = useRef<HTMLDivElement>(null);
   const nonTranscriptRefs = useRef<Partial<Record<NonTranscriptTab, HTMLDivElement | null>>>({});
-  const prevStepsLayout = useRef<{ jobId: string | null; height: number }>({ jobId: null, height: 0 });
+  const prevStepsLayout = useRef<{ jobId: string | null; height: number; clipped: number }>({ jobId: null, height: 0, clipped: 0 });
   const savedTranscriptScroll = useRef<{ jobId: string | null; top: number }>({ jobId: null, top: 0 });
   const prevTab = useRef<DashboardTab>(tab);
 
@@ -103,10 +124,17 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
     const slot = stepsSlotRef.current;
     const jobId = detail?.id ?? null;
     const height = slot ? slot.getBoundingClientRect().height : 0;
+    // The hidden height of the part above the steps. It is above 0 while the header is at its cap.
+    const above = slot?.previousElementSibling;
+    const clipped = above ? above.scrollHeight - above.clientHeight : 0;
     const prev = prevStepsLayout.current;
-    prevStepsLayout.current = { jobId, height };
+    prevStepsLayout.current = { jobId, height, clipped };
     if (!slot || !jobId || prev.jobId !== jobId) return;
-    const delta = height - prev.height;
+    // A capped header takes new steps from the part above them, so only the rest moves the transcript.
+    const grown = height - prev.height;
+    let delta = 0;
+    if (grown > 0) delta = Math.max(0, grown - clipped);
+    else if (clipped === 0) delta = Math.min(0, grown + prev.clipped);
     if (delta === 0) return;
     const scroller = transcriptPanelRef.current;
     if (!scroller || scroller.hidden || scroller.scrollTop <= 0) return;
@@ -157,8 +185,9 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
   }
   if (!detail) {
     return (
-      <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col">
+      <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
         <p className="text-sm text-muted-foreground">Select a job to view its details.</p>
+        {emptyContent}
       </section>
     );
   }
@@ -173,9 +202,9 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
 
   return (
     <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col gap-2.5">
-      {/* The cap keeps the transcript visible on short screens; a taller header scrolls on its own. */}
-      <div data-slot="job-detail-header" className="flex max-h-[60%] shrink-0 flex-col overflow-y-auto">
-        <div className="flex flex-col gap-2">
+      {/* The cap keeps the transcript visible on short screens. The part above the steps scrolls, so the steps stay in view. */}
+      <div data-slot="job-detail-header" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto">
+        <div className="flex min-h-0 flex-col gap-2 overflow-y-auto [&>*]:shrink-0">
           {error && (
             <div role="status" className="callout callout-warning">
               Showing the last loaded details. Refreshing failed: {error.message ?? "Unable to refresh job."}
@@ -208,6 +237,24 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
                 <dt className="text-muted-foreground">Target</dt>
                 <dd>{detail.target ?? "Not specified"}</dd>
               </div>
+              <div className="flex min-w-0 items-baseline gap-2">
+                <dt className="text-muted-foreground">Session</dt>
+                <dd className="break-all">{detail.session ?? "Not specified"}</dd>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <dt className="text-muted-foreground">Reasoning</dt>
+                <dd>{formatReasoning(detail.effective_reasoning ?? detail.reasoning)}</dd>
+              </div>
+              {boardHref && onNavigate && (
+                <div className="flex items-baseline gap-2">
+                  <dt className="text-muted-foreground">Board</dt>
+                  <dd>
+                    <InAppLink href={boardHref} onNavigate={onNavigate} className="font-medium text-primary underline-offset-4 hover:underline">
+                      Open board
+                    </InAppLink>
+                  </dd>
+                </div>
+              )}
             </dl>
             <JobDetailContext.Provider value={{ host: Boolean(detail.host) }}>{actions}</JobDetailContext.Provider>
           </div>
@@ -229,7 +276,7 @@ export function JobDetail({ detail, events, stats, tab, onTabChange, actions, lo
           <JobProgress detail={detail} stats={stats ?? null} />
           <JobOutcomeSummary key={detail.id} detail={detail} rows={events} hasMore={hasMore} onOpenTab={onTabChange} />
         </div>
-        <div ref={stepsSlotRef} data-slot="steps-slot" className="min-w-0 [&:not(:empty)]:pt-2">
+        <div ref={stepsSlotRef} data-slot="steps-slot" className="max-h-32 min-w-0 shrink-0 overflow-y-auto [&:not(:empty)]:pt-2">
           <StepsChecklist key={detail.id} steps={detail.steps} onToggle={syncStepsScrollOffset} />
         </div>
       </div>

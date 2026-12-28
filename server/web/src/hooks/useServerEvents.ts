@@ -59,7 +59,7 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     };
 
     const invalidateAll = () => {
-      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"]]) refresh(queryKey);
+      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"]]) refresh(queryKey);
     };
 
     const onEvent = (raw: string) => {
@@ -89,6 +89,7 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         refresh(["overview"]);
         return;
       }
+      if (kind === "question") refresh(["attention"]);
       refresh(["job", job_id]);
       refresh(["jobs"]);
       refresh(["overview"]);

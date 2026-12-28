@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { BoardCheckpoint, BoardDiff } from "../../api";
 import { type DiffHunk, type DiffLine, diffTotals, parseUnifiedDiff, type ReviewFile, reviewFiles } from "../../lib/diff";
-import { Alert, Chevron, HEADING, SELECT, StatusBadge, SUBHEADING } from "./common";
+import { Alert, Chevron, HEADING, SECTION, SELECT, StatusBadge, SUBHEADING } from "./common";
 
 export type DiffRange = { base: string; target: string };
 
@@ -240,7 +240,7 @@ export function DiffSection({ boardId, checkpoints, diff, diffLoading, diffError
   const last = checkpoints[checkpoints.length - 1]?.id ?? "";
   const [listOpen, setListOpen] = useState(checkpoints.length <= OPEN_FILES_LIMIT);
   return (
-    <section id="board-diff" tabIndex={-1} aria-labelledby="board-checkpoints-heading" className="flex min-w-0 flex-col gap-4 rounded-lg bg-card p-4 shadow-card sm:p-5">
+    <section id="board-diff" tabIndex={-1} aria-labelledby="board-checkpoints-heading" className={SECTION}>
       <h2 id="board-checkpoints-heading" className={HEADING}>
         Checkpoints and diff
       </h2>

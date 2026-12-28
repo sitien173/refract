@@ -10,6 +10,7 @@ import {
   filterPosts,
   formatExact,
   indexBoardJobs,
+  latestCoordinatorPost,
   type PostFilter,
   type PostOrder,
   phaseLabel,
@@ -22,7 +23,7 @@ import {
 } from "../../lib/board";
 import { shortJobId } from "../../lib/jobs";
 import { jobPath } from "../../router";
-import { HEADING, InAppLink, RelativeTime, SELECT, SessionValue, StatusBadge, SUBHEADING } from "./common";
+import { HEADING, InAppLink, RelativeTime, SECTION, SELECT, SessionValue, StatusBadge, SUBHEADING } from "./common";
 
 export type ActivityFeedProps = {
   board: Board;
@@ -119,7 +120,7 @@ function PostDetail({ post, board, jobs, now, hidden, onNavigate }: PostDetailPr
           </>
         ) : null}
       </dl>
-      <div className="min-w-0 rounded-md border border-border p-3">
+      <div className="min-w-0 border-t border-border pt-3">
         <Markdown text={post.body} />
       </div>
     </article>
@@ -136,12 +137,42 @@ export function ActivityFeed({ board, posts, jobs, now, selectedId, onSelect, on
   const chosen = (selectedId === null ? null : posts.find((post) => post.id === selectedId)) ?? shown[0] ?? null;
   const hidden = chosen !== null && !shown.some((post) => post.id === chosen.id);
   const filtered = filter.phase !== ALL || filter.author !== ALL || filter.kind !== ALL;
+  const latest = latestCoordinatorPost(posts);
+  const showPost = (id: number) => {
+    onSelect(id);
+    const panel = document.getElementById("board-post-detail");
+    panel?.scrollIntoView({ block: "start" });
+    panel?.focus({ preventScroll: true });
+  };
   const set = (key: keyof PostFilter) => (e: ChangeEvent<HTMLSelectElement>) => setFilter((prev) => ({ ...prev, [key]: e.target.value }));
   return (
-    <section id="board-activity" tabIndex={-1} aria-labelledby="board-activity-heading" className="flex min-w-0 flex-col gap-4 rounded-lg bg-card p-4 shadow-card sm:p-5">
+    <section id="board-activity" tabIndex={-1} aria-labelledby="board-activity-heading" className={SECTION}>
       <h2 id="board-activity-heading" className={HEADING}>
         Activity
       </h2>
+      <section aria-labelledby="board-coordinator-heading" className="flex flex-col gap-1">
+        <h3 id="board-coordinator-heading" className={SUBHEADING}>
+          Coordinator
+        </h3>
+        {latest ? (
+          <>
+            <p className="text-sm break-words">
+              <span className="font-medium">Latest post: </span>
+              {latest.kind} · {postPreview(latest.body)}
+            </p>
+            <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+              <span>
+                Post {latest.id} · {phaseLabel(board.phases, latest.phase)} · <RelativeTime iso={latest.created_at} now={now} />
+              </span>
+              <button type="button" className="font-medium text-primary underline-offset-4 hover:underline" onClick={() => showPost(latest.id)}>
+                Show post {latest.id}
+              </button>
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">No Coordinator posts yet.</p>
+        )}
+      </section>
       {posts.length === 0 ? (
         <p className="text-sm text-muted-foreground">No posts yet.</p>
       ) : (
@@ -202,7 +233,7 @@ export function ActivityFeed({ board, posts, jobs, now, selectedId, onSelect, on
           <p role="status" className="text-sm text-muted-foreground">
             Showing {shown.length} of {posts.length} posts
           </p>
-          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <div className="grid min-w-0 grid-cols-1 gap-4 2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
             {shown.length === 0 ? (
               <p className="text-sm">No posts match these filters.</p>
             ) : (

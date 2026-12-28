@@ -6,8 +6,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { JobPage } from "../api";
 import { pathFolderName } from "../lib/jobs";
 
-const FIELD_LABEL = "text-sm font-medium text-foreground";
-
 type FilterItem = { value: string; label: string };
 type RepoChoice = { value: string | null; label: string; indented?: boolean };
 type JobFiltersProps = {
@@ -61,7 +59,6 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
     const choices = [{ value: null, label: `All ${label.toLowerCase()}s` }, ...items];
     return (
       <div key={key} className="flex min-w-0 flex-col gap-1 max-sm:w-full">
-        <span className={FIELD_LABEL}>{label}</span>
         <Select items={choices} value={filters[key] || null} onValueChange={(value) => onChange(key, value ?? "")}>
           <SelectTrigger aria-label={`Filter by ${label.toLowerCase()}`}>
             <SelectValue />
@@ -110,7 +107,7 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
           aria-label={label}
           checked={checked}
           onCheckedChange={(next) => onChange(key, next ? "1" : "")}
-          className="inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-input bg-muted p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[checked]:border-primary data-[checked]:bg-primary"
+          className="inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-input bg-input p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring data-[checked]:border-primary data-[checked]:bg-primary"
         >
           <Switch.Thumb className="size-4 rounded-full bg-card shadow-sm transition-transform data-[checked]:translate-x-4" />
         </Switch.Root>
@@ -120,9 +117,8 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
   };
 
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <label className="flex flex-col gap-1 max-sm:w-full" htmlFor="job-search">
-        <span className={FIELD_LABEL}>Search</span>
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="max-sm:w-full">
         <Input
           id="job-search"
           aria-label="Search"
@@ -133,11 +129,10 @@ export function JobFilters({ filters, options, onChange }: JobFiltersProps) {
             if (e.key === "Enter") onChange("q", query);
           }}
         />
-      </label>
+      </div>
       <Button onClick={() => onChange("q", query)}>Search</Button>
       {renderFilter("state", "State", same(options.states))}
       <div className="flex min-w-0 flex-col gap-1 max-sm:w-full">
-        <span className={FIELD_LABEL}>Repository</span>
         <Select items={repoChoices} value={selectedRepoValue} onValueChange={handleRepoChange}>
           <SelectTrigger aria-label="Filter by repository">
             <SelectValue />

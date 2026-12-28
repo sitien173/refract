@@ -61,6 +61,8 @@ export function formatReasoning(reasoning: string | null | undefined): string {
 export type JobLabelResult = {
   title: string;
   meta: string;
+  /** The relative time of the last update, or "" without a valid time. */
+  time: string;
 };
 
 export type JobStateTone = "success" | "destructive" | "warning" | "primary" | "muted";
@@ -182,27 +184,13 @@ export function titleSuffixes(jobs: readonly JobLike[]): Map<string, string> {
   return suffixes;
 }
 
-/**
- * Title and secondary line for a job row. The secondary line keeps the agent (when the title
- * does not already name it), target, reasoning, relative time, session, and short ID.
- */
+/** Title, secondary line (agent and target), and relative time of a job row. The session, reasoning, and ID are in the detail pane. */
 export function jobLabel(job: JobLike, now?: number, suffix?: string): JobLabelResult {
   const base = jobTitle(job);
-  const title = suffix ? `${base.text} · ${suffix}` : base.text;
-  const shortId = job.id ? shortJobId(job.id) : "";
-  const session = job.session?.trim();
-
-  const parts: string[] = [];
-  if (!base.fallback && job.agent) parts.push(job.agent);
-  if (job.target) parts.push(job.target);
-  parts.push(formatReasoning(job.effective_reasoning));
-  if (job.updated_at && !Number.isNaN(Date.parse(job.updated_at))) parts.push(formatRelativeTime(job.updated_at, now));
-  if (session && suffix !== `session ${session}`) parts.push(`session ${session}`);
-  if (shortId && !base.fallback && suffix !== shortId) parts.push(shortId);
-
   return {
-    title,
-    meta: parts.join(" · "),
+    title: suffix ? `${base.text} · ${suffix}` : base.text,
+    meta: [job.agent, job.target].filter(Boolean).join(" · "),
+    time: job.updated_at && !Number.isNaN(Date.parse(job.updated_at)) ? formatRelativeTime(job.updated_at, now) : "",
   };
 }
 

@@ -1,25 +1,19 @@
 import { ChevronRight } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 import { CopyButton } from "../../components/CopyButton";
+import { InAppLink as SharedInAppLink } from "../../components/InAppLink";
+import { BADGE_TONE, Badge } from "../../components/ui/badge";
 import { formatAgo, formatExact, type Tone } from "../../lib/board";
 import { abbreviateId } from "../../lib/jobs";
 
-export const SECTION = "flex min-w-0 flex-col gap-4 rounded-lg bg-card p-4 shadow-card sm:p-5";
+/** A page section: a hairline above it, and no card, so nothing nests a card in a card. */
+export const SECTION = "flex min-w-0 flex-col gap-4 border-t border-border pt-4";
 export const HEADING = "text-lg font-semibold tracking-tight";
 export const SUBHEADING = "text-base font-semibold";
 export const SELECT = "min-h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm";
 
-const TONE_CLASS: Record<Tone, string> = {
-  success: "bg-success/12 text-success",
-  destructive: "bg-error-surface text-error-foreground",
-  warning: "bg-warning-surface text-warning-foreground",
-  primary: "bg-primary/12 text-primary",
-  muted: "bg-muted text-foreground",
-};
-
-/** A status word in a tinted pill; the word itself carries the meaning, so color is never the only cue. */
 export function StatusBadge({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold ${TONE_CLASS[tone]}`}>{children}</span>;
+  return <Badge tone={BADGE_TONE[tone]}>{children}</Badge>;
 }
 
 export function Alert({ message }: { message: string | null | undefined }) {
@@ -50,33 +44,9 @@ export function RelativeTime({ iso, now, className }: { iso: string | null | und
   );
 }
 
-export function InAppLink({
-  href,
-  onNavigate,
-  className,
-  children,
-  ...rest
-}: {
-  href: string;
-  onNavigate: (path: string) => void;
-  className?: string;
-  children: ReactNode;
-  "aria-label"?: string;
-}) {
-  return (
-    <a
-      href={href}
-      aria-label={rest["aria-label"]}
-      className={className ?? "font-medium text-primary underline-offset-4 hover:underline"}
-      onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-        e.preventDefault();
-        onNavigate(href);
-      }}
-    >
-      {children}
-    </a>
-  );
+/** The shared in-app link with the accent color of the board pages. */
+export function InAppLink({ className = "font-medium text-primary underline-offset-4 hover:underline", ...props }: ComponentProps<typeof SharedInAppLink>) {
+  return <SharedInAppLink className={className} {...props} />;
 }
 
 /** A worker session ID in full with a Copy button, or "Not recorded". */
