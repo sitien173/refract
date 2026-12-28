@@ -13,6 +13,7 @@ const PAGES: PaletteItem[] = [
   { id: "page-overview", label: "Overview", href: "/dashboard/", group: "Pages" },
   { id: "page-jobs", label: "Jobs", href: "/dashboard/jobs", group: "Pages" },
   { id: "page-boards", label: "Boards", href: "/dashboard/boards", group: "Pages" },
+  { id: "page-memory", label: "Memory", href: "/dashboard/memory", group: "Pages" },
 ];
 
 /** The entries with a text that contains the needle; those that start with it come first. */

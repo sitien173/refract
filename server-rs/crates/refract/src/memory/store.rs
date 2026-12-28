@@ -18,8 +18,8 @@ use crate::installer::{atomic_replace, file_lock, is_link};
 use crate::runner::processes::{process_group_command, run_captured};
 use crate::runner::projects::resolve_path;
 
-const ACTIVE: &str = "memory.md";
-const HISTORY: &str = "history.md";
+pub(super) const ACTIVE: &str = "memory.md";
+pub(super) const HISTORY: &str = "history.md";
 const ENTRY_LIMIT: usize = 40;
 const ID_DRAWS: usize = 64;
 const LABEL_CHARS: usize = 32;
@@ -115,14 +115,14 @@ fn label(root: &Path) -> String {
 }
 
 /// The bytes of a memory file. A file that does not exist is empty.
-fn load(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn load(path: &Path) -> io::Result<Vec<u8>> {
     match std::fs::read(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         result => result,
     }
 }
 
-fn records(file: &[u8], tier: Tier, status: Status) -> Vec<Record> {
+pub(super) fn records(file: &[u8], tier: Tier, status: Status) -> Vec<Record> {
     let (_, sections) = split(file);
     sections
         .into_iter()
@@ -233,7 +233,7 @@ fn check_text(title: &str, reason: &str) -> Result<(), MemoryError> {
 }
 
 /// A heading for a warning. A hand-written one can hold what the privacy filter refuses.
-fn shown(heading: &str) -> &str {
+pub(super) fn shown(heading: &str) -> &str {
     if privacy::check(heading).is_ok() {
         heading
     } else {

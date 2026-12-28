@@ -12,6 +12,7 @@ import {
   getBoardDiff,
   getBoards,
   getJob,
+  getMemory,
   getOverview,
   getPhaseJournal,
   getQuotas,
@@ -23,6 +24,7 @@ import {
   type JobDetail,
   login,
   logout,
+  type MemoryResponse,
   type Overview,
   type PhaseJournal,
   type Quotas,
@@ -159,6 +161,19 @@ export function useAnswerSessionAsk(options?: { answer?: typeof answerSessionAsk
     mutationFn: (vars: { id: string; body: SessionAskAnswerBody }) => answer(vars.id, vars.body),
     retry: false,
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["session-asks"] }),
+  });
+}
+
+/** The user memory files. No server event marks a change, so the poll finds it. */
+export function useMemoryScopes(options?: { load?: (signal?: AbortSignal) => Promise<MemoryResponse>; enabled?: boolean }) {
+  const load = options?.load ?? getMemory;
+  const enabled = options?.enabled ?? true;
+
+  return useQuery({
+    queryKey: ["memory"],
+    queryFn: ({ signal }) => load(signal),
+    enabled,
+    refetchInterval: enabled ? FALLBACK_POLL_MS : false,
   });
 }
 

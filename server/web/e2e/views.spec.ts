@@ -19,7 +19,7 @@ test("overview loads seeded data without fetching jobs, shows only the two panes
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards", "Memory"]);
   await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
 
   const main = page.getByRole("main");
@@ -106,7 +106,7 @@ test("Overview skips the job list query, the navigation has 3 links, and back an
   await expect(page.getByRole("status", { name: "Live updates" })).toHaveText("Live");
 
   const nav = page.getByRole("navigation", { name: "Views" });
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards", "Memory"]);
   await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current", "page");
   expect(jobListRequests).toEqual([]);
@@ -475,5 +475,5 @@ test("a waiting session question shows in the nav and the tab title on the Jobs 
   const nav = page.getByRole("navigation", { name: "Views" });
   await expect(nav).toContainText("1 waiting");
   await expect(page).toHaveTitle("(1) Refract");
-  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards"]);
+  await expect(nav.getByRole("link")).toHaveText(["Overview", "Jobs", "Boards", "Memory"]);
 });

@@ -16,6 +16,7 @@ import {
   useJobDetail,
   useLoginRequired,
   useLogout,
+  useMemoryScopes,
   useOverview,
   useQuotas,
   useSession,
@@ -35,6 +36,7 @@ import { BoardsIndexView } from "./views/BoardsIndexView";
 import { BoardsView, type DiffRange } from "./views/BoardsView";
 import { ConsoleView } from "./views/ConsoleView";
 import { LoginView } from "./views/LoginView";
+import { MemoryView } from "./views/MemoryView";
 import { OverviewView } from "./views/OverviewView";
 
 const CONSOLE_PATH = "/dashboard/jobs";
@@ -150,6 +152,7 @@ export function App() {
   // These queries depend on loggedOut, not needsLogin: useLoginRequired counts only active queries, so a query that
   // its own login_required error disables would drop that error and close the login view again.
   const boardsQuery = useBoards({ enabled: !loggedOut });
+  const memoryQuery = useMemoryScopes({ enabled: route.view === "memory" && !loggedOut });
   // The session comes first, so a logged-out page sends no attention request.
   const attention = useAttention({ enabled: !loggedOut && !sessionQuery.isPending });
   useDocumentTitle(attention.count);
@@ -287,6 +290,12 @@ export function App() {
           loading={boardsQuery.isLoading}
           error={boardsQuery.error ? (messageOf(boardsQuery.error) ?? "Unable to load boards.") : null}
           onNavigate={navigateView}
+        />
+      ) : route.view === "memory" ? (
+        <MemoryView
+          scopes={memoryQuery.data?.scopes ?? null}
+          loading={memoryQuery.isLoading}
+          error={memoryQuery.error ? (messageOf(memoryQuery.error) ?? "Unable to load the memory.") : null}
         />
       ) : isBoards ? (
         <BoardsView

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import sqlite3
 import subprocess
 import threading
@@ -20,6 +21,7 @@ import pytest
 
 from tests.api.support import bb_close_host_job, bb_open_host_job
 from tests.contract import conftest as contract_conftest
+from tests.harness import process_group_kwargs, refract_command
 
 # Registers the black-box daemon fixture of the contract tests for this module.
 daemon = contract_conftest.daemon
@@ -515,6 +517,37 @@ async def test_get_jobs_show_dismissed_and_show_removed_pagination_and_isolation
     assert [entry["id"] for entry in listed["active"]] == ["j7-active"]
     assert {entry["id"] for entry in listed["recent"]} == {"j6-dismissed", "j4-dismissed", "j3-vis", "j1-vis"}
     assert all("dismissed" not in entry for entry in [*listed["active"], *listed["recent"]])
+
+
+def test_get_memory_lists_what_the_memory_command_wrote(daemon: Any, tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+
+    def add(tier: str, title: str, *extra: str) -> str:
+        done = subprocess.run(
+            [*refract_command(), "memory", "add", "--tier", tier, "--kind", "style", "--confidence", "stated",
+             "--title", title, *extra, "--path", str(project)],
+            input=b"Because.\n", capture_output=True, timeout=60, check=True, **process_group_kwargs(),
+            env={**{key: value for key, value in os.environ.items() if key != "REFRACT_JOB_ID"}, "REFRACT_HOME": str(daemon.home)},
+        )
+        return done.stdout.decode("utf-8").split()[1].rstrip(":")
+
+    old = add("global", "Old rule", "--pin")
+    new = add("global", "New rule", "--supersedes", old)
+    local = add("project", "Local rule")
+
+    everyone, repository = _get(daemon, "/dashboard/api/memory")["scopes"]
+    assert (everyone["tier"], everyone["root"], _entry_ids(everyone, "active")) == ("global", "", [new])
+    assert everyone["active"][0]["pinned"] is True
+    assert (everyone["active"][0]["title"], everyone["active"][0]["reason"]) == ("New rule", "Because.")
+    assert _entry_ids(everyone, "superseded") == [old]
+    assert (repository["tier"], repository["root"]) == ("project", project.resolve().as_posix())
+    assert _entry_ids(repository, "active") == [local]
+    assert (everyone["unreadable"], everyone["error"]) == ([], None)
+
+
+def _entry_ids(scope: dict[str, Any], group: str) -> list[str]:
+    return [entry["id"] for entry in scope[group]]
 
 
 # ---- job detail and output ----------------------------------------------------------------------------------------

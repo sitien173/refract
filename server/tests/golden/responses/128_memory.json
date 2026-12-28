@@ -1,0 +1,26 @@
+{
+  "kind": "http",
+  "name": "128_memory",
+  "request": {
+    "body": null,
+    "method": "GET",
+    "path": "/dashboard/api/memory"
+  },
+  "response": {
+    "body": {
+      "scopes": [
+        {
+          "active": [],
+          "error": null,
+          "key": "",
+          "root": "",
+          "superseded": [],
+          "tier": "global",
+          "unreadable": []
+        }
+      ]
+    },
+    "content_type": "application/json",
+    "status": 200
+  }
+}

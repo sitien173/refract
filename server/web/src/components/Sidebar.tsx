@@ -26,6 +26,7 @@ const LINKS = [
   { view: "overview", label: "Overview", href: "/dashboard/" },
   { view: "console", label: "Jobs", href: "/dashboard/jobs" },
   { view: "boards-index", label: "Boards", href: "/dashboard/boards" },
+  { view: "memory", label: "Memory", href: "/dashboard/memory" },
 ] as const;
 
 const OPEN_BOARD_LIMIT = 5;
@@ -54,7 +55,7 @@ export function Sidebar({ view, attentionCount, boards, quotas, live, remote, on
           </span>
         </Button>
       )}
-      <nav aria-label="Views" className="flex items-center gap-1.5 lg:order-4 lg:flex-col lg:items-stretch lg:gap-0.5">
+      <nav aria-label="Views" className="flex flex-wrap items-center gap-1.5 lg:order-4 lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-0.5">
         {LINKS.map((link) => {
           // A board page belongs to the Boards index.
           const isCurrent = (view === "boards" ? "boards-index" : view) === link.view;

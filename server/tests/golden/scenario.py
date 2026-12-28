@@ -433,6 +433,7 @@ class _Scenario:
             await h("progress_close_again", "POST", "/dashboard/api/progress/close", {"repo_root": str(self.repo), "updated_at": stamp})
         await h("api_unknown_route", "GET", "/dashboard/api/no-such-route")
         await h("api_wrong_method", "DELETE", "/dashboard/api/overview")
+        await h("memory", "GET", "/dashboard/api/memory")
 
 
 def _find_updated_at(value: Any) -> str | None:

@@ -135,9 +135,32 @@ def _add_result_post(
     )
 
 
+def seed_memory(home: Path) -> None:
+    """Write a global memory with a superseded entry, and the memory of one repository."""
+    memory = home / "memory"
+    (memory / "projects").mkdir(mode=0o700, parents=True)
+    _write_private(
+        memory / "global" / "memory.md",
+        b"# Global Memory\n\n<!-- refract-memory: 1 -->\n\n"
+        b"## M-0001: Write short sentences in reports\n\n- Kind: style\n- Date: 2026-12-01\n- Confidence: stated\n"
+        b"- Pinned: yes\n\nReason: Short sentences are easier to scan.\n\n"
+        b"## M-0002: Prefers small commits\n\n- Kind: preference\n- Date: 2026-12-02\n- Confidence: inferred\n",
+    )
+    _write_private(
+        memory / "global" / "history.md",
+        b"# Global Memory\n\n## M-0003: Write long reports\n\n- Kind: style\n- Status: superseded\n- Date: 2026-11-01\n",
+    )
+    _write_private(
+        memory / "projects" / "e2e-memory-1" / "memory.md",
+        b"# Project Memory: e2e-memory\n\n<!-- root: /work/e2e-memory -->\n\n"
+        b"## M-0004: Keep SQLite as the only store\n\n- Kind: decision\n- Date: 2026-12-03\n- Confidence: chosen\n",
+    )
+
+
 def seed(home: Path) -> None:
-    """Write refract.db, the transcripts, the results, and the checkpoint store of the seeded home."""
+    """Write refract.db, the transcripts, the results, the checkpoint store, and the memory of the seeded home."""
     home.mkdir(parents=True, exist_ok=True)
+    seed_memory(home)
     clock = _Clock()
     connection = sqlite3.connect(home / "refract.db", isolation_level=None)
     try:

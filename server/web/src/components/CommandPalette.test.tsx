@@ -21,7 +21,7 @@ function renderPalette() {
 it("lists the pages and the open boards, with the first one active and no action control", () => {
   const { input, options, selected } = renderPalette();
   expect(screen.getByRole("dialog", { name: "Command palette" })).toBeInTheDocument();
-  expect(options().map((option) => option.textContent)).toEqual(["Overview", "Jobs", "Boards", "parser"]);
+  expect(options().map((option) => option.textContent)).toEqual(["Overview", "Jobs", "Boards", "Memory", "parser"]);
   expect(selected()).toEqual([options()[0]]);
   expect(input).toHaveAttribute("aria-activedescendant", options()[0].id);
   expect(screen.queryByRole("button", { name: /cancel|retry|dismiss|answer/i })).toBeNull();
@@ -30,7 +30,7 @@ it("lists the pages and the open boards, with the first one active and no action
 it("moves with the arrow keys, wraps at the ends, and opens the active item with Enter", () => {
   const { input, options, selected, onNavigate, onOpenChange } = renderPalette();
   fireEvent.keyDown(input, { key: "ArrowUp" });
-  expect(selected()).toEqual([options()[3]]);
+  expect(selected()).toEqual([options()[4]]);
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(selected()).toEqual([options()[1]]);

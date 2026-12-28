@@ -2,6 +2,7 @@
 //! repository. The files are the store, so a user can read and edit them by hand.
 
 mod entry;
+mod listing;
 mod privacy;
 mod store;
 mod summary;
@@ -11,12 +12,22 @@ use std::io;
 use std::path::Path;
 
 use clap::ValueEnum;
+pub use listing::{Scope, list};
 use store::Store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Tier {
     Global,
     Project,
+}
+
+impl Tier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Project => "project",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]

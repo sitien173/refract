@@ -12,7 +12,7 @@ it("renders a sticky translucent top bar with the Overview, Jobs, and Boards lin
 
   const nav = within(header).getByRole("navigation", { name: "Views" });
   const links = within(nav).getAllByRole("link");
-  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Boards"]);
+  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
   expect(links[0]).toHaveAttribute("href", "/dashboard/");
   expect(links[1]).toHaveAttribute("href", "/dashboard/jobs");
   expect(links[2]).toHaveAttribute("href", "/dashboard/boards");
@@ -129,12 +129,12 @@ it("shows the waiting count beside the Overview link and not inside it", () => {
     within(nav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["Overview", "Jobs", "Boards"]);
+  ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
   const count = within(nav).getByText("2");
   expect(count).toHaveTextContent("2 waiting");
   expect(within(nav).getByRole("link", { name: "Overview" })).not.toContainElement(count);
   expect(within(nav).getByRole("link", { name: "Overview" }).compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   rerender(<ViewNav current="console" onNavigate={vi.fn()} attentionCount={0} />);
-  expect(nav).toHaveTextContent(/^OverviewJobsBoards$/);
+  expect(nav).toHaveTextContent(/^OverviewJobsBoardsMemory$/);
 });

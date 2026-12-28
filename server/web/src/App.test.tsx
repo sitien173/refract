@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   getQuotas: vi.fn(),
   getBoards: vi.fn(),
   getBoard: vi.fn(),
+  getMemory: vi.fn(),
   getUpdate: vi.fn(),
   getSession: vi.fn(),
   getSessionAsks: vi.fn(),
@@ -107,6 +108,7 @@ beforeEach(() => {
   api.getQuotas.mockResolvedValue(sampleQuotas);
   api.getBoards.mockResolvedValue({ boards: sampleBoards });
   api.getBoard.mockResolvedValue(sampleBoardDetail);
+  api.getMemory.mockResolvedValue({ scopes: [] });
   api.getUpdate.mockResolvedValue({ update_available: false, latest_version: null });
   api.getSession.mockResolvedValue({ login_required: false, authenticated: false });
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
@@ -195,7 +197,7 @@ it("renders OverviewView on /dashboard/ without running the job list query, load
     within(nav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["Overview", "Jobs", "Boards"]);
+  ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
   expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
   expect(within(navBar).getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
   expect(within(within(navBar).getByRole("region", { name: "Quota summary" })).queryByRole("link")).not.toBeInTheDocument();
@@ -288,6 +290,19 @@ it("opens a board page on a direct load without redirecting", async () => {
   await settle();
   expect(location.pathname).toBe("/dashboard/boards/b1");
   expect(screen.getByRole("heading", { level: 1, name: "swarm" })).toBeInTheDocument();
+});
+
+it("opens the Memory page from the navigation and reads the memory only there", async () => {
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+  expect(api.getMemory).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: "Memory" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/memory");
+  expect(screen.getByRole("heading", { level: 1, name: "Memory" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Memory" })).toHaveAttribute("aria-current", "page");
+  expect(api.getMemory).toHaveBeenCalledTimes(1);
 });
 
 it("links the job detail to its board when the slug and the repository match one board", async () => {
@@ -402,7 +417,7 @@ it("renders the console heading, region, view navigation, and success token dot 
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Jobs", "Boards"]);
+    ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
     expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Live updates" })).toHaveTextContent("Reconnecting");
@@ -436,7 +451,7 @@ it("opens Overview and replaces the URL for the removed Insights, Targets, and U
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Jobs", "Boards"]);
+    ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
     expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(api.getJobs).not.toHaveBeenCalled();
@@ -1217,7 +1232,7 @@ it("shows a waiting ask on the Jobs page in the nav and the title, and drops it 
     within(nav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["Overview", "Jobs", "Boards"]);
+  ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
 
   expect(api.getOverview).toHaveBeenCalledTimes(1);
   await emit("steps");

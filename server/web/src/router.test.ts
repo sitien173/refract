@@ -132,6 +132,15 @@ it("routes /dashboard/boards to the boards index and a board page to the boards 
   expect(routeRedirect(board)).toBeNull();
 });
 
+it("routes /dashboard/memory to the memory view without a redirect", () => {
+  for (const path of ["/dashboard/memory", "/dashboard/memory/"]) {
+    const url = new URL(`http://localhost${path}`);
+    expect(routeRedirect(url)).toBeNull();
+    expect(readRoute(url)).toEqual({ view: "memory", jobId: null, filters: {}, tab: "transcript" });
+  }
+  expect(routeRedirect(new URL("http://localhost/dashboard/memory/x"))).toBe("/dashboard/");
+});
+
 it("returns a route without a days field", () => {
   for (const path of ["/dashboard/", "/dashboard/?days=30", "/dashboard/jobs", "/dashboard/boards/b1"]) {
     expect("days" in readRoute(new URL(`http://localhost${path}`))).toBe(false);

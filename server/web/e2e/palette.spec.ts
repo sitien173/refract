@@ -9,7 +9,7 @@ test("the palette opens with Ctrl+K, searches, navigates, and closes with Escape
 
   await page.keyboard.press("Control+k");
   await expect(input).toBeFocused();
-  await expect(dialog.getByRole("option")).toHaveText(["Overview", "Jobs", "Boards", "e2e-board"]);
+  await expect(dialog.getByRole("option")).toHaveText(["Overview", "Jobs", "Boards", "Memory", "e2e-board"]);
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.keyboard.press("Escape");

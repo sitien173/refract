@@ -11,6 +11,7 @@ pub mod common;
 pub mod events;
 pub mod host_jobs;
 pub mod insights;
+pub mod memory;
 pub mod overview;
 pub mod repos;
 pub mod routes;
@@ -23,8 +24,8 @@ use serde_json::{Map, Value};
 
 use crate::api::http::common::{DashboardState, MALFORMED_BODY, Req, error};
 
-/// The routes that the dashboard router adds to its own: boards, steps, insights, ask, session ask, and the board
-/// worker routes. They are more specific than the API fallback, so they win over it.
+/// The routes that the dashboard router adds to its own: boards, steps, insights, memory, ask, session ask, and the
+/// board worker routes. They are more specific than the API fallback, so they win over it.
 pub fn additional_routes(state: &DashboardState) -> Router {
     Router::new()
         .merge(boards::board_routes(state))
@@ -34,6 +35,7 @@ pub fn additional_routes(state: &DashboardState) -> Router {
         .merge(session_ask::session_ask_routes(state))
         .merge(host_jobs::host_job_routes(state))
         .merge(insights::stats_routes(state))
+        .merge(memory::memory_routes(state))
 }
 
 /// Read a required UTF-8 JSON object from a worker POST request.

@@ -16,8 +16,8 @@ const boards = [board("b1", "parser"), board("b2", "swarm", "/work/web", "DONE")
 const labels = (query: string, jobs: JobSummary[] = []) => paletteItems(query, boards, jobs).map((item) => `${item.group}:${item.label}`);
 
 describe("paletteItems", () => {
-  it("lists the three pages and the open boards for an empty query, without a search item", () => {
-    expect(labels("  ", [job("j1", "Fix it")])).toEqual(["Pages:Overview", "Pages:Jobs", "Pages:Boards", "Boards:parser"]);
+  it("lists the four pages and the open boards for an empty query, without a search item", () => {
+    expect(labels("  ", [job("j1", "Fix it")])).toEqual(["Pages:Overview", "Pages:Jobs", "Pages:Boards", "Pages:Memory", "Boards:parser"]);
   });
 
   it("finds a board, including a done one, and ends with the search item", () => {

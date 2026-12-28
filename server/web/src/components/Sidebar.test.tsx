@@ -18,10 +18,10 @@ const board = (index: number, status: string): BoardSummary => ({
 const props: SidebarProps = { view: "overview", attentionCount: 0, boards: null, quotas: null, live: true, remote: false, onNavigate: vi.fn() };
 const views = () => screen.getByRole("navigation", { name: "Views" });
 
-it("holds the Overview, Jobs, and Boards links with each count beside its link", () => {
+it("holds the Overview, Jobs, Boards, and Memory links with each count beside its link", () => {
   render(<Sidebar {...props} attentionCount={2} boards={[board(1, "ACTIVE"), board(2, "BLOCKED"), board(3, "DONE")]} />);
   const links = within(views()).getAllByRole("link");
-  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Boards"]);
+  expect(links.map((link) => link.textContent)).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
   expect(links[2]).toHaveAttribute("href", "/dashboard/boards");
   const waiting = within(views()).getAllByText("2")[0];
   expect(waiting).toHaveTextContent("2 waiting");
@@ -31,7 +31,7 @@ it("holds the Overview, Jobs, and Boards links with each count beside its link",
 
 it("shows no counts while the boards load", () => {
   render(<Sidebar {...props} />);
-  expect(views()).toHaveTextContent(/^OverviewJobsBoards$/);
+  expect(views()).toHaveTextContent(/^OverviewJobsBoardsMemory$/);
 });
 
 it("marks Boards as current on the Boards page and on a board page", () => {
