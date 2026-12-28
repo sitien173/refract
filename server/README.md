@@ -69,6 +69,7 @@ Later releases have no Python server. The tag `v5.0.8` keeps it installable. Aft
 | `refract service uninstall [--force] [--dry-run]` | Stop the daemon as `refract stop` does, then remove the service. |
 | `refract service status` | Print the service manager, the definition location, and whether the service is installed. Exit 0 when installed, 1 otherwise. |
 | `refract ask [--job ID] "<question>"` | Ask the Coordinator a question from inside a worker job. |
+| `refract memory add\|supersede\|search\|show\|summary` | Keep user and project memory for later sessions. See [User memory](#user-memory). |
 | `refract watch [--path DIR]` | Print current-project job endings, pending questions, and board posts that mention `role:coordinator` for the Claude Code monitor. Defaults to the current directory. |
 | `refract board prompt [--job ID]` | Print the newest `prompt` post of the worker job's phase. Without `--job`, uses `REFRACT_ASK_URL` and `REFRACT_ASK_TOKEN`. |
 | `refract board context [--job ID]` | Print the `decision` posts of the job's phase, the newest `result` post of each dependency phase, and the posts that mention the job, its phase, its agent role, or `all`. The first call prints all of them, and later calls print only newer posts, at most 50 for each call. |
@@ -104,6 +105,46 @@ monitors do not run with `-p`; use `wait` to read job details in either mode.
 - A systemd user unit starts at login. To start it at boot, run `loginctl enable-linger "$USER"`.
 - `refract stop` exits with status 0, so no service manager starts the daemon again. `refract restart`, and `refract service install` when the daemon is stopped, start the daemon through the service manager. If the daemon already runs outside the service, `refract service install` leaves it running and asks for `refract restart`.
 - `refract service uninstall` refuses to remove the service while jobs run, as `refract stop` does. `--force` interrupts them.
+
+### User memory
+
+`refract memory` keeps the preferences, decisions, constraints, and style rules
+that a user states or selects. There are two tiers. The global tier applies in
+every project. The project tier applies to one repository, and all its
+worktrees share it.
+
+| File | Content |
+| --- | --- |
+| `REFRACT_HOME/memory/global/memory.md` | Active global entries. |
+| `REFRACT_HOME/memory/global/history.md` | Superseded global entries. |
+| `REFRACT_HOME/memory/projects/<key>/memory.md` | Active entries of one repository. |
+| `REFRACT_HOME/memory/projects/<key>/history.md` | Superseded entries of one repository. |
+
+`REFRACT_HOME` defaults to `~/.refract`. Memory never enters the project
+checkout. The files are plain Markdown, and you can edit them by hand. An entry
+starts at a `## ` heading. Its optional fields take these values:
+
+| Field | Allowed values |
+| --- | --- |
+| `Kind` | `preference`, `decision`, `constraint`, `style` |
+| `Status` | `active`, `superseded` |
+| `Confidence` | `stated`, `chosen`, `inferred` |
+
+Field names and values match in any letter case. A section with another value
+cannot be read. The same applies to a section with a `- Confidence: inferred` or
+`- Status: superseded` line below its fields. The memory commands name such a
+section in a warning and keep it as it is. A replacement of a pinned entry is
+pinned too. To remove a pin, delete the `Pinned` line by hand.
+
+The project key comes from the repository root, or from the folder outside Git,
+so it stays the same after `git init`. A bare repository or a submodule keys on
+its Git directory. When a repository moves, its key changes. The `root:` comment at the top of a project
+file shows which repository it belonged to.
+
+The plugin adds the summary of the titles to the start of a Claude Code session,
+and the `/refract:remember` skill records entries. For the flags, the privacy
+filter, and the worker limits, see
+[User memory](CLI_ARGUMENTS.md#user-memory).
 
 ## Configuration
 

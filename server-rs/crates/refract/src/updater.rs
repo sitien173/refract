@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::refract_home;
-use crate::installer::{file_lock, update_lock_path};
+use crate::installer::{atomic_replace, file_lock, is_link, update_lock_path};
 use crate::runner::processes::{CommandError, process_group_command, run_captured};
 use crate::scheduling::updates::UpdateSource;
 
@@ -43,8 +43,6 @@ const CHECK_TTL_S: f64 = 24.0 * 60.0 * 60.0;
 const CACHE_MAX_BYTES: u64 = 64 * 1024;
 const CACHE_NAME: &str = "update-check.json";
 const NOTIFIED_NAME: &str = "update-notified.json";
-const REPLACE_ATTEMPTS: u32 = 10;
-const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 const PLUGIN_COMMAND: &str =
     "claude plugin marketplace update refract && claude plugin update refract@refract";
@@ -208,18 +206,6 @@ fn read_release(body: &[u8], installed: &str) -> ReleaseCheck {
 
 // --- cache files --------------------------------------------------------------------
 
-fn is_link(path: &Path) -> bool {
-    #[cfg(windows)]
-    if junction::exists(path).unwrap_or(false) {
-        return true;
-    }
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
-fn link_error(path: &Path) -> io::Error {
-    io::Error::other(format!("{} is a link", path.display()))
-}
-
 /// Read a JSON object of schema 1 from a regular file of at most `CACHE_MAX_BYTES`. A link gives None.
 fn read_cache(path: &Path) -> Option<Map<String, Value>> {
     if is_link(path) || !std::fs::symlink_metadata(path).ok()?.is_file() {
@@ -248,38 +234,9 @@ fn read_cache(path: &Path) -> Option<Map<String, Value>> {
     }
 }
 
-/// Replace `path` with `payload`. Refuse a link. Try again while a reader on Windows holds the file open.
+/// Replace `path` with `payload`, with the rules of `atomic_replace`.
 fn write_cache(path: &Path, payload: &Value) -> io::Result<()> {
-    if is_link(path) {
-        return Err(link_error(path));
-    }
-    let parent = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut temporary = tempfile::Builder::new()
-        .prefix(&format!(".{name}-"))
-        .suffix(".tmp")
-        .tempfile_in(parent)?;
-    temporary.write_all(payload.to_string().as_bytes())?;
-    temporary.flush()?;
-    if is_link(path) {
-        return Err(link_error(path));
-    }
-    let mut attempt = 1;
-    loop {
-        match temporary.persist(path) {
-            Ok(_) => return Ok(()),
-            Err(failed)
-                if failed.error.kind() == io::ErrorKind::PermissionDenied
-                    && attempt < REPLACE_ATTEMPTS =>
-            {
-                temporary = failed.file;
-                attempt += 1;
-                std::thread::sleep(REPLACE_RETRY_DELAY);
-            }
-            Err(failed) => return Err(failed.error),
-        }
-    }
+    atomic_replace(path, payload.to_string().as_bytes())
 }
 
 fn cache_payload(checked_at: f64, latest: Option<&str>, update_available: bool) -> Value {

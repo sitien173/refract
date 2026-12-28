@@ -210,6 +210,7 @@ Each workflow skill is also a slash command. Claude also loads these skills when
 | `/refract:executing-plans [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
 | `/refract:executing-plans-autonomously [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
 | `/refract:reporting-issues [problem or idea]` | Draft a Refract issue and post it after your approval. |
+| `/refract:remember [text]` | Keep a preference or decision for later sessions, with `refract memory`. |
 
 ## Reporting issues
 
@@ -235,6 +236,7 @@ prefilled link that you submit. Turn proposals off with
 - `brainstorming`, `writing-plans`, `executing-plans`, `executing-plans-autonomously`: the three gates and full-plan autonomous execution.
 - `verifying-before-completion`: process discipline.
 - `reporting-issues`: drafts Refract issues and posts them after your approval.
+- `remember`: records the preferences and decisions that you state or select in user memory.
 
 ## Layout
 
