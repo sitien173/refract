@@ -473,6 +473,20 @@ test("a seeded job with steps shows the checklist above the transcript and a job
   await expect(page.getByRole("region", { name: "Steps" })).toHaveCount(0);
 });
 
+test("open steps keep the job title and the actions within reach in a short window", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await page.goto("/dashboard/jobs/e2e-seed-098");
+  const detail = page.getByRole("region", { name: "Job detail" });
+  await detail.getByRole("region", { name: "Steps" }).locator("summary").click();
+  await expect(detail.getByRole("listitem").filter({ hasText: "Inspect current schema" })).toBeVisible();
+  const title = detail.getByRole("heading", { level: 2, name: seededTitle("e2e-seed-098") });
+  await title.scrollIntoViewIfNeeded();
+  await expect(title).toBeInViewport();
+  const action = detail.getByRole("button", { name: "Run again" });
+  await action.scrollIntoViewIfNeeded();
+  await expect(action).toBeInViewport();
+});
+
 test("arriving and updating steps via server events do not shift a scrolled transcript", async ({ page }) => {
   // The job detail header holds a summary line, so a taller viewport keeps a fully visible row inside the transcript margins below.
   await page.setViewportSize({ width: 1280, height: 800 });

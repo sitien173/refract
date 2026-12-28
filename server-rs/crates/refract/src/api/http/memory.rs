@@ -11,7 +11,8 @@ use crate::api::http::common::{
 use crate::logging_setup::redact_text;
 use crate::memory::{self, Entry, Scope};
 
-/// A user can edit the files by hand, past the privacy filter of the write commands, so the text is redacted here.
+/// `memory::list` hides a text that the privacy filter refuses. The redaction covers the `key=value` secrets that the
+/// filter accepts.
 fn entry_json(entry: &Entry) -> Value {
     json!({
         "id": entry.id,
@@ -181,6 +182,39 @@ mod tests {
                 .unwrap()
                 .contains("abcdefghijklmnop")
         );
+    }
+
+    #[tokio::test]
+    async fn an_entry_text_that_the_privacy_filter_refuses_is_hidden() {
+        let fixture = Fixture::start().await;
+        let token = format!("ghp_{}", "AB12".repeat(5));
+        put(
+            &fixture.harness.home,
+            "global/memory.md",
+            &format!(
+                "## M-0001: Deploy with {token}\n\n- Date: person@example.com\n\nReason: Ask person@example.com.\n\n\
+                 ## M-0002: Fine\n\n- Date: 2026-12-01\n\nReason: Set password: topsecret first.\n"
+            ),
+        );
+        put(
+            &fixture.harness.home,
+            "global/history.md",
+            &format!("## M-0003: Old {token}\n"),
+        );
+        let global = &scopes(&fixture).await[0];
+        let hidden = "(hidden by the privacy filter)";
+        let entry = |id: &str| {
+            let both = [&global["active"], &global["superseded"]];
+            let mut entries = both.iter().flat_map(|list| list.as_array().unwrap());
+            entries.find(|entry| entry["id"] == id).unwrap()
+        };
+        for field in ["title", "date", "reason"] {
+            assert_eq!(entry("M-0001")[field], hidden, "{field}");
+        }
+        assert_eq!(entry("M-0003")["title"], hidden);
+        // The filter accepts this text, and the redaction still covers the value.
+        assert_eq!(entry("M-0002")["title"], "Fine");
+        assert_eq!(entry("M-0002")["reason"], "Set password: [REDACTED] first.");
     }
 
     #[tokio::test]

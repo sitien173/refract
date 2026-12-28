@@ -232,10 +232,10 @@ fn check_text(title: &str, reason: &str) -> Result<(), MemoryError> {
     privacy::check(reason)
 }
 
-/// A heading for a warning. A hand-written one can hold what the privacy filter refuses.
-pub(super) fn shown(heading: &str) -> &str {
-    if privacy::check(heading).is_ok() {
-        heading
+/// A text of a memory file for a reader. A hand-written one can hold what the privacy filter refuses.
+pub(super) fn shown(text: &str) -> &str {
+    if privacy::check(text).is_ok() {
+        text
     } else {
         "(hidden by the privacy filter)"
     }

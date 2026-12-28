@@ -124,9 +124,10 @@ export function JobDetail({
     const slot = stepsSlotRef.current;
     const jobId = detail?.id ?? null;
     const height = slot ? slot.getBoundingClientRect().height : 0;
-    // The hidden height of the part above the steps. It is above 0 while the header is at its cap.
+    // The height that the header hides, in the part above the steps and in its own scroll. It is above 0 while the header is at its cap.
     const above = slot?.previousElementSibling;
-    const clipped = above ? above.scrollHeight - above.clientHeight : 0;
+    const header = slot?.parentElement;
+    const clipped = above && header ? above.scrollHeight - above.clientHeight + header.scrollHeight - header.clientHeight : 0;
     const prev = prevStepsLayout.current;
     prevStepsLayout.current = { jobId, height, clipped };
     if (!slot || !jobId || prev.jobId !== jobId) return;
@@ -202,9 +203,10 @@ export function JobDetail({
 
   return (
     <section aria-label="Job detail" className="flex min-h-0 flex-1 flex-col gap-2.5">
-      {/* The cap keeps the transcript visible on short screens. The part above the steps scrolls, so the steps stay in view. */}
+      {/* The cap keeps the transcript visible on short screens. The part above the steps scrolls, so the steps stay in view.
+          It keeps a minimum height, so open steps never hide the title and the actions; the header scrolls when both do not fit. */}
       <div data-slot="job-detail-header" className="flex max-h-[40%] shrink-0 flex-col overflow-y-auto">
-        <div className="flex min-h-0 flex-col gap-2 overflow-y-auto [&>*]:shrink-0">
+        <div className="flex min-h-18 flex-col gap-2 overflow-y-auto [&>*]:shrink-0">
           {error && (
             <div role="status" className="callout callout-warning">
               Showing the last loaded details. Refreshing failed: {error.message ?? "Unable to refresh job."}

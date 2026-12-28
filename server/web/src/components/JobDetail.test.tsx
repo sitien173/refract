@@ -280,6 +280,28 @@ it("does not move the transcript when the capped header absorbs the steps", () =
   expect(transcriptPanel.scrollTop).toBe(500);
 });
 
+it("does not move the transcript when the capped header scrolls to fit the open steps", () => {
+  const base = { id: "j1", state: "running", prompt: "P", result: { text: null } };
+  const { container, rerender } = render(<Harness detail={{ ...base, steps: null } as never} events={[]} actions={null} />);
+  const transcriptPanel = screen.getByRole("tabpanel", { name: "Transcript" });
+  transcriptPanel.scrollTop = 500;
+  const slot = container.querySelector('[data-slot="steps-slot"]') as HTMLDivElement;
+  const summary = slot.previousElementSibling as HTMLDivElement;
+  const header = slot.parentElement as HTMLDivElement;
+  expect(summary).toHaveClass("min-h-18");
+  let slotHeight = 0;
+  slot.getBoundingClientRect = () => ({ height: slotHeight }) as DOMRect;
+  // The part above the steps keeps 72 px of its 92 px, so the header hides the rest of the steps.
+  Object.defineProperty(summary, "scrollHeight", { configurable: true, get: () => 92 });
+  Object.defineProperty(summary, "clientHeight", { configurable: true, get: () => 72 });
+  Object.defineProperty(header, "scrollHeight", { configurable: true, get: () => 200 });
+  Object.defineProperty(header, "clientHeight", { configurable: true, get: () => 92 });
+
+  slotHeight = 128;
+  rerender(<Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={[]} actions={null} />);
+  expect(transcriptPanel.scrollTop).toBe(500);
+});
+
 it("renders a fixed header with state badge, fixed tab list, and keyboard-focusable scrollable tab panels", () => {
   const detail = {
     id: "j1",

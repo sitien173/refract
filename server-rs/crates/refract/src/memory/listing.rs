@@ -1,4 +1,5 @@
-//! Every memory of one Refract home for a person to read: the global tier, then each repository. It only reads.
+//! Every memory of one Refract home for a person to read: the global tier, then each repository. It only reads, and
+//! it hides each text that the privacy filter refuses.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -99,6 +100,12 @@ fn read(directory: &Path, tier: Tier, key: String) -> Scope {
         .active
         .sort_by_key(|entry| (!entry.pinned, Reverse(entry.date.clone())));
     scope.superseded.reverse();
+    // A user can write the files by hand, past the filter of the write commands. The sort above needs the date.
+    for entry in scope.active.iter_mut().chain(&mut scope.superseded) {
+        for text in [&mut entry.title, &mut entry.date, &mut entry.reason] {
+            *text = shown(text).to_owned();
+        }
+    }
     scope
 }
 

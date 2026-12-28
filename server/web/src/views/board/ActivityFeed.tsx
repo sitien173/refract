@@ -2,6 +2,7 @@ import { type ChangeEvent, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { BoardJob, BoardPost } from "../../api";
 import { Markdown } from "../../components/Markdown";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import {
   ALL,
   authorLabel,
@@ -131,6 +132,8 @@ function PostDetail({ post, board, jobs, now, hidden, onNavigate }: PostDetailPr
 export function ActivityFeed({ board, posts, jobs, now, selectedId, onSelect, onNavigate }: ActivityFeedProps) {
   const [filter, setFilter] = useState<PostFilter>(NO_FILTER);
   const [order, setOrder] = useState<PostOrder>("newest");
+  // The `2xl` breakpoint of the grid below. Under it the selected post is below the list, out of view for a long list.
+  const beside = useMediaQuery("(min-width: 96rem)");
   const jobIndex = useMemo(() => indexBoardJobs(jobs), [jobs]);
   const options = useMemo(() => postFilterOptions(posts, jobIndex, board.phases), [posts, jobIndex, board.phases]);
   const shown = useMemo(() => filterPosts(posts, filter, order), [posts, filter, order]);
@@ -246,7 +249,7 @@ export function ActivityFeed({ board, posts, jobs, now, selectedId, onSelect, on
                       <button
                         type="button"
                         aria-pressed={active}
-                        onClick={() => onSelect(post.id)}
+                        onClick={() => (beside ? onSelect(post.id) : showPost(post.id))}
                         className={`flex w-full min-w-0 flex-col gap-1 rounded-md border p-3 text-left text-sm hover:bg-accent ${active ? "border-primary bg-primary/5" : "border-border"}`}
                       >
                         <span className="flex flex-wrap items-center gap-2">

@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Add user memory. `refract memory` keeps the preferences and decisions that you state or select, for all projects or for one repository, in Markdown files under `REFRACT_HOME/memory/`. The plugin shows their titles at the start of a session and records new ones with `/refract:remember`. Update both the server and the plugin to use it.
-- The dashboard has a new Memory page at `/dashboard/memory`. It lists the user memory, the global entries first and then each repository, with a search, two filters, and the superseded entries. The page changes nothing.
+- The dashboard has a new Memory page at `/dashboard/memory`. It lists the user memory, the global entries first and then each repository, with a search, two filters, and the superseded entries. It hides each text that the privacy filter refuses, for example a token in a file that you edited by hand. The page changes nothing.
+- The board page updates its job counts when a job is queued, starts, or fails. Before, they could be old for up to 30 seconds.
+- On the board page, a click on a post in the list goes to the full post when it is below the list, in a window narrower than 1536 px.
 - Press Ctrl+K or Cmd+K, or select "Open command palette", to go to a page, board, repository, or loaded job, or to search all jobs. The palette changes nothing.
 - The current page link in the sidebar now stands out in the light theme.
 - The board page shows one status line and one "Next action" line in place of six summary cards. At 1280 px and wider, the phase list is beside the selected phase.

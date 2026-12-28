@@ -25,7 +25,7 @@ const createEventSource = (url: string): EventSourceLike | null => (typeof Event
 /**
  * Subscribes to the server's job signals and invalidates the matching queries. The signal only says
  * that something changed; the queries refetch the state. A `resync` frame means the server dropped
- * signals for this client, so every job query is refetched. The 30-second `refetchInterval` on each
+ * signals for this client, so every live query is refetched. The 30-second `refetchInterval` on each
  * query stays as the fallback while the stream is down.
  */
 export function useServerEvents(create: (url: string) => EventSourceLike | null = createEventSource): ServerEventConnectionState {
@@ -59,7 +59,7 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
     };
 
     const invalidateAll = () => {
-      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"]]) refresh(queryKey);
+      for (const queryKey of [["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"], ["boards"]]) refresh(queryKey);
     };
 
     const onEvent = (raw: string) => {
@@ -89,8 +89,11 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         refresh(["overview"]);
         return;
       }
-      // Every job event except a step can change the waiting items, the running jobs, or the recent failures.
-      if (kind !== "steps") refresh(["attention"]);
+      // Every job event except a step can change the waiting items, the recent failures, or the job counts of a board.
+      if (kind !== "steps") {
+        refresh(["attention"]);
+        refresh(["boards"]);
+      }
       refresh(["job", job_id]);
       refresh(["jobs"]);
       refresh(["overview"]);

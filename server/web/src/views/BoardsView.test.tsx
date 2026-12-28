@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BoardCheckpoint, BoardDetail, BoardDiff, BoardPhase, PhaseJournal } from "../api";
 import { createQueryWrapper } from "../test/query";
@@ -350,6 +350,22 @@ describe("BoardsView board page", () => {
     expect(link).toHaveAttribute("href", "/dashboard/jobs/job-7");
     fireEvent.click(link);
     expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-7");
+  });
+
+  it("goes to the selected post from the list only while the post is below the list", () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    for (const wide of [true, false]) {
+      screenWidth(wide);
+      renderView({ detail });
+      scroll.mockClear();
+      fireEvent.click(within(screen.getByRole("list", { name: "Post timeline" })).getByRole("button", { name: /Use \*\*bold\*\* text/ }));
+      const panel = screen.getByRole("region", { name: "Selected post" });
+      expect(within(panel).getByRole("article", { name: /^note from worker/ })).toBeInTheDocument();
+      expect(scroll).toHaveBeenCalledTimes(wide ? 0 : 1);
+      if (wide) expect(panel).not.toHaveFocus();
+      else expect(panel).toHaveFocus();
+      cleanup();
+    }
   });
 
   it("omits the session part for a job without a session and keeps the job ID for a job outside the board", () => {
