@@ -302,6 +302,15 @@ it("links the job detail to its board when the slug and the repository match one
   expect(screen.getByRole("link", { name: "Open board" })).toHaveAttribute("href", "/dashboard/boards/b1");
 });
 
+it("links a worktree job to its board when the loaded job list does not hold the job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve({ ...detailOf(id), session: "swarm:phase:2", project_root: "/work/api-worktree", repo_root: "/work/api" }));
+  api.getJobs.mockResolvedValue(jobsPage(["another-job"]));
+  history.replaceState({}, "", "/dashboard/jobs/j1");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("link", { name: "Open board" })).toHaveAttribute("href", "/dashboard/boards/b1");
+});
+
 const pressK = (target: Element = document.body, modifier: "ctrlKey" | "metaKey" = "ctrlKey") => fireEvent.keyDown(target, { key: "k", [modifier]: true });
 
 it("opens one command palette with Ctrl+K or Cmd+K, lists the loaded jobs, and navigates from it", async () => {

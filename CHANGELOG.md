@@ -16,7 +16,7 @@
 - At 1024 px and wider, the dashboard shows a left sidebar in place of the top bar, with the navigation, counts, up to 5 open boards, the quotas, the theme control, and "Log out".
 - The dashboard has a new Boards page at `/dashboard/boards`, with open boards first and one collapsed "Done" group for each repository. Before, this address opened Overview.
 - The Boards list on Overview shows only boards that are not done, and links to the Boards page.
-- The dashboard shows how many session questions, job questions, and near timeouts wait for you, beside the Overview link and in the browser tab title, on every page. A failed read shows no count.
+- The dashboard shows how many session questions, job questions, and near timeouts wait for you, beside the Overview link and in the browser tab title, on every page and in a background tab. A failed read shows no count.
 - The dashboard has a new visual system in dark and light, with smaller 13 px body text, smaller corners, and an indigo accent.
 - Add a Dark, Light, and System theme control to the dashboard header. The default is System, which follows the color preference of the operating system.
 - The default dashboard button now uses the text color as its fill. The accent color marks links, focus, and running work.

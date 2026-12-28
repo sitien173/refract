@@ -104,7 +104,7 @@ describe("useJobActions", () => {
     expect(onStaleQuestion).toHaveBeenCalled();
   });
 
-  it("dismisses and undismisses a job, invalidating job, jobs, and overview queries", async () => {
+  it("dismisses and undismisses a job, invalidating job, jobs, overview, and attention queries", async () => {
     const actionName: JobActionName = "dismiss";
     expect(actionName).toBe("dismiss");
 
@@ -136,10 +136,13 @@ describe("useJobActions", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["job", "job-1"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["jobs"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["overview"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["attention"] });
 
+    invalidateSpy.mockClear();
     await act(async () => {
       await hook.result.current.dismiss(false);
     });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["attention"] });
     expect(dismiss).toHaveBeenNthCalledWith(2, "job-1", false);
     expect(announce).toHaveBeenNthCalledWith(2, "Job restored");
 

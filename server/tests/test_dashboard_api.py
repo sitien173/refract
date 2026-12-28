@@ -414,6 +414,8 @@ def test_get_jobs_repo_metadata_options_filter_and_pagination(daemon: Any, tmp_p
     by_id = {job["id"]: (job["repo_root"], job["branch"], job["removed"]) for job in body["jobs"]}
     assert by_id["job-a1"] == (norm_a, "main", False)
     assert by_id["job-a2"] == (norm_a, "feat/ui", False)
+    detail = _get(daemon, "/dashboard/api/jobs/job-a2")
+    assert (detail["repo_root"], detail["branch"], detail["removed"]) == by_id["job-a2"]
     assert by_id["job-a3"] == (norm_a, "", True)
     assert by_id["job-b1"] == (norm_b, "dev", False)
     assert by_id["job-o1"] == (REMOVED_WORKTREES_GROUP, "", True)
@@ -536,7 +538,7 @@ def test_get_job_detail_contract_and_forbidden_keys(daemon: Any, tmp_path: Path)
     body = _get(daemon, "/dashboard/api/jobs/job-detail-test")
 
     assert set(body) == {
-        "id", "state", "project_id", "project_root", "agent", "profile",
+        "id", "state", "project_id", "project_root", "repo_root", "branch", "removed", "agent", "profile",
         "target", "session", "from_job", "failure_kind", "dismissed", "created_at", "updated_at",
         "started_at", "finished_at", "prompt", "result", "pending_question", "steps", "timeout_s", "target_count",
         "reasoning", "effective_reasoning",

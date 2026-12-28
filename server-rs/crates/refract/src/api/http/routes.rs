@@ -170,7 +170,7 @@ fn build_repo_options(
     }
 }
 
-/// Attach `repo_root`, `branch`, and `removed` to each job summary. True if any root was unmapped.
+/// Attach `repo_root`, `branch`, and `removed` to each job summary or detail. True if any root was unmapped.
 fn annotate_job_repos(state: &DashboardState, jobs: &mut [Map<String, Value>]) -> bool {
     let mut unmapped = false;
     for job in jobs {
@@ -309,6 +309,9 @@ async fn job_detail(state: DashboardState, request: Req) -> Response {
             |pending| json!({"question_id": pending.question_id, "text": pending.text}),
         ),
     );
+    if annotate_job_repos(&state, std::slice::from_mut(&mut detail)) {
+        state.signal_repo_refresh();
+    }
     api_json_response(&Value::Object(detail))
 }
 
@@ -1472,6 +1475,26 @@ mod tests {
             .repos
             .set_entries([(root.clone(), repo_info(&root, "main", false))]);
         assert_eq!(get(address, "/dashboard/api/jobs").await.status, 200);
+        assert_eq!(signals(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn the_detail_route_names_the_main_repository_of_a_worktree_job() {
+        let (harness, state, address) = fixture().await;
+        let root = harness.project.root.clone();
+        job_in(&harness, &harness.project.id, "j1").await;
+
+        let body = json_of(&get(address, "/dashboard/api/jobs/j1").await);
+        assert_eq!(body.get("repo_root"), Some(&Value::Null));
+        assert_eq!(signals(&state), 1);
+
+        state
+            .repos
+            .set_entries([(root, repo_info("C:/Repos/App", "feat/ui", false))]);
+        let body = json_of(&get(address, "/dashboard/api/jobs/j1").await);
+        assert_eq!(body["repo_root"], "C:/Repos/App");
+        assert_eq!(body["branch"], "feat/ui");
+        assert_eq!(body["removed"], false);
         assert_eq!(signals(&state), 1);
     }
 

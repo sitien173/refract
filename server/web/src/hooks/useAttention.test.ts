@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Overview, OverviewActiveJob, SessionAsk } from "../api";
@@ -48,6 +49,7 @@ beforeEach(() => {
   api.getSessionAsks.mockReset().mockResolvedValue({ items: [] });
 });
 afterEach(() => {
+  focusManager.setFocused(undefined);
   vi.useRealTimers();
 });
 
@@ -84,6 +86,21 @@ it("reads again on a job event, a session question, and a resync, but not on a s
   act(() => source.onopen?.());
   await settle();
   expect(api.getOverview).toHaveBeenCalledTimes(8);
+});
+
+it("counts a job that crosses the near-timeout limit while the tab is hidden", async () => {
+  // The limit is 200 s before the deadline, so the job crosses it 5 s after the first read.
+  const job = { ...slowJob, deadline_at: "2026-12-28T10:03:25.000Z" };
+  api.getOverview.mockResolvedValue(overview([job]));
+  const { result } = setup();
+  await settle();
+  expect(result.current.count).toBe(0);
+  act(() => focusManager.setFocused(false));
+  api.getOverview.mockResolvedValue({ ...overview([job]), now: "2026-12-28T10:00:30.000Z" });
+  await settle(30_000);
+  expect(api.getOverview).toHaveBeenCalledTimes(2);
+  expect(api.getSessionAsks).toHaveBeenCalledTimes(1);
+  expect(result.current.count).toBe(1);
 });
 
 it("drops a cleared question at the next poll", async () => {

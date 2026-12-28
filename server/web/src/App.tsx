@@ -158,7 +158,7 @@ export function App() {
   // The jobs that any job list query already holds, so the palette reads and never fetches.
   const queryClient = useQueryClient();
   const paletteJobs = paletteOpen ? loadedJobs(queryClient.getQueriesData<InfiniteData<JobPage>>({ queryKey: ["jobs"] }).flatMap(([, data]) => data?.pages ?? [])) : [];
-  // The job detail has no repository root, so the list row of the same job supplies it for a worktree job.
+  // The repository root of the detail is null until the server maps the worktree, so a loaded list row can supply it first.
   const boardHref = detail
     ? boardLinkForJob({ ...detail, repo_root: detail.repo_root ?? pages.jobs.find((job) => job.id === detail.id)?.repo_root }, boardsQuery.data?.boards ?? [])
     : null;

@@ -133,6 +133,8 @@ export function useAttentionJobs(options?: { load?: (signal?: AbortSignal) => Pr
     queryFn: ({ signal }) => load(signal),
     enabled,
     refetchInterval: enabled ? FALLBACK_POLL_MS : false,
+    // No server event marks a near timeout, so the tab title of a hidden tab needs this poll.
+    refetchIntervalInBackground: true,
   });
 }
 
