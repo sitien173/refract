@@ -197,7 +197,8 @@ def test_contract_daemon_ends_process_tree_on_start_timeout_and_stop(tmp_path, m
         )
         tree_pids.add(tree_daemon.process.pid)
         deadline = time.monotonic() + 10.0
-        while not pid_file.exists() and time.monotonic() < deadline:
+        # The file exists before the parent writes the ID into it.
+        while not (pid_file.exists() and pid_file.read_text(encoding="utf-8")) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert pid_file.exists()
         child_pid = int(pid_file.read_text(encoding="utf-8"))

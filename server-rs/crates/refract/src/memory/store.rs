@@ -498,12 +498,19 @@ impl Store {
         Ok(found)
     }
 
-    pub(crate) fn show(&self, path: &Path, id: &str) -> Result<Option<Entry>, MemoryError> {
-        let project = self.project(path, GIT_TIMEOUT)?;
-        // Both tiers are read first, so that each unreadable section gets its warning.
+    pub(crate) fn show(
+        &self,
+        path: &Path,
+        tier: Option<Tier>,
+        id: &str,
+    ) -> Result<Option<Entry>, MemoryError> {
+        let project = self.project_of(path, tier.unwrap_or(Tier::Project))?;
+        // Each tier is read first, so that each unreadable section gets its warning.
         let mut files = Vec::new();
-        for tier in [Tier::Project, Tier::Global] {
-            files.push((tier, self.read_active(&project, tier)?));
+        for each in [Tier::Project, Tier::Global] {
+            if tier.is_none_or(|wanted| wanted == each) {
+                files.push((each, self.read_active(&project, each)?));
+            }
         }
         for wanted in [Status::Active, Status::Superseded] {
             for (tier, file) in &files {
@@ -651,7 +658,7 @@ pub(crate) mod tests {
         assert!(text.contains("\n- Source: session c5b1df94\n"), "{text}");
         let found = fixture
             .store
-            .show(fixture.project.path(), &id)
+            .show(fixture.project.path(), None, &id)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -689,7 +696,7 @@ pub(crate) mod tests {
         assert!(history.contains(&format!("## {old}: Old")), "{history}");
         assert!(history.contains(&format!("- Status: superseded\n- Superseded by: {new}\n")));
         let project = fixture.project.path();
-        let shown = fixture.store.show(project, &old).unwrap().unwrap();
+        let shown = fixture.store.show(project, None, &old).unwrap().unwrap();
         assert_eq!(shown.status, Status::Superseded);
 
         fixture
@@ -734,7 +741,7 @@ pub(crate) mod tests {
         std::fs::write(fixture.file(Tier::Project, "history.md"), stale).unwrap();
         let shown = fixture
             .store
-            .show(fixture.project.path(), &id)
+            .show(fixture.project.path(), None, &id)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -776,7 +783,7 @@ pub(crate) mod tests {
         let project = fixture.project.path();
         let error = fixture.store.supersede(project, Tier::Project, &id);
         assert!(matches!(error, Err(MemoryError::Locked)));
-        assert!(fixture.store.show(project, &id).unwrap().is_some());
+        assert!(fixture.store.show(project, None, &id).unwrap().is_some());
     }
 
     #[test]
@@ -827,7 +834,7 @@ pub(crate) mod tests {
             unknown(store.supersede(path, Tier::Project, &old));
             unknown(store.search(path, None, "", 9).map(drop));
             unknown(store.search(path, Some(Tier::Project), "", 9).map(drop));
-            unknown(store.show(path, &old).map(drop));
+            unknown(store.show(path, None, &old).map(drop));
         }
         let new = store.add(&sub, &request(Tier::Global, "other")).unwrap().0;
         let found = store.search(&sub, Some(Tier::Global), "", 9).unwrap();
@@ -882,7 +889,7 @@ pub(crate) mod tests {
         let warned = || fixture.store.warnings.take();
         fixture.store.search(project, None, "", 9).unwrap();
         assert_eq!(warned(), expected);
-        fixture.store.show(project, "M-0009").unwrap();
+        fixture.store.show(project, None, "M-0009").unwrap();
         assert_eq!(warned(), expected);
         fixture.add(&request(Tier::Project, "b")).unwrap();
         assert_eq!(warned(), expected);
@@ -896,7 +903,10 @@ pub(crate) mod tests {
         let path = fixture.file(Tier::Global, "memory.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "## odd\n\n- Kind: rule\n").unwrap();
-        fixture.store.show(fixture.project.path(), &id).unwrap();
+        fixture
+            .store
+            .show(fixture.project.path(), None, &id)
+            .unwrap();
         assert_eq!(fixture.store.warnings.take().len(), 1);
     }
 
@@ -1001,7 +1011,7 @@ pub(crate) mod tests {
         let new = fixture.add(&req).unwrap();
         let shown = fixture
             .store
-            .show(fixture.project.path(), &new)
+            .show(fixture.project.path(), None, &new)
             .unwrap()
             .unwrap();
         assert!(shown.pinned);
@@ -1019,7 +1029,7 @@ pub(crate) mod tests {
         std::fs::write(fixture.file(Tier::Project, "history.md"), stale).unwrap();
         let shown = fixture
             .store
-            .show(fixture.project.path(), "M-0009")
+            .show(fixture.project.path(), None, "M-0009")
             .unwrap()
             .unwrap();
         assert_eq!(

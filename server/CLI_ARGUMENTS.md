@@ -150,7 +150,7 @@ directory of the project and defaults to the current directory.
   prints `<ID> <tier> <confidence> <title>` for each active entry that holds every
   word, in any letter case, project entries first. One quoted query with several
   words works too. `--limit` defaults to `20`.
-- `refract memory show ID [--path DIR]` prints `<ID>: <title>`, the fields, and
+- `refract memory show ID [--tier global\|project] [--path DIR]` prints `<ID>: <title>`, the fields, and
   the reason. It also shows a superseded entry.
 - `refract memory summary [--max-bytes N] [--path DIR]` prints the titles that a
   session reads at its start, at most `N` bytes, `3000` by default. Pinned
@@ -165,7 +165,7 @@ tier, the two commands exit 1 with `memory is locked, try again`.
 The key of the project tier comes from Git. When the directory is in a Git
 repository and `git` fails, is absent, or gives no answer in 10 seconds (1
 second for `summary`), a command that needs the project tier exits 1. `add`,
-`search`, and `supersede` with `--tier global` still work. `summary` prints the
+`search`, `show`, and `supersede` with `--tier global` still work. `summary` prints the
 global tier, says that project memory is unavailable, warns on standard error,
 and exits 0.
 

@@ -189,7 +189,9 @@ def memory_context(started, deadline):
             output.seek(0)
             text = output.read().decode("utf-8", "replace").rstrip()
         except subprocess.TimeoutExpired:
-            # No wait after the kill: the hook does not block on a process that is slow to end.
+            # No wait after the kill: the hook does not block on a process that is slow to end. The kill reaches only
+            # this process. A git process that it started can run on, and it cannot hold the hook, because the output
+            # goes to a file.
             process.kill()
             return None
         except OSError:

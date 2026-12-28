@@ -228,6 +228,8 @@ if not WINDOWS:
     target.unlink()
     os.mkfifo(target)
     assert "systemMessage" not in run()
+    # A later seed() that opens the FIFO to write would wait for a reader for ever.
+    target.unlink()
 
 # Memory: a binary that is absent, too old, or has nothing to say leaves the plain context.
 seed()

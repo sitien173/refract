@@ -10,15 +10,16 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 
+use clap::ValueEnum;
 use store::Store;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Tier {
     Global,
     Project,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Kind {
     Preference,
     Decision,
@@ -44,7 +45,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Confidence {
     /// The user said it.
     Stated,
@@ -194,9 +195,9 @@ pub fn search(
     with_store(|store| store.search(project, tier, query, limit))
 }
 
-/// The entry with `id`. An active entry wins over a superseded one.
-pub fn show(project: &Path, id: &str) -> Result<Option<Entry>, MemoryError> {
-    with_store(|store| store.show(project, id))
+/// The entry with `id`, of one tier or of both. An active entry wins over a superseded one.
+pub fn show(project: &Path, tier: Option<Tier>, id: &str) -> Result<Option<Entry>, MemoryError> {
+    with_store(|store| store.show(project, tier, id))
 }
 
 /// The block for the start of a session, of at most `max_bytes`. Empty when there is nothing to say.

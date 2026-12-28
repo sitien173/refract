@@ -134,6 +134,7 @@ def test_supersede_needs_a_tier_for_an_id_that_both_tiers_hold(project):
     retired = run_memory(project, "supersede", entry, "--tier", "global")
     assert retired.code == 0, retired.err
     assert "Tier: project\nKind: style\nStatus: active\n" in run_memory(project, "show", entry).out
+    assert f"{entry}: For every project\nTier: global\n" in run_memory(project, "show", entry, "--tier", "global").out
 
 
 def test_a_broken_repository_keeps_only_the_global_tier(project):
@@ -150,6 +151,9 @@ def test_a_broken_repository_keeps_only_the_global_tier(project):
     assert "Project memory is unavailable" in summary.out
     assert "warning: " in summary.err
     added = add(project, "Another", tier="global")
+    assert run_memory(project, "show", added).code == 1
+    shown = run_memory(project, "show", added, "--tier", "global")
+    assert shown.code == 0 and shown.out.startswith(f"{added}: Another\nTier: global\n"), shown.err
     assert run_memory(project, "supersede", added, "--tier", "global").code == 0
 
 

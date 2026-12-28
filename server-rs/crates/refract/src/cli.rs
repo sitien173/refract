@@ -206,13 +206,13 @@ enum BoardCommand {
 enum MemoryCommand {
     /// Add an entry, with its reason on standard input
     Add {
-        #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
-        tier: String,
-        #[arg(long, value_parser = PossibleValuesParser::new(["preference", "decision", "constraint", "style"]))]
-        kind: String,
+        #[arg(long, value_enum)]
+        tier: Tier,
+        #[arg(long, value_enum)]
+        kind: Kind,
         /// Who the entry comes from: the user said it, the user chose it, or it was deduced
-        #[arg(long, value_parser = PossibleValuesParser::new(["stated", "chosen", "inferred"]))]
-        confidence: String,
+        #[arg(long, value_enum)]
+        confidence: Confidence,
         #[arg(long, allow_hyphen_values = true)]
         title: String,
         /// ID of the entry that this one replaces
@@ -228,8 +228,8 @@ enum MemoryCommand {
     Supersede {
         id: String,
         /// Which entry to move, when both tiers have the ID
-        #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
-        tier: Option<String>,
+        #[arg(long, value_enum)]
+        tier: Option<Tier>,
         #[command(flatten)]
         project: ProjectOption,
     },
@@ -238,8 +238,8 @@ enum MemoryCommand {
         /// Words that an entry must all hold
         #[arg(required = true)]
         query: Vec<String>,
-        #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
-        tier: Option<String>,
+        #[arg(long, value_enum)]
+        tier: Option<Tier>,
         #[arg(long, default_value_t = 20)]
         limit: usize,
         #[command(flatten)]
@@ -248,6 +248,8 @@ enum MemoryCommand {
     /// Print one entry
     Show {
         id: String,
+        #[arg(long, value_enum)]
+        tier: Option<Tier>,
         #[command(flatten)]
         project: ProjectOption,
     },
@@ -528,31 +530,6 @@ fn write_refused(command: &MemoryCommand, job_id: Option<&str>) -> bool {
         )
 }
 
-// The parser accepts only the names that these functions know.
-fn tier_of(name: &str) -> Tier {
-    match name {
-        "global" => Tier::Global,
-        _ => Tier::Project,
-    }
-}
-
-fn kind_of(name: &str) -> Kind {
-    match name {
-        "decision" => Kind::Decision,
-        "constraint" => Kind::Constraint,
-        "style" => Kind::Style,
-        _ => Kind::Preference,
-    }
-}
-
-fn confidence_of(name: &str) -> Confidence {
-    match name {
-        "stated" => Confidence::Stated,
-        "chosen" => Confidence::Chosen,
-        _ => Confidence::Inferred,
-    }
-}
-
 fn tier_name(tier: Tier) -> &'static str {
     match tier {
         Tier::Global => "global",
@@ -613,9 +590,9 @@ fn memory_with(
                 return fail("Standard input must be UTF-8 text.");
             };
             let request = AddRequest {
-                tier: tier_of(&tier),
-                kind: kind_of(&kind),
-                confidence: confidence_of(&confidence),
+                tier,
+                kind,
+                confidence,
                 title,
                 reason,
                 supersedes,
@@ -631,7 +608,7 @@ fn memory_with(
         }
         MemoryCommand::Supersede { id, tier, project } => {
             let tier = match tier {
-                Some(name) => tier_of(&name),
+                Some(tier) => tier,
                 None => match memory::active_tiers(&project.path, &id).as_deref() {
                     Ok(&[tier]) => tier,
                     Ok([]) => return fail("No active entry has this ID."),
@@ -655,7 +632,7 @@ fn memory_with(
             project,
         } => {
             let query = query.join(" ");
-            match memory::search(&project.path, tier.as_deref().map(tier_of), &query, limit) {
+            match memory::search(&project.path, tier, &query, limit) {
                 Ok(entries) => {
                     for entry in entries {
                         let tier = tier_name(entry.tier);
@@ -667,7 +644,7 @@ fn memory_with(
                 Err(error) => fail(&error.to_string()),
             }
         }
-        MemoryCommand::Show { id, project } => match memory::show(&project.path, &id) {
+        MemoryCommand::Show { id, tier, project } => match memory::show(&project.path, tier, &id) {
             Ok(Some(entry)) => {
                 out(&entry_text(&entry));
                 0
