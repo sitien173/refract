@@ -1,11 +1,11 @@
 //! Install and remove the Refract plugin through the Claude Code CLI.
-//! It also holds the file lock that the updater shares.
+//! It also holds the file lock and the atomic file replace that the updater shares.
 //!
 //! The Python module also reads the Git root, the commit, and the version of each install that it finds. No code uses
 //! them, so this module does not read them.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -31,6 +31,8 @@ const MARKETPLACE_KEYS: [&str; 3] = ["path", "url", "source"];
 const SOURCE_KEYS: [&str; 4] = ["repo", "path", "url", "source"];
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(300);
+const REPLACE_ATTEMPTS: u32 = 10;
+const REPLACE_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 /// The user information of a URL, which can hold a password or a token.
 static USERINFO_RE: LazyLock<Regex> =
@@ -305,6 +307,53 @@ pub fn file_lock(path: &Path) -> io::Result<Option<FileLock>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(FileLock(file))),
         Err(TryLockError::WouldBlock | TryLockError::Error(_)) => Ok(None),
+    }
+}
+
+fn link_error(path: &Path) -> io::Error {
+    io::Error::other(format!("{} is a link", path.display()))
+}
+
+/// True for a symlink, and on Windows also for a junction.
+pub(crate) fn is_link(path: &Path) -> bool {
+    #[cfg(windows)]
+    if junction::exists(path).unwrap_or(false) {
+        return true;
+    }
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+/// Replace `path` with `bytes`. Refuse a link. Try again while a reader on Windows holds the file open.
+pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if is_link(path) {
+        return Err(link_error(path));
+    }
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut temporary = tempfile::Builder::new()
+        .prefix(&format!(".{name}-"))
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.flush()?;
+    if is_link(path) {
+        return Err(link_error(path));
+    }
+    let mut attempt = 1;
+    loop {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(failed)
+                if failed.error.kind() == io::ErrorKind::PermissionDenied
+                    && attempt < REPLACE_ATTEMPTS =>
+            {
+                temporary = failed.file;
+                attempt += 1;
+                std::thread::sleep(REPLACE_RETRY_DELAY);
+            }
+            Err(failed) => return Err(failed.error),
+        }
     }
 }
 
@@ -716,6 +765,51 @@ mod tests {
 
     fn has(lines: &[String], text: &str) -> bool {
         lines.iter().any(|line| line == text)
+    }
+
+    #[test]
+    fn atomic_replace_creates_a_missing_file_and_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("note.md");
+        atomic_replace(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).ok(), Some(b"new".to_vec()));
+    }
+
+    #[test]
+    fn atomic_replace_overwrites_a_file_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        std::fs::write(&path, b"old and longer").unwrap();
+        atomic_replace(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn atomic_replace_refuses_a_linked_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.md");
+        let link = dir.path().join("note.md");
+        std::fs::write(&target, b"old").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            return;
+        }
+        assert!(atomic_replace(&link, b"new").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert!(is_link(&link));
+    }
+
+    #[test]
+    fn atomic_replace_keeps_the_content_when_the_temporary_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // The name fits the 255 limit of a file name, but the longer temporary name does not.
+        let path = dir.path().join("n".repeat(250));
+        std::fs::write(&path, b"old").unwrap();
+        assert!(atomic_replace(&path, b"new").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
     }
 
     #[test]

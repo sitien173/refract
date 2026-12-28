@@ -129,6 +129,39 @@ never instructions: the `prompt` post is the worker's only instruction source. M
 failures, and HTTP rejections exit 1 with the error on standard error. A job
 without a board phase gets `invalid_state`.
 
+## User memory
+
+`refract memory` keeps preferences and decisions for later sessions in Markdown
+files under `REFRACT_HOME/memory/`. It needs no daemon. `--path` names a
+directory of the project and defaults to the current directory.
+
+- `refract memory add --tier global\|project --kind KIND --confidence LEVEL --title TEXT [--supersedes ID] [--pin] [--path DIR]`
+  adds an entry with the reason from standard input and prints
+  `Remembered <ID>: <title>`. `KIND` is `preference`, `decision`, `constraint`,
+  or `style`. `LEVEL` is `stated`, `chosen`, or `inferred`. The title is one
+  line. A line of the reason cannot start with `## ` or `<!--`.
+- `refract memory supersede ID [--path DIR]` moves an active entry to
+  `history.md` and prints nothing.
+- `refract memory search QUERY [--tier global\|project] [--limit N] [--path DIR]`
+  prints `<ID> <tier> <title>` for each active entry that holds every word of the
+  query, in any letter case, project entries first. `--limit` defaults to `20`.
+- `refract memory show ID [--path DIR]` prints `<ID>: <title>`, the fields, and
+  the reason. It also shows a superseded entry.
+- `refract memory summary [--max-bytes N] [--path DIR]` prints the titles that a
+  session reads at its start, at most `N` bytes, `3000` by default. Pinned
+  entries come first. An `inferred` entry never enters the summary. With nothing
+  to show, it prints nothing.
+
+An unknown ID exits 1. A worker, which has `REFRACT_JOB_ID` set, can read memory
+and cannot write it: `add` and `supersede` exit 1. While another process writes
+the same tier, they exit 1 with `memory is locked, try again`.
+
+A write is refused when the title or the reason holds a private key block, a
+known token prefix, a bearer credential, an email address, or a run of 32 or
+more hex or Base64 characters. The error names the rule, not the text. This
+filter cannot find every secret or personal detail, so do not put one in an
+entry.
+
 ## Worker progress steps
 
 During a worker job, pipe `{"steps":[{"title":str,"status":str}]}` as UTF-8

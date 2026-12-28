@@ -18,6 +18,7 @@ use crate::config::{Config, DEFAULT_ASK_TIMEOUT_S, load_config, refract_home};
 use crate::daemon_control::{self, Shutdown, ShutdownFailure, TransportError, netloc};
 use crate::installer::Action as InstallAction;
 use crate::logging_setup::{init_logging, resolve_config};
+use crate::memory::{self, AddRequest, Confidence, Entry, Kind, Status, Tier};
 use crate::service::{self, Action, Control, SERVICE_LOG, ServiceHost, SystemHost};
 
 const MAX_REPLY: u64 = 64 * 1024 * 1024;
@@ -72,6 +73,13 @@ struct ForceOption {
     /// Stop even when jobs are running
     #[arg(long)]
     force: bool,
+}
+
+#[derive(Args, Debug)]
+struct ProjectOption {
+    /// Path inside the project
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    path: PathBuf,
 }
 
 #[derive(Args, Debug)]
@@ -149,6 +157,11 @@ enum CliCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Keep user and project memory for later sessions
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -186,6 +199,59 @@ enum BoardCommand {
         to: String,
         #[command(flatten)]
         job: JobOption,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum MemoryCommand {
+    /// Add an entry, with its reason on standard input
+    Add {
+        #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
+        tier: String,
+        #[arg(long, value_parser = PossibleValuesParser::new(["preference", "decision", "constraint", "style"]))]
+        kind: String,
+        /// Who the entry comes from: the user said it, the user chose it, or it was deduced
+        #[arg(long, value_parser = PossibleValuesParser::new(["stated", "chosen", "inferred"]))]
+        confidence: String,
+        #[arg(long, allow_hyphen_values = true)]
+        title: String,
+        /// ID of the entry that this one replaces
+        #[arg(long, value_name = "ID")]
+        supersedes: Option<String>,
+        /// Show the entry first in the summary
+        #[arg(long)]
+        pin: bool,
+        #[command(flatten)]
+        project: ProjectOption,
+    },
+    /// Move an entry to the history
+    Supersede {
+        id: String,
+        #[command(flatten)]
+        project: ProjectOption,
+    },
+    /// List the entries that hold every word of the query
+    Search {
+        query: String,
+        #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
+        tier: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[command(flatten)]
+        project: ProjectOption,
+    },
+    /// Print one entry
+    Show {
+        id: String,
+        #[command(flatten)]
+        project: ProjectOption,
+    },
+    /// Print the block that a session reads at its start
+    Summary {
+        #[arg(long, default_value_t = 3000)]
+        max_bytes: usize,
+        #[command(flatten)]
+        project: ProjectOption,
     },
 }
 
@@ -445,6 +511,164 @@ fn format_board(command: &str, reply: &Value) -> Option<String> {
             Some(output)
         }
         _ => Some(format!("post {}\n", field(reply.get("post")?, "id")?)),
+    }
+}
+
+/// A worker never talks to the user, so an entry that it writes would be its own conclusion.
+fn write_refused(command: &MemoryCommand, job_id: Option<&str>) -> bool {
+    job_id.is_some()
+        && matches!(
+            command,
+            MemoryCommand::Add { .. } | MemoryCommand::Supersede { .. }
+        )
+}
+
+// The parser accepts only the names that these functions know.
+fn tier_of(name: &str) -> Tier {
+    match name {
+        "global" => Tier::Global,
+        _ => Tier::Project,
+    }
+}
+
+fn kind_of(name: &str) -> Kind {
+    match name {
+        "decision" => Kind::Decision,
+        "constraint" => Kind::Constraint,
+        "style" => Kind::Style,
+        _ => Kind::Preference,
+    }
+}
+
+fn confidence_of(name: &str) -> Confidence {
+    match name {
+        "stated" => Confidence::Stated,
+        "chosen" => Confidence::Chosen,
+        _ => Confidence::Inferred,
+    }
+}
+
+fn tier_name(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Global => "global",
+        Tier::Project => "project",
+    }
+}
+
+fn entry_text(entry: &Entry) -> String {
+    let mut text = format!(
+        "{}: {}\nTier: {}\nKind: {}\nStatus: {}\n",
+        entry.id,
+        entry.title,
+        tier_name(entry.tier),
+        entry.kind.as_str(),
+        entry.status.as_str(),
+    );
+    if !entry.date.is_empty() {
+        text.push_str(&format!("Date: {}\n", entry.date));
+    }
+    let pinned = if entry.pinned { "yes" } else { "no" };
+    text.push_str(&format!(
+        "Confidence: {}\nPinned: {pinned}\n",
+        entry.confidence.as_str()
+    ));
+    if !entry.reason.is_empty() {
+        text.push_str(&format!("\n{}\n", entry.reason));
+    }
+    text
+}
+
+fn memory(command: MemoryCommand) -> u8 {
+    memory_with(command, env_value("REFRACT_JOB_ID").as_deref(), read_stdin)
+}
+
+/// `memory` with the job ID of this process and the reader of standard input.
+fn memory_with(
+    command: MemoryCommand,
+    job_id: Option<&str>,
+    body: impl FnOnce() -> Option<String>,
+) -> u8 {
+    if write_refused(&command, job_id) {
+        return fail("memory writes are for the Coordinator session");
+    }
+    match command {
+        MemoryCommand::Add {
+            tier,
+            kind,
+            confidence,
+            title,
+            supersedes,
+            pin,
+            project,
+        } => {
+            if !project.path.is_dir() {
+                return fail("Project path is not an existing directory.");
+            }
+            let Some(reason) = body() else {
+                return fail("Standard input must be UTF-8 text.");
+            };
+            let request = AddRequest {
+                tier: tier_of(&tier),
+                kind: kind_of(&kind),
+                confidence: confidence_of(&confidence),
+                title,
+                reason,
+                supersedes,
+                pinned: pin,
+            };
+            match memory::add(&project.path, &request) {
+                Ok(id) => {
+                    line(&format!("Remembered {id}: {}", request.title.trim()));
+                    0
+                }
+                Err(error) => fail(&error.to_string()),
+            }
+        }
+        MemoryCommand::Supersede { id, project } => {
+            let found = match memory::show(&project.path, &id) {
+                Ok(found) => found.filter(|entry| entry.status == Status::Active),
+                Err(error) => return fail(&error.to_string()),
+            };
+            let Some(entry) = found else {
+                return fail("No active entry has this ID.");
+            };
+            match memory::supersede(&project.path, entry.tier, &id) {
+                Ok(()) => 0,
+                Err(error) => fail(&error.to_string()),
+            }
+        }
+        MemoryCommand::Search {
+            query,
+            tier,
+            limit,
+            project,
+        } => match memory::search(&project.path, tier.as_deref().map(tier_of), &query, limit) {
+            Ok(entries) => {
+                for entry in entries {
+                    let tier = tier_name(entry.tier);
+                    line(&format!("{} {tier} {}", entry.id, entry.title));
+                }
+                0
+            }
+            Err(error) => fail(&error.to_string()),
+        },
+        MemoryCommand::Show { id, project } => match memory::show(&project.path, &id) {
+            Ok(Some(entry)) => {
+                out(&entry_text(&entry));
+                0
+            }
+            Ok(None) => fail("No entry has this ID."),
+            Err(error) => fail(&error.to_string()),
+        },
+        MemoryCommand::Summary { max_bytes, project } => {
+            match memory::summary(&project.path, max_bytes) {
+                Ok(text) => {
+                    out(&text);
+                    0
+                }
+                Err(error) => fail(&error.to_string()),
+            }
+        }
     }
 }
 
@@ -1018,6 +1242,7 @@ fn run(command: CliCommand) -> u8 {
         }
         CliCommand::Uninstall(args) => install_command(InstallAction::Uninstall, &args, None),
         CliCommand::Stats { days, json } => stats(days, json),
+        CliCommand::Memory { command } => memory(command),
     }
 }
 
@@ -1289,5 +1514,131 @@ mod tests {
                 1
             )
         );
+    }
+
+    const MEMORY_ADD: [&str; 11] = [
+        "memory",
+        "add",
+        "--tier",
+        "global",
+        "--kind",
+        "style",
+        "--confidence",
+        "stated",
+        "--title",
+        "-t",
+        "--pin",
+    ];
+
+    fn help(args: &[&str]) -> String {
+        let error = parse(args).unwrap_err();
+        assert_eq!(error.exit_code(), 0, "{args:?}");
+        error.to_string()
+    }
+
+    #[test]
+    fn memory_help_names_the_commands_and_the_add_flags() {
+        assert!(help(&["--help"]).contains("\n  memory "));
+        let text = help(&["memory", "--help"]);
+        for name in ["add", "supersede", "search", "show", "summary"] {
+            assert!(text.contains(&format!("\n  {name} ")), "{name}: {text}");
+        }
+        let text = help(&["memory", "add", "--help"]);
+        for flag in [
+            "--tier",
+            "--kind",
+            "--confidence",
+            "--title",
+            "--supersedes",
+            "--pin",
+            "--path",
+        ] {
+            assert!(text.contains(flag), "{flag}: {text}");
+        }
+    }
+
+    #[test]
+    fn memory_commands_take_their_flags() {
+        for args in [
+            &MEMORY_ADD[..],
+            &["memory", "supersede", "M-0001", "--path", "."],
+            &[
+                "memory",
+                "search",
+                "two words",
+                "--tier",
+                "project",
+                "--limit",
+                "3",
+            ],
+            &["memory", "show", "M-0001"],
+            &["memory", "summary", "--max-bytes", "10", "--path", "."],
+        ] {
+            assert!(parse(args).is_ok(), "{args:?}: {:?}", parse(args).err());
+        }
+        for (at, value) in [(3, "team"), (5, "rule"), (7, "guessed")] {
+            let mut args = MEMORY_ADD;
+            args[at] = value;
+            let error = parse(&args).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "{value}"
+            );
+        }
+    }
+
+    fn memory_command(args: &[&str]) -> MemoryCommand {
+        let Some(CliCommand::Memory { command }) = parse(args).unwrap().command else {
+            panic!("not memory");
+        };
+        command
+    }
+
+    #[test]
+    fn a_worker_can_read_memory_but_not_write_it() {
+        for args in [&MEMORY_ADD[..], &["memory", "supersede", "M-0001"]] {
+            let command = memory_command(args);
+            assert!(write_refused(&command, Some("job")), "{args:?}");
+            assert!(!write_refused(&command, None), "{args:?}");
+            // The refusal comes first: standard input is not read and the store is not touched.
+            let code = memory_with(command, Some("job"), || panic!("read standard input"));
+            assert_eq!(code, 1, "{args:?}");
+        }
+        for args in [
+            &["memory", "search", "q"][..],
+            &["memory", "show", "M-0001"],
+            &["memory", "summary"],
+        ] {
+            assert!(
+                !write_refused(&memory_command(args), Some("job")),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shown_entry_has_its_heading_fields_and_reason() {
+        let mut entry = Entry {
+            tier: Tier::Project,
+            id: "M-0001".to_owned(),
+            kind: Kind::Style,
+            status: Status::Active,
+            date: "2026-12-28".to_owned(),
+            confidence: Confidence::Chosen,
+            title: "Tabs".to_owned(),
+            reason: "Why.".to_owned(),
+            pinned: true,
+        };
+        assert_eq!(
+            entry_text(&entry),
+            "M-0001: Tabs\nTier: project\nKind: style\nStatus: active\nDate: 2026-12-28\n\
+             Confidence: chosen\nPinned: yes\n\nWhy.\n"
+        );
+        entry.date.clear();
+        entry.reason.clear();
+        entry.pinned = false;
+        assert!(entry_text(&entry).ends_with("Confidence: chosen\nPinned: no\n"));
+        assert!(!entry_text(&entry).contains("Date"));
     }
 }

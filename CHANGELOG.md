@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add user memory. `refract memory` keeps the preferences and decisions that you state or select, for all projects or for one repository, in Markdown files under `REFRACT_HOME/memory/`. The plugin shows their titles at the start of a session and records new ones with `/refract:remember`. Update both the server and the plugin to use it.
 - Update the `vite` development dependency of the dashboard from 7.3.7 to 7.3.8, which fixes CVE-2026-140097 (GHSA-p4f5-76q4-ffq7), a remote code execution through a network-exposed development server.
 - On Windows, stop the processes that a Store (MSIX) `pwsh` starts when a worker times out. Before, they kept running after the job ended. An npm `.cmd` launcher runs through `pwsh`.
 - Stop the whole process tree of a worker CLI whose run is abandoned, for example a capability check that takes too long. Before, processes below the CLI kept running.

@@ -42,6 +42,7 @@ Each step ends on its stated completion criterion.
 4. **Approaches.** Present two or three viable approaches with trade-offs and a
    recommendation. Where consultation conflicts with the user or repository
    code, show the discrepancy. Done when the user selects one.
+   Record a lasting preference that the selection shows with `remember`, as `chosen`.
 5. **Design.** Develop the selected approach in short sections: architecture,
    data flow, preserved invariants, errors, migration, and testing, as
    applicable. End each section with an `AskUserQuestion` call that confirms

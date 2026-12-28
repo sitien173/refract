@@ -23,15 +23,24 @@ tmp = Path(tempfile.mkdtemp())
 bin_dir, home, log = tmp / "bin", tmp / "refract-home", tmp / "calls"
 bin_dir.mkdir()
 home.mkdir()
+log.mkdir()
 
 # A fake refract logs each call, so no test can reach a real daemon.
 fake = bin_dir / "fake_refract.py"
 fake.write_text(
     "import os, sys, time\n"
-    "with open(os.environ['REFRACT_STUB_LOG'], 'a') as log:\n"
-    "    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+    # One file for each call: processes that append to one file can overwrite each other on Windows.
+    "with open(os.path.join(os.environ['REFRACT_STUB_LOG'], str(os.getpid())), 'w') as log:\n"
+    "    log.write(' '.join(sys.argv[1:]))\n"
     "if sys.argv[1] == 'update':\n"
     "    time.sleep(float(os.environ.get('REFRACT_STUB_UPDATE_SLEEP', '0')))\n"
+    "if sys.argv[1] == 'memory':\n"
+    "    time.sleep(float(os.environ.get('REFRACT_STUB_MEMORY_SLEEP', '0')))\n"
+    "    block = os.environ.get('REFRACT_STUB_MEMORY_FILE')\n"
+    "    if block:\n"
+    "        with open(block, 'rb') as data:\n"
+    "            sys.stdout.buffer.write(data.read())\n"
+    "    sys.exit(int(os.environ.get('REFRACT_STUB_MEMORY_EXIT', '0')))\n"
     "if sys.argv[1] == 'status':\n"
     "    sys.exit(int(os.environ.get('REFRACT_STUB_STATUS', '0')))\n"
 )
@@ -67,7 +76,8 @@ def seed(age=0.0, available=False, version=None, directory=home, raw=None):
 
 
 def run(source="startup", plugin=root, **env):
-    log.write_text("")
+    for entry in log.iterdir():
+        entry.unlink()
     done = subprocess.run(
         [sys.executable, str(plugin / "hooks" / "refract-session-start.py")],
         input=json.dumps({"hook_event_name": "SessionStart", "source": source}),
@@ -80,14 +90,21 @@ def run(source="startup", plugin=root, **env):
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
+MEMORY = "memory summary --max-bytes 3000"
+
+
 def calls(*expected):
     """Wait for the expected calls, then check that no other call follows."""
+    # Every run that looks for the daemon also asks for the memory summary.
+    if "status" in expected:
+        expected += (MEMORY,)
     for _ in range(100):
-        if len(log.read_text().splitlines()) >= len(expected):
+        if len(list(log.iterdir())) >= len(expected):
             break
         time.sleep(0.05)
     time.sleep(0.5)
-    assert sorted(log.read_text().splitlines()) == sorted(expected), (log.read_text(), expected)
+    made = sorted(entry.read_text() for entry in log.iterdir())
+    assert made == sorted(expected), (made, expected)
 
 
 def context(payload, plugin=root):
@@ -211,12 +228,57 @@ if not WINDOWS:
     os.mkfifo(target)
     assert "systemMessage" not in run()
 
+# Memory: a binary that is absent, too old, or has nothing to say leaves the plain context.
+seed()
+plain = context(run())
+block_file = tmp / "memory-block"
+
+
+def with_block(data, **env):
+    block_file.write_bytes(data)
+    return context(run(REFRACT_STUB_MEMORY_FILE=str(block_file), **env))
+
+
+assert context(run(PATH=os.pathsep.join(safe_path))) == plain
+calls()
+assert with_block(b"error: unrecognized subcommand", REFRACT_STUB_MEMORY_EXIT="2") == plain
+assert with_block(b"") == plain
+assert with_block(b" \n") == plain
+assert "`refract:remember`" in plain
+
+# A block follows the context, decoded as UTF-8 also with a bad byte, up to the byte limit of the command.
+accented = "Caf" + chr(0xE9) + " "
+head = ("Remembered about this user.\nM-0001: " + accented).encode("utf-8") + b"\xff\n"
+full = head + b"x" * (3000 - len(head))
+assert len(full) == 3000
+text = with_block(full)
+assert text == f"{plain}\n\n{full.decode('utf-8', 'replace')}", ascii(text[len(plain):][:200])
+assert accented + chr(0xFFFD) in text and len(text) < 10000
+calls("status")
+
+# The update notice stays last.
+seed(age=10, available=True, version="2.6.0")
+assert with_block(b"M-0001: kept\n").endswith(f"M-0001: kept\n\nRefract 2.6.0 {notice}")
+seed()
+
+# A slow summary is dropped within the hook timeout.
+start = time.monotonic()
+assert with_block(b"M-0001: late\n", REFRACT_STUB_MEMORY_SLEEP="12") == plain
+assert time.monotonic() - start < 8
+
+# A worker session gets no memory.
+block_file.write_bytes(b"M-0001: secret\n")
+assert run(REFRACT_JOB_ID="job-1", REFRACT_STUB_MEMORY_FILE=str(block_file)) is None
+calls()
+
 # The subprocess waits of the hook stay below its hooks.json timeout.
 entry = json.loads((root / "hooks" / "hooks.json").read_text())["hooks"]["SessionStart"][0]
 assert entry["matcher"] == "startup|resume|clear|compact"
 source_text = (root / "hooks" / "refract-session-start.py").read_text()
-assert source_text.count("timeout=") == 1 and "timeout=STATUS_TIMEOUT_S" in source_text
-assert "STATUS_TIMEOUT_S = 5\n" in source_text and entry["hooks"][0]["timeout"] > 5
+assert source_text.count("timeout=") == 2 and "timeout=STATUS_TIMEOUT_S" in source_text
+assert "timeout=MEMORY_TIMEOUT_S" in source_text
+assert "STATUS_TIMEOUT_S = 5\n" in source_text and "MEMORY_TIMEOUT_S = 3\n" in source_text
+assert entry["hooks"][0]["timeout"] > 5 + 3
 
 # The hooks.json command runs the script.
 bash = shutil.which("bash")

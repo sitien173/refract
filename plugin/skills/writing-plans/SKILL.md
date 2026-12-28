@@ -42,6 +42,7 @@ This skill owns plan structure. Load `coordinating-work` first.
    Capture the plan `base` checkpoint. Without the daemon, write `PLAN.md` only and tell the user "Start `refract serve`".
 9. **Follow up.** Never start execution with an implicit default. Ask the Executor, quality review gate, worker
    session, and next-step questions per [follow-up.md](references/follow-up.md), then load the chosen skill.
+   When the user approves or rejects the plan, record a lasting preference that they state or select with `remember`.
 
 ## Storage
 

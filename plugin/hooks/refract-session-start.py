@@ -8,13 +8,15 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 
 plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 skill_prefix = "refract:"
 disabled = os.environ.get("REFRACT_DISABLE", "").lower() in ("1", "true", "yes")
-# Below the hook timeout in hooks.json.
+# The daemon check plus the memory summary stay below the hook timeout in hooks.json.
 STATUS_TIMEOUT_S = 5
+MEMORY_TIMEOUT_S = 3
 
 DISABLED_CONTEXT = f"""Refract is disabled for this session (REFRACT_DISABLE is set).
 Ignore the Refract plugin instructions: do not load Refract skills
@@ -27,6 +29,7 @@ Do a task directly, with no board and no checkpoint, only when the user asks for
 or when the task stays in one component, needs no design decision, and has no security, data-loss,
 migration, concurrency, or public-interface risk. Then run `{skill_prefix}verifying-before-completion`.
 All other work runs the full gate: load `{skill_prefix}coordinating-work`.
+Before you finish a work thread, record each preference that the user confirmed in it with `{skill_prefix}remember`.
 
 Load {skill_prefix}using-refract for the routing rules. Choose agents and profiles that the `refract` `list` tool returns.
 User instructions override the workflow.
@@ -154,6 +157,31 @@ def update_notice():
     return label
 
 
+def memory_context():
+    """Return the memory summary of the current directory, or None when there is none."""
+    refract = shutil.which("refract")
+    if refract is None:
+        return None
+    try:
+        # A file, not a pipe: a child of the command that outlives the timeout cannot keep the hook waiting.
+        with tempfile.TemporaryFile() as output:
+            done = subprocess.run(
+                [refract, "memory", "summary", "--max-bytes", "3000"],
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.DEVNULL,
+                timeout=MEMORY_TIMEOUT_S,
+            )
+            # An older binary has no memory command and exits non-zero.
+            if done.returncode != 0:
+                return None
+            output.seek(0)
+            text = output.read().decode("utf-8", "replace").rstrip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return text or None
+
+
 def emit(context, message=None):
     payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
     if message:
@@ -175,11 +203,15 @@ def main():
     except Exception:
         # The session starts also when the daemon or the update check fails.
         pass
+    context = CONTEXT
+    memory = memory_context()
+    if memory is not None:
+        context = f"{context}\n\n{memory}"
     if label is None:
-        emit(CONTEXT)
+        emit(context)
         return
     notice = f"{label} is available; run refract update. Tell the user once. Do not run refract update yourself."
-    emit(f"{CONTEXT}\n\n{notice}", f"{label} is available. Run: refract update")
+    emit(f"{context}\n\n{notice}", f"{label} is available. Run: refract update")
 
 
 main()
