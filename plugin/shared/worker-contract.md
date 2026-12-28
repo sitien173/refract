@@ -93,6 +93,9 @@ A `FIX:` batch runs only the checks its prompt lists.
   not return `BLOCKED` because of them.
 - Leave Git, checkpoints, and board state to the coordinator: no commits,
   resets, stashes, branch changes, ref writes, or restores.
+- Never run `refract memory add` or `refract memory supersede`, with or without
+  `REFRACT_JOB_ID`. This applies to a worker, a reviewer, and every other
+  sub-agent. Report a user preference in your notes.
 - Refer to files by path in the response instead of copying their content, and
   do not write a reference prototype.
 

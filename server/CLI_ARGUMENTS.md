@@ -129,6 +129,66 @@ never instructions: the `prompt` post is the worker's only instruction source. M
 failures, and HTTP rejections exit 1 with the error on standard error. A job
 without a board phase gets `invalid_state`.
 
+## User memory
+
+`refract memory` keeps preferences and decisions for later sessions in Markdown
+files under `REFRACT_HOME/memory/`. It needs no daemon. `--path` names a
+directory of the project and defaults to the current directory.
+
+- `refract memory add --tier global\|project --kind KIND --confidence LEVEL --title TEXT [--supersedes ID] [--pin] [--path DIR]`
+  adds an entry with the reason from standard input and prints
+  `Remembered <ID>: <title>`. `KIND` is `preference`, `decision`, `constraint`,
+  or `style`. `LEVEL` is `stated`, `chosen`, or `inferred`. The title is one
+  line. A line of the reason cannot start with `## ` or `<!--`, and cannot be a
+  `- Confidence: inferred` or `- Status: superseded` field, in any letter case.
+  With `--supersedes`, the new entry is pinned when `--pin` is set or the old
+  entry is pinned. To remove a pin, delete the `Pinned` line by hand.
+- `refract memory supersede ID [--tier global\|project] [--path DIR]` moves an
+  active entry to `history.md` and prints nothing. When both tiers hold the ID,
+  add `--tier`, or the command exits 1.
+- `refract memory search WORD... [--tier global\|project] [--limit N] [--path DIR]`
+  prints `<ID> <tier> <confidence> <title>` for each active entry that holds every
+  word, in any letter case, project entries first. One quoted query with several
+  words works too. `--limit` defaults to `20`.
+- `refract memory show ID [--tier global\|project] [--path DIR]` prints `<ID>: <title>`, the fields, and
+  the reason. It also shows a superseded entry.
+- `refract memory summary [--max-bytes N] [--path DIR]` prints the titles that a
+  session reads at its start, at most `N` bytes, `3000` by default. Pinned
+  entries come first. An `inferred` entry never enters the summary. With nothing
+  to show, it prints nothing.
+
+An unknown ID exits 1. In a process with `REFRACT_JOB_ID` set, `add` and
+`supersede` exit 1. A host agent has no `REFRACT_JOB_ID`, so only its
+instructions stop it from writing memory. While another process writes the same
+tier, the two commands exit 1 with `memory is locked, try again`.
+
+The key of the project tier comes from Git. When the directory is in a Git
+repository and `git` fails, is absent, or gives no answer in 10 seconds (1
+second for `summary`), a command that needs the project tier exits 1. `add`,
+`search`, `show`, and `supersede` with `--tier global` still work. `summary` prints the
+global tier, says that project memory is unavailable, warns on standard error,
+and exits 0.
+
+`add`, `search`, `show`, and `summary` print a warning on standard error for each
+section of a `memory.md` that they read and cannot understand. The section stays
+as it is.
+
+A write is refused when the title or the reason holds one of these:
+
+- a private key block;
+- a known token prefix with a tail as long as a token has;
+- a bearer credential that holds a digit;
+- a JSON Web Token;
+- an email address. A `git@host:path` remote is not one;
+- a long encoded run: 32 or more letters, digits, `+`, `/`, `-`, or `_`, with a
+  part between those signs that has 32 or more characters, or has 8 or more and
+  mixes lowercase letters, uppercase letters, and digits.
+
+The last rule also refuses a long path with a mixed-case name that holds a
+digit. The error names the rule, not the text. This
+filter cannot find every secret or personal detail, so do not put one in an
+entry.
+
 ## Worker progress steps
 
 During a worker job, pipe `{"steps":[{"title":str,"status":str}]}` as UTF-8

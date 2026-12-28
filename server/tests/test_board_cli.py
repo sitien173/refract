@@ -265,7 +265,7 @@ def _documented_commands() -> list[tuple[str, ...]]:
     for synopsis in re.findall("\x60refract ([a-z][^\x60]*)\x60", " ".join(text.split())):
         words = synopsis.split()
         names = [words[0]]
-        if words[0] in {"board", "service"} and len(words) > 1 and words[1].isalpha():
+        if words[0] in {"board", "memory", "service"} and len(words) > 1 and words[1].isalpha():
             names.append(words[1])
         found.add((*names, *re.findall(r"--[a-z][a-z-]*", synopsis)))
     return sorted(found)

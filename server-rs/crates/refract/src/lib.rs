@@ -10,6 +10,7 @@ pub mod daemon_control;
 pub mod host_tokens;
 pub mod installer;
 pub mod logging_setup;
+pub mod memory;
 pub mod models;
 pub mod notifications;
 pub mod quotas;
