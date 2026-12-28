@@ -140,8 +140,9 @@ directory of the project and defaults to the current directory.
   `Remembered <ID>: <title>`. `KIND` is `preference`, `decision`, `constraint`,
   or `style`. `LEVEL` is `stated`, `chosen`, or `inferred`. The title is one
   line. A line of the reason cannot start with `## ` or `<!--`.
-- `refract memory supersede ID [--path DIR]` moves an active entry to
-  `history.md` and prints nothing.
+- `refract memory supersede ID [--tier global\|project] [--path DIR]` moves an
+  active entry to `history.md` and prints nothing. When both tiers hold the ID,
+  add `--tier`, or the command exits 1.
 - `refract memory search QUERY [--tier global\|project] [--limit N] [--path DIR]`
   prints `<ID> <tier> <title>` for each active entry that holds every word of the
   query, in any letter case, project entries first. `--limit` defaults to `20`.
@@ -152,13 +153,34 @@ directory of the project and defaults to the current directory.
   entries come first. An `inferred` entry never enters the summary. With nothing
   to show, it prints nothing.
 
-An unknown ID exits 1. A worker, which has `REFRACT_JOB_ID` set, can read memory
-and cannot write it: `add` and `supersede` exit 1. While another process writes
-the same tier, they exit 1 with `memory is locked, try again`.
+An unknown ID exits 1. In a process with `REFRACT_JOB_ID` set, `add` and
+`supersede` exit 1. A host agent has no `REFRACT_JOB_ID`, so only its
+instructions stop it from writing memory. While another process writes the same
+tier, the two commands exit 1 with `memory is locked, try again`.
 
-A write is refused when the title or the reason holds a private key block, a
-known token prefix, a bearer credential, an email address, or a run of 32 or
-more hex or Base64 characters. The error names the rule, not the text. This
+The key of the project tier comes from Git. When the directory is in a Git
+repository and `git` fails, is absent, or gives no answer in 10 seconds (2
+seconds for `summary`), a command that needs the project tier exits 1. `add`,
+`search`, and `supersede` with `--tier global` still work. `summary` prints the
+global tier, says that project memory is unavailable, warns on standard error,
+and exits 0.
+
+`add`, `search`, `show`, and `summary` print a warning on standard error for each
+section of a `memory.md` that they read and cannot understand. The section stays
+as it is.
+
+A write is refused when the title or the reason holds one of these:
+
+- a private key block;
+- a known token prefix with a tail as long as a token has;
+- a bearer credential;
+- a JSON Web Token;
+- an email address;
+- a long encoded run: 32 or more letters, digits, `+`, `/`, `-`, or `_`, with a
+  part between those signs that has 32 or more characters, or has 8 or more and
+  mixes lowercase letters, uppercase letters, and digits.
+
+The error names the rule, not the text. This
 filter cannot find every secret or personal detail, so do not put one in an
 entry.
 

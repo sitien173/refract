@@ -1,5 +1,6 @@
 //! The memory files of the user and of one repository. A writer holds the lock of its tier. A reader takes no lock.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::entry::{Record, parse, render, retire, split};
+use super::entry::{Record, heading, parse, render, retire, split};
 use super::privacy;
 use super::{AddRequest, Entry, MemoryError, Status, Tier};
 use crate::config::refract_home;
@@ -23,9 +24,15 @@ const ENTRY_LIMIT: usize = 40;
 const ID_DRAWS: usize = 64;
 const LABEL_CHARS: usize = 32;
 /// The summary runs while a session starts, so a slow Git cannot hold it.
-const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const SUMMARY_GIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Every other command waits longer, because it fails when Git gives no answer.
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The common Git directory of a path, or None when Git gives none.
+pub(crate) type Probe = fn(&Path, Duration) -> Option<PathBuf>;
 
 /// Where the memory of one repository is.
+#[derive(Default)]
 pub(crate) struct Project {
     pub(crate) key: String,
     pub(crate) label: String,
@@ -33,11 +40,21 @@ pub(crate) struct Project {
 }
 
 impl Project {
-    /// The key comes from the common Git directory, which every worktree of a repository shares. Outside Git, or
-    /// without git, it comes from the directory.
-    pub(crate) fn find(path: &Path) -> Self {
+    /// The key comes from the common Git directory, which every worktree of a repository shares. Outside Git it
+    /// comes from the directory. Inside Git with no answer from git there is no key, because a key from the
+    /// directory would hide the memory of the repository.
+    fn find(path: &Path, probe: Probe, timeout: Duration) -> Result<Self, MemoryError> {
         let path = resolve_path(path);
-        let identity = common_directory(&path).unwrap_or_else(|| path.clone());
+        let identity = match probe(&path, timeout) {
+            Some(directory) => directory,
+            None if path
+                .ancestors()
+                .any(|above| above.join(".git").symlink_metadata().is_ok()) =>
+            {
+                return Err(MemoryError::ProjectUnknown);
+            }
+            None => path.clone(),
+        };
         let root = match identity.parent() {
             Some(parent) if identity.file_name() == Some(OsStr::new(".git")) => parent,
             _ => &identity,
@@ -48,15 +65,15 @@ impl Project {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Self {
+        Ok(Self {
             key: format!("{label}-{hash}"),
             label,
             root: slashed(root),
-        }
+        })
     }
 }
 
-fn common_directory(path: &Path) -> Option<PathBuf> {
+fn common_directory(path: &Path, timeout: Duration) -> Option<PathBuf> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -66,7 +83,7 @@ fn common_directory(path: &Path) -> Option<PathBuf> {
     for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
         command.env_remove(name);
     }
-    let (code, stdout, _) = run_captured(process_group_command(&mut command), GIT_TIMEOUT).ok()?;
+    let (code, stdout, _) = run_captured(process_group_command(&mut command), timeout).ok()?;
     let directory = stdout.trim_end_matches(['\r', '\n']);
     (code == 0 && !directory.is_empty()).then(|| resolve_path(&path.join(directory)))
 }
@@ -208,6 +225,9 @@ pub(crate) struct Store {
     pub(crate) home: PathBuf,
     /// The session that writes, when the host names it.
     pub(crate) session: Option<String>,
+    pub(crate) probe: Probe,
+    /// What the caller prints on standard error.
+    pub(crate) warnings: RefCell<Vec<String>>,
 }
 
 impl Store {
@@ -215,7 +235,37 @@ impl Store {
         Self {
             home: refract_home(),
             session: std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
+            probe: common_directory,
+            warnings: RefCell::default(),
         }
+    }
+
+    pub(crate) fn project(&self, path: &Path, timeout: Duration) -> Result<Project, MemoryError> {
+        Project::find(path, self.probe, timeout)
+    }
+
+    /// The global tier needs no project key, so it works when git gives no answer.
+    fn project_of(&self, path: &Path, tier: Tier) -> Result<Project, MemoryError> {
+        match tier {
+            Tier::Global => Ok(Project::default()),
+            Tier::Project => self.project(path, GIT_TIMEOUT),
+        }
+    }
+
+    /// The bytes of the active file, with a warning for each section that cannot be read.
+    fn read_active(&self, project: &Project, tier: Tier) -> io::Result<Vec<u8>> {
+        let path = self.tier_dir(project, tier).join(ACTIVE);
+        let file = load(&path)?;
+        for section in split(&file).1 {
+            if parse(section, tier, Status::Active).is_none() {
+                self.warnings.borrow_mut().push(format!(
+                    "warning: cannot read the section \"{}\" of {}",
+                    heading(section),
+                    path.display()
+                ));
+            }
+        }
+        Ok(file)
     }
 
     pub(crate) fn tier_dir(&self, project: &Project, tier: Tier) -> PathBuf {
@@ -245,7 +295,7 @@ impl Store {
 
     /// The active entries of a tier, in file order.
     pub(crate) fn active(&self, project: &Project, tier: Tier) -> Result<Vec<Entry>, MemoryError> {
-        let file = load(&self.tier_dir(project, tier).join(ACTIVE))?;
+        let file = self.read_active(project, tier)?;
         let mut seen = HashSet::new();
         Ok(records(&file, tier, Status::Active)
             .into_iter()
@@ -254,13 +304,29 @@ impl Store {
             .collect())
     }
 
-    /// Every ID of both tiers, active or superseded.
-    fn taken(&self, project: &Project) -> io::Result<HashSet<String>> {
+    /// Every ID of the global tier and of every project, active or superseded. An ID that two tiers hold would
+    /// make `supersede` ambiguous.
+    fn taken(&self) -> io::Result<HashSet<String>> {
+        let memory = self.home.join("memory");
+        let mut directories = vec![memory.join("global")];
+        match std::fs::read_dir(memory.join("projects")) {
+            Ok(entries) => {
+                for entry in entries {
+                    let path = entry?.path();
+                    if path.is_dir() {
+                        directories.push(path);
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut ids = HashSet::new();
-        for tier in [Tier::Global, Tier::Project] {
+        for directory in directories {
             for name in [ACTIVE, HISTORY] {
-                let file = load(&self.tier_dir(project, tier).join(name))?;
-                let found = records(&file, tier, Status::Active);
+                let file = load(&directory.join(name))?;
+                // The tier of a record does not change its ID.
+                let found = records(&file, Tier::Global, Status::Active);
                 ids.extend(found.into_iter().map(|record| record.entry.id));
             }
         }
@@ -277,15 +343,15 @@ impl Store {
         let reason = req.reason.replace("\r\n", "\n");
         // The filter runs before the lock, which is the first thing that touches the disk.
         check_text(title, &reason)?;
-        let project = Project::find(path);
+        let project = self.project_of(path, req.tier)?;
         let directory = self.tier_dir(&project, req.tier);
         // A wrong ID must leave no new directory behind.
         if req.supersedes.is_some() && !directory.join(ACTIVE).exists() {
             return Err(MemoryError::UnknownId);
         }
         let _lock = file_lock(&directory.join(".lock"))?.ok_or(MemoryError::Locked)?;
-        let id = free_id(&self.taken(&project)?, random)?;
-        let mut active = load(&directory.join(ACTIVE))?;
+        let id = free_id(&self.taken()?, random)?;
+        let mut active = self.read_active(&project, req.tier)?;
         if active.is_empty() {
             active = Self::header(&project, req.tier).into_bytes();
         }
@@ -333,7 +399,7 @@ impl Store {
     }
 
     pub(crate) fn supersede(&self, path: &Path, tier: Tier, id: &str) -> Result<(), MemoryError> {
-        let project = Project::find(path);
+        let project = self.project_of(path, tier)?;
         let directory = self.tier_dir(&project, tier);
         if !directory.join(ACTIVE).exists() {
             return Err(MemoryError::UnknownId);
@@ -346,6 +412,19 @@ impl Store {
         Ok(())
     }
 
+    /// The tiers that hold an active entry with `id`. A hand-written heading can give both tiers one ID.
+    pub(crate) fn active_tiers(&self, path: &Path, id: &str) -> Result<Vec<Tier>, MemoryError> {
+        let project = self.project(path, GIT_TIMEOUT)?;
+        let mut tiers = Vec::new();
+        for tier in [Tier::Project, Tier::Global] {
+            let entries = self.active(&project, tier)?;
+            if entries.iter().any(|entry| entry.id == id) {
+                tiers.push(tier);
+            }
+        }
+        Ok(tiers)
+    }
+
     /// Project entries first, and the newest first inside each tier.
     pub(crate) fn search(
         &self,
@@ -354,7 +433,7 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Entry>, MemoryError> {
-        let project = Project::find(path);
+        let project = self.project_of(path, tier.unwrap_or(Tier::Project))?;
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let mut found = Vec::new();
         for each in [Tier::Project, Tier::Global] {
@@ -375,13 +454,15 @@ impl Store {
     }
 
     pub(crate) fn show(&self, path: &Path, id: &str) -> Result<Option<Entry>, MemoryError> {
-        let project = Project::find(path);
+        let project = self.project(path, GIT_TIMEOUT)?;
         let tiers = [Tier::Project, Tier::Global];
+        // Both tiers are read first, so that each unreadable section gets its warning.
+        let mut entries = Vec::new();
         for tier in tiers {
-            let mut entries = self.active(&project, tier)?.into_iter();
-            if let Some(entry) = entries.find(|entry| entry.id == id) {
-                return Ok(Some(entry));
-            }
+            entries.extend(self.active(&project, tier)?);
+        }
+        if let Some(entry) = entries.into_iter().find(|entry| entry.id == id) {
+            return Ok(Some(entry));
         }
         for tier in tiers {
             let file = load(&self.tier_dir(&project, tier).join(HISTORY))?;
@@ -418,6 +499,8 @@ pub(crate) mod tests {
                 store: Store {
                     home: home.path().to_owned(),
                     session: Some("c5b1df94-0000".to_owned()),
+                    probe: common_directory,
+                    warnings: RefCell::default(),
                 },
                 project: tempfile::tempdir().unwrap(),
                 home,
@@ -429,7 +512,7 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn file(&self, tier: Tier, name: &str) -> PathBuf {
-            let project = Project::find(self.project.path());
+            let project = find(self.project.path());
             self.store.tier_dir(&project, tier).join(name)
         }
 
@@ -448,6 +531,10 @@ pub(crate) mod tests {
             supersedes: None,
             pinned: false,
         }
+    }
+
+    fn find(path: &Path) -> Project {
+        Project::find(path, common_directory, GIT_TIMEOUT).unwrap()
     }
 
     fn git(directory: &Path, args: &[&str]) {
@@ -472,15 +559,15 @@ pub(crate) mod tests {
         git(&main, &["init", "-q"]);
         git(&main, &["commit", "-q", "--allow-empty", "-m", "c"]);
         git(&main, &["worktree", "add", "-q", "../tree"]);
-        let key = Project::find(&main).key;
+        let key = find(&main).key;
         assert!(key.starts_with("my-r-po-"), "{key}");
         assert_eq!(key.len(), "my-r-po-".len() + 8);
-        assert_eq!(Project::find(&base.path().join("tree")).key, key);
-        assert_eq!(Project::find(&main.join("sub")).key, key);
+        assert_eq!(find(&base.path().join("tree")).key, key);
+        assert_eq!(find(&main.join("sub")).key, key);
         #[cfg(windows)]
         {
             let slashed = main.to_string_lossy().replace('\\', "/");
-            assert_eq!(Project::find(Path::new(&slashed)).key, key);
+            assert_eq!(find(Path::new(&slashed)).key, key);
         }
     }
 
@@ -490,8 +577,8 @@ pub(crate) mod tests {
         let (a, b) = (base.path().join("a"), base.path().join("b"));
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();
-        assert!(Project::find(&a).key.starts_with("a-"));
-        assert_ne!(Project::find(&a).key, Project::find(&b).key);
+        assert!(find(&a).key.starts_with("a-"));
+        assert_ne!(find(&a).key, find(&b).key);
     }
 
     #[test]
@@ -502,7 +589,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(is_id(&id), "{id}");
         let text = fixture.text(Tier::Project, "memory.md");
-        let root = Project::find(fixture.project.path()).root;
+        let root = find(fixture.project.path()).root;
         assert!(text.starts_with("# Project Memory: "), "{text}");
         assert!(text.contains("\n<!-- refract-memory: 1 -->\n"), "{text}");
         assert!(
@@ -667,6 +754,99 @@ pub(crate) mod tests {
             warning.contains("41") && warning.contains("merg"),
             "{warning}"
         );
+    }
+
+    fn no_git(_: &Path, _: Duration) -> Option<PathBuf> {
+        None
+    }
+
+    #[test]
+    fn a_repository_that_git_cannot_name_is_not_keyed_on_its_folder() {
+        let mut fixture = Fixture::new();
+        let old = fixture.add(&request(Tier::Global, "shared")).unwrap();
+        std::fs::create_dir(fixture.project.path().join(".git")).unwrap();
+        let sub = fixture.project.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        fixture.store.probe = no_git;
+        let store = &fixture.store;
+        for path in [fixture.project.path(), &sub] {
+            let unknown = |result| assert!(matches!(result, Err(MemoryError::ProjectUnknown)));
+            let project = request(Tier::Project, "a");
+            unknown(store.add(path, &project).map(drop));
+            unknown(store.supersede(path, Tier::Project, &old));
+            unknown(store.search(path, None, "", 9).map(drop));
+            unknown(store.search(path, Some(Tier::Project), "", 9).map(drop));
+            unknown(store.show(path, &old).map(drop));
+        }
+        let new = store.add(&sub, &request(Tier::Global, "other")).unwrap().0;
+        let found = store.search(&sub, Some(Tier::Global), "", 9).unwrap();
+        assert_eq!(found.len(), 2);
+        store.supersede(&sub, Tier::Global, &new).unwrap();
+    }
+
+    #[test]
+    fn commands_give_git_ten_seconds() {
+        fn probe(path: &Path, timeout: Duration) -> Option<PathBuf> {
+            (timeout == Duration::from_secs(10)).then(|| path.join(".git"))
+        }
+        let mut fixture = Fixture::new();
+        std::fs::create_dir(fixture.project.path().join(".git")).unwrap();
+        fixture.store.probe = probe;
+        let path = fixture.project.path();
+        assert!(fixture.store.search(path, None, "", 9).is_ok());
+    }
+
+    #[test]
+    fn every_tier_and_project_holds_its_ids() {
+        let fixture = Fixture::new();
+        let memory = fixture.home.path().join("memory");
+        for (directory, name, id) in [
+            ("global", ACTIVE, "M-0001"),
+            ("global", HISTORY, "M-0002"),
+            ("projects/other-1", ACTIVE, "M-0003"),
+            ("projects/other-2", HISTORY, "M-0004"),
+        ] {
+            std::fs::create_dir_all(memory.join(directory)).unwrap();
+            std::fs::write(memory.join(directory).join(name), format!("## {id}: a\n")).unwrap();
+        }
+        std::fs::write(memory.join("projects/stray"), "x").unwrap();
+        let mut ids: Vec<_> = fixture.store.taken().unwrap().into_iter().collect();
+        ids.sort();
+        assert_eq!(ids, ["M-0001", "M-0002", "M-0003", "M-0004"]);
+    }
+
+    #[test]
+    fn an_unreadable_section_warns_once_and_keeps_its_bytes() {
+        let fixture = Fixture::new();
+        fixture.add(&request(Tier::Project, "a")).unwrap();
+        let path = fixture.file(Tier::Project, "memory.md");
+        let odd = "## M-0009: od\u{7}d\n\n- Kind: rule\n\n";
+        let text = std::fs::read_to_string(&path).unwrap() + odd;
+        std::fs::write(&path, text).unwrap();
+        let project = fixture.project.path();
+        let expected = [format!(
+            "warning: cannot read the section \"M-0009: odd\" of {}",
+            path.display()
+        )];
+        let warned = || fixture.store.warnings.take();
+        fixture.store.search(project, None, "", 9).unwrap();
+        assert_eq!(warned(), expected);
+        fixture.store.show(project, "M-0009").unwrap();
+        assert_eq!(warned(), expected);
+        fixture.add(&request(Tier::Project, "b")).unwrap();
+        assert_eq!(warned(), expected);
+        assert!(std::fs::read_to_string(&path).unwrap().contains(odd));
+    }
+
+    #[test]
+    fn show_warns_about_both_tiers_when_the_first_one_has_the_entry() {
+        let fixture = Fixture::new();
+        let id = fixture.add(&request(Tier::Project, "a")).unwrap();
+        let path = fixture.file(Tier::Global, "memory.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "## odd\n\n- Kind: rule\n").unwrap();
+        fixture.store.show(fixture.project.path(), &id).unwrap();
+        assert_eq!(fixture.store.warnings.take().len(), 1);
     }
 
     #[test]

@@ -115,6 +115,8 @@ pub enum MemoryError {
     InvalidTitle,
     InvalidReason,
     Locked,
+    /// The directory is in a Git repository, and git did not name it.
+    ProjectUnknown,
     UnknownId,
     NoFreeId,
     Io(io::Error),
@@ -131,6 +133,10 @@ impl fmt::Display for MemoryError {
                 f.write_str("a line of the reason cannot start with \"## \" or \"<!--\"")
             }
             Self::Locked => f.write_str("memory is locked, try again"),
+            Self::ProjectUnknown => f.write_str(
+                "cannot identify the project: it is in a Git repository, but git failed, timed out, \
+                 or is not installed",
+            ),
             Self::UnknownId => f.write_str("no active entry has this ID in this tier"),
             Self::NoFreeId => f.write_str("no free entry ID was found"),
             Self::Io(error) => write!(f, "cannot use the memory files: {error}"),
@@ -146,9 +152,19 @@ impl From<io::Error> for MemoryError {
     }
 }
 
+/// Run `action` and print on standard error what the store warns about, also when the action fails.
+fn with_store<T>(action: impl FnOnce(&Store) -> T) -> T {
+    let store = Store::from_env();
+    let result = action(&store);
+    for warning in store.warnings.take() {
+        eprintln!("{warning}");
+    }
+    result
+}
+
 /// Add an entry and return its ID. Print a warning to standard error when the tier holds too many entries.
 pub fn add(project: &Path, req: &AddRequest) -> Result<String, MemoryError> {
-    let (id, warning) = Store::from_env().add(project, req)?;
+    let (id, warning) = with_store(|store| store.add(project, req))?;
     if let Some(warning) = warning {
         eprintln!("{warning}");
     }
@@ -157,7 +173,12 @@ pub fn add(project: &Path, req: &AddRequest) -> Result<String, MemoryError> {
 
 /// Move the active entry `id` to the history of its tier.
 pub fn supersede(project: &Path, tier: Tier, id: &str) -> Result<(), MemoryError> {
-    Store::from_env().supersede(project, tier, id)
+    with_store(|store| store.supersede(project, tier, id))
+}
+
+/// The tiers that hold an active entry with `id`, the project tier first.
+pub fn active_tiers(project: &Path, id: &str) -> Result<Vec<Tier>, MemoryError> {
+    with_store(|store| store.active_tiers(project, id))
 }
 
 /// Active entries that hold every word of `query`, project entries first.
@@ -167,15 +188,15 @@ pub fn search(
     query: &str,
     limit: usize,
 ) -> Result<Vec<Entry>, MemoryError> {
-    Store::from_env().search(project, tier, query, limit)
+    with_store(|store| store.search(project, tier, query, limit))
 }
 
 /// The entry with `id`. An active entry wins over a superseded one.
 pub fn show(project: &Path, id: &str) -> Result<Option<Entry>, MemoryError> {
-    Store::from_env().show(project, id)
+    with_store(|store| store.show(project, id))
 }
 
 /// The block for the start of a session, of at most `max_bytes`. Empty when there is nothing to say.
 pub fn summary(project: &Path, max_bytes: usize) -> Result<String, MemoryError> {
-    summary::build(&Store::from_env(), project, max_bytes)
+    with_store(|store| summary::build(store, project, max_bytes))
 }

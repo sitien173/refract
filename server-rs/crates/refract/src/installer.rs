@@ -337,6 +337,8 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .tempfile_in(parent)?;
     temporary.write_all(bytes)?;
     temporary.flush()?;
+    // Without this, a power loss after the rename can leave an empty file.
+    temporary.as_file().sync_all()?;
     if is_link(path) {
         return Err(link_error(path));
     }

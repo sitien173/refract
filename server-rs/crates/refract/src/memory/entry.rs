@@ -49,6 +49,17 @@ pub(crate) fn split(file: &[u8]) -> (&[u8], Vec<&[u8]>) {
     (header, sections.collect())
 }
 
+/// The heading of a section for a warning, with no control character.
+pub(crate) fn heading(section: &[u8]) -> String {
+    let line = section
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let line = String::from_utf8_lossy(line);
+    let text: String = line.chars().filter(|c| !c.is_control()).collect();
+    text.strip_prefix("## ").unwrap_or(&text).trim().to_owned()
+}
+
 fn metadata(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.strip_prefix("- ")?.split_once(':')?;
     KEYS.contains(&key).then(|| (key, value.trim()))

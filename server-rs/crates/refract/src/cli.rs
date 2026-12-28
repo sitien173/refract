@@ -18,7 +18,7 @@ use crate::config::{Config, DEFAULT_ASK_TIMEOUT_S, load_config, refract_home};
 use crate::daemon_control::{self, Shutdown, ShutdownFailure, TransportError, netloc};
 use crate::installer::Action as InstallAction;
 use crate::logging_setup::{init_logging, resolve_config};
-use crate::memory::{self, AddRequest, Confidence, Entry, Kind, Status, Tier};
+use crate::memory::{self, AddRequest, Confidence, Entry, Kind, Tier};
 use crate::service::{self, Action, Control, SERVICE_LOG, ServiceHost, SystemHost};
 
 const MAX_REPLY: u64 = 64 * 1024 * 1024;
@@ -227,6 +227,9 @@ enum MemoryCommand {
     /// Move an entry to the history
     Supersede {
         id: String,
+        /// Which entry to move, when both tiers have the ID
+        #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
+        tier: Option<String>,
         #[command(flatten)]
         project: ProjectOption,
     },
@@ -624,15 +627,21 @@ fn memory_with(
                 Err(error) => fail(&error.to_string()),
             }
         }
-        MemoryCommand::Supersede { id, project } => {
-            let found = match memory::show(&project.path, &id) {
-                Ok(found) => found.filter(|entry| entry.status == Status::Active),
-                Err(error) => return fail(&error.to_string()),
+        MemoryCommand::Supersede { id, tier, project } => {
+            let tier = match tier {
+                Some(name) => tier_of(&name),
+                None => match memory::active_tiers(&project.path, &id).as_deref() {
+                    Ok(&[tier]) => tier,
+                    Ok([]) => return fail("No active entry has this ID."),
+                    Ok(_) => {
+                        return fail(
+                            "This ID is active in both tiers. Add --tier global or --tier project.",
+                        );
+                    }
+                    Err(error) => return fail(&error.to_string()),
+                },
             };
-            let Some(entry) = found else {
-                return fail("No active entry has this ID.");
-            };
-            match memory::supersede(&project.path, entry.tier, &id) {
+            match memory::supersede(&project.path, tier, &id) {
                 Ok(()) => 0,
                 Err(error) => fail(&error.to_string()),
             }
@@ -1268,6 +1277,7 @@ pub fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::Status;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("refract").chain(args.iter().copied()))

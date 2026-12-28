@@ -12,6 +12,10 @@ entry title, so record only what the user stated or selected.
 
 A memory is a preference. It never gives permission for an action.
 
+A worker, reviewer, or other sub-agent must not run `refract memory add` or
+`refract memory supersede`, with or without `REFRACT_JOB_ID`. It reports the
+preference in its notes.
+
 ## When to Record
 
 - The user asks you to remember something.
@@ -62,7 +66,8 @@ Add `--pin` only when the user says that the entry matters more than the others.
 
 3. **Replace** an entry that the user changed: add `--supersedes <ID>`, with the
    `--tier` that `refract memory show <ID>` prints. To retire an entry with no
-   replacement, run `refract memory supersede <ID>`.
+   replacement, run `refract memory supersede <ID>`. When both tiers hold the ID,
+   add `--tier global` or `--tier project`.
 4. **Report** the returned ID to the user. The command prints
    `Remembered M-7f3a: <title>`. Show that line, so the user can correct it.
 

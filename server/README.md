@@ -121,8 +121,17 @@ worktrees share it.
 | `REFRACT_HOME/memory/projects/<key>/history.md` | Superseded entries of one repository. |
 
 `REFRACT_HOME` defaults to `~/.refract`. Memory never enters the project
-checkout. The files are plain Markdown, and you can edit them by hand. When a
-repository moves, its key changes. The `root:` comment at the top of a project
+checkout. The files are plain Markdown, and you can edit them by hand. An entry
+starts at a `## ` heading. Its optional fields take these values:
+
+| Field | Allowed values |
+| --- | --- |
+| `Kind` | `preference`, `decision`, `constraint`, `style` |
+| `Status` | `active`, `superseded` |
+| `Confidence` | `stated`, `chosen`, `inferred` |
+
+A section with another value cannot be read. The memory commands name it in a
+warning and keep it as it is. When a repository moves, its key changes. The `root:` comment at the top of a project
 file shows which repository it belonged to.
 
 The plugin adds the summary of the titles to the start of a Claude Code session,

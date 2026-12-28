@@ -123,6 +123,46 @@ def test_a_worker_reads_memory_and_cannot_write_it(project):
         assert allowed.code == 0 and entry in allowed.out, command
 
 
+def test_supersede_needs_a_tier_for_an_id_that_both_tiers_hold(project):
+    entry = add(project, "In the project")
+    store = Path(os.environ["REFRACT_HOME"]) / "memory"
+    (store / "global").mkdir(parents=True)
+    (store / "global" / "memory.md").write_text(f"## {entry}: For every project\n", encoding="utf-8")
+    refused = run_memory(project, "supersede", entry)
+    assert refused.code == 1 and "--tier" in refused.err, refused.err
+    retired = run_memory(project, "supersede", entry, "--tier", "global")
+    assert retired.code == 0, retired.err
+    assert "Tier: project\nKind: style\nStatus: active\n" in run_memory(project, "show", entry).out
+
+
+def test_a_broken_repository_keeps_only_the_global_tier(project):
+    add(project, "For every project", tier="global")
+    (project / ".git").write_text("gitdir: nowhere\n", encoding="utf-8")
+    refused = run_memory(
+        project, "add", "--tier", "project", "--kind", "style", "--confidence", "stated", "--title", "Mine",
+    )
+    assert refused.code == 1 and "cannot identify the project" in refused.err, refused.err
+    assert run_memory(project, "search", "every").code == 1
+    assert run_memory(project, "search", "every", "--tier", "global").code == 0
+    summary = run_memory(project, "summary")
+    assert summary.code == 0 and "For every project" in summary.out, summary.err
+    assert "Project memory is unavailable" in summary.out
+    assert "warning: " in summary.err
+    added = add(project, "Another", tier="global")
+    assert run_memory(project, "supersede", added, "--tier", "global").code == 0
+
+
+def test_an_unreadable_section_is_named_on_standard_error(project):
+    add(project, "Readable")
+    active = next(path for path in memory_files() if path.name == "memory.md")
+    with active.open("a", encoding="utf-8") as stream:
+        stream.write("## Odd one\n\n- Kind: rule\n")
+    result = run_memory(project, "search", "readable")
+    assert result.code == 0 and "Readable" in result.out
+    assert result.err.count("warning: ") == 1
+    assert "Odd one" in result.err and str(active) in result.err
+
+
 def test_a_secret_shaped_value_is_refused_and_not_printed(project):
     secret = "gh" + "p_" + "x" * 12
     result = run_memory(

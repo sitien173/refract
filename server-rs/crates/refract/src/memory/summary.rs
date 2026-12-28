@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::path::Path;
 
-use super::store::{Project, Store};
+use super::store::{Project, SUMMARY_GIT_TIMEOUT, Store};
 use super::{Confidence, Entry, MemoryError, Tier};
 
 const PREAMBLE: &str = "\
@@ -29,21 +29,52 @@ fn eligible(store: &Store, project: &Project, tier: Tier) -> Result<Vec<Entry>, 
 }
 
 pub(crate) fn build(store: &Store, path: &Path, max_bytes: usize) -> Result<String, MemoryError> {
-    let project = Project::find(path);
-    let tiers = [
-        ("Global:\n", eligible(store, &project, Tier::Global)?),
-        ("Project:\n", eligible(store, &project, Tier::Project)?),
-    ];
+    let found = store.project(path, SUMMARY_GIT_TIMEOUT);
+    let project = match found {
+        Ok(project) => Some(project),
+        Err(MemoryError::ProjectUnknown) => None,
+        Err(error) => return Err(error),
+    };
+    let no_project = Project::default();
+    let global = eligible(store, &no_project, Tier::Global)?;
+    let local = match &project {
+        Some(project) => eligible(store, project, Tier::Project)?,
+        None => Vec::new(),
+    };
+    let unreadable = store.warnings.borrow().len();
+    if project.is_none() {
+        store.warnings.borrow_mut().push(format!(
+            "warning: {}; project memory is unavailable",
+            MemoryError::ProjectUnknown
+        ));
+    }
+    let tiers = [("Global:\n", global), ("Project:\n", local)];
     let total: usize = tiers.iter().map(|(_, entries)| entries.len()).sum();
     if total == 0 {
         return Ok(String::new());
     }
-    let file = |tier| store.tier_dir(&project, tier).join("memory.md");
+    let file = |project, tier| store.tier_dir(project, tier).join("memory.md");
+    let global_file = file(&no_project, Tier::Global).display().to_string();
+    let (files, flags) = match &project {
+        Some(project) => (
+            format!(
+                "{global_file} and {}",
+                file(project, Tier::Project).display()
+            ),
+            "",
+        ),
+        None => (global_file, " --tier global"),
+    };
+    let mut notes = String::new();
+    if unreadable > 0 {
+        notes = format!("{unreadable} entries unreadable. ");
+    }
+    if project.is_none() {
+        notes.push_str("Project memory is unavailable. ");
+    }
     let tail = |omitted: usize| {
         format!(
-            "{omitted} entries omitted. Files: {} and {}. Search: refract memory search <words>\n",
-            file(Tier::Global).display(),
-            file(Tier::Project).display()
+            "{omitted} entries omitted. {notes}Files: {files}. Search: refract memory search <words>{flags}\n"
         )
     };
     // No omitted count is longer than the total, so this reserves enough for the tail.
@@ -53,27 +84,35 @@ pub(crate) fn build(store: &Store, path: &Path, max_bytes: usize) -> Result<Stri
     };
 
     // The global tier has two fifths of the budget, and the project has what the global tier leaves. Pinned
-    // entries come first and ignore that share.
+    // entries come first and ignore that share. The last pass gives the global tier what the project leaves.
     let global_share = max_bytes / 5 * 2;
-    let mut shown: [Vec<String>; 2] = Default::default();
+    // A line stays at the place of its entry, so that a later pass keeps the order of the tier.
+    let mut lines = tiers
+        .each_ref()
+        .map(|(_, entries)| vec![None::<String>; entries.len()]);
     let mut used = [0, 0];
-    for (pinned, tier) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+    for (pinned, tier, limit) in [
+        (true, 0, room),
+        (true, 1, room),
+        (false, 0, global_share),
+        (false, 1, room),
+        (false, 0, room),
+    ] {
         let (title, entries) = &tiers[tier];
-        for entry in entries.iter().filter(|entry| entry.pinned == pinned) {
+        for (at, entry) in entries.iter().enumerate() {
+            if entry.pinned != pinned || lines[tier][at].is_some() {
+                continue;
+            }
             let line = format!("{}: {}\n", entry.id, entry.title);
-            let cost = line.len()
-                + if shown[tier].is_empty() {
-                    title.len()
-                } else {
-                    0
-                };
-            let over_share = !pinned && tier == 0 && used[0] + cost > global_share;
-            if used[0] + used[1] + cost <= room && !over_share {
+            let first = lines[tier].iter().all(Option::is_none);
+            let cost = line.len() + if first { title.len() } else { 0 };
+            if used[0] + used[1] + cost <= room && used[tier] + cost <= limit {
                 used[tier] += cost;
-                shown[tier].push(line);
+                lines[tier][at] = Some(line);
             }
         }
     }
+    let shown = lines.map(|tier| tier.into_iter().flatten().collect::<Vec<_>>());
 
     let mut out = PREAMBLE.to_owned();
     for ((title, _), lines) in tiers.iter().zip(&shown) {
@@ -88,6 +127,9 @@ pub(crate) fn build(store: &Store, path: &Path, max_bytes: usize) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
     use super::*;
     use crate::memory::store::tests::{Fixture, request};
 
@@ -225,6 +267,81 @@ mod tests {
         assert!(
             !out.contains(": project ") && out.matches(": global ").count() > 30,
             "{out}"
+        );
+    }
+
+    #[test]
+    fn global_entries_over_their_share_fill_the_room_that_the_project_leaves() {
+        let fixture = Fixture::new();
+        write(&fixture, Tier::Global, &many(0, "global"));
+        write(
+            &fixture,
+            Tier::Project,
+            &section(1000, "project", "d", "stated", "no"),
+        );
+        let out = run(&fixture, 3000);
+        assert!(
+            out.len() <= 3000 && out.len() > 2900,
+            "{}: {out}",
+            out.len()
+        );
+        assert!(out.find("Global:").unwrap() < out.find("Project:").unwrap());
+    }
+
+    #[test]
+    fn added_global_entries_keep_their_order() {
+        let fixture = Fixture::new();
+        // Over the global share of 1200 bytes, so this entry is added after the shorter one.
+        let long = "x".repeat(1300);
+        let text = [
+            section(1, &long, "2026-03-01", "stated", "no"),
+            section(2, "short", "2026-02-01", "stated", "no"),
+        ];
+        write(&fixture, Tier::Global, &text.concat());
+        let out = run(&fixture, 3000);
+        assert!(
+            out.find("M-0001:").unwrap() < out.find("M-0002:").unwrap(),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn unreadable_sections_are_counted_and_warned_but_never_shown() {
+        let fixture = Fixture::new();
+        let odd = "## hidden\n\n- Kind: rule\n\n";
+        write(&fixture, Tier::Global, odd);
+        assert_eq!(run(&fixture, 3000), "");
+        assert_eq!(fixture.store.warnings.take().len(), 1);
+        write(&fixture, Tier::Project, &format!("## shown\n\n{odd}"));
+        let out = run(&fixture, 3000);
+        assert!(
+            out.contains("2 entries unreadable") && !out.contains("hidden"),
+            "{out}"
+        );
+        assert_eq!(fixture.store.warnings.take().len(), 2);
+    }
+
+    #[test]
+    fn without_a_project_key_the_global_tier_is_still_printed() {
+        fn probe(path: &Path, timeout: Duration) -> Option<PathBuf> {
+            // Only the 2 s of the summary reaches this arm, and it gives no answer.
+            (timeout != Duration::from_secs(2)).then(|| path.join(".git"))
+        }
+        let mut fixture = Fixture::new();
+        fixture.add(&request(Tier::Global, "shared")).unwrap();
+        fixture.add(&request(Tier::Project, "private")).unwrap();
+        std::fs::create_dir(fixture.project.path().join(".git")).unwrap();
+        fixture.store.probe = probe;
+        let out = run(&fixture, 3000);
+        assert!(
+            out.contains(": shared") && !out.contains("private"),
+            "{out}"
+        );
+        assert!(out.contains("Project memory is unavailable"), "{out}");
+        let warnings = fixture.store.warnings.take();
+        assert!(
+            warnings.len() == 1 && warnings[0].starts_with("warning: "),
+            "{warnings:?}"
         );
     }
 
