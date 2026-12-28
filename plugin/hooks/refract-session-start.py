@@ -14,9 +14,9 @@ import time
 plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 skill_prefix = "refract:"
 disabled = os.environ.get("REFRACT_DISABLE", "").lower() in ("1", "true", "yes")
-# The daemon check plus the memory summary stay below the hook timeout in hooks.json.
-STATUS_TIMEOUT_S = 5
-MEMORY_TIMEOUT_S = 3
+# The daemon check and the memory summary wait at the same time and share this deadline, which stays below the hook
+# timeout in hooks.json.
+HOOK_WAIT_S = 5
 
 DISABLED_CONTEXT = f"""Refract is disabled for this session (REFRACT_DISABLE is set).
 Ignore the Refract plugin instructions: do not load Refract skills
@@ -54,7 +54,7 @@ def detached_kwargs():
     return {"start_new_session": True}
 
 
-def ensure_daemon():
+def ensure_daemon(deadline):
     """Start a detached refract daemon when `refract status` reports none."""
     refract = shutil.which("refract")
     if refract is None:
@@ -65,7 +65,7 @@ def ensure_daemon():
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=STATUS_TIMEOUT_S,
+            timeout=max(0, deadline - time.monotonic()),
         )
         if status.returncode == 0:
             return
@@ -157,28 +157,43 @@ def update_notice():
     return label
 
 
-def memory_context():
-    """Return the memory summary of the current directory, or None when there is none."""
+def start_memory_summary():
+    """Start the memory summary of the current directory. Return the process and its output file, or None."""
     refract = shutil.which("refract")
     if refract is None:
         return None
     try:
-        # A file, not a pipe: a child of the command that outlives the timeout cannot keep the hook waiting.
-        with tempfile.TemporaryFile() as output:
-            done = subprocess.run(
-                [refract, "memory", "summary", "--max-bytes", "3000"],
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                timeout=MEMORY_TIMEOUT_S,
-            )
+        # A file, not a pipe: a child of the command that outlives the deadline cannot keep the hook waiting.
+        output = tempfile.TemporaryFile()
+        process = subprocess.Popen(
+            [refract, "memory", "summary", "--max-bytes", "3000"],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    return process, output
+
+
+def memory_context(started, deadline):
+    """Return the summary that `start_memory_summary` asked for, or None when there is none by the deadline."""
+    if started is None:
+        return None
+    process, output = started
+    with output:
+        try:
             # An older binary has no memory command and exits non-zero.
-            if done.returncode != 0:
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
                 return None
             output.seek(0)
             text = output.read().decode("utf-8", "replace").rstrip()
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+        except subprocess.TimeoutExpired:
+            # No wait after the kill: the hook does not block on a process that is slow to end.
+            process.kill()
+            return None
+        except OSError:
+            return None
     return text or None
 
 
@@ -197,14 +212,16 @@ def main():
         emit(DISABLED_CONTEXT)
         return
     label = None
+    deadline = time.monotonic() + HOOK_WAIT_S
+    summary = start_memory_summary()
     try:
-        ensure_daemon()
+        ensure_daemon(deadline)
         label = update_notice()
     except Exception:
         # The session starts also when the daemon or the update check fails.
         pass
     context = CONTEXT
-    memory = memory_context()
+    memory = memory_context(summary, deadline)
     if memory is not None:
         context = f"{context}\n\n{memory}"
     if label is None:

@@ -66,7 +66,8 @@ def test_an_added_entry_can_be_shown_and_searched(project):
     assert shown.out.startswith(f"{entry}: Prefer flat test files\nTier: project\n")
     assert shown.out.endswith("\nBecause it is easier to read.\n")
     found = run_memory(project, "search", "FLAT test")
-    assert (found.code, found.out) == (0, f"{entry} project Prefer flat test files\n")
+    assert (found.code, found.out) == (0, f"{entry} project stated Prefer flat test files\n")
+    assert run_memory(project, "search", "flat", "files").out == found.out
     assert run_memory(project, "search", "absent").out == ""
     assert run_memory(project, "search", "flat", "--tier", "global").out == ""
     assert not any(project.iterdir()), "memory must stay out of the project"

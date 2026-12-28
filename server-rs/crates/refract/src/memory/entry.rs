@@ -35,8 +35,14 @@ pub(crate) fn split(file: &[u8]) -> (&[u8], Vec<&[u8]>) {
     let mut starts = Vec::new();
     let mut offset = 0;
     for line in file.split_inclusive(|byte| *byte == b'\n') {
-        if line.starts_with(b"## ") {
-            starts.push(offset);
+        // A byte order mark stays in the header.
+        let mark = if offset == 0 && line.starts_with(BOM) {
+            BOM.len()
+        } else {
+            0
+        };
+        if line[mark..].starts_with(b"## ") {
+            starts.push(offset + mark);
         }
         offset += line.len();
     }
@@ -60,9 +66,23 @@ pub(crate) fn heading(section: &[u8]) -> String {
     text.strip_prefix("## ").unwrap_or(&text).trim().to_owned()
 }
 
-fn metadata(line: &str) -> Option<(&str, &str)> {
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
+/// The field of a line, with its key in the spelling of `KEYS`.
+fn metadata(line: &str) -> Option<(&'static str, &str)> {
     let (key, value) = line.strip_prefix("- ")?.split_once(':')?;
-    KEYS.contains(&key).then(|| (key, value.trim()))
+    let key = KEYS.iter().find(|known| known.eq_ignore_ascii_case(key))?;
+    Some((key, value.trim()))
+}
+
+/// True for a field that keeps an entry out of the summary. Below the metadata block it would not count, so a
+/// section or a reason that has one is refused.
+pub(crate) fn hides(line: &str) -> bool {
+    metadata(line).is_some_and(|(key, value)| match key {
+        "Confidence" => value.eq_ignore_ascii_case(Confidence::Inferred.as_str()),
+        "Status" => value.eq_ignore_ascii_case(Status::Superseded.as_str()),
+        _ => false,
+    })
 }
 
 fn choice<T: Copy>(all: &[T], name: fn(T) -> &'static str, value: &str) -> Option<T> {
@@ -116,7 +136,11 @@ pub(crate) fn parse(section: &[u8], tier: Tier, file_status: Status) -> Option<R
         }
         lines.next();
     }
-    let body = lines.collect::<Vec<_>>().join("\n");
+    let body: Vec<_> = lines.collect();
+    if body.iter().any(|line| hides(line)) {
+        return None;
+    }
+    let body = body.join("\n");
     let body = body.trim();
     body.strip_prefix("Reason: ")
         .unwrap_or(body)
@@ -158,6 +182,21 @@ pub(crate) fn render(record: &Record) -> String {
     text
 }
 
+/// The lines of a section without its `Superseded by` field and its blank end. Two history sections with the same
+/// lines record the same entry.
+pub(crate) fn unlinked(section: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(section);
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| metadata(line).is_none_or(|(key, _)| key != "Superseded by"))
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
 /// A readable section as it goes to the history: its status is superseded, and it names its replacement when there
 /// is one. Every other line stays as it is.
 pub(crate) fn retire(section: &[u8], by: Option<&str>) -> Vec<u8> {
@@ -185,9 +224,9 @@ pub(crate) fn retire(section: &[u8], by: Option<&str>) -> Vec<u8> {
     }
     let block = start..start + count;
     // With no status line, the new lines go after the metadata, or after the heading when there is none.
-    let replaced = block
-        .clone()
-        .find(|&i| text(lines[i]).starts_with("- Status:"));
+    let is =
+        |line: &[u8], wanted: &str| metadata(&text(line)).is_some_and(|(key, _)| key == wanted);
+    let replaced = block.clone().find(|&i| is(lines[i], "Status"));
     let after = if count == 0 { 0 } else { block.end - 1 };
     let mut out = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -195,7 +234,7 @@ pub(crate) fn retire(section: &[u8], by: Option<&str>) -> Vec<u8> {
             out.extend_from_slice(&status);
             continue;
         }
-        if block.contains(&index) && text(line).starts_with("- Superseded by:") {
+        if block.contains(&index) && is(line, "Superseded by") {
             continue;
         }
         out.extend_from_slice(line);
@@ -249,6 +288,44 @@ mod tests {
         assert!(read("## M-0001: a\n\n- Confidence: guessed\n").is_none());
         assert!(read("## M-0001: a\n\n- Status: maybe\n").is_none());
         assert!(parse(b"## \xff\n", Tier::Global, Status::Active).is_none());
+    }
+
+    #[test]
+    fn field_names_match_in_any_letter_case() {
+        let entry = read("## M-0001: a\n\n- kind: style\n- CONFIDENCE: Inferred\n- pinned: yes\n")
+            .expect("readable")
+            .entry;
+        assert_eq!(
+            (entry.kind, entry.confidence, entry.pinned),
+            (Kind::Style, Confidence::Inferred, true)
+        );
+        assert_eq!(
+            retire(
+                b"## a\n- status: active\n- superseded BY: M-0003\n",
+                Some("M-0002")
+            ),
+            b"## a\n- Status: superseded\n- Superseded by: M-0002\n"
+        );
+    }
+
+    #[test]
+    fn a_hiding_field_below_the_metadata_makes_a_section_unreadable() {
+        for line in ["- Confidence: inferred", "- status: SUPERSEDED"] {
+            for head in ["## a\n\n- Kind: style\n\nReason: x\n", "## a\n\nbody\n\n"] {
+                assert!(read(&format!("{head}{line}\n")).is_none(), "{head}{line}");
+            }
+        }
+        let record =
+            read("## a\n\nbody\n- Status: active\n- Confidence: chosen\n").expect("readable");
+        assert!(record.entry.reason.contains("- Confidence: chosen"));
+    }
+
+    #[test]
+    fn a_byte_order_mark_stays_in_the_header() {
+        let file = b"\xef\xbb\xbf## a\n## b\n";
+        let (header, sections) = split(file);
+        assert_eq!(header, b"\xef\xbb\xbf");
+        assert_eq!(sections, [&b"## a\n"[..], &b"## b\n"[..]]);
     }
 
     #[test]

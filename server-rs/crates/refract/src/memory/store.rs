@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::entry::{Record, heading, parse, render, retire, split};
+use super::entry::{Record, heading, hides, parse, render, retire, split, unlinked};
 use super::privacy;
 use super::{AddRequest, Entry, MemoryError, Status, Tier};
 use crate::config::refract_home;
-use crate::installer::{atomic_replace, file_lock};
+use crate::installer::{atomic_replace, file_lock, is_link};
 use crate::runner::processes::{process_group_command, run_captured};
 use crate::runner::projects::resolve_path;
 
@@ -24,7 +24,7 @@ const ENTRY_LIMIT: usize = 40;
 const ID_DRAWS: usize = 64;
 const LABEL_CHARS: usize = 32;
 /// The summary runs while a session starts, so a slow Git cannot hold it.
-pub(crate) const SUMMARY_GIT_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const SUMMARY_GIT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Every other command waits longer, because it fails when Git gives no answer.
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -40,8 +40,9 @@ pub(crate) struct Project {
 }
 
 impl Project {
-    /// The key comes from the common Git directory, which every worktree of a repository shares. Outside Git it
-    /// comes from the directory. Inside Git with no answer from git there is no key, because a key from the
+    /// The key comes from the root of a repository, which every worktree shares, so a folder keeps its key after
+    /// `git init`. A bare repository or a submodule keys on its common Git directory. Outside Git the key comes
+    /// from the directory. Inside Git with no answer from git there is no key, because a key from the
     /// directory would hide the memory of the repository.
     fn find(path: &Path, probe: Probe, timeout: Duration) -> Result<Self, MemoryError> {
         let path = resolve_path(path);
@@ -60,7 +61,7 @@ impl Project {
             _ => &identity,
         };
         let label = label(root);
-        let digest = Sha256::digest(slashed(&identity).as_bytes());
+        let digest = Sha256::digest(slashed(root).as_bytes());
         let hash: String = digest[..4]
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -184,6 +185,14 @@ fn append(file: &mut Vec<u8>, section: &[u8]) {
     }
 }
 
+/// An archive step before a refused write would leave a history entry that is still active.
+fn refuse_link(path: &Path) -> io::Result<()> {
+    if is_link(path) {
+        return Err(io::Error::other(format!("{} is a link", path.display())));
+    }
+    Ok(())
+}
+
 /// Remove the active section `id` from `active` and return it in its history form.
 fn take(
     active: &mut Vec<u8>,
@@ -213,11 +222,23 @@ fn check_text(title: &str, reason: &str) -> Result<(), MemoryError> {
         return Err(MemoryError::InvalidTitle);
     }
     let forged = |line: &str| line.starts_with("## ") || line.starts_with("<!--");
-    if reason.split(['\r', '\n']).any(forged) {
+    if reason
+        .split(['\r', '\n'])
+        .any(|line| forged(line) || hides(line.trim_end()))
+    {
         return Err(MemoryError::InvalidReason);
     }
     privacy::check(title)?;
     privacy::check(reason)
+}
+
+/// A heading for a warning. A hand-written one can hold what the privacy filter refuses.
+fn shown(heading: &str) -> &str {
+    if privacy::check(heading).is_ok() {
+        heading
+    } else {
+        "(hidden by the privacy filter)"
+    }
 }
 
 /// The memory below one Refract home.
@@ -260,7 +281,7 @@ impl Store {
             if parse(section, tier, Status::Active).is_none() {
                 self.warnings.borrow_mut().push(format!(
                     "warning: cannot read the section \"{}\" of {}",
-                    heading(section),
+                    shown(&heading(section)),
                     path.display()
                 ));
             }
@@ -356,9 +377,17 @@ impl Store {
             active = Self::header(&project, req.tier).into_bytes();
         }
         let retired = match &req.supersedes {
-            Some(old) => Some(take(&mut active, req.tier, old, Some(&id))?),
+            Some(old) => {
+                refuse_link(&directory.join(ACTIVE))?;
+                Some(take(&mut active, req.tier, old, Some(&id))?)
+            }
             None => None,
         };
+        // A replacement keeps the pin of the entry that it replaces.
+        let pinned = req.pinned
+            || retired.as_deref().is_some_and(|section| {
+                parse(section, req.tier, Status::Superseded).is_some_and(|r| r.entry.pinned)
+            });
         let record = Record {
             entry: Entry {
                 tier: req.tier,
@@ -369,7 +398,7 @@ impl Store {
                 confidence: req.confidence,
                 title: title.to_owned(),
                 reason: reason.trim().to_owned(),
-                pinned: req.pinned,
+                pinned,
             },
             source: self.source(),
             supersedes: req.supersedes.clone(),
@@ -394,7 +423,22 @@ impl Store {
         if history.is_empty() {
             history = Self::header(project, tier).into_bytes();
         }
-        append(&mut history, section);
+        let (header, sections) = split(&history);
+        let wanted = unlinked(section);
+        // A crash between the two writes of an earlier run leaves this entry here, so it is replaced.
+        match sections.iter().rposition(|old| unlinked(old) == wanted) {
+            Some(at) => {
+                let mut rewritten = [header, &sections[..at].concat()].concat();
+                append(&mut rewritten, section);
+                let rest = sections[at + 1..].concat();
+                if !rest.is_empty() {
+                    append(&mut rewritten, b"");
+                    rewritten.extend_from_slice(&rest);
+                }
+                history = rewritten;
+            }
+            None => append(&mut history, section),
+        }
         atomic_replace(&path, &history)
     }
 
@@ -405,6 +449,7 @@ impl Store {
             return Err(MemoryError::UnknownId);
         }
         let _lock = file_lock(&directory.join(".lock"))?.ok_or(MemoryError::Locked)?;
+        refuse_link(&directory.join(ACTIVE))?;
         let mut active = load(&directory.join(ACTIVE))?;
         let retired = take(&mut active, tier, id, None)?;
         self.archive(&project, tier, &retired)?;
@@ -455,16 +500,22 @@ impl Store {
 
     pub(crate) fn show(&self, path: &Path, id: &str) -> Result<Option<Entry>, MemoryError> {
         let project = self.project(path, GIT_TIMEOUT)?;
-        let tiers = [Tier::Project, Tier::Global];
         // Both tiers are read first, so that each unreadable section gets its warning.
-        let mut entries = Vec::new();
-        for tier in tiers {
-            entries.extend(self.active(&project, tier)?);
+        let mut files = Vec::new();
+        for tier in [Tier::Project, Tier::Global] {
+            files.push((tier, self.read_active(&project, tier)?));
         }
-        if let Some(entry) = entries.into_iter().find(|entry| entry.id == id) {
-            return Ok(Some(entry));
+        for wanted in [Status::Active, Status::Superseded] {
+            for (tier, file) in &files {
+                let found = records(file, *tier, Status::Active)
+                    .into_iter()
+                    .find(|record| record.entry.id == id && record.entry.status == wanted);
+                if let Some(record) = found {
+                    return Ok(Some(record.entry));
+                }
+            }
         }
-        for tier in tiers {
+        for (tier, _) in files {
             let file = load(&self.tier_dir(&project, tier).join(HISTORY))?;
             // The last one is the newest, because the history grows at its end.
             let found = records(&file, tier, Status::Superseded)
@@ -847,6 +898,166 @@ pub(crate) mod tests {
         std::fs::write(path, "## odd\n\n- Kind: rule\n").unwrap();
         fixture.store.show(fixture.project.path(), &id).unwrap();
         assert_eq!(fixture.store.warnings.take().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_keeps_its_key_after_git_init() {
+        let base = tempfile::tempdir().unwrap();
+        let folder = base.path().join("app");
+        std::fs::create_dir(&folder).unwrap();
+        let before = find(&folder).key;
+        git(&folder, &["init", "-q"]);
+        assert_eq!(find(&folder).key, before);
+    }
+
+    #[test]
+    fn a_reason_that_would_hide_its_entry_is_refused() {
+        let fixture = Fixture::new();
+        for reason in ["a\n- Confidence: inferred", "a\r- status: Superseded "] {
+            let mut req = request(Tier::Project, "ok");
+            req.reason = reason.to_owned();
+            assert!(
+                matches!(fixture.add(&req), Err(MemoryError::InvalidReason)),
+                "{reason:?}"
+            );
+        }
+        let mut req = request(Tier::Project, "ok");
+        req.reason = "a\n- Confidence: chosen\n- Note: inferred".to_owned();
+        fixture.add(&req).unwrap();
+    }
+
+    #[test]
+    fn a_retried_supersede_keeps_one_history_section() {
+        let fixture = Fixture::new();
+        let old = fixture.add(&request(Tier::Project, "old")).unwrap();
+        let other = fixture.add(&request(Tier::Project, "other")).unwrap();
+        let active = fixture.file(Tier::Project, "memory.md");
+        let before = std::fs::read(&active).unwrap();
+        fixture
+            .store
+            .supersede(fixture.project.path(), Tier::Project, &old)
+            .unwrap();
+        fixture
+            .store
+            .supersede(fixture.project.path(), Tier::Project, &other)
+            .unwrap();
+        // The state after a crash between the two writes.
+        std::fs::write(&active, before).unwrap();
+        let mut req = request(Tier::Project, "new");
+        req.supersedes = Some(old.clone());
+        let new = fixture.add(&req).unwrap();
+        let history = fixture.text(Tier::Project, "history.md");
+        assert_eq!(
+            history.matches(&format!("## {old}:")).count(),
+            1,
+            "{history}"
+        );
+        assert!(
+            history.contains(&format!("- Superseded by: {new}\n")),
+            "{history}"
+        );
+        assert!(
+            history.contains(&format!("\n\n## {other}: other\n")),
+            "{history}"
+        );
+    }
+
+    #[test]
+    fn a_linked_memory_file_leaves_the_history_alone() {
+        let fixture = Fixture::new();
+        let id = fixture.add(&request(Tier::Project, "a")).unwrap();
+        let path = fixture.file(Tier::Project, "memory.md");
+        let target = path.with_file_name("target.md");
+        std::fs::rename(&path, &target).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&target, &path).is_err() {
+            return;
+        }
+        let mut req = request(Tier::Project, "b");
+        req.supersedes = Some(id.clone());
+        let errors = [
+            fixture.add(&req).map(drop),
+            fixture
+                .store
+                .supersede(fixture.project.path(), Tier::Project, &id),
+        ];
+        for error in errors {
+            let text = error.expect_err("a link").to_string();
+            assert!(text.ends_with("memory.md is a link"), "{text}");
+        }
+        assert!(!fixture.file(Tier::Project, "history.md").exists());
+    }
+
+    #[test]
+    fn a_replacement_keeps_the_pin() {
+        let fixture = Fixture::new();
+        let mut req = request(Tier::Project, "old");
+        req.pinned = true;
+        let old = fixture.add(&req).unwrap();
+        let mut req = request(Tier::Project, "new");
+        req.supersedes = Some(old);
+        let new = fixture.add(&req).unwrap();
+        let shown = fixture
+            .store
+            .show(fixture.project.path(), &new)
+            .unwrap()
+            .unwrap();
+        assert!(shown.pinned);
+    }
+
+    #[test]
+    fn show_finds_a_superseded_entry_of_the_memory_file_before_the_history() {
+        let fixture = Fixture::new();
+        fixture.add(&request(Tier::Project, "a")).unwrap();
+        let path = fixture.file(Tier::Project, "memory.md");
+        let text = std::fs::read_to_string(&path).unwrap()
+            + "## M-0009: by hand\n\n- Status: superseded\n";
+        std::fs::write(&path, text).unwrap();
+        let stale = "## M-0009: stale\n\n- Status: superseded\n";
+        std::fs::write(fixture.file(Tier::Project, "history.md"), stale).unwrap();
+        let shown = fixture
+            .store
+            .show(fixture.project.path(), "M-0009")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (shown.title.as_str(), shown.status),
+            ("by hand", Status::Superseded)
+        );
+    }
+
+    #[test]
+    fn a_warning_hides_a_heading_that_the_privacy_filter_matches() {
+        let fixture = Fixture::new();
+        let secret = ["gh", "p_", &"a1".repeat(6)].concat();
+        let path = fixture.file(Tier::Global, "memory.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("## {secret}\n\n- Kind: rule\n")).unwrap();
+        fixture
+            .store
+            .search(fixture.project.path(), None, "", 9)
+            .unwrap();
+        let warnings = fixture.store.warnings.take();
+        assert!(
+            warnings.len() == 1 && !warnings[0].contains(&secret),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_keeps_a_byte_order_mark() {
+        let fixture = Fixture::new();
+        let path = fixture.file(Tier::Global, "memory.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "\u{feff}## M-0001: first\n\n## M-0002: second\n").unwrap();
+        fixture
+            .store
+            .supersede(fixture.project.path(), Tier::Global, "M-0001")
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "\u{feff}## M-0002: second\n");
     }
 
     #[test]

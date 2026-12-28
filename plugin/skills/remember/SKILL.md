@@ -46,15 +46,18 @@ this list applies also when the command accepts the text.
 | `--confidence` | `stated`: the user said it. `chosen`: the user selected it from options that you presented. `inferred`: you deduced it. |
 | `--title` | One line that reads as a complete rule. The summary shows only this line. |
 
-An `inferred` entry never enters the session summary. When the user confirms it,
-record it again as `stated` with `--supersedes`.
+An `inferred` entry never enters the session summary. When the user states or
+selects what an `inferred` match says, record it again as `stated` or `chosen`
+with `--supersedes`.
 
 Add `--pin` only when the user says that the entry matters more than the others.
+A replacement keeps the pin of the entry that it replaces.
 
 ## Workflow
 
 1. **Search** first, so that you do not add a duplicate:
-   `refract memory search "<word>"`. An entry that already says it needs no write.
+   `refract memory search <words>`. Each line shows the ID, tier, confidence, and
+   title. A `stated` or `chosen` entry that already says it needs no write.
 2. **Add** the entry with the reason on standard input:
 
    ```bash

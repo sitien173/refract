@@ -130,8 +130,15 @@ starts at a `## ` heading. Its optional fields take these values:
 | `Status` | `active`, `superseded` |
 | `Confidence` | `stated`, `chosen`, `inferred` |
 
-A section with another value cannot be read. The memory commands name it in a
-warning and keep it as it is. When a repository moves, its key changes. The `root:` comment at the top of a project
+Field names and values match in any letter case. A section with another value
+cannot be read. The same applies to a section with a `- Confidence: inferred` or
+`- Status: superseded` line below its fields. The memory commands name such a
+section in a warning and keep it as it is. A replacement of a pinned entry is
+pinned too. To remove a pin, delete the `Pinned` line by hand.
+
+The project key comes from the repository root, or from the folder outside Git,
+so it stays the same after `git init`. A bare repository or a submodule keys on
+its Git directory. When a repository moves, its key changes. The `root:` comment at the top of a project
 file shows which repository it belonged to.
 
 The plugin adds the summary of the titles to the start of a Claude Code session,

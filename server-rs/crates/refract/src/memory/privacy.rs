@@ -39,12 +39,12 @@ static RULES: LazyLock<[Rule; 7]> = LazyLock::new(|| {
         (
             "bearer credential",
             r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]{16,}",
-            any,
+            digit,
         ),
         (
             "email address",
-            r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)*\.\p{L}{2,}",
-            any,
+            r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(:\S)?",
+            not_git_remote,
         ),
         (
             "JSON Web Token",
@@ -60,6 +60,11 @@ static RULES: LazyLock<[Rule; 7]> = LazyLock::new(|| {
         accepts,
     })
 });
+
+/// `git@host:path` names a repository, not a person.
+fn not_git_remote(found: &str) -> bool {
+    !(found.starts_with("git@") && found.contains(':'))
+}
 
 /// A path or a branch name is as long as an encoded value, but its parts are short words. A part of an encoded value
 /// is long, or it mixes letter cases and digits.
@@ -191,6 +196,25 @@ mod tests {
     fn an_email_address_is_refused() {
         refused("email address", "someone+x@mail.example.org");
         assert!(check("pin pkg@1.2.3 and ask @team").is_ok());
+    }
+
+    #[test]
+    fn a_bearer_word_with_no_digit_passes() {
+        assert!(check("Bearer authentication-middleware").is_ok());
+    }
+
+    #[test]
+    fn a_git_remote_is_not_an_email_address() {
+        for text in ["clone git@github.com:org/repo.git", "git@example.org:path"] {
+            assert!(check(text).is_ok(), "{text}");
+        }
+        for address in [
+            "git@example.org.",
+            "git@example.org: hello",
+            "legit@example.org:path",
+        ] {
+            refused("email address", address);
+        }
     }
 
     #[test]

@@ -130,7 +130,10 @@ impl fmt::Display for MemoryError {
                 f.write_str("the title must be one non-blank line with no control character")
             }
             Self::InvalidReason => {
-                f.write_str("a line of the reason cannot start with \"## \" or \"<!--\"")
+                f.write_str(
+                "a line of the reason cannot start with \"## \" or \"<!--\", or be a \
+                 \"- Confidence: inferred\" or \"- Status: superseded\" field",
+            )
             }
             Self::Locked => f.write_str("memory is locked, try again"),
             Self::ProjectUnknown => f.write_str(

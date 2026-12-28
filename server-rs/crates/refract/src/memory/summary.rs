@@ -324,8 +324,8 @@ mod tests {
     #[test]
     fn without_a_project_key_the_global_tier_is_still_printed() {
         fn probe(path: &Path, timeout: Duration) -> Option<PathBuf> {
-            // Only the 2 s of the summary reaches this arm, and it gives no answer.
-            (timeout != Duration::from_secs(2)).then(|| path.join(".git"))
+            // Only the 1 s of the summary reaches this arm, and it gives no answer.
+            (timeout != Duration::from_secs(1)).then(|| path.join(".git"))
         }
         let mut fixture = Fixture::new();
         fixture.add(&request(Tier::Global, "shared")).unwrap();

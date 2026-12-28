@@ -235,7 +235,9 @@ enum MemoryCommand {
     },
     /// List the entries that hold every word of the query
     Search {
-        query: String,
+        /// Words that an entry must all hold
+        #[arg(required = true)]
+        query: Vec<String>,
         #[arg(long, value_parser = PossibleValuesParser::new(["global", "project"]))]
         tier: Option<String>,
         #[arg(long, default_value_t = 20)]
@@ -651,16 +653,20 @@ fn memory_with(
             tier,
             limit,
             project,
-        } => match memory::search(&project.path, tier.as_deref().map(tier_of), &query, limit) {
-            Ok(entries) => {
-                for entry in entries {
-                    let tier = tier_name(entry.tier);
-                    line(&format!("{} {tier} {}", entry.id, entry.title));
+        } => {
+            let query = query.join(" ");
+            match memory::search(&project.path, tier.as_deref().map(tier_of), &query, limit) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let tier = tier_name(entry.tier);
+                        let confidence = entry.confidence.as_str();
+                        line(&format!("{} {tier} {confidence} {}", entry.id, entry.title));
+                    }
+                    0
                 }
-                0
+                Err(error) => fail(&error.to_string()),
             }
-            Err(error) => fail(&error.to_string()),
-        },
+        }
         MemoryCommand::Show { id, project } => match memory::show(&project.path, &id) {
             Ok(Some(entry)) => {
                 out(&entry_text(&entry));
@@ -1565,6 +1571,13 @@ mod tests {
         ] {
             assert!(text.contains(flag), "{flag}: {text}");
         }
+    }
+
+    #[test]
+    fn memory_search_takes_several_words() {
+        let args = ["memory", "search", "two", "words", "--tier", "global"];
+        assert!(parse(&args).is_ok(), "{:?}", parse(&args).err());
+        assert!(parse(&["memory", "search"]).is_err());
     }
 
     #[test]

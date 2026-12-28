@@ -42,6 +42,7 @@ fake.write_text(
     "            sys.stdout.buffer.write(data.read())\n"
     "    sys.exit(int(os.environ.get('REFRACT_STUB_MEMORY_EXIT', '0')))\n"
     "if sys.argv[1] == 'status':\n"
+    "    time.sleep(float(os.environ.get('REFRACT_STUB_STATUS_SLEEP', '0')))\n"
     "    sys.exit(int(os.environ.get('REFRACT_STUB_STATUS', '0')))\n"
 )
 if WINDOWS:
@@ -266,6 +267,16 @@ start = time.monotonic()
 assert with_block(b"M-0001: late\n", REFRACT_STUB_MEMORY_SLEEP="12") == plain
 assert time.monotonic() - start < 8
 
+# The status check and the summary wait at the same time, and they share one deadline of 5 seconds.
+start = time.monotonic()
+assert with_block(b"M-0001: late\n", REFRACT_STUB_MEMORY_SLEEP="12", REFRACT_STUB_STATUS_SLEEP="12") == plain
+assert time.monotonic() - start < 7, time.monotonic() - start
+start = time.monotonic()
+assert with_block(b"M-0001: both\n", REFRACT_STUB_MEMORY_SLEEP="4", REFRACT_STUB_STATUS_SLEEP="4").endswith(
+    "M-0001: both"
+)
+assert time.monotonic() - start < 7, time.monotonic() - start
+
 # A worker session gets no memory.
 block_file.write_bytes(b"M-0001: secret\n")
 assert run(REFRACT_JOB_ID="job-1", REFRACT_STUB_MEMORY_FILE=str(block_file)) is None
@@ -275,10 +286,8 @@ calls()
 entry = json.loads((root / "hooks" / "hooks.json").read_text())["hooks"]["SessionStart"][0]
 assert entry["matcher"] == "startup|resume|clear|compact"
 source_text = (root / "hooks" / "refract-session-start.py").read_text()
-assert source_text.count("timeout=") == 2 and "timeout=STATUS_TIMEOUT_S" in source_text
-assert "timeout=MEMORY_TIMEOUT_S" in source_text
-assert "STATUS_TIMEOUT_S = 5\n" in source_text and "MEMORY_TIMEOUT_S = 3\n" in source_text
-assert entry["hooks"][0]["timeout"] > 5 + 3
+assert "HOOK_WAIT_S = 5\n" in source_text
+assert entry["hooks"][0]["timeout"] > 5
 
 # The hooks.json command runs the script.
 bash = shutil.which("bash")
