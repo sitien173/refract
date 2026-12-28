@@ -1109,6 +1109,28 @@ it("shows the login view when a query fails with login_required, then the dashbo
   expect(screen.getByRole("button", { name: /after-lo/ })).toBeInTheDocument();
 });
 
+it("stays on the login view when only the polled boards, asks, and attention queries report the expired session", async () => {
+  api.getSession.mockResolvedValue({ login_required: true, authenticated: true });
+  history.replaceState({}, "", "/dashboard/boards");
+  renderApp();
+  await settle();
+  expect(viewsNav()).toBeInTheDocument();
+
+  for (const load of [api.getBoards, api.getSessionAsks, api.getOverview]) load.mockImplementation(() => Promise.reject(loginRequiredError()));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await settle();
+  const field = screen.getByLabelText("MCP token");
+  fireEvent.change(field, { target: { value: "typed" } });
+  const callsBefore = api.getBoards.mock.calls.length;
+  await settle();
+  await settle();
+  expect(screen.getByLabelText("MCP token")).toBe(field);
+  expect(field).toHaveValue("typed");
+  expect(api.getBoards.mock.calls.length).toBe(callsBefore);
+});
+
 it("shows Log out only for an authenticated remote session, and returns to the login view after logging out", async () => {
   let authenticated = true;
   api.getSession.mockImplementation(() => Promise.resolve({ login_required: true, authenticated }));
@@ -1189,8 +1211,10 @@ it("shows a waiting ask on the Jobs page in the nav and the title, and drops it 
   ).toEqual(["Overview", "Jobs", "Boards"]);
 
   expect(api.getOverview).toHaveBeenCalledTimes(1);
-  for (const kind of ["queued", "running", "terminal"]) await emit(kind);
+  await emit("steps");
   expect(api.getOverview).toHaveBeenCalledTimes(1);
+  for (const kind of ["queued", "running", "terminal"]) await emit(kind);
+  expect(api.getOverview).toHaveBeenCalledTimes(4);
 
   api.getSessionAsks.mockResolvedValue({ items: [] });
   await emit("session_question");

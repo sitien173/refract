@@ -185,10 +185,9 @@ export function titleSuffixes(jobs: readonly JobLike[]): Map<string, string> {
 }
 
 /** Title, secondary line (agent and target), and relative time of a job row. The session, reasoning, and ID are in the detail pane. */
-export function jobLabel(job: JobLike, now?: number, suffix?: string): JobLabelResult {
-  const base = jobTitle(job);
+export function jobLabel(job: JobLike, now?: number): JobLabelResult {
   return {
-    title: suffix ? `${base.text} · ${suffix}` : base.text,
+    title: jobTitle(job).text,
     meta: [job.agent, job.target].filter(Boolean).join(" · "),
     time: job.updated_at && !Number.isNaN(Date.parse(job.updated_at)) ? formatRelativeTime(job.updated_at, now) : "",
   };

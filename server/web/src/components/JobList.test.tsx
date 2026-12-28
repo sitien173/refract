@@ -379,6 +379,10 @@ it("tells apart loaded jobs that share a title by session, else by short ID", ()
   render(<JobList jobs={jobs} selectedId={null} onSelect={vi.fn()} />);
   expect(screen.getByRole("button", { name: /^Review the parser · session s1\s/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Review the parser · session s2\s/ })).toBeInTheDocument();
+  // The suffix is outside the truncated title, so a long title cannot hide it.
+  const suffix = screen.getByText("· session s1");
+  expect(suffix).toHaveClass("shrink-0");
+  expect(suffix.closest(".flex-1")).toBeNull();
   // Same title and same session across groups: the short ID decides.
   expect(screen.getByRole("button", { name: /^Fix the build · cccccccc\s/ })).not.toHaveTextContent("session same");
   expect(screen.getByRole("button", { name: /^Fix the build · dddddddd\s/ })).toBeInTheDocument();

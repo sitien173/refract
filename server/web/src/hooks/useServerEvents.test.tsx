@@ -52,7 +52,7 @@ describe("useServerEvents", () => {
   it("invalidates the job, job list, and overview queries for a job event", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "job-1", kind: "queued" }));
-    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual([["attention"], ["job", "job-1"], ["jobs"], ["overview"]]);
     expect(keys(invalidate)).not.toContainEqual(["job", "job-2"]);
   });
 
@@ -62,10 +62,16 @@ describe("useServerEvents", () => {
     expect(keys(invalidate)).toEqual([["session-asks"]]);
   });
 
-  it("refreshes the attention and job queries for a question event", () => {
+  it.each(["question", "answer", "terminal", "running", "queued"])("refreshes the attention and job queries for a job event of kind %s", (kind) => {
     const { invalidate, source } = setup();
-    act(() => source().emit({ job_id: "job-1", kind: "question" }));
+    act(() => source().emit({ job_id: "job-1", kind }));
     expect(keys(invalidate)).toEqual([["attention"], ["job", "job-1"], ["jobs"], ["overview"]]);
+  });
+
+  it("does not refresh the attention query for a steps event", () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "job-1", kind: "steps" }));
+    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"]]);
   });
 
   it("refreshes only the boards queries for a board event", () => {
@@ -85,12 +91,12 @@ describe("useServerEvents", () => {
     for (const jobId of ["job-1", "job-2", "job-3"]) {
       act(() => source().emit({ job_id: jobId, kind: "terminal" }));
     }
-    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"], ["job", "job-2"], ["jobs"], ["overview"], ["job", "job-3"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual(["job-1", "job-2", "job-3"].flatMap((id) => [["attention"], ["job", id], ["jobs"], ["overview"]]));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(keys(invalidate)).toHaveLength(9);
+    expect(keys(invalidate)).toHaveLength(12);
     expect(keys(invalidate)).not.toContainEqual(["stats"]);
   });
 

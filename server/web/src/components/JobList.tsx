@@ -45,7 +45,8 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
   const suffixes = titleSuffixes(jobs);
 
   const renderJobRow = (job: JobSummary) => {
-    const { title, meta, time } = jobLabel(job, undefined, suffixes.get(job.id));
+    const { title, meta, time } = jobLabel(job);
+    const suffix = suffixes.get(job.id);
     const isSelected = job.id === selectedId;
     const tone = jobStateTone(job.state);
     const failureKind = jobFailureKind(job);
@@ -62,16 +63,22 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
       >
         <span className="flex min-w-0 items-center gap-2 leading-5">
           <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", stateDotClass(tone))} />
-          <span title={title} className="min-w-0 flex-1 truncate text-sm font-medium">
+          <span title={suffix ? `${title} · ${suffix}` : title} className="min-w-0 truncate text-sm font-medium">
             {title}
           </span>
+          {suffix && (
+            <>
+              {" "}
+              <span className={cn("max-w-[60%] shrink-0 truncate text-xs font-normal", muted)}>· {suffix}</span>
+            </>
+          )}
           {succeeded && (
             <>
               {" "}
               <span className="sr-only">succeeded</span>
             </>
           )}{" "}
-          <span className={cn("shrink-0 text-xs font-normal tabular-nums", muted)}>{time}</span>
+          <span className={cn("ml-auto shrink-0 text-xs font-normal tabular-nums", muted)}>{time}</span>
         </span>{" "}
         <span className="flex min-w-0 items-center gap-2 pl-4 text-xs leading-4">
           <span className={cn("min-w-0 truncate font-normal", muted)}>{meta}</span>

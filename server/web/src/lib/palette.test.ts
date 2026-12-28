@@ -21,12 +21,14 @@ describe("paletteItems", () => {
   });
 
   it("finds a board, including a done one, and ends with the search item", () => {
-    expect(labels("swar")).toEqual(["Boards:swarm", 'Search:Search all jobs for "swar"']);
+    expect(labels("swar")).toEqual(["Boards:swarm", 'Search:Search all jobs for "swar" by ID, project, state, agent, target, or session']);
     expect(paletteItems("swar", boards, [])[0].href).toBe("/dashboard/boards/b2");
   });
 
   it("offers only the search item when nothing local matches, with the query encoded", () => {
-    expect(paletteItems(" a&b #1 ", boards, [])).toEqual([{ id: "search", label: 'Search all jobs for "a&b #1"', href: "/dashboard/jobs?q=a%26b%20%231", group: "Search" }]);
+    expect(paletteItems(" a&b #1 ", boards, [])).toEqual([
+      { id: "search", label: 'Search all jobs for "a&b #1" by ID, project, state, agent, target, or session', href: "/dashboard/jobs?q=a%26b%20%231", group: "Search" },
+    ]);
   });
 
   it("lists each repository of the boards and jobs once, with the repository filter", () => {

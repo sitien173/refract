@@ -145,10 +145,13 @@ export function App() {
   const logout = useLogout();
   const loginRequiredError = useLoginRequired();
   const remoteSession = session?.login_required === true && session.authenticated;
-  const needsLogin = loginRequiredError || (session?.login_required === true && !session.authenticated);
-  const boardsQuery = useBoards({ enabled: !needsLogin });
+  const loggedOut = session?.login_required === true && !session.authenticated;
+  const needsLogin = loginRequiredError || loggedOut;
+  // These queries depend on loggedOut, not needsLogin: useLoginRequired counts only active queries, so a query that
+  // its own login_required error disables would drop that error and close the login view again.
+  const boardsQuery = useBoards({ enabled: !loggedOut });
   // The session comes first, so a logged-out page sends no attention request.
-  const attention = useAttention({ enabled: !needsLogin && !sessionQuery.isPending });
+  const attention = useAttention({ enabled: !loggedOut && !sessionQuery.isPending });
   useDocumentTitle(attention.count);
   const [paletteOpen, setPaletteOpen] = useState(false);
   usePaletteShortcut(!needsLogin, paletteOpen, setPaletteOpen);
@@ -160,7 +163,7 @@ export function App() {
     ? boardLinkForJob({ ...detail, repo_root: detail.repo_root ?? pages.jobs.find((job) => job.id === detail.id)?.repo_root }, boardsQuery.data?.boards ?? [])
     : null;
   // The same query as useAttention, so the empty detail pane sends no second overview request.
-  const attentionJobs = useAttentionJobs({ enabled: !needsLogin && !sessionQuery.isPending });
+  const attentionJobs = useAttentionJobs({ enabled: !loggedOut && !sessionQuery.isPending });
 
   useEffect(() => {
     const redirect = routeRedirect(new URL(location.href));

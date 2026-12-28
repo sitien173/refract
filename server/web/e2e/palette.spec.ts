@@ -24,7 +24,7 @@ test("the palette opens with Ctrl+K, searches, navigates, and closes with Escape
 
   await page.keyboard.press("Control+k");
   await input.fill("no such thing");
-  await expect(dialog.getByRole("option")).toHaveText(['Search all jobs for "no such thing"']);
+  await expect(dialog.getByRole("option")).toHaveText(['Search all jobs for "no such thing" by ID, project, state, agent, target, or session']);
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/dashboard\/jobs\?q=no%20such%20thing$/);
 });

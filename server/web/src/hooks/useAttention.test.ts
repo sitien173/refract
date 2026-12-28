@@ -66,24 +66,24 @@ it("counts session asks, job questions, and near timeouts on the server clock", 
   expect(result.current.items.map((item) => item.id)).toEqual(["timeout:t", "ask:s", "question:j"]);
 });
 
-it("reads again on a question event, a session question, and a resync, but not on a job state event", async () => {
+it("reads again on a job event, a session question, and a resync, but not on a step, progress, or board event", async () => {
   setup();
   await settle();
   expect(api.getOverview).toHaveBeenCalledTimes(1);
-  for (const kind of ["queued", "running", "terminal", "progress", "board"]) await emit(kind);
+  for (const kind of ["steps", "progress", "board"]) await emit(kind);
   expect(api.getOverview).toHaveBeenCalledTimes(1);
+  for (const kind of ["queued", "running", "question", "answer", "terminal"]) await emit(kind);
+  expect(api.getOverview).toHaveBeenCalledTimes(6);
   expect(api.getSessionAsks).toHaveBeenCalledTimes(1);
-  await emit("question");
-  expect(api.getOverview).toHaveBeenCalledTimes(2);
   await emit("session_question");
   expect(api.getSessionAsks).toHaveBeenCalledTimes(2);
-  expect(api.getOverview).toHaveBeenCalledTimes(2);
+  expect(api.getOverview).toHaveBeenCalledTimes(6);
   await emit("resync");
-  expect(api.getOverview).toHaveBeenCalledTimes(3);
+  expect(api.getOverview).toHaveBeenCalledTimes(7);
   expect(api.getSessionAsks).toHaveBeenCalledTimes(3);
   act(() => source.onopen?.());
   await settle();
-  expect(api.getOverview).toHaveBeenCalledTimes(4);
+  expect(api.getOverview).toHaveBeenCalledTimes(8);
 });
 
 it("drops a cleared question at the next poll", async () => {

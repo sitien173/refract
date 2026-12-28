@@ -89,7 +89,8 @@ export function useServerEvents(create: (url: string) => EventSourceLike | null 
         refresh(["overview"]);
         return;
       }
-      if (kind === "question") refresh(["attention"]);
+      // Every job event except a step can change the waiting items, the running jobs, or the recent failures.
+      if (kind !== "steps") refresh(["attention"]);
       refresh(["job", job_id]);
       refresh(["jobs"]);
       refresh(["overview"]);

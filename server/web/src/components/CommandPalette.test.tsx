@@ -43,7 +43,7 @@ it("moves with the arrow keys, wraps at the ends, and opens the active item with
 it("offers the search of all jobs for a query that matches nothing, and opens it on a click", () => {
   const { input, options, onNavigate } = renderPalette();
   fireEvent.change(input, { target: { value: "zzz" } });
-  expect(options().map((option) => option.textContent)).toEqual(['Search all jobs for "zzz"']);
+  expect(options().map((option) => option.textContent)).toEqual(['Search all jobs for "zzz" by ID, project, state, agent, target, or session']);
   fireEvent.click(options()[0]);
   expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs?q=zzz");
 });

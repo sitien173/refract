@@ -75,6 +75,11 @@ export function paletteItems(query: string, boards: BoardSummary[], jobs: JobSum
     ...ranked(jobs, needle, (job) => [jobTitle(job).text, job.id, job.agent, job.session])
       .slice(0, JOB_LIMIT)
       .map((job): PaletteItem => ({ id: `job-${job.id}`, label: jobTitle(job).text, href: jobPath(job.id), group: "Jobs" })),
-    { id: "search", label: `Search all jobs for "${text}"`, href: `/dashboard/jobs?q=${encodeURIComponent(text)}`, group: "Search" },
+    {
+      id: "search",
+      label: `Search all jobs for "${text}" by ID, project, state, agent, target, or session`,
+      href: `/dashboard/jobs?q=${encodeURIComponent(text)}`,
+      group: "Search",
+    },
   ];
 }

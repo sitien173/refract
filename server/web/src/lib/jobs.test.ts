@@ -75,11 +75,6 @@ describe("jobs logic", () => {
         vi.useRealTimers();
       }
     });
-
-    it("appends a distinguishing suffix to the title", () => {
-      const job = { id: "1234567890", title: "Fix it", agent: "consult", session: "s1", target: null };
-      expect(jobLabel(job, undefined, "session s1").title).toBe("Fix it · session s1");
-    });
   });
 
   describe("titleSuffixes", () => {
