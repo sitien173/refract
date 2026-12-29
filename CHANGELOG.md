@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.12 - 2026-12-29
+
 - Rewrite `README.md` with new illustrations, a dashboard screenshot, and a shorter quick start. The illustrations replace the diagrams in `docs/diagrams`, which are removed.
 - The `refract:reviewer` sub-agent is removed. Reviews now run as `/code-review` or as a Refract `review` job.
 - Under Executor `hybrid`, the quality review now runs `/code-review` as a host job, so you see it on the dashboard. It uses a Claude model, also when a Claude model wrote the code. Executor `external` uses a Refract `review` job, which can use another vendor. Each is the fallback of the other.
