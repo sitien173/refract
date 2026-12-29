@@ -16,7 +16,8 @@ package = false
 exclude-newer = "7 days"
 
 [tool.pytest.ini_options]
-addopts = "-m 'not live'"
+# loadgroup keeps the tests of one xdist_group mark on one worker. It has no effect without -n.
+addopts = "-m 'not live' --dist loadgroup"
 pythonpath = ["."]
 markers = [
     "live: marks tests that require live backend CLIs",

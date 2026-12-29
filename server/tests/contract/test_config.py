@@ -1,4 +1,4 @@
-"""Contract tests for pydantic config validation, schema_version, and retry.codes.
+"""Contract tests for the config_invalid error of config validation, schema_version, and retry.codes.
 
 Phase 3 contract for the structured failure surface: when the config is invalid,
 `refract doctor` exits non-zero and writes to stderr one JSON object as its last
@@ -7,7 +7,7 @@ non-empty line:
     {"error": {"code": "config_invalid",
                "errors": [{"loc": [<str|int>, ...], "msg": str, "hint": str}, ...]}}
 
-`loc` is the pydantic-style path of the offending key, for example
+`loc` is the path of the offending key, for example
 ["schema_version"] or ["targets", 5, "retry", "codes", 0]. Each test config carries
 exactly one fault, so `errors` must hold exactly one entry with the exact `loc`.
 """

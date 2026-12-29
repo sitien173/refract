@@ -1,13 +1,14 @@
 //! The runner module. It holds the worker process, driver adapter, and token modules.
 
-/// Skip the calling test, with a message, when no Python interpreter can run the fake CLIs.
+/// Skip the calling test, with a message, when no Python interpreter can run the fake CLIs. With `CI` set, the test
+/// fails instead, so a runner without Python cannot pass.
 #[cfg(test)]
 macro_rules! require_python {
     () => {
         if $crate::runner::test_support::python().is_none() {
-            eprintln!(
-                "skipped: no Python interpreter for the fake CLIs; set REFRACT_TEST_PYTHON or create server/.venv"
-            );
+            let reason = "no Python interpreter for the fake CLIs; set REFRACT_TEST_PYTHON or create server/.venv";
+            assert!(std::env::var_os("CI").is_none(), "{reason}");
+            eprintln!("skipped: {reason}");
             return;
         }
     };

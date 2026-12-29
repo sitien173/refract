@@ -18,9 +18,11 @@ BB_PHASES = [
 
 
 @contextmanager
-def configured_daemon(tmp_path: Path, *replacements: tuple[str, str]) -> Iterator[ContractDaemon]:
+def configured_daemon(
+    tmp_path: Path, *replacements: tuple[str, str], workers: bool = True
+) -> Iterator[ContractDaemon]:
     """Run a daemon whose config.toml has each old text replaced by the new one."""
-    instance = ContractDaemon(tmp_path)
+    instance = ContractDaemon(tmp_path, workers=workers)
     text = instance.config_path.read_text(encoding="utf-8")
     for old, new in replacements:
         assert old in text, old

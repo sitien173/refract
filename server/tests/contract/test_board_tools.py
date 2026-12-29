@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 
 from tests.api.support import bb_open_host_job
+from tests.contract import conftest as contract_conftest
 from tests.harness import MAX_POST_BYTES, MAX_RESPONSE_BYTES
+
+# No test of this module runs a worker.
+daemon = contract_conftest.workerless_daemon
 
 PHASES = [
     {"number": 1, "title": "Store", "files": ["src/store.py"], "depends_on": []},

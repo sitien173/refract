@@ -10,7 +10,7 @@ from tests.api.support import bb_open_host_job, bb_project, bb_seed_board
 from tests.contract import conftest as contract_conftest
 
 # Registers the black-box daemon fixture of the contract tests for this module.
-daemon = contract_conftest.daemon
+daemon = contract_conftest.workerless_daemon
 
 
 @pytest.mark.asyncio

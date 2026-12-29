@@ -8,6 +8,7 @@ import ctypes
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
@@ -271,10 +272,28 @@ class HttpResponse:
         return json.loads(self.body.decode("utf-8"))
 
 
-class ContractDaemon:
-    """Manages a real subprocess Refract daemon on an ephemeral loopback port."""
+BACKEND_CLIS = ("claude", "agy", "codex", "pi")
 
-    def __init__(self, tmp_path: Path) -> None:
+
+def _windows_path_without_workers(bin_dir: Path) -> str | None:
+    """A PATH of bin_dir, Git, and the system directories, or None when a worker CLI is on it."""
+    git = shutil.which("git")
+    root = os.environ.get("SystemRoot")
+    if git is None or root is None:
+        return None
+    path = os.pathsep.join([str(bin_dir), str(Path(git).parent), str(Path(root) / "System32"), root])
+    return None if any(shutil.which(name, path=path) for name in BACKEND_CLIS) else path
+
+
+class ContractDaemon:
+    """Manages a real subprocess Refract daemon on an ephemeral loopback port.
+
+    workers=False is for a test that runs no worker. Each daemon start probes the worker CLIs, and on Windows the
+    fake ones start through PowerShell, which takes seconds. There, the daemon then gets no fake CLI and a PATH on
+    which no real one can be found. On POSIX, workers=False changes nothing.
+    """
+
+    def __init__(self, tmp_path: Path, *, workers: bool = True) -> None:
         self.tmp_path = tmp_path
         self.home = tmp_path / "refract-home"
         self.home.mkdir(parents=True, exist_ok=True)
@@ -288,8 +307,10 @@ class ContractDaemon:
         self.repo.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init"], cwd=self.repo, check=True, capture_output=True)
 
-        for name in ("claude", "agy", "codex", "pi"):
-            install_launcher(self.bin_dir, name, E2E_BACKEND)
+        self._bare_path = None if workers or sys.platform != "win32" else _windows_path_without_workers(self.bin_dir)
+        if self._bare_path is None:
+            for name in BACKEND_CLIS:
+                install_launcher(self.bin_dir, name, E2E_BACKEND)
 
         self.port = _free_loopback_port()
         self.config_path = write_config(self.home, port=self.port)
@@ -320,7 +341,7 @@ class ContractDaemon:
         environment["REFRACT_HOME"] = str(self.home)
         environment["E2E_STATE_DIR"] = str(self.state_dir)
         environment["E2E_READY_DIR"] = str(self.ready_dir)
-        environment["PATH"] = f"{self.bin_dir}{os.pathsep}{environment.get('PATH', '')}"
+        environment["PATH"] = self._bare_path or f"{self.bin_dir}{os.pathsep}{environment.get('PATH', '')}"
         return environment
 
     def start(self, timeout_s: float = 45.0) -> None:
@@ -529,6 +550,17 @@ def wait_for_file(path: Path, timeout_s: float = 10.0) -> None:
 @pytest.fixture
 def daemon(tmp_path: Path) -> Iterator[ContractDaemon]:
     instance = ContractDaemon(tmp_path)
+    try:
+        instance.start()
+        yield instance
+    finally:
+        instance.stop()
+
+
+@pytest.fixture
+def workerless_daemon(tmp_path: Path) -> Iterator[ContractDaemon]:
+    """The daemon for a module that runs no worker: `daemon = contract_conftest.workerless_daemon`."""
+    instance = ContractDaemon(tmp_path, workers=False)
     try:
         instance.start()
         yield instance
