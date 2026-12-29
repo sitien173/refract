@@ -1,11 +1,13 @@
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import type { JobDetail as Detail, JobPage, JobSummary, OutputPage } from "../api";
+import type { JobDetail as Detail, JobPage, JobSummary, OutputPage, Overview } from "../api";
+import { InAppLink } from "../components/InAppLink";
 import { JobDetail } from "../components/JobDetail";
 import { JobFilters } from "../components/JobFilters";
 import { JobList } from "../components/JobList";
 import { useMediaQuery } from "../hooks/useMediaQuery";
-import type { DashboardTab } from "../router";
+import { jobTitle } from "../lib/jobs";
+import { type DashboardTab, jobPath } from "../router";
 import type { RunStats, TranscriptRow } from "../transcript/reduce";
 
 export type ConsoleViewProps = {
@@ -33,7 +35,37 @@ export type ConsoleViewProps = {
   nextCursor?: string | null;
   loadingMore?: boolean;
   onLoadMore?: () => void;
+  /** Fills the detail pane while no job is selected. */
+  overview?: Overview | null;
+  /** The board URL of the selected job, for the detail header. */
+  boardHref?: string | null;
+  onNavigate?: (path: string) => void;
 };
+
+const EMPTY_PANE_ROWS = 5;
+
+type PaneJob = { id: string; agent: string | null; title?: string | null };
+
+function PaneList({ label, empty, jobs, onSelect }: { label: string; empty: string; jobs: PaneJob[]; onSelect: (id: string) => void }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <h2 className="text-sm font-semibold">{label}</h2>
+      {jobs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{empty}</p>
+      ) : (
+        <ul aria-label={label} className="flex flex-col divide-y divide-border">
+          {jobs.slice(0, EMPTY_PANE_ROWS).map((job) => (
+            <li key={job.id} className="flex h-9 min-w-0 items-center">
+              <InAppLink href={jobPath(job.id)} onNavigate={() => onSelect(job.id)} className="min-w-0 truncate text-sm underline-offset-4 hover:underline">
+                {jobTitle(job).text}
+              </InAppLink>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 export function ConsoleView({
   jobs,
@@ -60,8 +92,11 @@ export function ConsoleView({
   nextCursor,
   loadingMore,
   onLoadMore,
+  overview,
+  boardHref,
+  onNavigate,
 }: ConsoleViewProps) {
-  const wide = useMediaQuery("(min-width: 40rem)");
+  const wide = useMediaQuery("(min-width: 48rem)");
 
   const listContent = (
     <>
@@ -82,8 +117,18 @@ export function ConsoleView({
         tab={tab}
         onTabChange={onTabChange}
         actions={actions}
+        boardHref={boardHref}
+        onNavigate={onNavigate}
         loading={detailLoading}
         error={detailError}
+        emptyContent={
+          overview && (
+            <>
+              <PaneList label="Running jobs" empty="No jobs are running." jobs={overview.active.filter((job) => job.state === "running")} onSelect={onSelect} />
+              <PaneList label="Recent failures" empty="No failures in the last 24 hours." jobs={overview.recent_failures.jobs} onSelect={onSelect} />
+            </>
+          )
+        }
         outputStatus={outputStatus}
         outputLoading={outputLoading}
         outputError={outputError}
@@ -136,12 +181,12 @@ export function ConsoleView({
         <JobFilters filters={filters} options={options} onChange={onFilter} />
       </div>
       <div className="flex flex-1 min-h-80 flex-col">
-        <ResizablePanelGroup direction="horizontal" className="h-full min-h-0 flex-1">
-          <ResizablePanel defaultSize={35} minSize={20} className="min-h-0">
+        <ResizablePanelGroup direction="horizontal" autoSaveId="refract-console-split" className="h-full min-h-0 flex-1">
+          <ResizablePanel id="job-list" order={1} defaultSize={35} minSize={20} className="min-h-0">
             <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto rounded-lg bg-card p-3 shadow-card">{listContent}</div>
           </ResizablePanel>
           <ResizableHandle aria-label="Resize job list and detail" />
-          <ResizablePanel defaultSize={65} minSize={30} className="min-h-0">
+          <ResizablePanel id="job-detail" order={2} defaultSize={65} minSize={30} className="min-h-0">
             <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-lg bg-card p-4 shadow-card">{detailContent}</div>
           </ResizablePanel>
         </ResizablePanelGroup>

@@ -4,8 +4,21 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Refract dashboard</title>
-    <script type="module" crossorigin src="/dashboard/assets/index-b4sdVBfG.js"></script>
-    <link rel="stylesheet" crossorigin href="/dashboard/assets/index-Bo8DO1Ma.css">
+    <script>
+      // Sets the theme before the stylesheet loads, so no flash occurs. Same rule as src/lib/theme.ts.
+      (function () {
+        var choice = null;
+        try {
+          choice = window.localStorage.getItem("refract.theme");
+        } catch (error) {}
+        if (choice !== "dark" && choice !== "light") {
+          choice = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? null : "light";
+        }
+        if (choice) document.documentElement.setAttribute("data-theme", choice);
+      })();
+    </script>
+    <script type="module" crossorigin src="/dashboard/assets/index-DUpmaboW.js"></script>
+    <link rel="stylesheet" crossorigin href="/dashboard/assets/index-C_hQGNhc.css">
   </head>
   <body>
     <div id="root"></div>

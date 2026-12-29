@@ -120,16 +120,25 @@ it("reads show_dismissed and show_removed filters when set to 1 and redirects ov
   expect(readRoute(new URL("http://localhost/dashboard/jobs?show_dismissed=0&show_removed=false")).filters).toEqual({});
 });
 
-it("redirects the removed board list path to the overview and routes a board page to the boards view without a redirect", () => {
+it("routes /dashboard/boards to the boards index and a board page to the boards view, both without a redirect", () => {
   for (const path of ["/dashboard/boards", "/dashboard/boards/", "/dashboard/boards?x=1"]) {
     const url = new URL(`http://localhost${path}`);
-    expect(routeRedirect(url)).toBe("/dashboard/");
-    expect(readRoute(url)).toEqual({ view: "overview", jobId: null, filters: {}, tab: "transcript" });
+    expect(routeRedirect(url)).toBeNull();
+    expect(readRoute(url)).toEqual({ view: "boards-index", jobId: null, filters: {}, tab: "transcript" });
   }
   const board = new URL(`http://localhost${boardPath("a/b c")}`);
   expect(board.pathname).toBe("/dashboard/boards/a%2Fb%20c");
   expect(readRoute(board)).toEqual({ view: "boards", jobId: null, boardId: "a/b c", filters: {}, tab: "transcript" });
   expect(routeRedirect(board)).toBeNull();
+});
+
+it("routes /dashboard/memory to the memory view without a redirect", () => {
+  for (const path of ["/dashboard/memory", "/dashboard/memory/"]) {
+    const url = new URL(`http://localhost${path}`);
+    expect(routeRedirect(url)).toBeNull();
+    expect(readRoute(url)).toEqual({ view: "memory", jobId: null, filters: {}, tab: "transcript" });
+  }
+  expect(routeRedirect(new URL("http://localhost/dashboard/memory/x"))).toBe("/dashboard/");
 });
 
 it("returns a route without a days field", () => {

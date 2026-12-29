@@ -45,40 +45,58 @@ export function JobList({ jobs, selectedId, onSelect, loading = false, error = n
   const suffixes = titleSuffixes(jobs);
 
   const renderJobRow = (job: JobSummary) => {
-    const { title, meta } = jobLabel(job, undefined, suffixes.get(job.id));
+    const { title, meta, time } = jobLabel(job);
+    const suffix = suffixes.get(job.id);
     const isSelected = job.id === selectedId;
     const tone = jobStateTone(job.state);
     const failureKind = jobFailureKind(job);
+    const succeeded = job.state === "succeeded";
+    const muted = isSelected ? "text-background/80" : "text-muted-foreground";
     return (
       <Button
         key={job.id}
-        className="relative h-auto min-h-9 w-full flex-col items-start justify-start gap-1 py-2 text-left whitespace-normal break-words"
+        className="relative h-[52px] w-full flex-col items-stretch justify-center gap-0 px-3 py-2 text-left"
         variant={isSelected ? "default" : "ghost"}
+        data-job-id={job.id}
         aria-current={isSelected ? "page" : undefined}
         onClick={() => onSelect(job.id)}
       >
-        <span className="flex w-full items-start justify-between gap-2">
-          <span className="min-w-0 text-sm font-medium">{title}</span>{" "}
-          <span
-            data-state-tone={tone}
-            className={cn("inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium leading-tight", stateBadgeClass(tone, isSelected))}
-          >
-            <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", stateDotClass(tone))} />
-            <span>{job.state}</span>
+        <span className="flex min-w-0 items-center gap-2 leading-5">
+          <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", stateDotClass(tone))} />
+          <span title={suffix ? `${title} · ${suffix}` : title} className="min-w-0 truncate text-sm font-medium">
+            {title}
           </span>
+          {suffix && (
+            <>
+              {" "}
+              <span className={cn("max-w-[60%] shrink-0 truncate text-xs font-normal", muted)}>· {suffix}</span>
+            </>
+          )}
+          {succeeded && (
+            <>
+              {" "}
+              <span className="sr-only">succeeded</span>
+            </>
+          )}{" "}
+          <span className={cn("ml-auto shrink-0 text-xs font-normal tabular-nums", muted)}>{time}</span>
+        </span>{" "}
+        <span className="flex min-w-0 items-center gap-2 pl-4 text-xs leading-4">
+          <span className={cn("min-w-0 truncate font-normal", muted)}>{meta}</span>
+          {failureKind && (
+            <>
+              {" "}
+              <span className={cn("shrink-0 font-medium", isSelected ? "text-background" : "text-destructive")}>{failureKind}</span>
+            </>
+          )}
+          {!succeeded && (
+            <>
+              {" "}
+              <span data-state-tone={tone} className={cn("ml-auto shrink-0 rounded-full px-2 text-xs font-medium", stateBadgeClass(tone, isSelected))}>
+                {job.state}
+              </span>
+            </>
+          )}
         </span>
-        {meta && (
-          <>
-            {" "}
-            <span className={cn("text-xs", isSelected ? "text-primary-foreground/80" : "text-muted-foreground")}>{meta}</span>
-          </>
-        )}
-        {failureKind && (
-          <>
-            {" "}
-            <span className={cn("text-xs font-medium", isSelected ? "text-primary-foreground/90" : "text-destructive")}>{failureKind}</span>
-          </>
-        )}
       </Button>
     );
   };

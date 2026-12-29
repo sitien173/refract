@@ -1,6 +1,8 @@
 /** Pure helpers for the board page: status meanings, phase progress, blockers, jobs, and post filters. */
-import type { BoardDetail, BoardJob, BoardPhase, BoardPost } from "../api";
-import { formatRelativeFromServer } from "./overview";
+import type { BoardDetail, BoardJob, BoardPhase, BoardPost, BoardSummary, JobSummary } from "../api";
+import { boardPath } from "../router";
+import { normalizePathCompare } from "./jobs";
+import { formatRelativeFromServer, isBoardDone } from "./overview";
 
 export type Board = BoardDetail["board"];
 export type Tone = "success" | "destructive" | "warning" | "primary" | "muted";
@@ -102,13 +104,18 @@ export function checklistOf(board: Board): ChecklistStep[] {
   return steps;
 }
 
-/** Phases that open by default: the current phase and every blocked or started phase. */
-export function defaultOpenPhases(board: Board): Set<number> {
-  const open = new Set<number>();
+/** The phase that the board page selects first: the current phase, else the first that is not done, else the last. */
+export function defaultPhaseOf(board: Board): number | null {
   const current = currentPhaseOf(board);
-  if (current) open.add(current.number);
-  for (const phase of board.phases) if (phase.status === "blocked" || isActivePhase(phase)) open.add(phase.number);
-  return open;
+  if (current?.phase) return current.number;
+  const sorted = [...board.phases].sort((a, b) => a.number - b.number);
+  return (sorted.find((phase) => !isDonePhase(phase)) ?? sorted.at(-1))?.number ?? null;
+}
+
+/** The status meaning of a phase. An `implementing` phase on a board with no active job says that no job runs. */
+export function phaseStatusText(status: string, counts: { running: number; queued: number }): string {
+  if (status === "implementing" && counts.running + counts.queued === 0) return "No job is running for this phase";
+  return phaseStatusInfo(status).meaning ?? "";
 }
 
 const ACTIVE_JOB_STATES = new Set(["running", "queued"]);
@@ -255,4 +262,28 @@ export function formatExact(iso: string): string {
   const value = Date.parse(iso);
   if (!Number.isFinite(value)) return iso;
   return new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "long" });
+}
+
+const latestFirst = (a: BoardSummary, b: BoardSummary) => b.updated_at.localeCompare(a.updated_at) || a.slug.localeCompare(b.slug);
+
+/** The boards that are not done, the latest update first. */
+export function openBoards(boards: readonly BoardSummary[]): BoardSummary[] {
+  return boards.filter((board) => !isBoardDone(board.status)).sort(latestFirst);
+}
+
+/** The done boards of each repository, repositories in name order and the latest update first. */
+export function doneBoardsByRepo(boards: readonly BoardSummary[]): Map<string, BoardSummary[]> {
+  const done = boards.filter((board) => isBoardDone(board.status)).sort((a, b) => a.project.localeCompare(b.project) || latestFirst(a, b));
+  const groups = new Map<string, BoardSummary[]>();
+  for (const board of done) groups.set(board.project, [...(groups.get(board.project) ?? []), board]);
+  return groups;
+}
+
+/** The board URL of a job, only when its session slug and its repository match exactly one board. */
+export function boardLinkForJob(job: JobSummary, boards: BoardSummary[]): string | null {
+  const slug = job.session?.replace(/:phase:.*$/, "");
+  if (!slug) return null;
+  const roots = [job.project_root, job.repo_root].flatMap((root) => (root ? [normalizePathCompare(root)] : []));
+  const matches = boards.filter((board) => board.slug === slug && roots.includes(normalizePathCompare(board.project)));
+  return matches.length === 1 ? boardPath(matches[0].id) : null;
 }

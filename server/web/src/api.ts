@@ -606,6 +606,39 @@ export function answerSessionAsk(id: string, body: SessionAskAnswerBody, fetcher
   );
 }
 
+export const MemoryEntrySchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  /** `YYYY-MM-DD`, or null for a hand-written entry. */
+  date: z.string().nullable(),
+  confidence: z.string(),
+  title: z.string(),
+  reason: z.string(),
+  pinned: z.boolean(),
+});
+export type MemoryEntry = z.infer<typeof MemoryEntrySchema>;
+
+export const MemoryScopeSchema = z.object({
+  tier: z.string(),
+  /** The directory name of a repository, or empty for the global tier. */
+  key: z.string(),
+  /** The repository root, or empty when the file does not name it. */
+  root: z.string(),
+  active: z.array(MemoryEntrySchema),
+  superseded: z.array(MemoryEntrySchema),
+  /** The headings of the sections that the server cannot read. */
+  unreadable: z.array(z.string()),
+  error: z.string().nullable(),
+});
+export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
+
+export const MemoryResponseSchema = z.object({ scopes: z.array(MemoryScopeSchema) });
+export type MemoryResponse = z.infer<typeof MemoryResponseSchema>;
+
+export function getMemory(signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<MemoryResponse> {
+  return request(MemoryResponseSchema, `${base}/memory`, { signal }, fetcher);
+}
+
 export const BoardSummarySchema = z.object({
   id: z.string(),
   project: z.string(),

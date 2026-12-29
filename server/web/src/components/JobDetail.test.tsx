@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { JobDetailSchema } from "../api";
 import type { DashboardTab } from "../router";
 import { JobActions } from "./JobActions";
@@ -260,6 +260,46 @@ it("compensates transcript panel scrollTop when steps arrive above a scrolled tr
   slotHeight = 0;
   rerender(<Harness detail={{ ...base, id: "j2", steps: null } as never} events={[]} actions={null} />);
   expect(transcriptPanel.scrollTop).toBe(660);
+});
+
+it("does not move the transcript when the capped header absorbs the steps", () => {
+  const base = { id: "j1", state: "running", prompt: "P", result: { text: null } };
+  const { container, rerender } = render(<Harness detail={{ ...base, steps: null } as never} events={[]} actions={null} />);
+  const transcriptPanel = screen.getByRole("tabpanel", { name: "Transcript" });
+  transcriptPanel.scrollTop = 500;
+  const slot = container.querySelector('[data-slot="steps-slot"]') as HTMLDivElement;
+  const summary = slot.previousElementSibling as HTMLDivElement;
+  let slotHeight = 0;
+  slot.getBoundingClientRect = () => ({ height: slotHeight }) as DOMRect;
+  // The header is at its cap: the part above the steps hides 86 px.
+  Object.defineProperty(summary, "scrollHeight", { configurable: true, get: () => 256 });
+  Object.defineProperty(summary, "clientHeight", { configurable: true, get: () => 170 });
+
+  slotHeight = 40;
+  rerender(<Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={[]} actions={null} />);
+  expect(transcriptPanel.scrollTop).toBe(500);
+});
+
+it("does not move the transcript when the capped header scrolls to fit the open steps", () => {
+  const base = { id: "j1", state: "running", prompt: "P", result: { text: null } };
+  const { container, rerender } = render(<Harness detail={{ ...base, steps: null } as never} events={[]} actions={null} />);
+  const transcriptPanel = screen.getByRole("tabpanel", { name: "Transcript" });
+  transcriptPanel.scrollTop = 500;
+  const slot = container.querySelector('[data-slot="steps-slot"]') as HTMLDivElement;
+  const summary = slot.previousElementSibling as HTMLDivElement;
+  const header = slot.parentElement as HTMLDivElement;
+  expect(summary).toHaveClass("min-h-18");
+  let slotHeight = 0;
+  slot.getBoundingClientRect = () => ({ height: slotHeight }) as DOMRect;
+  // The part above the steps keeps 72 px of its 92 px, so the header hides the rest of the steps.
+  Object.defineProperty(summary, "scrollHeight", { configurable: true, get: () => 92 });
+  Object.defineProperty(summary, "clientHeight", { configurable: true, get: () => 72 });
+  Object.defineProperty(header, "scrollHeight", { configurable: true, get: () => 200 });
+  Object.defineProperty(header, "clientHeight", { configurable: true, get: () => 92 });
+
+  slotHeight = 128;
+  rerender(<Harness detail={{ ...base, steps: [{ title: "Step one", status: "in_progress" }] } as never} events={[]} actions={null} />);
+  expect(transcriptPanel.scrollTop).toBe(500);
 });
 
 it("renders a fixed header with state badge, fixed tab list, and keyboard-focusable scrollable tab panels", () => {
@@ -536,7 +576,7 @@ it("says the derived lists may grow while the job runs, and caps the fixed heade
   fireEvent.click(screen.getByRole("button", { name: "Show details" }));
   expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("so far; the job has not finished.");
   expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("No result yet.");
-  expect(container.querySelector('[data-slot="job-detail-header"]')).toHaveClass("max-h-[60%]", "overflow-y-auto");
+  expect(container.querySelector('[data-slot="job-detail-header"]')).toHaveClass("max-h-[40%]", "overflow-y-auto");
 });
 
 it("shows the worker session next to the job ID with a Copy button", () => {
@@ -563,9 +603,46 @@ it("says a daemon job has no recorded session, and shows nothing for a host job 
   expect(screen.getByText("Session not recorded")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Copy session ID/ })).toBeNull();
   rerender(<Harness detail={{ ...base, host: true, backend_session_id: null } as never} events={[]} actions={null} />);
-  expect(screen.queryByText(/^Session/)).toBeNull();
+  expect(screen.queryByText(/^Session [0-9a-f]|Session not recorded/)).toBeNull();
   rerender(<Harness detail={{ ...base, host: true, backend_session_id: "abc" } as never} events={[]} actions={null} />);
-  expect(screen.queryByText(/^Session/)).toBeNull();
+  expect(screen.queryByText(/^Session [0-9a-f]|Session not recorded/)).toBeNull();
   rerender(<Harness detail={base as never} events={[]} actions={null} />);
-  expect(screen.queryByText(/^Session/)).toBeNull();
+  expect(screen.queryByText(/^Session [0-9a-f]|Session not recorded/)).toBeNull();
+});
+
+it("shows the session, the reasoning level, and the ID in the header", () => {
+  const { container } = render(
+    <Harness
+      detail={
+        {
+          id: "abcdef1234567890",
+          title: "Fix it",
+          agent: "consult",
+          state: "running",
+          session: "ses-42",
+          effective_reasoning: "high",
+          prompt: "P",
+          result: { text: null },
+        } as never
+      }
+      events={[]}
+      actions={null}
+    />,
+  );
+  const header = container.querySelector('[data-slot="job-detail-header"]') as HTMLElement;
+  expect(header).toHaveTextContent("Job abcdef1234567890");
+  expect(header).toHaveTextContent("Sessionses-42");
+  expect(header).toHaveTextContent("Reasoninghigh");
+});
+
+it("links the header to the board of the job, only when it has one", () => {
+  const detail = { id: "j1", state: "running", prompt: "P", result: { text: null } } as never;
+  const onNavigate = vi.fn();
+  const { container, rerender } = render(<Harness detail={detail} events={[]} actions={null} boardHref="/dashboard/boards/b1" onNavigate={onNavigate} />);
+  const link = within(container.querySelector('[data-slot="job-detail-header"]') as HTMLElement).getByRole("link", { name: "Open board" });
+  expect(link).toHaveAttribute("href", "/dashboard/boards/b1");
+  fireEvent.click(link);
+  expect(onNavigate).toHaveBeenCalledWith("/dashboard/boards/b1");
+  rerender(<Harness detail={detail} events={[]} actions={null} boardHref={null} onNavigate={onNavigate} />);
+  expect(screen.queryByRole("link", { name: "Open board" })).toBeNull();
 });

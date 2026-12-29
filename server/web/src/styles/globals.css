@@ -5,49 +5,105 @@
   --radius-*: initial;
   --shadow-*: initial;
 
-  --color-background: #f5f5f7;
-  --color-foreground: #1d1d1f;
-  --color-card: #ffffff;
-  --color-card-foreground: #1d1d1f;
-  --color-popover: #ffffff;
-  --color-popover-foreground: #1d1d1f;
-  --color-muted: #ececf0;
-  --color-muted-foreground: #6e6e73;
-  --color-secondary: #e8e8ed;
-  --color-secondary-foreground: #1d1d1f;
-  --color-accent: #f0f0f3;
-  --color-accent-foreground: #1d1d1f;
-  --color-primary: #0071e3;
-  --color-primary-hover: #0077ed;
-  --color-primary-foreground: #ffffff;
-  --color-destructive: #d70015;
-  --color-destructive-foreground: #ffffff;
-  --color-success: #1f7a34;
-  --color-warning: #b25000;
-  --color-warning-surface: #fff8e6;
-  --color-warning-foreground: #6b4a00;
-  --color-error-surface: #fff1f1;
-  --color-error-foreground: #a30010;
-  --color-border: #d2d2d7;
-  --color-input: #c7c7cc;
-  --color-ring: #0071e3;
-  --color-scrim: rgb(0 0 0 / 0.32);
+  --color-background: #08090a;
+  --color-sidebar: #0c0d0f;
+  --color-foreground: #eeeff1;
+  --color-card: #101113;
+  --color-card-foreground: #eeeff1;
+  --color-popover: #18191c;
+  --color-popover-foreground: #eeeff1;
+  --color-muted: #1b1c20;
+  --color-muted-foreground: #9b9fa9;
+  --color-secondary: #1b1c20;
+  --color-secondary-foreground: #eeeff1;
+  --color-accent: #1f2126;
+  --color-accent-foreground: #eeeff1;
+  --color-selected: #1e2138;
+  --color-primary: #929bf5;
+  --color-primary-hover: #a5adf8;
+  --color-primary-foreground: #0b0c14;
+  --color-destructive: #f2716f;
+  --color-destructive-foreground: #1a0607;
+  --color-success: #4cb782;
+  --color-warning: #e2a336;
+  --color-warning-surface: #241b0b;
+  --color-warning-foreground: #f0c779;
+  --color-error-surface: #2a1315;
+  --color-error-foreground: #f7a5a4;
+  --color-border: #24262b;
+  --color-border-strong: #3a3d45;
+  --color-input: #686c77;
+  --color-ring: #7c87ee;
+  --color-scrim: rgb(0 0 0 / 0.6);
+  --color-shadow: rgb(0 0 0 / 0.5);
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, Roboto, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --font-sans: -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.25rem;
+  --text-lg: 0.9375rem;
+  --text-lg--line-height: 1.375rem;
+  --text-xl: 1.0625rem;
+  --text-xl--line-height: 1.5rem;
+  --text-2xl: 1.25rem;
+  --text-2xl--line-height: 1.75rem;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
   --radius-full: 9999px;
 
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 0 0 1px rgb(0 0 0 / 0.04);
-  --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.06);
-  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.06);
+  --shadow-card: 0 0 0 1px var(--color-border);
+  --shadow-popover: 0 8px 24px var(--color-shadow), 0 0 0 1px var(--color-border-strong);
+  --shadow-dialog: 0 24px 64px var(--color-shadow), 0 0 0 1px var(--color-border-strong);
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --duration-fast: 140ms;
-  --duration-base: 200ms;
+  --duration-fast: 120ms;
+  --duration-base: 160ms;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-background: #fafafa;
+  --color-sidebar: #f4f4f5;
+  --color-foreground: #17181a;
+  --color-card: #ffffff;
+  --color-card-foreground: #17181a;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #17181a;
+  --color-muted: #f1f1f3;
+  --color-muted-foreground: #5c5f68;
+  --color-secondary: #f1f1f3;
+  --color-secondary-foreground: #17181a;
+  --color-accent: #ebebee;
+  --color-accent-foreground: #17181a;
+  --color-selected: #e8eafa;
+  --color-primary: #4a55b8;
+  --color-primary-hover: #3e489f;
+  --color-primary-foreground: #ffffff;
+  --color-destructive: #a8242a;
+  --color-destructive-foreground: #ffffff;
+  --color-success: #17653e;
+  --color-warning: #8a5200;
+  --color-warning-surface: #fff7e6;
+  --color-warning-foreground: #6b4a00;
+  --color-error-surface: #fff0f0;
+  --color-error-foreground: #9c1c22;
+  --color-border: #e4e4e7;
+  --color-border-strong: #cfcfd4;
+  --color-input: #848790;
+  --color-ring: #4a55b8;
+  --color-scrim: rgb(0 0 0 / 0.32);
+  --color-shadow: rgb(0 0 0 / 0.12);
 }
 
 *,
@@ -68,8 +124,18 @@ body {
   background: var(--color-background);
   color: var(--color-foreground);
   font-family: var(--font-sans);
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   line-height: 1.5;
+}
+
+/* iOS zooms the page on focus of a text input under 16px; the smaller type scale must not reach that. */
+@media (max-width: 639.98px) {
+  input,
+  textarea,
+  select,
+  [data-slot="select-trigger"] {
+    font-size: 16px;
+  }
 }
 
 /* Base UI portals mount here; the root stacking context keeps popups above the app. */
@@ -101,7 +167,7 @@ body {
   }
 
   .view-nav-bar {
-    background: rgb(255 255 255 / 0.8);
+    background: color-mix(in srgb, var(--color-sidebar) 80%, transparent);
     backdrop-filter: saturate(180%) blur(16px);
     -webkit-backdrop-filter: saturate(180%) blur(16px);
   }

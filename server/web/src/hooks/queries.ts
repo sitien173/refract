@@ -12,6 +12,7 @@ import {
   getBoardDiff,
   getBoards,
   getJob,
+  getMemory,
   getOverview,
   getPhaseJournal,
   getQuotas,
@@ -23,6 +24,7 @@ import {
   type JobDetail,
   login,
   logout,
+  type MemoryResponse,
   type Overview,
   type PhaseJournal,
   type Quotas,
@@ -120,6 +122,24 @@ export function useOverview(options?: { load?: (signal?: AbortSignal) => Promise
   });
 }
 
+/**
+ * The active jobs for the attention count. The overview reply is the only one with questions and timeouts. Its own key keeps step events
+ * from reading it again; every other job event, a resync, and the fallback poll do.
+ */
+export function useAttentionJobs(options?: { load?: (signal?: AbortSignal) => Promise<Overview>; enabled?: boolean }) {
+  const load = options?.load ?? getOverview;
+  const enabled = options?.enabled ?? true;
+
+  return useQuery({
+    queryKey: ["attention"],
+    queryFn: ({ signal }) => load(signal),
+    enabled,
+    refetchInterval: enabled ? FALLBACK_POLL_MS : false,
+    // No server event marks a near timeout, so the tab title of a hidden tab needs this poll.
+    refetchIntervalInBackground: true,
+  });
+}
+
 export function useSessionAsks(options?: { load?: (signal?: AbortSignal) => Promise<SessionAsks>; enabled?: boolean }) {
   const load = options?.load ?? getSessionAsks;
   const enabled = options?.enabled ?? true;
@@ -141,6 +161,19 @@ export function useAnswerSessionAsk(options?: { answer?: typeof answerSessionAsk
     mutationFn: (vars: { id: string; body: SessionAskAnswerBody }) => answer(vars.id, vars.body),
     retry: false,
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["session-asks"] }),
+  });
+}
+
+/** The user memory files. No server event marks a change, so the poll finds it. */
+export function useMemoryScopes(options?: { load?: (signal?: AbortSignal) => Promise<MemoryResponse>; enabled?: boolean }) {
+  const load = options?.load ?? getMemory;
+  const enabled = options?.enabled ?? true;
+
+  return useQuery({
+    queryKey: ["memory"],
+    queryFn: ({ signal }) => load(signal),
+    enabled,
+    refetchInterval: enabled ? FALLBACK_POLL_MS : false,
   });
 }
 

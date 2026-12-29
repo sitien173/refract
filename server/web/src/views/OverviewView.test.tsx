@@ -105,7 +105,7 @@ function renderOverview(overrides: Partial<OverviewViewProps> = {}, queryClient 
   return { onNavigate, queryClient, ...render(<OverviewView {...props} />, { wrapper: createQueryWrapper(queryClient) }) };
 }
 
-/** The Needs attention list item that shows `text` in one of its elements. */
+/** The list item that shows `text` in one of its elements. */
 function attentionItem(container: HTMLElement, text: string): HTMLElement {
   const item = within(container).getByText(text).closest("li");
   if (!item) throw new Error(`no list item shows ${text}`);
@@ -113,24 +113,21 @@ function attentionItem(container: HTMLElement, text: string): HTMLElement {
 }
 
 describe("OverviewView", () => {
-  it("renders the Overview heading, the Now running and Needs attention cards in one grid, and the Boards section", () => {
+  it("renders Summary, Waiting for you, Recent failures, Now running, and Open boards in that order", () => {
     renderOverview();
 
     const main = screen.getByRole("main");
     const headings = within(main).getAllByRole("heading");
     expect(headings[0]).toHaveProperty("tagName", "H1");
     expect(headings[0]).toHaveTextContent("Overview");
-    expect(headings.filter((h) => h.tagName === "H2").map((h) => h.textContent)).toEqual(["Now running", "Needs attention", "Boards"]);
+    expect(headings.filter((h) => h.tagName === "H2").map((h) => h.textContent)).toEqual(["Waiting for you", "Recent failures", "Now running", "Open boards"]);
     expect(headings.filter((h) => h.tagName === "H3").map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
 
-    const nowRunning = screen.getByRole("region", { name: "Now running" });
-    const needsAttention = screen.getByRole("region", { name: "Needs attention" });
-    const boards = screen.getByRole("region", { name: "Boards" });
-    expect(nowRunning.parentElement).toBe(needsAttention.parentElement);
-    expect(nowRunning.parentElement).toHaveClass("grid", "grid-cols-1", "gap-6", "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]");
-    expect(boards.parentElement).toBe(main);
-    expect(nowRunning.parentElement?.parentElement).toBe(main);
-    expect(nowRunning.compareDocumentPosition(boards) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const sections = ["Summary", "Waiting for you", "Recent failures", "Now running", "Open boards"].map((name) => screen.getByRole("region", { name }));
+    for (const section of sections) expect(section.parentElement).toBe(main);
+    expect([...main.children].slice(1)).toEqual(sections);
+    expect(main).toHaveClass("max-w-[1200px]");
+    expect(screen.queryByRole("region", { name: "Needs attention" })).not.toBeInTheDocument();
 
     // Live data containers have no CSS animation classes.
     expect(main.querySelector("[class*='animate-']")).toBeNull();
@@ -149,7 +146,7 @@ describe("OverviewView", () => {
       within(screen.getByRole("main"))
         .getAllByRole("region")
         .map((region) => region.getAttribute("aria-labelledby") ?? region.getAttribute("aria-label")),
-    ).toEqual(["Summary", "now-running-heading", "needs-attention-heading", "boards-heading", "board-project-0", "board-project-1"]);
+    ).toEqual(["Summary", "waiting-heading", "failures-heading", "now-running-heading", "boards-heading", "board-project-0", "board-project-1"]);
   });
 
   it("shows the active jobs table using the server clock offset and links to each job", () => {
@@ -179,8 +176,9 @@ describe("OverviewView", () => {
 
     expect(within(nowRunning).getByRole("link", { name: "View console" })).toHaveAttribute("href", "/dashboard/jobs?state=running");
 
-    const needsAttention = screen.getByRole("region", { name: "Needs attention" });
-    expect(within(needsAttention).getByText("Nothing needs you.")).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting for you" });
+    expect(within(waiting).getByText("Nothing waits for you.")).toBeInTheDocument();
+    expect(within(waiting).queryByRole("list")).toBeNull();
 
     // Clicking a link invokes onNavigate in-app; Ctrl+click lets the browser handle navigation.
     fireEvent.click(runningLink);
@@ -202,8 +200,8 @@ describe("OverviewView", () => {
     it("lists every board grouped by project with links to the board page", () => {
       const { onNavigate } = renderOverview();
 
-      const boards = screen.getByRole("region", { name: "Boards" });
-      expect(within(boards).getByRole("heading", { level: 2, name: "Boards" })).toBeInTheDocument();
+      const boards = screen.getByRole("region", { name: "Open boards" });
+      expect(within(boards).getByRole("heading", { level: 2, name: "Open boards" })).toBeInTheDocument();
       const projects = within(boards).getAllByRole("region");
       expect(projects.map((project) => within(project).getByRole("heading", { level: 3 }).textContent)).toEqual(["/work/api", "/work/web"]);
       expect(
@@ -213,14 +211,12 @@ describe("OverviewView", () => {
       ).toEqual([
         ["audit", "/dashboard/boards/b3"],
         ["Open board audit", "/dashboard/boards/b3"],
-        ["swarm", "/dashboard/boards/b1"],
-        ["Open board swarm", "/dashboard/boards/b1"],
       ]);
       expect(within(projects[1]).getByRole("link", { name: "redesign" })).toHaveAttribute("href", "/dashboard/boards/b2");
       expect(within(projects[1]).getByRole("link", { name: "Open board redesign" })).toHaveAttribute("href", "/dashboard/boards/b2");
       expect(within(projects[1]).getByText("Phase 2")).toBeInTheDocument();
-      expect(within(projects[0]).getByText("No current phase")).toBeInTheDocument();
-      expect(within(boards).getByText("Done")).toBeInTheDocument();
+      // Done boards are on the Boards page only.
+      expect(within(boards).queryByRole("link", { name: "swarm" })).not.toBeInTheDocument();
 
       fireEvent.click(within(boards).getByRole("link", { name: "redesign" }));
       expect(onNavigate).toHaveBeenCalledWith("/dashboard/boards/b2");
@@ -245,12 +241,12 @@ describe("OverviewView", () => {
       expect(screen.getByText("Loading boards")).toBeInTheDocument();
 
       rerender(<OverviewView {...props} boardsLoading={false} boardsError="Boards failed" />);
-      expect(within(screen.getByRole("region", { name: "Boards" })).getByRole("alert")).toHaveTextContent("Boards failed");
+      expect(within(screen.getByRole("region", { name: "Open boards" })).getByRole("alert")).toHaveTextContent("Boards failed");
       expect(screen.getByRole("link", { name: /job-run-1/ })).toBeInTheDocument();
     });
   });
 
-  it("lists pending questions and near-timeout jobs in Needs attention with links to /dashboard/jobs/<id>", () => {
+  it("lists pending questions and near-timeout jobs under Waiting for you with links to /dashboard/jobs/<id>", () => {
     const { onNavigate } = renderOverview({
       overview: makeOverview({
         counts: { running: 2, queued: 0 },
@@ -271,7 +267,7 @@ describe("OverviewView", () => {
       }),
     });
 
-    const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+    const needsAttention = screen.getByRole("region", { name: "Waiting for you" });
     const question = attentionItem(needsAttention, "Deploy to staging?");
     const questionLink = within(question).getByRole("link", { name: "Details for job job-ask" });
     expect(questionLink).toHaveAttribute("href", "/dashboard/jobs/job-ask");
@@ -290,100 +286,65 @@ describe("OverviewView", () => {
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-ask");
   });
 
-  it("links recent failures to /dashboard/jobs?state=failed and /dashboard/jobs/<id> in Needs attention", () => {
-    const { onNavigate } = renderOverview({
-      overview: makeOverview({
-        recent_failures: {
-          since: "2026-12-07T10:00:00Z",
-          count: 12,
-          jobs: [
-            {
-              id: "job-fail-1",
-              agent: "worker-implement",
-              target: "codex-main",
-              failure_kind: "timeout",
-              finished_at: "2026-12-08T09:45:00Z",
-            },
-          ],
-        },
-      }),
-    });
+  it("shows at most 3 recent failures and links to the failed jobs", () => {
+    const jobs = Array.from({ length: 10 }, (_, i) => ({ id: `job-fail-${i}`, agent: "worker", target: "codex", failure_kind: "timeout", finished_at: "2026-12-08T09:45:00Z" }));
+    const { onNavigate } = renderOverview({ overview: makeOverview({ recent_failures: { since: "2026-12-07T10:00:00Z", count: 12, jobs } }) });
 
-    const needsAttention = screen.getByRole("region", { name: "Needs attention" });
-    const allFailuresLink = within(needsAttention).getByRole("link", { name: /12 failed in last 24h/i });
-    expect(allFailuresLink).toHaveAttribute("href", "/dashboard/jobs?state=failed");
+    const failures = screen.getByRole("region", { name: "Recent failures" });
+    expect(within(failures).getAllByRole("listitem")).toHaveLength(3);
+    const all = within(failures).getByRole("link", { name: /12 failed in last 24h/i });
+    expect(all).toHaveAttribute("href", "/dashboard/jobs?state=failed");
+    const first = attentionItem(failures, "job-fail-0");
+    expect(first).toHaveClass("h-9");
+    expect(first).toHaveTextContent("Cause: timeout");
+    expect(first).toHaveTextContent("Finished 15 minutes ago");
+    expect(within(first).getByRole("link", { name: "Details for job job-fail-0" })).toHaveAttribute("href", "/dashboard/jobs/job-fail-0");
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).not.toHaveTextContent(/retry/i);
 
-    const failure = attentionItem(needsAttention, "job-fail-1");
-    const failJobLink = within(failure).getByRole("link", { name: "Details for job job-fail-1" });
-    expect(failJobLink).toHaveAttribute("href", "/dashboard/jobs/job-fail-1");
-    expect(failure).toHaveTextContent("Failed");
-    expect(failure).toHaveTextContent("Cause: timeout");
-    expect(failure).toHaveTextContent("Finished 15 minutes ago");
-    expect(within(failure).queryByRole("button")).toBeNull();
-    expect(failure).not.toHaveTextContent(/retry/i);
-
-    fireEvent.click(allFailuresLink);
+    fireEvent.click(all);
     expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs?state=failed");
   });
 
-  it("groups Needs attention items by project and shows when each question closes", async () => {
+  it("shows one line under Recent failures when there is none", () => {
+    renderOverview();
+    const failures = screen.getByRole("region", { name: "Recent failures" });
+    expect(within(failures).getByText("No failures in the last 24 hours.")).toBeInTheDocument();
+    expect(within(failures).queryByRole("list")).toBeNull();
+  });
+
+  it("lists what waits in one list, the nearest deadline first and no deadline last", async () => {
+    const ask = (id: string, question: string, deadline_at: string) => makeSessionAsk({ id, deadline_at, questions: [{ question, header: "", options: [], multiSelect: false }] });
     renderOverview({
-      loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk({ cwd: "/repo/app/server", deadline_at: "2026-12-08T10:08:12Z" })] }),
+      loadSessionAsks: () => Promise.resolve({ items: [ask("a-late", "Late ask?", "2026-12-08T10:30:00Z"), ask("a-soon", "Soon ask?", "2026-12-08T10:08:12Z")] }),
       overview: makeOverview({
-        counts: { running: 2, queued: 0 },
         active: [
+          makeActiveJob({ id: "job-open", pending_question: { question_id: "q-2", text: "No deadline?", expires_at: null }, timeout_s: 3600, deadline_at: "2026-12-08T10:50:00Z" }),
           makeActiveJob({
             id: "job-ask",
-            project_root: "/repo/app-wt",
             repo_root: "/repo/app",
             pending_question: { question_id: "q-1", text: "Deploy to staging?", expires_at: "2026-12-08T10:02:30Z" },
             timeout_s: 3600,
             deadline_at: "2026-12-08T10:50:00Z",
           }),
-          makeActiveJob({
-            id: "job-other",
-            project_root: "/repo/site",
-            repo_root: "/repo/site",
-            pending_question: { question_id: "q-2", text: "Pick a color?", expires_at: null },
-            timeout_s: 3600,
-            deadline_at: "2026-12-08T10:50:00Z",
-          }),
         ],
-        recent_failures: {
-          since: "2026-12-07T10:00:00Z",
-          count: 2,
-          jobs: [
-            {
-              id: "job-fail-app",
-              agent: "worker",
-              target: "codex",
-              failure_kind: "timeout",
-              finished_at: "2026-12-08T09:45:00Z",
-              project_root: "/repo/app",
-              repo_root: "/repo/app",
-            },
-            { id: "job-fail-gone", agent: "worker", target: "codex", failure_kind: "error", finished_at: "2026-12-08T09:40:00Z", project_root: null, repo_root: null },
-          ],
-        },
       }),
     });
 
-    const needsAttention = screen.getByRole("region", { name: "Needs attention" });
-    await within(needsAttention).findByRole("group", { name: /Which environment\?/ });
-    expect(
-      within(needsAttention)
-        .getAllByRole("heading", { level: 3 })
-        .map((h) => h.textContent),
-    ).toEqual(["app3 items", "site1 items", "Other1 items"]);
-
-    const app = within(needsAttention).getByRole("list", { name: "app items" });
-    expect(within(app).getByRole("article")).toHaveTextContent("closes in 8m 12s");
-    expect(attentionItem(app, "Deploy to staging?")).toHaveTextContent("closes in 2m 30s");
-    expect(within(app).getByRole("link", { name: "Details for job job-fail-app" })).toBeInTheDocument();
-
-    const site = within(needsAttention).getByRole("list", { name: "site items" });
-    expect(attentionItem(site, "Pick a color?")).not.toHaveTextContent("closes in");
-    expect(within(within(needsAttention).getByRole("list", { name: "Other items" })).getByRole("link", { name: "Details for job job-fail-gone" })).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting for you" });
+    await within(waiting).findByRole("group", { name: /Soon ask\?/ });
+    const items = [...within(waiting).getByRole("list", { name: "Waiting items" }).children].map((li) => li.textContent);
+    expect(items).toHaveLength(4);
+    expect(items.map((text) => text?.match(/Deploy to staging\?|Soon ask\?|Late ask\?|No deadline\?/)?.[0])).toEqual([
+      "Deploy to staging?",
+      "Soon ask?",
+      "Late ask?",
+      "No deadline?",
+    ]);
+    expect(items[0]).toContain("closes in 2m 30s");
+    expect(items[0]).toContain("app");
+    expect(items[1]).toContain("closes in 8m 12s");
+    expect(items[3]).not.toContain("closes in");
   });
 
   it("shows closing when a question deadline has passed", () => {
@@ -399,7 +360,7 @@ describe("OverviewView", () => {
         ],
       }),
     });
-    expect(attentionItem(screen.getByRole("region", { name: "Needs attention" }), "Late?")).toHaveTextContent("closing");
+    expect(attentionItem(screen.getByRole("region", { name: "Waiting for you" }), "Late?")).toHaveTextContent("closing");
   });
 
   it("renders plain-text empty states when idle and no boards exist", () => {
@@ -413,7 +374,7 @@ describe("OverviewView", () => {
     });
 
     expect(screen.getByText("No jobs are running.")).toBeInTheDocument();
-    expect(screen.getByText("Nothing needs you.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing waits for you.")).toBeInTheDocument();
     expect(screen.getByText("No boards yet. A plan run creates one.")).toBeInTheDocument();
   });
 
@@ -426,16 +387,16 @@ describe("OverviewView", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("shows an error callout on both cards when the first overview request fails, and Refresh failed while keeping last good data on later errors", () => {
+  it("shows an error callout on each overview section when the first overview request fails, and Refresh failed while keeping last good data on later errors", () => {
     const { rerender } = renderOverview({ overview: null, overviewError: "Overview unreachable" });
 
-    for (const name of ["Now running", "Needs attention"]) {
+    for (const name of ["Waiting for you", "Recent failures", "Now running"]) {
       const alert = within(screen.getByRole("region", { name })).getByRole("alert");
       expect(alert).toHaveTextContent("Overview unreachable");
       expect(alert).not.toHaveTextContent("Refresh failed");
     }
     // The Boards pane still shows its data.
-    expect(screen.getByRole("link", { name: "swarm" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "audit" })).toBeInTheDocument();
 
     rerender(
       <OverviewView
@@ -452,7 +413,7 @@ describe("OverviewView", () => {
     const nowRunning = screen.getByRole("region", { name: "Now running" });
     expect(within(nowRunning).getByRole("alert")).toHaveTextContent("Refresh failed: Overview timeout");
     expect(within(nowRunning).getByRole("link", { name: /job-run-1/ })).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Needs attention" })).getByRole("alert")).toHaveTextContent("Refresh failed: Overview timeout");
+    expect(within(screen.getByRole("region", { name: "Waiting for you" })).getByRole("alert")).toHaveTextContent("Refresh failed: Overview timeout");
   });
 
   it("shows visible Running and Queued state text with decorative dots in the Now running table", () => {
@@ -858,7 +819,7 @@ describe("OverviewView", () => {
   });
 
   describe("session asks", { timeout: 20_000 }, () => {
-    it("shows a session question card in Needs attention and keeps the job question", async () => {
+    it("shows a session question card under Waiting for you and keeps the job question", async () => {
       renderOverview({
         loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }),
         overview: makeOverview({
@@ -866,22 +827,22 @@ describe("OverviewView", () => {
         }),
       });
 
-      const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+      const needsAttention = screen.getByRole("region", { name: "Waiting for you" });
       expect(await within(needsAttention).findByRole("group", { name: /Which environment\?/ })).toBeInTheDocument();
       expect(attentionItem(needsAttention, "Deploy?")).toBeInTheDocument();
-      expect(within(needsAttention).queryByText("Nothing needs you.")).toBeNull();
+      expect(within(needsAttention).queryByText("Nothing waits for you.")).toBeNull();
     });
 
     it("shows and answers a session ask when the overview failed to load", async () => {
       const answerSessionAsk = vi.fn().mockResolvedValue({ state: "answered" });
       renderOverview({ overview: null, overviewError: "Overview failed", loadSessionAsks: () => Promise.resolve({ items: [makeSessionAsk()] }), answerSessionAsk });
 
-      const needsAttention = screen.getByRole("region", { name: "Needs attention" });
+      const needsAttention = screen.getByRole("region", { name: "Waiting for you" });
       fireEvent.click(await within(needsAttention).findByRole("radio", { name: /prod/ }));
       fireEvent.click(within(needsAttention).getByRole("button", { name: "Submit" }));
 
       await waitFor(() => expect(answerSessionAsk).toHaveBeenCalledWith("ask-1", { answers: { "Which environment?": { labels: ["prod"], other: "" } } }));
-      expect(within(needsAttention).queryByText("Nothing needs you.")).toBeNull();
+      expect(within(needsAttention).queryByText("Nothing waits for you.")).toBeNull();
     });
 
     it("answers a single-choice question and sends the label", async () => {
@@ -979,8 +940,8 @@ describe("OverviewView", () => {
       ...overrides,
     });
 
-    it("sits above the cards and shows running plans with the current step of the first, errors in 24 hours, and active boards", () => {
-      const { onNavigate } = renderOverview({
+    it("is one 32 px line above the sections with the running plans, errors in 24 hours, and active boards", () => {
+      renderOverview({
         overview: makeOverview({
           coordinator_progress: [
             plan({ repo_root: "/work/old", title: "Old plan", finished_at: "2026-12-08T09:59:00Z" }),
@@ -991,47 +952,27 @@ describe("OverviewView", () => {
         }),
         boards: [...BOARDS, { id: "b4", project: "/work/web", slug: "stuck", status: "BLOCKED", current_phase: 3, updated_at: BOARD_AT }],
       });
-      expect(summary().compareDocumentPosition(screen.getByRole("region", { name: "Now running" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(summary().compareDocumentPosition(screen.getByRole("region", { name: "Waiting for you" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(within(summary()).queryByRole("heading")).toBeNull();
+      expect(summary().querySelector("dl")).toHaveClass("min-h-8");
 
-      const plans = item("Running plans");
-      expect(plans).toHaveTextContent("Running plans2Web planCurrent step: Phase 2: Build");
-
-      const errors = item("Errors in the last 24 hours");
-      expect(errors).toHaveTextContent("3");
-      const failedLink = within(errors).getByRole("link", { name: "View failed jobs" });
-      expect(failedLink).toHaveAttribute("href", "/dashboard/jobs?state=failed");
-      fireEvent.click(failedLink);
-      expect(onNavigate).toHaveBeenCalledWith("/dashboard/jobs?state=failed");
-
-      const boards = item("Active boards");
-      expect(boards).toHaveTextContent("Active boards3");
-      expect(within(boards).getByText("2 active")).toBeInTheDocument();
-      expect(within(boards).getByText("1 done")).toBeInTheDocument();
-      expect(within(boards).getByText("1 blocked")).toHaveClass("bg-warning-surface");
-      expect(within(boards).getByText("Warning: 1 blocked.")).toHaveClass("sr-only");
+      expect(item("Running plans")).toHaveTextContent(/^Running plans2$/);
+      expect(item("Errors in 24 h")).toHaveTextContent(/^Errors in 24 h3$/);
+      expect(item("Active boards")).toHaveTextContent("Active boards3");
+      expect(within(item("Active boards")).getByText("1 blocked")).toHaveClass("bg-warning-surface");
     });
 
     it("shows explicit states when nothing runs and when data is missing", () => {
       const { rerender } = renderOverview({ overview: makeOverview({ coordinator_progress: [] }), boards: [] });
-      expect(item("Running plans")).toHaveTextContent("Running plans0No plan is running.");
-      expect(item("Errors in the last 24 hours")).toHaveTextContent("0");
-      expect(item("Active boards")).toHaveTextContent("Active boards0No boards yet.");
+      expect(item("Running plans")).toHaveTextContent("Running plans0");
+      expect(item("Errors in 24 h")).toHaveTextContent("0");
+      expect(item("Active boards")).toHaveTextContent("Active boards0");
 
       rerender(<OverviewView overview={null} overviewLoading={true} overviewError={null} boards={null} boardsLoading={true} onNavigate={vi.fn()} nowMs={CLIENT_5M_AHEAD} />);
-      expect(item("Running plans")).toHaveTextContent("Running plansUnknownLoading…");
-      expect(item("Errors in the last 24 hours")).toHaveTextContent("UnknownLoading…");
-      expect(within(item("Errors in the last 24 hours")).queryByRole("link")).toBeNull();
-      expect(item("Active boards")).toHaveTextContent("Active boardsUnknownLoading…");
+      for (const label of ["Running plans", "Errors in 24 h", "Active boards"]) expect(item(label)).toHaveTextContent("Loading…");
 
       rerender(<OverviewView overview={null} overviewLoading={false} overviewError="Down" boards={null} boardsError="Down" onNavigate={vi.fn()} nowMs={CLIENT_5M_AHEAD} />);
-      expect(item("Running plans")).toHaveTextContent("UnknownNot available");
-      expect(item("Active boards")).toHaveTextContent("UnknownNot available");
-    });
-
-    it("shows None when the first running plan has no current step", () => {
-      renderOverview({ overview: makeOverview({ coordinator_progress: [plan({ steps: [{ title: "Phase 1", status: "done" }] })] }) });
-      expect(item("Running plans")).toHaveTextContent("Current step: None");
+      for (const label of ["Running plans", "Errors in 24 h", "Active boards"]) expect(item(label)).toHaveTextContent("Unknown");
     });
   });
 
@@ -1105,7 +1046,7 @@ describe("OverviewView", () => {
     });
   });
 
-  describe("needs attention details", () => {
+  describe("failure and waiting details", () => {
     const failure = (overrides: Partial<OverviewFailureJob> = {}): OverviewFailureJob => ({
       id: "job-fail",
       agent: "worker",
@@ -1116,11 +1057,11 @@ describe("OverviewView", () => {
     });
     const renderFailures = (jobs: OverviewFailureJob[]) =>
       renderOverview({ overview: makeOverview({ active: [], recent_failures: { since: "2026-12-07T10:00:00Z", count: jobs.length, jobs } }) });
-    const needsAttention = () => screen.getByRole("region", { name: "Needs attention" });
+    const failures = () => screen.getByRole("region", { name: "Recent failures" });
 
     it("shows the job title, the failure kind, and the first error line as the cause", () => {
       renderFailures([failure({ title: "redesign · Phase 2: Tools", failure_kind: "transient", error_head: "Rate limit reached for model" })]);
-      const item = attentionItem(needsAttention(), "job-fail");
+      const item = attentionItem(failures(), "job-fail");
       expect(within(item).getByText("redesign · Phase 2: Tools")).toBeInTheDocument();
       expect(item).toHaveTextContent("Cause: transient Rate limit reached for model");
       expect(item).toHaveTextContent("Finished 12 minutes ago");
@@ -1129,8 +1070,8 @@ describe("OverviewView", () => {
 
     it("shows the first error line without a failure kind and says Cause unknown when both are missing", () => {
       renderFailures([failure({ id: "job-a", error_head: "Traceback: boom" }), failure({ id: "job-b", agent: null })]);
-      expect(attentionItem(needsAttention(), "job-a")).toHaveTextContent("Cause: Traceback: boom");
-      const unknown = attentionItem(needsAttention(), "job-b");
+      expect(attentionItem(failures(), "job-a")).toHaveTextContent("Cause: Traceback: boom");
+      const unknown = attentionItem(failures(), "job-b");
       expect(unknown).toHaveTextContent("Cause unknown");
       expect(unknown).toHaveTextContent("Agent not set");
       expect(unknown).not.toHaveTextContent(/retry/i);
@@ -1142,7 +1083,7 @@ describe("OverviewView", () => {
           active: [makeActiveJob({ id: "job-q", state: "queued", started_at: null, pending_question: { question_id: "q", text: "Which branch?" } })],
         }),
       });
-      expect(attentionItem(needsAttention(), "Which branch?")).toHaveTextContent("Created 10 minutes ago");
+      expect(attentionItem(screen.getByRole("region", { name: "Waiting for you" }), "Which branch?")).toHaveTextContent("Created 10 minutes ago");
     });
   });
 
@@ -1164,7 +1105,7 @@ describe("OverviewView", () => {
           { id: "b2", project: "/work/api", slug: "tidy", status: "ACTIVE", current_phase: null, phases_total: 3, updated_at: BOARD_AT },
         ],
       });
-      const boards = screen.getByRole("region", { name: "Boards" });
+      const boards = screen.getByRole("region", { name: "Open boards" });
       const swarm = within(boards).getByRole("link", { name: "swarm" }).closest("li") as HTMLElement;
       expect(within(swarm).getByText("Blocked")).toHaveClass("bg-warning-surface");
       expect(swarm).toHaveTextContent("Phase 2: Tools · 1 of 4 phases done");

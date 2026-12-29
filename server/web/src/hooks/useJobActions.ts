@@ -103,6 +103,8 @@ export function useJobActions({
       queryClient.invalidateQueries({ queryKey: ["job", jobId] });
       queryClient.invalidateQueries({ queryKey: ["jobs"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
+      // The server sends no event for a dismiss, and the recent failures of the Jobs page come from this query.
+      queryClient.invalidateQueries({ queryKey: ["attention"] });
       const nextDismissed = result?.dismissed ?? dismissed;
       onDismissed?.(jobId, nextDismissed);
       announce(nextDismissed ? "Job dismissed" : "Job restored");

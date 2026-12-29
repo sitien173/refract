@@ -1,15 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BoardCheckpoint, BoardDetail, BoardDiff, BoardPhase, BoardSummary, PhaseJournal } from "../api";
+import type { BoardCheckpoint, BoardDetail, BoardDiff, BoardPhase, PhaseJournal } from "../api";
 import { createQueryWrapper } from "../test/query";
-import { BoardList, BoardsView, type BoardsViewProps } from "./BoardsView";
+import { BoardsView, type BoardsViewProps } from "./BoardsView";
 
 const AT = "2026-12-19T10:00:00Z";
-
-const boards: BoardSummary[] = [
-  { id: "b2", project: "/work/web", slug: "redesign", status: "active", current_phase: 2, updated_at: AT },
-  { id: "b1", project: "/work/api", slug: "swarm", status: "done", current_phase: null, updated_at: AT },
-];
 
 const phase = (number: number, title: string, status: string): BoardPhase => ({
   number,
@@ -90,6 +85,8 @@ const detail: BoardDetail = {
 const screenWidth = (wide: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener() {}, removeEventListener() {} }));
 
 function renderView(overrides: Partial<BoardsViewProps> = {}) {
+  // The selected phase reads its journal; a test that needs the answer serves one first.
+  if (!vi.isMockFunction(globalThis.fetch)) vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise(() => {})));
   const props: BoardsViewProps = { detail: null, diff: null, onDiff: vi.fn(), onNavigate: vi.fn(), ...overrides };
   render(<BoardsView {...props} />, { wrapper: createQueryWrapper() });
   return props;
@@ -163,72 +160,38 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("BoardList", () => {
-  const renderList = (overrides: Partial<Parameters<typeof BoardList>[0]> = {}) => {
-    const props = { boards, headingLevel: 2 as const, onNavigate: vi.fn(), ...overrides };
-    render(<BoardList {...props} />);
-    return props;
-  };
-
-  it("groups boards by project under an h2 Boards heading and opens a board inside the app", () => {
-    const props = renderList();
-    expect(screen.getByRole("heading", { level: 2, name: "Boards" })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
-    expect(screen.getByRole("region", { name: "Boards" })).toBeInTheDocument();
-    expect(screen.getByText("Active")).toBeInTheDocument();
-    expect(screen.getByText("Phase 2")).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "swarm" });
-    expect(link).toHaveAttribute("href", "/dashboard/boards/b1");
-    fireEvent.click(link);
-    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/boards/b1");
-  });
-
-  it("uses an h1 Boards heading and h2 project headings at level 1", () => {
-    renderList({ headingLevel: 1 });
-    expect(screen.getByRole("heading", { level: 1, name: "Boards" })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
-  });
-
-  it("shows an empty message and an error", () => {
-    renderList({ boards: [], error: "Boards failed" });
-    expect(screen.getByText("No boards yet. A plan run creates one.")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Boards failed");
-  });
-
-  it("shows a loading message before the first list arrives", () => {
-    renderList({ boards: null, loading: true });
-    expect(screen.getByText("Loading boards")).toBeInTheDocument();
-  });
-});
-
 describe("BoardsView board page", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("shows a summary strip with status meaning, current phase, progress, blockers, revision, and update time", () => {
+  it("shows one status line and one next action line in place of summary cards", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-19T10:05:00Z"));
     renderView({ detail });
     expect(screen.getByRole("heading", { level: 1, name: "swarm" })).toBeInTheDocument();
     const summary = screen.getByRole("region", { name: "Summary" });
-    expect(field(summary, "Status")).toHaveTextContent("active");
-    expect(summary).toHaveTextContent("The plan is in progress. The next action can run.");
-    expect(field(summary, "Current phase")).toHaveTextContent("Phase 2");
-    expect(summary).toHaveTextContent("Tools");
-    expect(field(summary, "Phase progress")).toHaveTextContent("1 of 2 phases done");
-    expect(summary).toHaveTextContent("1 done · 1 running");
-    expect(within(summary).getByRole("progressbar", { name: "Phases done" })).toBeInTheDocument();
-    expect(field(summary, "Blockers")).toHaveTextContent("None reported");
-    expect(screen.getByText("Review phase 2")).toBeInTheDocument();
-    expect(field(summary, "Revision and update")).toHaveTextContent("Revision 4");
+    expect(summary.querySelector("dl")).toBeNull();
+    expect(summary.querySelectorAll("p")).toHaveLength(2);
+    const [status, next] = Array.from(summary.querySelectorAll("p"));
+    for (const text of [
+      "active",
+      "The plan is in progress. The next action can run.",
+      "Phase 2: Tools",
+      "1 of 2 phases done",
+      "1 done · 1 running",
+      "1 running · 0 queued · 1 finished",
+      "Revision 4",
+    ])
+      expect(status).toHaveTextContent(text);
     const updated = within(summary).getByText("5 minutes ago");
-    expect(updated.tagName).toBe("TIME");
     expect(updated).toHaveAttribute("dateTime", AT);
-    expect(updated.getAttribute("title")).toMatch(/2026/);
+    expect(next).toHaveTextContent("Next action: Review phase 2");
+    expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
   });
 
-  it("names the blocker and the blocked phases, and shows None when no phase has started", () => {
+  it("names the needed action and the blocked phases of a blocked board", () => {
     renderView({
       detail: {
         ...detail,
@@ -236,71 +199,81 @@ describe("BoardsView board page", () => {
       },
     });
     const summary = screen.getByRole("region", { name: "Summary" });
-    expect(field(summary, "Blockers")).toHaveTextContent("Board blocked");
     expect(summary).toHaveTextContent("Needed: Choose a database");
     expect(summary).toHaveTextContent("Blocked: Phase 1: Store");
     expect(summary).toHaveTextContent("Waiting on the user.");
-    expect(field(summary, "Current phase")).toHaveTextContent("None");
     expect(summary).toHaveTextContent("No phase has started.");
   });
 
-  it("lists the Coordinator and each board job in plan order, oldest first, with Unknown for missing values", () => {
+  it("selects the current phase and shows its jobs, each title linked to the console", () => {
     const props = renderView({ detail });
-    const agents = screen.getByRole("region", { name: "Agents" });
-    const coordinator = within(agents).getByRole("region", { name: "Coordinator" });
-    expect(coordinator).toHaveTextContent("Latest post: prompt · Plan text");
-    expect(within(agents).queryByRole("button", { name: /Finished jobs/ })).toBeNull();
-    const list = within(agents).getByRole("list", { name: "Board jobs" });
-    const cards = within(list).getAllByRole("article");
-    expect(cards.map((card) => card.getAttribute("aria-labelledby"))).toEqual(["board-job-job-7", "board-job-job-9"]);
-    expect(within(agents).getByText("1 running · 0 queued · 1 finished")).toBeInTheDocument();
-
-    const running = within(list).getByRole("article", { name: "worker · Phase 2: Tools" });
-    expect(field(running, "Agent")).toHaveTextContent("worker");
-    expect(field(running, "Target")).toHaveTextContent("Unknown");
-    expect(field(running, "Model")).toHaveTextContent("Unknown");
-    expect(field(running, "Claims")).toHaveTextContent("src/tools, tests");
-    expect(field(running, "Session")).toHaveTextContent("Not recorded");
-    expect(within(running).queryByRole("button", { name: /Copy session ID/ })).toBeNull();
-    expect(within(running).getByText("running")).toBeInTheDocument();
-
-    const finished = within(list).getByRole("article", { name: "worker · Phase 1: Store" });
-    expect(field(finished, "Agent")).toHaveTextContent("worker");
-    expect(field(finished, "Model")).toHaveTextContent("gpt-5");
-    const terms = Array.from(finished.querySelectorAll("dt")).map((term) => term.textContent);
-    expect(terms.indexOf("Session")).toBe(terms.indexOf("Job") + 1);
-    expect(field(finished, "Session")).toHaveTextContent("7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
-    expect(within(finished).getByRole("button", { name: "Copy session ID 7b1e0d44…" })).toBeInTheDocument();
-    const link = within(finished).getByRole("link", { name: "Open job job-7 in the console" });
-    expect(link).toHaveAttribute("href", "/dashboard/jobs/job-7");
+    const timeline = screen.getByRole("region", { name: "Phase timeline" });
+    expect(within(timeline).getByRole("button", { name: "Phase 2: Tools" })).toHaveAttribute("aria-current", "true");
+    const pane = screen.getByRole("region", { name: "Phase 2: Tools" });
+    const [job] = within(within(pane).getByRole("list", { name: "Phase jobs" })).getAllByRole("listitem");
+    for (const text of ["running", "worker", "Target Unknown", "Model Unknown", "Claims src/tools, tests", "Session Not recorded"]) expect(job).toHaveTextContent(text);
+    const link = within(job).getByRole("link", { name: "worker · Phase 2: Tools" });
+    expect(link).toHaveAttribute("href", "/dashboard/jobs/job-9");
     fireEvent.click(link);
-    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-7");
+    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-9");
+
+    // One selection drives the list and the pane.
+    fireEvent.click(screen.getByRole("button", { name: /Completed phases \(1\)/ }));
+    fireEvent.click(within(timeline).getByRole("button", { name: "Phase 1: Store" }));
+    const done = screen.getByRole("region", { name: "Phase 1: Store" });
+    expect(screen.queryByRole("region", { name: "Phase 2: Tools" })).toBeNull();
+    expect(done).toHaveTextContent("src/store.py");
+    expect(done).toHaveTextContent("Accepted");
+    const finished = within(done).getByRole("list", { name: "Phase jobs" });
+    expect(within(finished).getByRole("link", { name: "swarm · Phase 1: Store" })).toHaveAttribute("href", "/dashboard/jobs/job-7");
+    expect(finished).toHaveTextContent("Model gpt-5");
+    expect(finished).toHaveTextContent("Finished");
+    expect(finished).toHaveTextContent("7b1e0d44-5c3a-4f1e-9d2b-0123456789ab");
+    expect(within(finished).getByRole("button", { name: "Copy session ID 7b1e0d44…" })).toBeInTheDocument();
   });
 
-  it("says when the server does not list board jobs or the board has none", () => {
+  it("lists jobs without a phase in one group", () => {
+    const [first] = detail.jobs ?? [];
+    renderView({ detail: { ...detail, jobs: [{ ...first, id: "job-0", phase: null, title: "Plan advice", failure_kind: "timeout" }] } });
+    const group = screen.getByRole("list", { name: "Jobs without a phase" });
+    expect(within(group).getByRole("link", { name: "Plan advice" })).toHaveAttribute("href", "/dashboard/jobs/job-0");
+    expect(group).toHaveTextContent("Failure timeout");
+  });
+
+  it("says that no job is running for an implementing phase without an active job", () => {
+    const stalled = { ...detail, board: { ...detail.board, phases: [phase(1, "Store", "done"), phase(2, "Tools", "implementing")] }, jobs: [] };
+    renderView({ detail: stalled });
+    expect(screen.getByRole("region", { name: "Phase 2: Tools" })).toHaveTextContent("No job is running for this phase");
+    expect(screen.getByRole("region", { name: "Summary" })).toHaveTextContent("No job is running for this phase");
+    expect(screen.queryByText("The implement job is running", { exact: false })).toBeNull();
+  });
+
+  it("says when the server does not list board jobs, and claims nothing about running jobs", () => {
     const { jobs: _jobs, ...older } = detail;
-    renderView({ detail: older });
+    renderView({ detail: { ...older, board: { ...detail.board, phases: [phase(2, "Tools", "implementing")] } } });
     expect(screen.getByText(/This server does not list board jobs/)).toBeInTheDocument();
+    expect(screen.queryByText("No job is running for this phase", { exact: false })).toBeNull();
     expect(screen.getByRole("list", { name: "Post timeline" })).toHaveTextContent("job job-7");
   });
 
-  it("hides the Session field when an older server sends no session", () => {
+  it("omits the Session value when an older server sends no session", () => {
     renderView({ detail: { ...detail, jobs: detail.jobs?.map(({ backend_session_id: _session, title: _title, ...job }) => job) } });
-    const list = screen.getByRole("list", { name: "Board jobs" });
-    const card = within(list).getByRole("article", { name: "worker · Phase 1: Store" });
-    expect(within(card).queryByText("Session")).toBeNull();
+    expect(screen.getByRole("list", { name: "Phase jobs" })).not.toHaveTextContent("Session");
   });
 
-  it("opens the Coordinator's latest post in the detail panel", () => {
+  it("shows the latest Coordinator post in Activity and opens it in the detail panel", () => {
     renderView({ detail });
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Post order" })).getByRole("radio", { name: "Oldest first" }));
+    const activity = screen.getByRole("region", { name: "Activity" });
+    const coordinator = within(activity).getByRole("region", { name: "Coordinator" });
+    expect(coordinator).toHaveTextContent("Latest post: prompt · Plan text");
+    fireEvent.click(within(activity).getByRole("radio", { name: "Oldest first" }));
     const panel = screen.getByRole("region", { name: "Selected post" });
     expect(within(panel).getByRole("article", { name: "note from worker · swarm · Phase 1: Store" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Show post 2" }));
+    fireEvent.click(within(coordinator).getByRole("button", { name: "Show post 2" }));
     expect(within(panel).getByRole("article", { name: "prompt from Coordinator" })).toBeInTheDocument();
   });
 
-  it("keeps the current and active phases open and folds done phases into one group", () => {
+  it("marks the current phase, lists its steps, and folds done phases into one group", () => {
     renderView({
       detail: {
         ...detail,
@@ -311,24 +284,19 @@ describe("BoardsView board page", () => {
         },
       },
     });
-    const timeline = screen.getByRole("list", { name: "Phase timeline" });
-    const current = within(timeline).getByRole("button", { name: "Phase 2: Tools" });
-    expect(current).toHaveAttribute("aria-expanded", "true");
+    const timeline = screen.getByRole("region", { name: "Phase timeline" });
     expect(timeline).toHaveTextContent("Current");
-    expect(timeline).toHaveTextContent("src/tools, tests");
-    expect(within(timeline).getByRole("list", { name: "Phase steps" })).toHaveTextContent("Run spec review");
-    expect(timeline).toHaveTextContent("Steps: 0 of 1 done");
-    expect(within(timeline).getByRole("button", { name: "Phase 3: Docs" })).toHaveAttribute("aria-expanded", "false");
-    expect(within(timeline).getByRole("button", { name: "Journal for phase 3" })).toBeInTheDocument();
+    expect(within(timeline).getByRole("button", { name: "Phase 3: Docs" })).not.toHaveAttribute("aria-current");
+    const pane = screen.getByRole("region", { name: "Phase 2: Tools" });
+    expect(pane).toHaveTextContent("src/tools, tests");
+    expect(within(pane).getByRole("list", { name: "Phase steps" })).toHaveTextContent("Run spec review");
+    expect(pane).toHaveTextContent("Steps: 0 of 1 done");
 
-    expect(screen.queryByRole("button", { name: "Journal for phase 1" })).toBeNull();
-    const group = screen.getByRole("button", { name: /Completed phases \(1\)/ });
+    expect(within(timeline).queryByRole("button", { name: "Phase 1: Store" })).toBeNull();
+    const group = within(timeline).getByRole("button", { name: /Completed phases \(1\)/ });
     expect(group).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(group);
-    const done = screen.getByRole("list", { name: "Completed phases" });
-    fireEvent.click(within(done).getByRole("button", { name: "Phase 1: Store" }));
-    expect(done).toHaveTextContent("src/store.py");
-    expect(within(done).getByRole("button", { name: "Journal for phase 1" })).toBeInTheDocument();
+    expect(within(timeline).getByRole("button", { name: "Phase 1: Store" })).toBeInTheDocument();
   });
 
   it("filters the activity feed by phase, author, and kind, and shows the full post as Markdown", () => {
@@ -382,6 +350,22 @@ describe("BoardsView board page", () => {
     expect(link).toHaveAttribute("href", "/dashboard/jobs/job-7");
     fireEvent.click(link);
     expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/jobs/job-7");
+  });
+
+  it("goes to the selected post from the list only while the post is below the list", () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    for (const wide of [true, false]) {
+      screenWidth(wide);
+      renderView({ detail });
+      scroll.mockClear();
+      fireEvent.click(within(screen.getByRole("list", { name: "Post timeline" })).getByRole("button", { name: /Use \*\*bold\*\* text/ }));
+      const panel = screen.getByRole("region", { name: "Selected post" });
+      expect(within(panel).getByRole("article", { name: /^note from worker/ })).toBeInTheDocument();
+      expect(scroll).toHaveBeenCalledTimes(wide ? 0 : 1);
+      if (wide) expect(panel).not.toHaveFocus();
+      else expect(panel).toHaveFocus();
+      cleanup();
+    }
   });
 
   it("omits the session part for a job without a session and keeps the job ID for a job outside the board", () => {
@@ -514,24 +498,19 @@ describe("BoardsView board page", () => {
     expect(within(screen.getByRole("region", { name: "Diff" })).getByText("No changed files.")).toBeInTheDocument();
   });
 
-  it("loads nothing until a phase is chosen, then shows its journal from the server", async () => {
+  it("shows the journal of the selected phase from the server", async () => {
     screenWidth(true);
     const fetcher = serveJournal(journal());
     renderView({ detail });
-    expect(screen.queryByRole("region", { name: "Phase 2 journal" })).toBeNull();
-    expect(fetcher).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 2" }));
     const region = await screen.findByRole("region", { name: "Phase 2 journal" });
+    await within(region).findByText("Tools are wired");
+    expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith("/dashboard/api/boards/b1/phases/2/journal", expect.objectContaining({ cache: "no-store" }));
-    expect(screen.getByRole("button", { name: "Journal for phase 2" })).toHaveAttribute("aria-pressed", "true");
     expect(field(region, "Status")).toHaveTextContent("running");
-    expect(field(region, "Summary")).toHaveTextContent("Tools are wired");
     expect(field(region, "Spec status")).toHaveTextContent("pass");
     expect(field(region, "Quality status")).toHaveTextContent("Not set");
-
-    const jobs = within(region).getByRole("table", { name: "Phase jobs" });
-    expect(within(jobs).getByRole("row", { name: /host-1 worker succeeded sonnet 2026-12-19T10:01:00Z 2026-12-19T10:09:00Z/ })).toBeInTheDocument();
+    // The pane already lists the board jobs of the phase.
+    expect(within(region).queryByRole("table", { name: "Phase jobs" })).toBeNull();
 
     const posts = within(region).getByRole("list", { name: "Phase posts" });
     expect(within(posts).getAllByRole("listitem")).toHaveLength(2);
@@ -540,12 +519,22 @@ describe("BoardsView board page", () => {
     expect(within(posts).getAllByRole("listitem")[1]).toHaveTextContent("To role:coordinator");
   });
 
+  it("lists the journal jobs when the server sends no board job list", async () => {
+    screenWidth(true);
+    serveJournal(journal());
+    const { jobs: _jobs, ...older } = detail;
+    renderView({ detail: older });
+    const jobs = await screen.findByRole("table", { name: "Phase jobs" });
+    expect(within(jobs).getByRole("row", { name: /host-1 worker succeeded sonnet 2026-12-19T10:01:00Z 2026-12-19T10:09:00Z/ })).toBeInTheDocument();
+  });
+
   it("shows Not set for each null status and never renders PENDING", async () => {
     screenWidth(true);
     serveJournal({ ...journal({ summary: null, spec_status: null, quality_status: null }), jobs: [], posts: [] });
-    renderView({ detail });
-    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 2" }));
+    const { jobs: _jobs, ...older } = detail;
+    renderView({ detail: older });
     const region = await screen.findByRole("region", { name: "Phase 2 journal" });
+    await within(region).findByText("No posts yet.");
     for (const label of ["Summary", "Spec status", "Quality status"]) expect(field(region, label)).toHaveTextContent("Not set");
     expect(within(region).getByText("No jobs yet.")).toBeInTheDocument();
     expect(within(region).getByText("No posts yet.")).toBeInTheDocument();
@@ -555,11 +544,11 @@ describe("BoardsView board page", () => {
   it("lists the jobs instead of a table on a narrow screen", async () => {
     screenWidth(false);
     serveJournal(journal());
-    renderView({ detail });
-    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 2" }));
+    const { jobs: _jobs, ...older } = detail;
+    renderView({ detail: older });
     const region = await screen.findByRole("region", { name: "Phase 2 journal" });
+    const jobs = await within(region).findByRole("list", { name: "Phase jobs" });
     expect(within(region).queryByRole("table")).toBeNull();
-    const jobs = within(region).getByRole("list", { name: "Phase jobs" });
     expect(jobs).toHaveTextContent("host-1 · worker · succeeded");
     expect(jobs).toHaveTextContent("Model sonnet");
   });
@@ -569,7 +558,7 @@ describe("BoardsView board page", () => {
     const fetcher = serveJournal({ error: "Phase does not exist on this board.", code: "not_found" }, 404);
     renderView({ detail });
     fireEvent.click(screen.getByRole("button", { name: /Completed phases \(1\)/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Journal for phase 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Phase 1: Store" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Phase does not exist on this board."));
     expect(fetcher).toHaveBeenCalledWith("/dashboard/api/boards/b1/phases/1/journal", expect.anything());
   });

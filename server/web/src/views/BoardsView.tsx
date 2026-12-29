@@ -1,14 +1,13 @@
 import { type MouseEvent, useState } from "react";
 import type { BoardDetail, BoardDiff } from "../api";
+import { defaultPhaseOf } from "../lib/board";
 import { ActivityFeed } from "./board/ActivityFeed";
-import { AgentsSection } from "./board/AgentsSection";
-import { Alert, InAppLink, useNow } from "./board/common";
+import { Alert, HEADING, InAppLink, SECTION, useNow } from "./board/common";
 import { type DiffRange, DiffSection } from "./board/DiffSection";
 import { PhaseJournalSection } from "./board/PhaseJournal";
-import { PhaseTimeline } from "./board/PhaseTimeline";
-import { SummaryStrip } from "./board/SummaryStrip";
+import { BoardJobList, PhaseDetail, PhaseTimeline } from "./board/PhaseTimeline";
+import { jobCounts, SummaryStrip } from "./board/SummaryStrip";
 
-export { BoardList } from "../components/BoardList";
 export type { DiffRange };
 
 export type BoardsViewProps = {
@@ -25,7 +24,6 @@ export type BoardsViewProps = {
 const BACK_PATH = "/dashboard/";
 
 const SECTIONS = [
-  { id: "board-agents", label: "Agents" },
   { id: "board-phases", label: "Phases" },
   { id: "board-activity", label: "Activity" },
   { id: "board-diff", label: "Checkpoints and diff" },
@@ -42,7 +40,7 @@ function jumpTo(e: MouseEvent<HTMLAnchorElement>, id: string) {
 
 function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diffError, onDiff, onNavigate }: BoardsViewProps) {
   const now = useNow();
-  const [journalPhase, setJournalPhase] = useState<number | null>(null);
+  const [pickedPhase, setPickedPhase] = useState<number | null>(null);
   const [selectedPost, setSelectedPost] = useState<number | null>(null);
   const back = (
     <InAppLink href={BACK_PATH} onNavigate={onNavigate} className="text-sm font-medium text-primary underline-offset-4 hover:underline">
@@ -60,12 +58,9 @@ function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diff
     );
   }
   const { board, posts, checkpoints, jobs } = detail;
-  const showPost = (id: number) => {
-    setSelectedPost(id);
-    const panel = document.getElementById("board-post-detail");
-    panel?.scrollIntoView({ block: "start" });
-    panel?.focus({ preventScroll: true });
-  };
+  // One selection drives the phase list and the detail pane.
+  const selected = board.phases.find((phase) => phase.number === pickedPhase) ?? board.phases.find((phase) => phase.number === defaultPhaseOf(board)) ?? null;
+  const unphased = jobs?.filter((job) => !board.phases.some((phase) => phase.number === job.phase)) ?? [];
   return (
     <>
       {back}
@@ -85,19 +80,38 @@ function BoardPage({ detail, detailLoading, detailError, diff, diffLoading, diff
         </nav>
       </header>
       <Alert message={detailError} />
-      <SummaryStrip board={board} now={now} />
-      <AgentsSection key={`agents-${board.id}`} board={board} jobs={jobs} posts={posts} now={now} onNavigate={onNavigate} onShowPost={showPost} />
-      <PhaseTimeline key={`phases-${board.id}`} board={board} now={now} selected={journalPhase} onSelect={setJournalPhase} />
-      {journalPhase !== null ? <PhaseJournalSection boardId={board.id} phase={journalPhase} /> : null}
-      <ActivityFeed key={`activity-${board.id}`} board={board} posts={posts} jobs={jobs} now={now} selectedId={selectedPost} onSelect={setSelectedPost} onNavigate={onNavigate} />
-      <DiffSection boardId={board.id} checkpoints={checkpoints} diff={diff} diffLoading={diffLoading} diffError={diffError} onDiff={onDiff} />
+      <SummaryStrip board={board} jobs={jobs} now={now} />
+      <div data-slot="board-panes" className="grid min-w-0 grid-cols-1 gap-6 xl:grid-cols-[320px_minmax(0,1fr)] xl:items-start">
+        <PhaseTimeline key={`phases-${board.id}`} board={board} jobs={jobs} selected={selected?.number ?? null} onSelect={setPickedPhase} />
+        <div className="flex min-w-0 flex-col gap-6">
+          {selected ? <PhaseDetail board={board} phase={selected} jobs={jobs} counts={jobCounts(jobs)} now={now} onNavigate={onNavigate} /> : null}
+          {selected ? <PhaseJournalSection boardId={board.id} phase={selected.number} showJobs={!jobs} /> : null}
+          {unphased.length > 0 ? (
+            <div className={SECTION}>
+              <h2 className={HEADING}>Jobs without a phase</h2>
+              <BoardJobList label="Jobs without a phase" board={board} jobs={unphased} now={now} onNavigate={onNavigate} />
+            </div>
+          ) : null}
+          <ActivityFeed
+            key={`activity-${board.id}`}
+            board={board}
+            posts={posts}
+            jobs={jobs}
+            now={now}
+            selectedId={selectedPost}
+            onSelect={setSelectedPost}
+            onNavigate={onNavigate}
+          />
+          <DiffSection boardId={board.id} checkpoints={checkpoints} diff={diff} diffLoading={diffLoading} diffError={diffError} onDiff={onDiff} />
+        </div>
+      </div>
     </>
   );
 }
 
 export function BoardsView(props: BoardsViewProps) {
   return (
-    <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-4 px-4 py-4 sm:px-6">
+    <main className="flex w-full flex-col gap-4 px-4 py-4 sm:px-6">
       <BoardPage key={props.detail?.board.id ?? "none"} {...props} />
     </main>
   );

@@ -17,7 +17,7 @@ describe("jobs logic", () => {
   describe("jobLabel", () => {
     const fixedNow = new Date("2026-11-08T12:00:00Z").getTime();
 
-    it("uses the server title and keeps agent, target, reasoning, relative time, session, and short id as meta", () => {
+    it("uses the server title and keeps agent and target as meta and the relative time apart", () => {
       const label = jobLabel(
         {
           id: "1234567890abcdef",
@@ -32,10 +32,11 @@ describe("jobs logic", () => {
         fixedNow,
       );
       expect(label.title).toBe("plan-x · Phase 2: Add the parser");
-      expect(label.meta).toBe("consult · local · high · 5 minutes ago · session s1 · 12345678");
+      expect(label.meta).toBe("consult · local");
+      expect(label.time).toBe("5 minutes ago");
     });
 
-    it("falls back to the agent and short id when the title is missing or blank, and moves the session to meta", () => {
+    it("falls back to the agent and short id when the title is missing or blank", () => {
       const label = jobLabel(
         {
           id: "1234567890abcdef",
@@ -48,9 +49,9 @@ describe("jobs logic", () => {
         fixedNow,
       );
       expect(label.title).toBe("consult · 12345678");
-      expect(label.meta).toBe("local · high · 5 minutes ago · session s1");
+      expect(label.meta).toBe("consult · local");
       expect(jobLabel({ id: "12345678", title: "  ", agent: "plan", session: null, target: "local" }).title).toBe("plan · 12345678");
-      expect(jobLabel({ id: "12345678", title: null, agent: "plan", session: "", target: "local" }).meta).toBe("local · default");
+      expect(jobLabel({ id: "12345678", title: null, agent: "plan", session: "", target: "local" }).meta).toBe("plan · local");
     });
 
     it("falls back to Job and the short id when agent is null or empty", () => {
@@ -59,15 +60,9 @@ describe("jobs logic", () => {
       expect(jobTitle({ id: "", agent: null }).text).toBe("Job");
     });
 
-    it("defaults empty or missing effective_reasoning to default and skips missing target, time, and id", () => {
-      const onlyId = jobLabel({ id: "1234567890", title: "Fix it", agent: null, target: null });
-      expect(onlyId.meta).toBe("default · 12345678");
-
-      const onlyTime = jobLabel({ id: "", title: "Fix it", agent: null, target: null, effective_reasoning: "", updated_at: "2026-11-08T11:55:00Z" }, fixedNow);
-      expect(onlyTime.meta).toBe("default · 5 minutes ago");
-
-      const allMissing = jobLabel({ id: "", agent: null, target: null, effective_reasoning: null });
-      expect(allMissing.meta).toBe("default");
+    it("leaves meta and time empty without an agent, a target, or a valid time", () => {
+      const none = jobLabel({ id: "1234567890", title: "Fix it", agent: null, target: null, updated_at: "invalid-date" });
+      expect(none).toEqual({ title: "Fix it", meta: "", time: "" });
     });
 
     it("formats relative time using system timers when now is not provided", () => {
@@ -75,21 +70,10 @@ describe("jobs logic", () => {
       try {
         vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
         const label = jobLabel({ id: "12345678", title: "Fix it", agent: "consult", target: null, updated_at: "2026-11-08T11:55:00Z" });
-        expect(label.meta).toBe("consult · default · 5 minutes ago · 12345678");
+        expect(label).toEqual({ title: "Fix it", meta: "consult", time: "5 minutes ago" });
       } finally {
         vi.useRealTimers();
       }
-    });
-
-    it("skips relative time part when updated_at is an invalid date string", () => {
-      const label = jobLabel({ id: "12345678", title: "Fix it", agent: "consult", target: "local", effective_reasoning: "medium", updated_at: "invalid-date" });
-      expect(label.meta).toBe("consult · local · medium · 12345678");
-    });
-
-    it("appends a distinguishing suffix to the title and does not repeat it in meta", () => {
-      const job = { id: "1234567890", title: "Fix it", agent: "consult", session: "s1", target: null };
-      expect(jobLabel(job, undefined, "session s1")).toEqual({ title: "Fix it · session s1", meta: "consult · default · 12345678" });
-      expect(jobLabel(job, undefined, "12345678")).toEqual({ title: "Fix it · 12345678", meta: "consult · default · session s1" });
     });
   });
 

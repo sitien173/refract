@@ -52,7 +52,7 @@ describe("useServerEvents", () => {
   it("invalidates the job, job list, and overview queries for a job event", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "job-1", kind: "queued" }));
-    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual([["attention"], ["boards"], ["job", "job-1"], ["jobs"], ["overview"]]);
     expect(keys(invalidate)).not.toContainEqual(["job", "job-2"]);
   });
 
@@ -60,6 +60,18 @@ describe("useServerEvents", () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "session_question" }));
     expect(keys(invalidate)).toEqual([["session-asks"]]);
+  });
+
+  it.each(["question", "answer", "terminal", "running", "queued"])("refreshes the attention, board, and job queries for a job event of kind %s", (kind) => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "job-1", kind }));
+    expect(keys(invalidate)).toEqual([["attention"], ["boards"], ["job", "job-1"], ["jobs"], ["overview"]]);
+  });
+
+  it("does not refresh the attention or board queries for a steps event", () => {
+    const { invalidate, source } = setup();
+    act(() => source().emit({ job_id: "job-1", kind: "steps" }));
+    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"]]);
   });
 
   it("refreshes only the boards queries for a board event", () => {
@@ -79,24 +91,24 @@ describe("useServerEvents", () => {
     for (const jobId of ["job-1", "job-2", "job-3"]) {
       act(() => source().emit({ job_id: jobId, kind: "terminal" }));
     }
-    expect(keys(invalidate)).toEqual([["job", "job-1"], ["jobs"], ["overview"], ["job", "job-2"], ["jobs"], ["overview"], ["job", "job-3"], ["jobs"], ["overview"]]);
+    expect(keys(invalidate)).toEqual(["job-1", "job-2", "job-3"].flatMap((id) => [["attention"], ["boards"], ["job", id], ["jobs"], ["overview"]]));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(keys(invalidate)).toHaveLength(9);
+    expect(keys(invalidate)).toHaveLength(15);
     expect(keys(invalidate)).not.toContainEqual(["stats"]);
   });
 
-  it("invalidates job, job list, overview, and session-asks queries immediately on resync and nothing later", async () => {
+  it("invalidates every live query immediately on resync and nothing later", async () => {
     const { invalidate, source } = setup();
     act(() => source().emit({ job_id: "", kind: "resync" }));
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"], ["boards"]]);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"], ["boards"]]);
   });
 
   it("invalidates only overview on progress events without invalidating job or jobs", () => {
@@ -150,7 +162,7 @@ describe("useServerEvents", () => {
 
     invalidate.mockClear();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"], ["boards"]]);
   });
 
   it("leaves a connecting stream to the browser's own reconnect", async () => {
@@ -170,7 +182,7 @@ describe("useServerEvents", () => {
   it("refetches job and overview queries on the first open, since queries may have read before the stream opened", () => {
     const { invalidate, source } = setup();
     act(() => source().onopen?.());
-    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"]]);
+    expect(keys(invalidate)).toEqual([["job"], ["jobs"], ["overview"], ["session-asks"], ["attention"], ["boards"]]);
   });
 
   describe("while the first read of a job is in progress", () => {

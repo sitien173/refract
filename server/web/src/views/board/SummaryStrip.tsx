@@ -1,91 +1,58 @@
-import type { ReactNode } from "react";
-import { Progress } from "@/components/ui/progress";
-import { type Board, blockersOf, boardStatusInfo, currentPhaseOf, hasBlockers, nextActionOf, phaseProgress, phaseStatusInfo } from "../../lib/board";
+import type { BoardJob } from "../../api";
+import { type Board, blockersOf, boardStatusInfo, currentPhaseOf, nextActionOf, phaseProgress, phaseStatusInfo, phaseStatusText } from "../../lib/board";
 import { RelativeTime, StatusBadge } from "./common";
 
-function Card({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg bg-card p-4 shadow-card">
-      <dt className="text-sm font-medium text-muted-foreground">{label}</dt>
-      {children}
-    </div>
-  );
+export type JobCounts = { running: number; queued: number };
+
+/** The board's running and queued jobs, or null when the server lists none, so the counts are unknown. */
+export function jobCounts(jobs: readonly BoardJob[] | null | undefined): JobCounts | null {
+  if (!jobs) return null;
+  return { running: jobs.filter((job) => job.state === "running").length, queued: jobs.filter((job) => job.state === "queued").length };
 }
 
-const VALUE = "text-xl font-semibold tracking-tight break-words";
-const NOTE = "text-sm text-muted-foreground break-words";
+/** The status meaning of a phase; without job counts the dashboard cannot say that no job runs. */
+export const phaseMeaning = (status: string, counts: JobCounts | null) => (counts ? phaseStatusText(status, counts) : (phaseStatusInfo(status).meaning ?? ""));
 
-/** The board at a glance: status, current phase, progress, blockers, revision, and last update. */
-export function SummaryStrip({ board, now }: { board: Board; now: number }) {
+/** The board at a glance in one status line, and what happens next in a second line. */
+export function SummaryStrip({ board, jobs, now }: { board: Board; jobs: BoardJob[] | null | undefined; now: number }) {
   const status = boardStatusInfo(board.status);
   const current = currentPhaseOf(board);
   const progress = phaseProgress(board.phases);
   const blockers = blockersOf(board);
-  const nextAction = nextActionOf(board);
-  const currentStatus = current?.phase ? phaseStatusInfo(current.phase.status) : null;
+  const counts = jobCounts(jobs);
+  const meaning = current?.phase ? phaseMeaning(current.phase.status, counts) : "";
+  const currentText = current
+    ? `Phase ${current.number}: ${current.title ?? "Title unknown"}${current.phase ? ` (${meaning || current.phase.status})` : ""}`
+    : board.current_phase === 0
+      ? "No phase has started."
+      : "The board names no current phase.";
   return (
-    <section aria-labelledby="board-summary-heading">
+    <section aria-labelledby="board-summary-heading" className="flex min-w-0 flex-col gap-1 text-sm">
       <h2 id="board-summary-heading" className="sr-only">
         Summary
       </h2>
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-        <Card label="Status">
-          <dd className={VALUE}>
-            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-          </dd>
-          <dd className={NOTE}>{status.meaning}</dd>
-        </Card>
-        <Card label="Current phase">
-          <dd className={VALUE}>{current ? `Phase ${current.number}` : "None"}</dd>
-          <dd className="text-sm break-words">
-            {current ? (current.title ?? "Title unknown") : board.current_phase === 0 ? "No phase has started." : "The board names no current phase."}
-          </dd>
-          {current?.phase ? (
-            <dd className={NOTE}>
-              Status: {current.phase.status}
-              {currentStatus?.meaning ? ` (${currentStatus.meaning})` : ""}
-            </dd>
-          ) : null}
-        </Card>
-        <Card label="Phase progress">
-          <dd className={VALUE}>{progress.total === 0 ? "No phases yet" : `${progress.done} of ${progress.total} phases done`}</dd>
-          {progress.total > 0 ? (
-            <dd>
-              <Progress value={progress.done} max={progress.total} aria-label="Phases done" indicatorClassName="bg-success" />
-            </dd>
-          ) : null}
-          {progress.counts.length > 0 ? <dd className={NOTE}>{progress.counts.map(({ status: name, count }) => `${count} ${name}`).join(" · ")}</dd> : null}
-        </Card>
-        <Card label="Blockers">
-          {hasBlockers(blockers) ? (
-            <>
-              <dd className={`${VALUE} text-destructive`}>
-                {blockers.boardBlocked ? "Board blocked" : `${blockers.phases.length} blocked ${blockers.phases.length === 1 ? "phase" : "phases"}`}
-              </dd>
-              {blockers.boardBlocked ? <dd className="text-sm break-words">Needed: {blockers.needed ?? "The board does not say what is needed."}</dd> : null}
-              {blockers.phases.length > 0 ? (
-                <dd className="text-sm break-words">Blocked: {blockers.phases.map((phase) => `Phase ${phase.number}: ${phase.title}`).join("; ")}</dd>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <dd className={VALUE}>None reported</dd>
-              <dd className={NOTE}>The board is not blocked and no phase is blocked.</dd>
-            </>
-          )}
-        </Card>
-        <Card label="Next action">
-          <dd className="text-base font-semibold break-words">{nextAction ?? "Not set"}</dd>
-          <dd className={NOTE}>What the Coordinator does next, from the board state.</dd>
-        </Card>
-        <Card label="Revision and update">
-          <dd className={VALUE}>Revision {board.revision}</dd>
-          <dd className="text-sm">
-            Updated <RelativeTime iso={board.updated_at} now={now} />
-          </dd>
-          <dd className={NOTE}>Each Coordinator write to the state, phases, claims, or debt adds 1. Posts do not.</dd>
-        </Card>
-      </dl>
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1 break-words">
+        <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+        <span className="text-muted-foreground">{status.meaning}</span>
+        <span className="min-w-0">{currentText}</span>
+        <span>{progress.total === 0 ? "No phases yet" : `${progress.done} of ${progress.total} phases done`}</span>
+        {progress.counts.length > 0 ? <span className="text-muted-foreground">{progress.counts.map(({ status: name, count }) => `${count} ${name}`).join(" · ")}</span> : null}
+        {jobs && counts ? (
+          <span className="text-muted-foreground">
+            {counts.running} running · {counts.queued} queued · {jobs.length - counts.running - counts.queued} finished
+          </span>
+        ) : null}
+        {blockers.phases.length > 0 ? (
+          <span className="min-w-0 font-medium text-destructive">Blocked: {blockers.phases.map((phase) => `Phase ${phase.number}: ${phase.title}`).join("; ")}</span>
+        ) : null}
+        <span className="text-muted-foreground">
+          Revision {board.revision} · Updated <RelativeTime iso={board.updated_at} now={now} />
+        </span>
+      </p>
+      <p className="break-words">
+        <span className={blockers.boardBlocked ? "font-semibold text-destructive" : "font-semibold"}>{blockers.boardBlocked ? "Needed: " : "Next action: "}</span>
+        {nextActionOf(board) ?? (blockers.boardBlocked ? "The board does not say what is needed." : "Not set")}
+      </p>
     </section>
   );
 }

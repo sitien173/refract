@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JobPage } from "../api";
+import { contrastRatio } from "../lib/contrast";
 import { settle } from "../test/async";
 import { JobFilters } from "./JobFilters";
 
@@ -162,4 +165,25 @@ it("renders Show dismissed and Show removed worktrees switches reflecting filter
 
   fireEvent.click(screen.getByRole("switch", { name: "Show removed worktrees" }));
   expect(onChange).toHaveBeenCalledWith("show_removed", "");
+});
+
+it("shows no visible field label and keeps each accessible name", () => {
+  render(<JobFilters filters={{}} options={{ states: [], projects: [], agents: [], targets: [] }} onChange={vi.fn()} />);
+  for (const label of ["State", "Repository", "Agent", "Target"]) expect(screen.queryByText(label, { exact: true })).not.toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Search" })).toBeInTheDocument();
+  for (const name of ["state", "repository", "agent", "target"]) expect(screen.getByRole("combobox", { name: `Filter by ${name}` })).toBeInTheDocument();
+});
+
+it("gives the unchecked switch a track and thumb with at least 3:1 contrast in both themes", () => {
+  render(<JobFilters filters={{}} options={{ states: [], projects: [], agents: [], targets: [] }} onChange={vi.fn()} />);
+  const track = screen.getByRole("switch", { name: "Show dismissed" });
+  expect(track).toHaveClass("bg-input");
+  expect(track.firstElementChild).toHaveClass("bg-card");
+
+  const css = readFileSync(resolve(process.cwd(), "src/styles/globals.css"), "utf8");
+  const [dark, light] = css.split(':root[data-theme="light"]');
+  const token = (block: string, name: string) => block.match(new RegExp(`--color-${name}:\\s*(#[0-9a-f]{6})`, "i"))?.[1] as string;
+  for (const block of [dark, light]) {
+    for (const against of ["card", "background"]) expect(contrastRatio(token(block, "input"), token(block, against))).toBeGreaterThanOrEqual(3);
+  }
 });

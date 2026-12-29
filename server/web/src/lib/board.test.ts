@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { BoardJob, BoardPhase, BoardPost } from "../api";
+import type { BoardJob, BoardPhase, BoardPost, BoardSummary } from "../api";
 import {
   authorLabel,
   type Board,
   blockersOf,
   boardJobHeading,
+  boardLinkForJob,
   boardStatusInfo,
   checklistOf,
   currentPhaseOf,
-  defaultOpenPhases,
+  defaultPhaseOf,
+  doneBoardsByRepo,
   filterPosts,
   formatAgo,
   hasBlockers,
@@ -16,9 +18,11 @@ import {
   isActivePhase,
   latestCoordinatorPost,
   nextActionOf,
+  openBoards,
   PHASE_STATUSES,
   phaseProgress,
   phaseStatusInfo,
+  phaseStatusText,
   postFilterOptions,
   postJob,
   postKindTone,
@@ -146,9 +150,32 @@ describe("board status and phases", () => {
     expect(checklistOf(board({ state: { checklist: "none" } }))).toEqual([]);
   });
 
-  it("opens the current phase and each blocked or started phase by default", () => {
-    const open = defaultOpenPhases(board({ current_phase: 3, phases: [phase(1, "done"), phase(2, "reviewing"), phase(3, "todo"), phase(4, "blocked"), phase(5, "todo")] }));
-    expect([...open].sort()).toEqual([2, 3, 4]);
+  it("selects the current phase, else the first phase that is not done, else the last phase", () => {
+    const phases = [phase(3, "todo"), phase(1, "done"), phase(2, "todo")];
+    expect(defaultPhaseOf(board({ current_phase: 3, phases }))).toBe(3);
+    expect(defaultPhaseOf(board({ current_phase: 0, phases }))).toBe(2);
+    expect(defaultPhaseOf(board({ current_phase: 9, phases: [phase(2, "done"), phase(1, "done")] }))).toBe(2);
+    expect(defaultPhaseOf(board({ phases: [] }))).toBeNull();
+  });
+
+  it("says that no job is running for an implementing phase only when the board has no active job", () => {
+    expect(phaseStatusText("implementing", { running: 0, queued: 0 })).toBe("No job is running for this phase");
+    expect(phaseStatusText("implementing", { running: 1, queued: 0 })).toBe("The implement job is running");
+    expect(phaseStatusText("implementing", { running: 0, queued: 1 })).toBe("The implement job is running");
+    expect(phaseStatusText("done", { running: 0, queued: 0 })).toBe("Accepted");
+    expect(phaseStatusText("weird", { running: 0, queued: 0 })).toBe("");
+  });
+
+  it("links a job to a board only on one slug and repository match", () => {
+    const summary = (id: string, project: string, slug = "swarm") => ({ id, project, slug, status: "active", current_phase: 1, updated_at: AT });
+    const jobOf = (session: string | null, project_root: string | null, repo_root?: string) => ({ session, project_root, repo_root }) as Parameters<typeof boardLinkForJob>[0];
+    const boards = [summary("b1", "C:/work/api"), summary("b2", "/work/web")];
+    expect(boardLinkForJob(jobOf("swarm", "C:\\work\\api\\"), boards)).toBe("/dashboard/boards/b1");
+    expect(boardLinkForJob(jobOf("swarm:phase:2", "/elsewhere/wt", "C:/work/api"), boards)).toBe("/dashboard/boards/b1");
+    expect(boardLinkForJob(jobOf("other", "C:/work/api"), boards)).toBeNull();
+    expect(boardLinkForJob(jobOf("swarm", "/elsewhere"), boards)).toBeNull();
+    expect(boardLinkForJob(jobOf(null, "C:/work/api"), boards)).toBeNull();
+    expect(boardLinkForJob(jobOf("swarm", "/work/wt", "/work/web"), [summary("a", "/work/wt"), summary("b", "/work/web")])).toBeNull();
   });
 });
 
@@ -243,5 +270,27 @@ describe("board jobs and posts", () => {
   it("formats a relative time and keeps a value that is not a date", () => {
     expect(formatAgo("2026-12-19T10:00:00Z", Date.parse("2026-12-19T10:05:00Z"))).toBe("5 minutes ago");
     expect(formatAgo("soon", 0)).toBe("soon");
+  });
+});
+
+describe("board list selectors", () => {
+  const summary = (id: string, project: string, status: string, updated_at: string): BoardSummary => ({ id, project, slug: id, status, current_phase: null, updated_at });
+  const boards = [
+    summary("old", "/work/web", "ACTIVE", "2026-12-01T00:00:00Z"),
+    summary("done-web", "/work/web", "done", "2026-12-03T00:00:00Z"),
+    summary("new", "/work/api", "BLOCKED", "2026-12-05T00:00:00Z"),
+    summary("done-api-old", "/work/api", "DONE", "2026-12-02T00:00:00Z"),
+    summary("done-api-new", "/work/api", "DONE", "2026-12-04T00:00:00Z"),
+  ];
+
+  it("lists the boards that are not done, the latest update first", () => {
+    expect(openBoards(boards).map((board) => board.id)).toEqual(["new", "old"]);
+  });
+
+  it("groups done boards by repository in name order, the latest update first", () => {
+    expect([...doneBoardsByRepo(boards)].map(([repo, items]) => [repo, items.map((board) => board.id)])).toEqual([
+      ["/work/api", ["done-api-new", "done-api-old"]],
+      ["/work/web", ["done-web"]],
+    ]);
   });
 });

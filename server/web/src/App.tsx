@@ -1,20 +1,42 @@
+import { type InfiniteData, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import type { DashboardApiError, JobSummary } from "./api";
+import type { DashboardApiError, JobPage, JobSummary } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
 import { JobActions } from "./components/JobActions";
 import { QuotaStrip } from "./components/QuotaStrip";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ViewNav } from "./components/ViewNav";
-import { useBoard, useBoardDiff, useBoards, useCloseProgress, useJobDetail, useLoginRequired, useLogout, useOverview, useQuotas, useSession, useUpdate } from "./hooks/queries";
+import {
+  useAttentionJobs,
+  useBoard,
+  useBoardDiff,
+  useBoards,
+  useCloseProgress,
+  useJobDetail,
+  useLoginRequired,
+  useLogout,
+  useMemoryScopes,
+  useOverview,
+  useQuotas,
+  useSession,
+  useUpdate,
+} from "./hooks/queries";
+import { useAttention } from "./hooks/useAttention";
+import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { useJobActions } from "./hooks/useJobActions";
 import { useJobPages } from "./hooks/useJobPages";
 import { useJobTranscript } from "./hooks/useJobTranscript";
 import { useServerEvents } from "./hooks/useServerEvents";
+import { boardLinkForJob } from "./lib/board";
+import { loadedJobs } from "./lib/palette";
 import { type DashboardTab, jobPath, readRoute, routeRedirect, tabUrl } from "./router";
 import type { TranscriptRow } from "./transcript/reduce";
+import { BoardsIndexView } from "./views/BoardsIndexView";
 import { BoardsView, type DiffRange } from "./views/BoardsView";
 import { ConsoleView } from "./views/ConsoleView";
 import { LoginView } from "./views/LoginView";
+import { MemoryView } from "./views/MemoryView";
 import { OverviewView } from "./views/OverviewView";
 
 const CONSOLE_PATH = "/dashboard/jobs";
@@ -28,6 +50,27 @@ function withViewTransition(update: () => void) {
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : null);
+
+const EDITABLE = 'input:not([type="checkbox"], [type="radio"], [type="button"]), textarea, select, [role="combobox"], [contenteditable]:not([contenteditable="false"])';
+
+/** Ctrl+K and Cmd+K open the command palette, except while the user types in a field. */
+function usePaletteShortcut(enabled: boolean, open: boolean, setOpen: (open: boolean) => void) {
+  useEffect(() => {
+    if (!enabled) {
+      setOpen(false);
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "k" || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      // While the palette is open, the key only keeps the browser search away.
+      if (!open && event.target instanceof Element && event.target.closest(EDITABLE)) return;
+      event.preventDefault();
+      setOpen(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [enabled, open, setOpen]);
+}
 
 export function App() {
   const [route, setRoute] = useState(() => readRoute());
@@ -86,7 +129,6 @@ export function App() {
   const outputCurrent = output.jobId === route.jobId;
   const outputRows = outputCurrent ? output.rows : NO_ROWS;
 
-  const boardsQuery = useBoards({ enabled: isOverview });
   const boardQuery = useBoard(boardId);
   const [diffRange, setDiffRange] = useState<(DiffRange & { boardId: string }) | null>(null);
   const activeDiffRange = diffRange && diffRange.boardId === boardId ? diffRange : null;
@@ -100,11 +142,31 @@ export function App() {
 
   const connectionState = useServerEvents();
 
-  const session = useSession().data;
+  const sessionQuery = useSession();
+  const session = sessionQuery.data;
   const logout = useLogout();
   const loginRequiredError = useLoginRequired();
   const remoteSession = session?.login_required === true && session.authenticated;
-  const needsLogin = loginRequiredError || (session?.login_required === true && !session.authenticated);
+  const loggedOut = session?.login_required === true && !session.authenticated;
+  const needsLogin = loginRequiredError || loggedOut;
+  // These queries depend on loggedOut, not needsLogin: useLoginRequired counts only active queries, so a query that
+  // its own login_required error disables would drop that error and close the login view again.
+  const boardsQuery = useBoards({ enabled: !loggedOut });
+  const memoryQuery = useMemoryScopes({ enabled: route.view === "memory" && !loggedOut });
+  // The session comes first, so a logged-out page sends no attention request.
+  const attention = useAttention({ enabled: !loggedOut && !sessionQuery.isPending });
+  useDocumentTitle(attention.count);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  usePaletteShortcut(!needsLogin, paletteOpen, setPaletteOpen);
+  // The jobs that any job list query already holds, so the palette reads and never fetches.
+  const queryClient = useQueryClient();
+  const paletteJobs = paletteOpen ? loadedJobs(queryClient.getQueriesData<InfiniteData<JobPage>>({ queryKey: ["jobs"] }).flatMap(([, data]) => data?.pages ?? [])) : [];
+  // The repository root of the detail is null until the server maps the worktree, so a loaded list row can supply it first.
+  const boardHref = detail
+    ? boardLinkForJob({ ...detail, repo_root: detail.repo_root ?? pages.jobs.find((job) => job.id === detail.id)?.repo_root }, boardsQuery.data?.boards ?? [])
+    : null;
+  // The same query as useAttention, so the empty detail pane sends no second overview request.
+  const attentionJobs = useAttentionJobs({ enabled: !loggedOut && !sessionQuery.isPending });
 
   useEffect(() => {
     const redirect = routeRedirect(new URL(location.href));
@@ -196,15 +258,19 @@ export function App() {
   if (needsLogin) return <LoginView />;
 
   return (
-    <div className={isConsole ? "flex h-dvh flex-col overflow-y-auto [&>.view-nav-bar]:shrink-0" : "min-h-screen"}>
+    <div className={isConsole ? "flex h-dvh flex-col overflow-y-auto lg:pl-56 [&>.view-nav-bar]:shrink-0" : "min-h-screen lg:pl-56"}>
       <ViewNav
         current={route.view}
         connectionState={connectionState}
         onNavigate={navigateView}
         onLogout={remoteSession ? () => logout.mutate() : undefined}
         loggingOut={logout.isPending}
+        attentionCount={attention.count}
+        boards={boardsQuery.data?.boards ?? null}
         trailing={<QuotaStrip quotas={quotasQuery.data ?? null} loading={quotasQuery.isPending} error={quotasError} />}
+        onOpenPalette={() => setPaletteOpen(true)}
       />
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} boards={boardsQuery.data?.boards ?? []} jobs={paletteJobs} onNavigate={navigateView} />
       <UpdateBanner update={updateQuery.data ?? null} />
       {route.view === "overview" ? (
         <OverviewView
@@ -217,6 +283,19 @@ export function App() {
           boardsError={boardsQuery.error ? (messageOf(boardsQuery.error) ?? "Unable to load boards.") : null}
           onCloseProgress={closeProgress}
           onNavigate={navigateView}
+        />
+      ) : route.view === "boards-index" ? (
+        <BoardsIndexView
+          boards={boardsQuery.data?.boards ?? null}
+          loading={boardsQuery.isLoading}
+          error={boardsQuery.error ? (messageOf(boardsQuery.error) ?? "Unable to load boards.") : null}
+          onNavigate={navigateView}
+        />
+      ) : route.view === "memory" ? (
+        <MemoryView
+          scopes={memoryQuery.data?.scopes ?? null}
+          loading={memoryQuery.isLoading}
+          error={memoryQuery.error ? (messageOf(memoryQuery.error) ?? "Unable to load the memory.") : null}
         />
       ) : isBoards ? (
         <BoardsView
@@ -231,8 +310,8 @@ export function App() {
         />
       ) : (
         <main className="mx-auto flex w-full max-w-[1600px] flex-1 min-h-0 flex-col gap-3 px-4 py-4 sm:px-6">
-          <header className={route.jobId ? "flex shrink-0 items-center justify-between max-sm:hidden" : "flex shrink-0 items-center justify-between"}>
-            <h1 className="text-2xl font-semibold tracking-tight">Refract dashboard</h1>
+          <header className={route.jobId ? "flex shrink-0 items-center justify-between max-md:hidden" : "flex shrink-0 items-center justify-between"}>
+            <h1 className="text-2xl font-semibold tracking-tight">Jobs</h1>
           </header>
           <ConsoleView
             jobs={pages.jobs}
@@ -258,6 +337,9 @@ export function App() {
             nextCursor={pages.nextCursor}
             loadingMore={pages.loadingMore}
             onLoadMore={() => void pages.loadMore()}
+            overview={attentionJobs.data ?? null}
+            boardHref={boardHref}
+            onNavigate={navigateView}
             actions={
               <JobActions
                 jobId={route.jobId ?? undefined}

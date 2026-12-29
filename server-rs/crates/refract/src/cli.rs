@@ -530,19 +530,12 @@ fn write_refused(command: &MemoryCommand, job_id: Option<&str>) -> bool {
         )
 }
 
-fn tier_name(tier: Tier) -> &'static str {
-    match tier {
-        Tier::Global => "global",
-        Tier::Project => "project",
-    }
-}
-
 fn entry_text(entry: &Entry) -> String {
     let mut text = format!(
         "{}: {}\nTier: {}\nKind: {}\nStatus: {}\n",
         entry.id,
         entry.title,
-        tier_name(entry.tier),
+        entry.tier.as_str(),
         entry.kind.as_str(),
         entry.status.as_str(),
     );
@@ -635,7 +628,7 @@ fn memory_with(
             match memory::search(&project.path, tier, &query, limit) {
                 Ok(entries) => {
                     for entry in entries {
-                        let tier = tier_name(entry.tier);
+                        let tier = entry.tier.as_str();
                         let confidence = entry.confidence.as_str();
                         line(&format!("{} {tier} {confidence} {}", entry.id, entry.title));
                     }

@@ -64,12 +64,12 @@ export function SessionAskCard({ ask, onSubmit, closesIn }: SessionAskCardProps)
   const folder = ask.cwd ? pathFolderName(ask.cwd) : "";
 
   return (
-    <article aria-labelledby={headingId} className="rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25">
+    <article aria-labelledby={headingId} className="max-w-[720px] rounded-md bg-warning-surface p-3 text-sm text-warning-foreground ring-1 ring-warning/25">
       <form onSubmit={submit} className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
-          <h4 id={headingId} className="text-xs font-semibold uppercase tracking-wide">
+          <h3 id={headingId} className="text-xs font-semibold uppercase tracking-wide">
             {isPermission ? "Permission request" : isReply ? "Session waiting" : "Session question"}
-          </h4>
+          </h3>
           <div className="flex min-w-0 items-center gap-2">
             {folder && (
               <span title={ask.cwd} className="truncate font-mono text-xs opacity-85">

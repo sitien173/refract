@@ -73,7 +73,8 @@ function JournalPosts({ posts }: { posts: JournalPost[] }) {
   );
 }
 
-export function PhaseJournalSection({ boardId, phase }: { boardId: string; phase: number }) {
+/** `showJobs` is false when the page already lists the board jobs of the phase. */
+export function PhaseJournalSection({ boardId, phase, showJobs }: { boardId: string; phase: number; showJobs: boolean }) {
   const query = usePhaseJournal(boardId, phase);
   const journal = query.data;
   const fields: [string, string | null][] = journal
@@ -102,8 +103,12 @@ export function PhaseJournalSection({ boardId, phase }: { boardId: string; phase
               </Fragment>
             ))}
           </dl>
-          <h3 className="text-base font-semibold">Jobs</h3>
-          <JournalJobs jobs={journal.jobs} />
+          {showJobs ? (
+            <>
+              <h3 className="text-base font-semibold">Jobs</h3>
+              <JournalJobs jobs={journal.jobs} />
+            </>
+          ) : null}
           <h3 className="text-base font-semibold">Post headers</h3>
           <JournalPosts posts={journal.posts} />
         </>

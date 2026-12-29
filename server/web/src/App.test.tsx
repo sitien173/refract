@@ -14,8 +14,10 @@ const api = vi.hoisted(() => ({
   getQuotas: vi.fn(),
   getBoards: vi.fn(),
   getBoard: vi.fn(),
+  getMemory: vi.fn(),
   getUpdate: vi.fn(),
   getSession: vi.fn(),
+  getSessionAsks: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   postJobAction: vi.fn(),
@@ -102,9 +104,11 @@ beforeEach(() => {
   api.getJob.mockImplementation((id: string) => Promise.resolve(detailOf(id)));
   api.getJobOutput.mockResolvedValue({ events: [], next: 0, has_more: false, available: true, state: "failed", terminal: true });
   api.getOverview.mockResolvedValue(sampleOverview());
+  api.getSessionAsks.mockResolvedValue({ items: [] });
   api.getQuotas.mockResolvedValue(sampleQuotas);
   api.getBoards.mockResolvedValue({ boards: sampleBoards });
   api.getBoard.mockResolvedValue(sampleBoardDetail);
+  api.getMemory.mockResolvedValue({ scopes: [] });
   api.getUpdate.mockResolvedValue({ update_available: false, latest_version: null });
   api.getSession.mockResolvedValue({ login_required: false, authenticated: false });
   api.postJobAction.mockResolvedValue({ job_id: "new-job", state: "queued" });
@@ -148,7 +152,7 @@ it("discards a late load-more response after the filter changes", async () => {
   fireEvent.change(screen.getByLabelText("Search"), { target: { value: "fresh" } });
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await settle();
-  expect(screen.getByRole("button", { name: /fresh-job/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /fresh-jo/ })).toBeInTheDocument();
   await act(async () => late.resolve(jobsPage(["stale-job"], "stale-cursor")));
   await settle();
   expect(screen.queryByRole("button", { name: /stale-job/ })).not.toBeInTheDocument();
@@ -180,7 +184,8 @@ it("renders OverviewView on /dashboard/ without running the job list query, load
   expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
   expect(api.getJobs).not.toHaveBeenCalled();
-  expect(api.getOverview).toHaveBeenCalledTimes(1);
+  // The Overview view and the attention count each read the overview.
+  expect(api.getOverview).toHaveBeenCalledTimes(2);
   expect(api.getBoards).toHaveBeenCalledTimes(1);
   expect(api.getQuotas).toHaveBeenCalledTimes(1);
 
@@ -192,13 +197,13 @@ it("renders OverviewView on /dashboard/ without running the job list query, load
     within(nav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["Overview", "Jobs"]);
+  ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
   expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
   expect(within(navBar).getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
   expect(within(within(navBar).getByRole("region", { name: "Quota summary" })).queryByRole("link")).not.toBeInTheDocument();
 
-  const boards = screen.getByRole("region", { name: "Boards" });
-  expect(within(boards).getByRole("link", { name: "swarm" })).toHaveAttribute("href", "/dashboard/boards/b1");
+  const boards = screen.getByRole("region", { name: "Open boards" });
+  expect(within(boards).queryByRole("link", { name: "swarm" })).not.toBeInTheDocument();
   expect(within(boards).getByRole("link", { name: "redesign" })).toHaveAttribute("href", "/dashboard/boards/b2");
   for (const name of ["Status", "Quotas", "Jobs", "Tokens", "Failover", "Sessions", "Targets"]) {
     expect(screen.queryByRole("region", { name })).not.toBeInTheDocument();
@@ -208,7 +213,7 @@ it("renders OverviewView on /dashboard/ without running the job list query, load
   // A live step frame refreshes the overview immediately without starting a View Transition.
   act(() => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "j1", kind: "steps" }) }));
   await settle();
-  expect(api.getOverview).toHaveBeenCalledTimes(2);
+  expect(api.getOverview).toHaveBeenCalledTimes(3);
   expect(api.getBoards).toHaveBeenCalledTimes(1);
   expect(start).not.toHaveBeenCalled();
 
@@ -216,7 +221,7 @@ it("renders OverviewView on /dashboard/ without running the job list query, load
   act(() => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "", kind: "board" }) }));
   await settle();
   expect(api.getBoards).toHaveBeenCalledTimes(2);
-  expect(api.getOverview).toHaveBeenCalledTimes(2);
+  expect(api.getOverview).toHaveBeenCalledTimes(3);
 
   // Clicking View console navigates with a View Transition to the filtered console.
   fireEvent.click(within(screen.getByRole("region", { name: "Now running" })).getByRole("link", { name: "View console" }));
@@ -238,44 +243,45 @@ it("ignores a leftover ?days= parameter on /dashboard/ and stays on Overview", a
   expect(api.getJobs).not.toHaveBeenCalled();
 });
 
-it("redirects /dashboard/boards to /dashboard/ via replaceState and lists the boards on Overview", async () => {
+it("renders the Boards page on /dashboard/boards without a redirect, with the sidebar beside it", async () => {
   for (const path of ["/dashboard/boards", "/dashboard/boards/"]) {
     cleanup();
     queryClient = createTestQueryClient();
-    api.getBoards.mockClear();
     history.replaceState({}, "", path);
-    const replaceSpy = vi.spyOn(history, "replaceState");
     renderApp();
     await settle();
-    expect(location.pathname).toBe("/dashboard/");
-    expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/");
-    expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Boards" })).getByRole("link", { name: "swarm" })).toBeInTheDocument();
-    expect(api.getBoards).toHaveBeenCalled();
-    replaceSpy.mockRestore();
+    expect(location.pathname).toBe(path);
+    expect(screen.getByRole("heading", { level: 1, name: "Boards" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1, name: "Overview" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Done \(1\)/ })).toBeInTheDocument();
+    const nav = screen.getByRole("navigation", { name: "Views" });
+    expect(within(nav).getByRole("link", { name: "Boards" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("banner").parentElement).toHaveClass("lg:pl-56");
+    expect(screen.getByRole("button", { name: "Open command palette" })).toBeInTheDocument();
   }
 });
 
-it("opens a board page from the Overview list, marks Overview current, and links back to /dashboard/", async () => {
+it("opens a board page from the Overview list, marks Boards current, and links back to /dashboard/", async () => {
+  api.getBoards.mockResolvedValue({ boards: sampleBoards.map((board) => ({ ...board, status: "active" })) });
   mockMotion({ transitions: false });
   history.replaceState({}, "", "/dashboard/");
   renderApp();
   await settle();
 
-  fireEvent.click(within(screen.getByRole("region", { name: "Boards" })).getByRole("link", { name: "swarm" }));
+  fireEvent.click(within(screen.getByRole("region", { name: "Open boards" })).getByRole("link", { name: "swarm" }));
   await settle();
   expect(location.pathname).toBe("/dashboard/boards/b1");
   expect(api.getBoard).toHaveBeenCalledWith("b1", expect.any(AbortSignal));
   expect(screen.getByRole("heading", { level: 1, name: "swarm" })).toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Boards" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Open boards" })).not.toBeInTheDocument();
   const nav = screen.getByRole("navigation", { name: "Views" });
-  expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-  expect(within(nav).getByRole("link", { name: "Jobs" })).not.toHaveAttribute("aria-current");
+  expect(within(nav).getByRole("link", { name: "Boards" })).toHaveAttribute("aria-current", "page");
+  expect(within(nav).getByRole("link", { name: "Overview" })).not.toHaveAttribute("aria-current");
 
   fireEvent.click(screen.getByRole("main").querySelector('a[href="/dashboard/"]') as HTMLElement);
   await settle();
   expect(location.pathname).toBe("/dashboard/");
-  expect(screen.getByRole("region", { name: "Boards" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Open boards" })).toBeInTheDocument();
 });
 
 it("opens a board page on a direct load without redirecting", async () => {
@@ -284,6 +290,94 @@ it("opens a board page on a direct load without redirecting", async () => {
   await settle();
   expect(location.pathname).toBe("/dashboard/boards/b1");
   expect(screen.getByRole("heading", { level: 1, name: "swarm" })).toBeInTheDocument();
+});
+
+it("opens the Memory page from the navigation and reads the memory only there", async () => {
+  history.replaceState({}, "", "/dashboard/");
+  renderApp();
+  await settle();
+  expect(api.getMemory).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Views" })).getByRole("link", { name: "Memory" }));
+  await settle();
+  expect(location.pathname).toBe("/dashboard/memory");
+  expect(screen.getByRole("heading", { level: 1, name: "Memory" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Memory" })).toHaveAttribute("aria-current", "page");
+  expect(api.getMemory).toHaveBeenCalledTimes(1);
+});
+
+it("links the job detail to its board when the slug and the repository match one board", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve({ ...detailOf(id), session: "swarm:phase:2", project_root: "/work/api-worktree" }));
+  api.getJobs.mockResolvedValue({
+    jobs: [{ id: "j1", state: "failed", session: "swarm:phase:2", project_root: "/work/api-worktree", repo_root: "/work/api" }],
+    next_cursor: null,
+  } as unknown as JobPage);
+  history.replaceState({}, "", "/dashboard/jobs/j1");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("link", { name: "Open board" })).toHaveAttribute("href", "/dashboard/boards/b1");
+});
+
+it("links a worktree job to its board when the loaded job list does not hold the job", async () => {
+  api.getJob.mockImplementation((id: string) => Promise.resolve({ ...detailOf(id), session: "swarm:phase:2", project_root: "/work/api-worktree", repo_root: "/work/api" }));
+  api.getJobs.mockResolvedValue(jobsPage(["another-job"]));
+  history.replaceState({}, "", "/dashboard/jobs/j1");
+  renderApp();
+  await settle();
+  expect(screen.getByRole("link", { name: "Open board" })).toHaveAttribute("href", "/dashboard/boards/b1");
+});
+
+const pressK = (target: Element = document.body, modifier: "ctrlKey" | "metaKey" = "ctrlKey") => fireEvent.keyDown(target, { key: "k", [modifier]: true });
+
+it("opens one command palette with Ctrl+K or Cmd+K, lists the loaded jobs, and navigates from it", async () => {
+  api.getJobs.mockResolvedValue(jobsPage(["loaded-job"]));
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // fireEvent returns false when the handler called preventDefault.
+  expect(pressK()).toBe(false);
+  await settle();
+  expect(pressK(screen.getByRole("combobox", { name: /Search pages/ }))).toBe(false);
+  await settle();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  fireEvent.change(screen.getByRole("combobox", { name: /Search pages/ }), { target: { value: "loaded" } });
+  expect(screen.getByRole("option", { name: /loaded-j/ })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("combobox", { name: /Search pages/ }), { target: { value: "boards" } });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /Search pages/ }), { key: "Enter" });
+  await settle();
+  expect(location.pathname).toBe("/dashboard/boards");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // The jobs stay in the client cache after the Jobs page closes.
+  expect(pressK(document.body, "metaKey")).toBe(false);
+  await settle();
+  fireEvent.change(screen.getByRole("combobox", { name: /Search pages/ }), { target: { value: "loaded" } });
+  expect(screen.getByRole("option", { name: /loaded-j/ })).toBeInTheDocument();
+  expect(api.postJobAction).not.toHaveBeenCalled();
+});
+
+it("leaves Ctrl+K alone in a field, and opens the palette from the trigger with the focus back on close", async () => {
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+  expect(pressK(screen.getByLabelText("Search"))).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  const trigger = screen.getByRole("button", { name: "Open command palette" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  await settle();
+  fireEvent.keyDown(screen.getByRole("combobox", { name: /Search pages/ }), { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(trigger).toHaveFocus();
+});
+
+it("has no palette binding on the login page", async () => {
+  api.getSession.mockResolvedValue({ login_required: true, authenticated: false });
+  renderApp();
+  await settle();
+  expect(pressK()).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("redirects /dashboard/?state=failed to /dashboard/jobs?state=failed via replaceState keeping all parameters", async () => {
@@ -300,7 +394,8 @@ it("redirects /dashboard/?state=failed to /dashboard/jobs?state=failed via repla
   expect(pushSpy).not.toHaveBeenCalled();
   expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/jobs?state=failed&q=boom&cursor=c1");
   expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
-  expect(api.getOverview).not.toHaveBeenCalled();
+  // Only the attention count reads the overview here.
+  expect(api.getOverview).toHaveBeenCalledTimes(1);
   expect(api.getJobs).toHaveBeenCalledWith({ state: "failed", q: "boom" }, expect.any(AbortSignal));
 });
 
@@ -313,7 +408,7 @@ it("renders the console heading, region, view navigation, and success token dot 
     history.replaceState({}, "", path);
     renderApp();
     await settle();
-    expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Jobs" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Views" });
     expect(within(nav).getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
@@ -322,11 +417,11 @@ it("renders the console heading, region, view navigation, and success token dot 
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Jobs"]);
+    ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
     expect(screen.queryByRole("navigation", { name: "Dashboard" })).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Live updates" })).toHaveTextContent("Reconnecting");
-    expect(api.getOverview).not.toHaveBeenCalled();
+    expect(api.getOverview).toHaveBeenCalledTimes(1);
 
     const jobButton = screen.getByRole("button", { name: /done-job/ });
     expect(jobButton.querySelector(".bg-success")).not.toBeNull();
@@ -347,7 +442,7 @@ it("opens Overview and replaces the URL for the removed Insights, Targets, and U
     expect(location.search).toBe("");
     expect(replaceSpy).toHaveBeenCalledWith(expect.anything(), "", "/dashboard/");
     expect(screen.getByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Boards" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Open boards" })).toBeInTheDocument();
     for (const name of ["Targets", "Quotas"]) {
       expect(screen.queryByRole("region", { name })).not.toBeInTheDocument();
     }
@@ -356,7 +451,7 @@ it("opens Overview and replaces the URL for the removed Insights, Targets, and U
       within(nav)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Jobs"]);
+    ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
     expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("region", { name: "Quota summary" })).toBeInTheDocument();
     expect(api.getJobs).not.toHaveBeenCalled();
@@ -411,13 +506,15 @@ it("replaces unknown /dashboard/... paths with /dashboard/ via replaceState and 
   }
 });
 
-it("polls the boards every 30 s on Overview, keeps the last good boards with an error, and stops polling on Jobs", async () => {
-  api.getBoards.mockResolvedValueOnce({ boards: sampleBoards }).mockRejectedValue(new DashboardApiError("Boards unavailable", 500, "http_error"));
+it("polls the boards every 30 s on Overview, keeps the last good boards with an error, and keeps polling them on Jobs for the sidebar", async () => {
+  api.getBoards
+    .mockResolvedValueOnce({ boards: sampleBoards.map((board) => ({ ...board, status: "active" })) })
+    .mockRejectedValue(new DashboardApiError("Boards unavailable", 500, "http_error"));
   history.replaceState({}, "", "/dashboard/");
   renderApp();
   await settle();
 
-  const boards = screen.getByRole("region", { name: "Boards" });
+  const boards = screen.getByRole("region", { name: "Open boards" });
   expect(within(boards).getByRole("link", { name: "swarm" })).toBeInTheDocument();
   expect(api.getBoards).toHaveBeenCalledTimes(1);
 
@@ -433,7 +530,7 @@ it("polls the boards every 30 s on Overview, keeps the last good boards with an 
   expect(screen.getByRole("region", { name: "Job console" })).toBeInTheDocument();
   const boardsCallsBefore = api.getBoards.mock.calls.length;
   await settle(60_000);
-  expect(api.getBoards).toHaveBeenCalledTimes(boardsCallsBefore);
+  expect(api.getBoards.mock.calls.length).toBeGreaterThan(boardsCallsBefore);
 });
 
 it("shows Live when the SSE stream opens and Reconnecting after an error", async () => {
@@ -824,7 +921,7 @@ it("uses a fixed 100dvh frame on the Jobs route and keeps normal document scroll
 
   const main = screen.getByRole("main");
   expect(main).toHaveClass("flex-1", "min-h-0");
-  expect(screen.getByRole("heading", { level: 1, name: "Refract dashboard" }).closest("header")).toHaveClass("shrink-0");
+  expect(screen.getByRole("heading", { level: 1, name: "Jobs" }).closest("header")).toHaveClass("shrink-0");
 
   for (const path of ["/dashboard/", "/dashboard/insights", "/dashboard/targets", "/dashboard/usage"]) {
     cleanup();
@@ -849,7 +946,8 @@ it("shows the update banner on every view, shares one 300 s poll without dependi
 
   const expectedText = "Refract 4.2.0 is available. Run: refract update";
   expect(api.getUpdate).toHaveBeenCalledTimes(1);
-  expect(api.getOverview).not.toHaveBeenCalled();
+  // Only the attention count reads the overview on Jobs.
+  expect(api.getOverview).toHaveBeenCalledTimes(1);
   const updateRegion = screen.getByRole("region", { name: "Update available" });
   expect(updateRegion.tagName).toBe("SECTION");
   expect(updateRegion).toHaveTextContent(expectedText);
@@ -905,7 +1003,7 @@ it("updates URL filters and restarts paging when toggling visibility switches, a
   fireEvent.click(screen.getByRole("switch", { name: "Show removed worktrees" }));
   await settle();
   expect(location.search).toBe("?show_removed=1");
-  fireEvent.click(screen.getByRole("button", { name: /j-removed/ }));
+  fireEvent.click(screen.getByRole("button", { name: /j-remove/ }));
   await settle();
   expect(screen.getByRole("heading", { name: "Job j-removed" })).toBeInTheDocument();
 
@@ -982,6 +1080,9 @@ it("renders only the login view when the session requires a login", async () => 
   expect(viewsNav()).not.toBeInTheDocument();
   expect(logOut()).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Job console" })).not.toBeInTheDocument();
+  expect(api.getOverview).not.toHaveBeenCalled();
+  expect(api.getSessionAsks).not.toHaveBeenCalled();
+  expect(document.title).toBe("Refract dashboard");
 });
 
 it("shows the dashboard after a correct token and keeps the field and an error after a wrong one", async () => {
@@ -1029,7 +1130,29 @@ it("shows the login view when a query fails with login_required, then the dashbo
   fireEvent.click(screen.getByRole("button", { name: "Log in" }));
   await settle();
   expect(screen.queryByLabelText("MCP token")).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /after-login/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /after-lo/ })).toBeInTheDocument();
+});
+
+it("stays on the login view when only the polled boards, asks, and attention queries report the expired session", async () => {
+  api.getSession.mockResolvedValue({ login_required: true, authenticated: true });
+  history.replaceState({}, "", "/dashboard/boards");
+  renderApp();
+  await settle();
+  expect(viewsNav()).toBeInTheDocument();
+
+  for (const load of [api.getBoards, api.getSessionAsks, api.getOverview]) load.mockImplementation(() => Promise.reject(loginRequiredError()));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await settle();
+  const field = screen.getByLabelText("MCP token");
+  fireEvent.change(field, { target: { value: "typed" } });
+  const callsBefore = api.getBoards.mock.calls.length;
+  await settle();
+  await settle();
+  expect(screen.getByLabelText("MCP token")).toBe(field);
+  expect(field).toHaveValue("typed");
+  expect(api.getBoards.mock.calls.length).toBe(callsBefore);
 });
 
 it("shows Log out only for an authenticated remote session, and returns to the login view after logging out", async () => {
@@ -1068,4 +1191,76 @@ it("keeps rendering the dashboard when the session request fails", async () => {
   await settle();
   expect(viewsNav()).toBeInTheDocument();
   expect(logOut()).not.toBeInTheDocument();
+});
+
+const oneAsk = {
+  items: [{ id: "s", kind: "reply", session_id: "s1", cwd: "/w", questions: [], message: "Reply?", created_at: "2026-12-28T10:00:00Z", deadline_at: "2026-12-28T11:00:00Z" }],
+};
+
+function stubEvents() {
+  const sources: { onmessage: ((event: { data: string }) => void) | null }[] = [];
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      onopen = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onerror = null;
+      readyState = 1;
+      constructor() {
+        sources.push(this);
+      }
+      close() {}
+    },
+  );
+  return async (kind: string) => {
+    act(() => sources[0].onmessage?.({ data: JSON.stringify({ job_id: "j1", kind }) }));
+    await settle();
+  };
+}
+
+it("shows a waiting ask on the Jobs page in the nav and the title, and drops it when it is answered", async () => {
+  const emit = stubEvents();
+  api.getSessionAsks.mockResolvedValue(oneAsk);
+  history.replaceState({}, "", "/dashboard/jobs");
+  renderApp();
+  await settle();
+
+  const nav = screen.getByRole("navigation", { name: "Views" });
+  expect(within(nav).getAllByText("1")[0]).toHaveTextContent("1 waiting");
+  expect(document.title).toBe("(1) Refract");
+  expect(
+    within(nav)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toEqual(["Overview", "Jobs", "Boards", "Memory"]);
+
+  expect(api.getOverview).toHaveBeenCalledTimes(1);
+  await emit("steps");
+  expect(api.getOverview).toHaveBeenCalledTimes(1);
+  for (const kind of ["queued", "running", "terminal"]) await emit(kind);
+  expect(api.getOverview).toHaveBeenCalledTimes(4);
+
+  api.getSessionAsks.mockResolvedValue({ items: [] });
+  await emit("session_question");
+  expect(nav).not.toHaveTextContent("waiting");
+  expect(document.title).toBe("Refract dashboard");
+});
+
+it("renders every page without a count when the attention request fails", async () => {
+  api.getSessionAsks.mockResolvedValue(oneAsk);
+  api.getOverview.mockRejectedValue(new Error("boom"));
+  for (const [path, heading] of [
+    ["/dashboard/jobs", "Jobs"],
+    ["/dashboard/", "Overview"],
+    ["/dashboard/boards/b1", null],
+  ] as const) {
+    cleanup();
+    queryClient = createTestQueryClient();
+    history.replaceState({}, "", path);
+    renderApp();
+    await settle();
+    if (heading) expect(screen.getByRole("heading", { level: 1, name: heading })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Views" })).not.toHaveTextContent("waiting");
+    expect(document.title).toBe("Refract dashboard");
+  }
 });

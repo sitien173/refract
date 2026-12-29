@@ -20,23 +20,22 @@ function renderList(overrides: Partial<Parameters<typeof BoardList>[0]> = {}) {
 const row = (slug: string) => screen.getByRole("link", { name: slug }).closest("li") as HTMLElement;
 
 describe("BoardList", () => {
-  it("groups boards by project under an h2 Boards heading and opens a board inside the app", () => {
+  it("groups boards by project under an h2 Open boards heading and opens a board inside the app", () => {
     const props = renderList();
-    expect(screen.getByRole("heading", { level: 2, name: "Boards" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Open boards" })).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["/work/api", "/work/web"]);
-    expect(screen.getByRole("region", { name: "Boards" })).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "swarm" });
-    expect(link).toHaveAttribute("href", "/dashboard/boards/b1");
+    expect(screen.getByRole("region", { name: "Open boards" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "swarm" })).not.toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "audit" });
+    expect(link).toHaveAttribute("href", "/dashboard/boards/b3");
     fireEvent.click(link);
-    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/boards/b1");
+    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/boards/b3");
   });
 
   it("shows each board as a compact row with status, current phase, phase progress, and an Open board link", () => {
     const props = renderList();
     expect(within(row("redesign")).getByText("Active")).toBeInTheDocument();
     expect(row("redesign")).toHaveTextContent("Phase 2: Tools · 1 of 3 phases done");
-    expect(within(row("swarm")).getByText("Done")).toBeInTheDocument();
-    expect(row("swarm")).toHaveTextContent("No current phase · 4 of 4 phases done");
     expect(within(row("audit")).getByText("Blocked")).toHaveClass("bg-warning-surface");
     expect(row("audit")).toHaveTextContent("Phase 1");
     expect(row("audit")).not.toHaveTextContent("phases done");
@@ -59,8 +58,23 @@ describe("BoardList", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Boards failed");
   });
 
+  it("says that no board is open when every board is done, and links to the Boards page", () => {
+    const props = renderList({ boards: [boards[1]] });
+    expect(screen.getByText("No open boards.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "swarm" })).not.toBeInTheDocument();
+    const all = screen.getByRole("link", { name: "All boards" });
+    expect(all).toHaveAttribute("href", "/dashboard/boards");
+    fireEvent.click(all);
+    expect(props.onNavigate).toHaveBeenCalledWith("/dashboard/boards");
+  });
+
   it("shows a loading message before the first list arrives", () => {
     renderList({ boards: null, loading: true });
     expect(screen.getByText("Loading boards")).toBeInTheDocument();
+  });
+
+  it("uses one 36 px line for each board from the sm breakpoint", () => {
+    renderList();
+    expect(row("redesign")).toHaveClass("sm:h-9", "sm:flex-row");
   });
 });
