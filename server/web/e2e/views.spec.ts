@@ -142,8 +142,17 @@ test("the shell is a 224 px left sidebar at 1440 px and a top bar at 900 px", as
   await expect(openBoards.getByRole("link", { name: /^e2e-board/ })).toBeVisible();
   expect(await header.boundingBox()).toEqual({ x: 0, y: 0, width: 224, height: 900 });
   expect((await page.getByRole("main").boundingBox())?.x).toBeGreaterThanOrEqual(224);
-  // The sidebar never scrolls sideways, so the quota rows fit inside it.
-  expect(await header.evaluate((el) => [...el.querySelectorAll("*")].every((node) => node.getBoundingClientRect().right <= 224))).toBe(true);
+  // The sidebar never scrolls sideways, so the quota rows and the palette button fit inside it. The fonts differ in
+  // width between systems, so the second pass widens the text.
+  const outside = () =>
+    header.evaluate((el) =>
+      [...el.querySelectorAll("*")]
+        .filter((node) => node.getBoundingClientRect().right > (node.closest("button")?.getBoundingClientRect().right ?? 224))
+        .map((node) => node.textContent),
+    );
+  expect(await outside()).toEqual([]);
+  await page.addStyleTag({ content: "* { letter-spacing: 0.06em; }" });
+  expect(await outside()).toEqual([]);
 
   await page.setViewportSize({ width: 900, height: 900 });
   await expect(openBoards).toBeHidden();

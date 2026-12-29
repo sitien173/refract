@@ -48,9 +48,9 @@ export function Sidebar({ view, attentionCount, boards, quotas, live, remote, on
     <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-6 lg:h-full lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-3 lg:overflow-y-auto lg:px-3">
       <span className="text-sm font-semibold tracking-tight text-foreground lg:order-1 lg:px-3">Refract</span>
       {onOpenPalette && (
-        <Button variant="outline" size="sm" className="lg:order-3 lg:justify-between" onClick={onOpenPalette}>
-          Open command palette
-          <span aria-hidden="true" className="hidden text-xs font-normal text-muted-foreground lg:inline">
+        <Button variant="outline" size="sm" className="lg:order-3 lg:justify-between lg:gap-1 lg:px-2" onClick={onOpenPalette}>
+          <span className="min-w-0 truncate">Open command palette</span>
+          <span aria-hidden="true" className="hidden shrink-0 text-xs font-normal text-muted-foreground lg:inline">
             {SHORTCUT}
           </span>
         </Button>
