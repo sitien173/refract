@@ -48,8 +48,8 @@ These rules apply to you, every worker, and every reviewer.
   `hybrid` (default) or `external`. Read
   [references/executors.md](references/executors.md) for selection, fallback,
   and how each Executor runs a job.
-- **Gate**: a plan runs the full gate. The board key `quality_review` can turn off
-  the quality review, per [references/review.md](references/review.md#disabled-quality-review).
+- **Gate**: a plan runs the full gate. The board key `quality_review` holds the review strategy:
+  `phase`, `big`, `plan`, or `off`, per [references/review-strategies.md](references/review-strategies.md).
 - **Session** is `long-lived` (default), one worker session across the phases, or
   `auto`, where you decide at each job. Read [tool-contract.md](references/tool-contract.md#sessions)
   and [worker-session.md](references/worker-session.md).
@@ -140,7 +140,7 @@ Emit:
 ```text
 # ROUTE
 - Executor: hybrid | external
-- Quality review: on | off
+- Quality review: phase | big | plan | off
 - Sequence: worker -> review
 - Implement Profile: <name | default>
 - Review Profile: <name | default>
@@ -211,10 +211,12 @@ recovery is yours, through checkpoints.
 
 After the validated candidate exists, run
 [references/review.md](references/review.md): specification review, then
-independent quality review, then the bounded review-fix loop. Pass
-`Review Reasoning` as `submit(reasoning=...)` for quality review jobs, and
-`Implement Reasoning` for `FIX:` jobs; `default` sends no override. With `quality_review` `off`,
-skip the quality review.
+independent quality review, then the bounded review-fix loop.
+[executors.md](references/executors.md#fallback) names the reviewer, and
+[references/host-review.md](references/host-review.md) runs `/code-review`. Pass
+`Review Reasoning` as `submit(reasoning=...)` for `review` jobs, and
+`Implement Reasoning` for `FIX:` jobs; `default` sends no override. Skip the quality review of a phase
+that the review strategy does not review.
 
 Derive each status by the first matching rule:
 

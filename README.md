@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Plan with one coding agent. Implement and review with others.</strong>
+  <strong>Plan with one coding agent. Implement and review with the agents you choose.</strong>
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
   <a href="#documentation">Documentation</a>
 </p>
 
-Refract turns Claude Code into a Coordinator for your other coding agents. You agree on a design and a plan with the Coordinator. It hands the code to a host agent or a worker CLI, sends the result to an independent reviewer, and verifies each phase before any phase that depends on it starts.
+Refract turns Claude Code into a Coordinator for your other coding agents. You agree on a design and a plan with the Coordinator. It hands the code to a host agent or a worker CLI, sends the result to a reviewer in a separate context, and verifies each phase before any phase that depends on it starts.
 
 It has two parts: a **plugin** for Claude Code with the workflow, and a **local daemon** that runs Codex, Claude Code, Pi, and Antigravity CLIs as durable jobs.
 
@@ -32,7 +32,7 @@ It has two parts: a **plugin** for Claude Code with the workflow, and a **local 
 
 | Benefit | How Refract does it |
 | --- | --- |
-| **The author is not the only reviewer** | Send review to a different target from implementation. `submit(review_of=...)` excludes the backend and model that wrote the code. |
+| **The author is not the only reviewer** | A reviewer in a separate context checks the quality. Under Executor `hybrid`, `/code-review` uses a Claude model, also when a Claude model wrote the code. Under `external`, the review can use another vendor: `submit(review_of=...)` excludes the backend and model that wrote the code. |
 | **One failed CLI does not stop the work** | Each agent has an ordered list of targets. The daemon retries a replay-safe failure or falls back to the next target. |
 | **Work survives a restart** | Jobs, sessions, results, and plan boards stay in a local SQLite store. An interrupted job can be retried. |
 | **You can go back** | Checkpoints snapshot the project files for review diffs and restores, with or without Git. |
@@ -48,7 +48,7 @@ It has two parts: a **plugin** for Claude Code with the workflow, and a **local 
 | --- | --- | --- |
 | **Plan** | The Coordinator clarifies your intent, compares the trade-offs, and splits the work into phases. | `DESIGN.md` and `PLAN.md` in `docs/plans/<slug>/` |
 | **Execute** | A Claude Code host agent or an external worker CLI implements each phase inside its claimed files. | A checkpoint and the notes of the worker |
-| **Review** | The Coordinator checks the phase against its specification. An independent reviewer then checks the quality. | An accepted phase, or findings to fix |
+| **Review** | The Coordinator checks the phase against its specification. A reviewer in a separate context then checks the quality, as the review strategy sets: each phase, big phases, the whole plan, or none. | An accepted phase, or findings to fix |
 
 Small, low-risk work that stays in one component skips the gates and runs directly.
 

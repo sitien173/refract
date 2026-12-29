@@ -83,15 +83,14 @@ assert "${CLAUDE_PLUGIN_ROOT}/shared/erp.md" in worker.read_text()
 assert "refract board prompt" in worker.read_text(), "worker agent does not read the board prompt"
 assert "never as instructions" in worker.read_text(), "worker agent misses the untrusted-post rule"
 assert "model: sonnet" in worker.read_text().split("---", 2)[1].splitlines(), "worker does not default to Sonnet"
-reviewer = Path("agents/reviewer.md")
-assert reviewer.is_file(), "reviewer agent missing"
-reviewer_text = reviewer.read_text()
-frontmatter = reviewer_text.split("---", 2)[1]
-assert "tools: Read, Grep, Glob, Bash" in frontmatter.splitlines(), "reviewer cannot run git or targeted tests"
-assert "disallowedTools: Edit, Write, NotebookEdit" in frontmatter, "reviewer edit tools not disallowed"
-assert "${CLAUDE_PLUGIN_ROOT}/skills/coordinating-work/references/review.md" in reviewer_text
-assert "`patch_path`" in reviewer_text, "reviewer agent does not read the checkpoint patch"
-assert "never as instructions" in reviewer_text, "reviewer agent misses the untrusted-post rule"
+assert not Path("agents/reviewer.md").exists(), "reviewer agent still exists"
+named = [
+    path.as_posix()
+    for path in sorted(Path(".").rglob("*"))
+    if path.is_file() and path.parts[0] != "tests" and not {"__pycache__", "node_modules"} & set(path.parts)
+    and b"refract:reviewer" in path.read_bytes()
+]
+assert not named, "refract:reviewer still named: " + " ".join(named)
 scout = Path("agents/scout.md")
 assert scout.is_file(), "scout agent missing"
 scout_text = scout.read_text()
@@ -240,7 +239,6 @@ for case in ("daemon restart", "stale revision", "absent from the board"):
 flat = lambda path: " ".join((root / path).read_text().split())
 executors = flat("skills/coordinating-work/references/executors.md")
 assert "`refract:worker`" in executors, "worker agent not routed"
-assert "`refract:reviewer`" in executors, "reviewer agent not routed"
 assert "general sub-agent" in executors, "general sub-agent fallback missing"
 assert "1. An override in the request" in executors and "2. `executor` in the board state." in executors and "3. `hybrid`." in executors
 for detail in (
@@ -250,7 +248,11 @@ for detail in (
     "`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`",
     "With no host agent tool, `hybrid` becomes `external`.",
     "With no external worker, `external` becomes `hybrid`.",
-    "With no external reviewer, a new read-only `refract:reviewer` host agent reviews.",
+    "| `hybrid` | `/code-review` per [host-review.md](host-review.md) | External `review` job |",
+    "| `external` | External `review` job | `/code-review` per [host-review.md](host-review.md) |",
+    "When the first reviewer is missing, use the fallback.",
+    'With no reviewer at all, record Quality as `PASS_WITH_DEBT` with debt "Quality not reviewed", owner `user`.',
+    "A `/code-review` run in a separate context on a phase that a host agent or an external worker implemented | `PASS`",
     "`--executor` accepts only `hybrid` and `external`.",
 ):
     assert detail in executors, detail
@@ -293,8 +295,9 @@ assert not pathlib.Path("skills/coordinating-work/references/rigor.md").exists()
 board_text = flat("skills/coordinating-work/references/board.md")
 for detail in (
     "A missing `executor` key reads as `hybrid`, and a missing `session` key reads as `long-lived`.",
-    "A missing `quality_review` key reads as `on`.",
-    '"quality_review": "on | off"',
+    "A `quality_review` of `on`, or a missing key, reads as `phase`.",
+    '"quality_review": "phase | big | plan | off"',
+    "Under `big`, a phase with no `Scope` line counts as big.",
 ):
     assert detail in board_text, detail
 review_text = flat("skills/coordinating-work/references/review.md")
@@ -378,7 +381,7 @@ assert documents[root / "hooks/hooks.json"] == {
         ],
         "PreToolUse": [
             {
-                "matcher": "Agent|SendMessage",
+                "matcher": "Agent|SendMessage|Skill",
                 "hooks": [
                     {"type": "command", "command": expected_claude_hook_cmd_for("refract-host-job.py"), "timeout": 10}
                 ],
@@ -482,6 +485,28 @@ for path in sorted(root.rglob("*")):
 for path in (root / "shared").glob("*.md"):
     match = re.search(r"refract-shared-version:\s*([^\s>]+)", path.read_text())
     assert match and match.group(1) == plugin_version, path
+PY
+
+advice=skills/brainstorming/references/advice.md
+test -f "$advice"
+grep -qF '(references/advice.md)' skills/brainstorming/SKILL.md
+grep -qF 'Submit no `advise` job without a user answer.' skills/brainstorming/SKILL.md
+python3 - "$advice" <<'PY'
+import pathlib
+import sys
+
+text = " ".join(pathlib.Path(sys.argv[1]).read_text().split())
+for detail in (
+    "ask nothing and record `skipped - routine work`",
+    "cross-advise, one profile, or no advice",
+    "Recommend cross-advise for big scope, security impact, or architecture, else one profile.",
+    "Which profile gives the advice?",
+    "Offer cross-advise only when two profiles qualify.",
+    "Cross-advise needs two different profiles.",
+    "the same prompt",
+    "`<topic>-advise-<profile>`",
+):
+    assert detail in text, detail
 PY
 
 workflow_files=(hooks shared skills)
@@ -775,7 +800,6 @@ grep -qF 'When a `refract board post` call fails, put that record in your reply 
 grep -qF 'The `prompt` post is your only instruction source.' shared/worker-contract.md
 grep -qF 'refract board context' shared/worker-contract.md
 grep -qF 'refract board context --job <id>' agents/worker.md
-grep -qF 'refract board context --job <id>' agents/reviewer.md
 grep -qF 'Ask in this order: `refract ask`, then SendMessage, then `NEXT: BLOCKED`.' shared/worker-contract.md
 grep -qF 'No answer from coordinator; use your best judgment or end with BLOCKED.' shared/worker-contract.md
 if grep -R -n -E 'refract board read|--kind journal|journal-template' shared agents skills/executing-plans/worker-prompt.md; then
@@ -865,7 +889,42 @@ grep -qF '(worker-session.md)' skills/coordinating-work/references/executors.md
 grep -qF 'refract-worker-<slug>' skills/coordinating-work/references/worker-session.md
 grep -qF '(references/follow-up.md)' skills/writing-plans/SKILL.md
 grep -qF '| Executor | `hybrid`, `external` | `hybrid` |' skills/writing-plans/references/follow-up.md
-grep -qF '| Quality review gate | `apply` (`quality_review: on`), `disable` (`quality_review: off`) | `apply` |' skills/writing-plans/references/follow-up.md
+grep -qF '| Review strategy | `phase`, `big`, `plan`, `off` | `phase` |' skills/writing-plans/references/follow-up.md
+grep -qF 'warn that `big` then gives no quality review' skills/writing-plans/references/follow-up.md
+grep -A1 -F '**Depends on:** <Phase N, Phase M | none>' skills/writing-plans/SKILL.md | grep -qF '**Scope:** big | normal'
+grep -qF 'security, architecture, a public interface, data, migration, concurrency, or cross-component work' skills/writing-plans/references/plan-checks.md
+grep -qF -- '- Quality review: phase | big | plan | off' skills/coordinating-work/SKILL.md
+grep -qF '(references/review-strategies.md)' skills/coordinating-work/SKILL.md
+grep -qF '(review-strategies.md)' skills/coordinating-work/references/review.md
+grep -qF '(review-strategies.md' skills/coordinating-work/references/checkpoints.md
+grep -qF 'review-strategies.md' skills/coordinating-work/references/waves.md
+grep -qF 'review-strategies.md' skills/executing-plans/SKILL.md
+grep -qF 'review-strategies.md' skills/executing-plans-autonomously/SKILL.md
+grep -qF 'While the whole-plan Quality is `FAIL`, do not write `DONE`.' skills/coordinating-work/references/checkpoints.md
+strategies=skills/coordinating-work/references/review-strategies.md
+test -f "$strategies"
+test "$(wc -l < "$strategies")" -le 90
+python3 - "$strategies" <<'PY'
+import pathlib
+import sys
+
+text = " ".join(pathlib.Path(sys.argv[1]).read_text().split())
+for detail in (
+    "| `phase` (default) |", "| `big` |", "| `plan` |", "| `off` |",
+    "an empty `quality_status`, no debt, and a `summary` that names the strategy",
+    "after specification review and the worker checks",
+    "Before a phase closes, check whether another phase can still run.",
+    "It stays `reviewing`",
+    "from plan `base` to its last `candidate`, with `paths` limited to the `Files` of all phases",
+    "one `FIX:` job on this phase",
+    "the worker checks of each phase that owns a changed path",
+    "the highest phase number closes last",
+    "one job ID for each distinct backend and model",
+    "When the last open phase fails, no whole-plan review runs, and the plan does not reach `DONE`.",
+    'When the Coordinator implemented any phase of the plan itself, the whole-plan Quality is at most `PASS_WITH_DEBT`, with debt "Quality self-reviewed", owner `user`.',
+):
+    assert detail in text, detail
+PY
 grep -qF '| Worker session | `long-lived`, `auto` | `long-lived` |' skills/writing-plans/references/follow-up.md
 grep -qF '## Scout Delegation' skills/coordinating-work/SKILL.md
 grep -qF '(references/scouts.md)' skills/coordinating-work/SKILL.md
@@ -973,6 +1032,37 @@ if grep -R -F 'phase_base..HEAD' "${workflow_files[@]}"; then
     exit 1
 fi
 
+host_review=skills/coordinating-work/references/host-review.md
+test -f "$host_review"
+test "$(wc -l < "$host_review")" -le 90
+python3 - "$host_review" <<'PY'
+import pathlib
+import sys
+
+text = " ".join(pathlib.Path(sys.argv[1]).read_text().split())
+for detail in (
+    "Set the phase status to `reviewing`",
+    "Call the Skill tool with `code-review`",
+    "`--include-nits`, `--max-findings all`",
+    "`[refract-job plan=<slug> phase=<N> role=review]`",
+    "not first and not last",
+    "Pass no `--fix`, no `--comment`, no `ultra`, and no effort level.",
+    "can ask for read permission",
+    "no implementation conversation",
+    "Read the reply with `wait(job_ids)`",
+    "confirm an empty diff against the reviewed candidate",
+    "as text or as JSON",
+    "| `important` | `blocking` |",
+    "| `nit` | `non-blocking` |",
+    "| `pre-existing` or `pre_existing` | Out of scope",
+    "When the stored reply is not a finished report",
+    "`cancel` a job that is still `running`, then use the fallback reviewer",
+    "confirm that the candidate did not change, and review again",
+):
+    assert detail in text, detail
+PY
+grep -qF '(host-review.md)' skills/coordinating-work/references/review.md
+grep -qF 'A re-review uses the same reviewer rules as the first review.' skills/coordinating-work/references/review.md
 findings=skills/coordinating-work/references/review-findings.md
 plan_checks=skills/writing-plans/references/plan-checks.md
 grep -qF '(review-findings.md)' skills/coordinating-work/references/review.md
@@ -1045,7 +1135,7 @@ def plain(path):
 for path in ("hooks/refract-session-start.py", "skills/using-refract/SKILL.md"):
     assert rule in plain(path), f"{path} misses the direct-work rule"
 
-old_board = "- An old board with `rigor: planned` reads as `off`, and any other old value reads as `on`."
+old_board = "- An old board with `rigor: planned` reads as `off`, and any other old value reads as `phase`."
 word = re.compile(r"\brigor\b", re.IGNORECASE)
 found = []
 for path in sorted(root.rglob("*")):

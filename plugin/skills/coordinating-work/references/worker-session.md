@@ -36,5 +36,5 @@ Under both modes, launch a new host agent when one of these applies, and record 
 - The job runs in a multi-phase wave. One agent runs one job at a time, so continue the plan worker for the first wave
   phase only.
 
-Later jobs continue the newest worker. Review and advise host agents are new for each review, so that no reviewer holds
+Later jobs continue the newest worker. Each `/code-review` run starts in a new context, so that no reviewer holds
 the implementation conversation.

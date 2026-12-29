@@ -20,6 +20,12 @@ types, and the return type. A phase that uses an interface from another phase
 lists that phase in `Depends on:`. The phase prompt copies the field to its
 `Interfaces` line.
 
+## Scope
+
+Mark each phase `**Scope:** big` or `**Scope:** normal`. A phase is big when its work concerns any of these:
+security, architecture, a public interface, data, migration, concurrency, or cross-component work.
+The user confirms the marks with the plan.
+
 ## Self-review
 
 Read the draft against `DESIGN.md` once:

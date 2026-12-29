@@ -7,10 +7,10 @@ so, to host jobs.
 
 ## Values
 
-| Executor | Implement | Review and advise |
+| Executor | Implement | Advise |
 |---|---|---|
-| `hybrid` (default) | Host agent: a teammate when Agent Teams is available, else a sub-agent | External Refract job (`review`, `advise`) |
-| `external` | External Refract job (`worker`) | External Refract job (`review`, `advise`) |
+| `hybrid` (default) | Host agent: a teammate when Agent Teams is available, else a sub-agent | External Refract job (`advise`) |
+| `external` | External Refract job (`worker`) | External Refract job (`advise`) |
 
 A host agent is a `refract:worker` agent that you launch with the Agent tool: a teammate or a sub-agent.
 
@@ -37,15 +37,22 @@ host job must be cancelled first.
 
 ## Fallback
 
-An external worker or reviewer is missing when no listed profile maps its agent.
+| Executor | First reviewer | Fallback |
+|---|---|---|
+| `hybrid` | `/code-review` per [host-review.md](host-review.md) | External `review` job |
+| `external` | External `review` job | `/code-review` per [host-review.md](host-review.md) |
+
+An external worker, reviewer, or adviser is missing when no listed profile maps its agent. `/code-review` is
+missing as [host-review.md](host-review.md#failures) says.
 
 - With no host agent tool, `hybrid` becomes `external`.
 - With no external worker, `external` becomes `hybrid`.
-- With no external reviewer, a new read-only `refract:reviewer` host agent reviews.
+- When the first reviewer is missing, use the fallback.
+- With no reviewer at all, record Quality as `PASS_WITH_DEBT` with debt "Quality not reviewed", owner `user`.
+- With no external adviser, continue without advice and record the reason.
 
-The same rules apply to advise work. When the daemon is down, no Executor helps:
-stop Execute and Review and report "Start `refract serve`". When the host has no
-agent tool and no external worker exists, stop Execute and report both.
+When the daemon is down, no Executor helps: stop Execute and Review and report "Start `refract serve`".
+When the host has no agent tool and no external worker exists, stop Execute and report both.
 
 - `executing-plans` and other interactive skills ask the user once, then
   continue with the answer.
@@ -59,20 +66,19 @@ Planning continues while an Executor is unavailable.
 **`external`.** Follow [tool-contract.md](tool-contract.md) and the Coordinator
 gates unchanged.
 
-**`hybrid`.** Implement with a host agent, and review and advise as `external`. Each host agent runs as a host job, a Refract job record that
-the plugin hooks open and close. It shows live steps on the dashboard and counts for
-`review_of`.
+**`hybrid`.** Implement with a host agent, review per [host-review.md](host-review.md), and advise as `external`.
+Each host agent and each `/code-review` run is a host job, a Refract job record that the plugin hooks open and close.
+It shows on the dashboard and counts for `review_of`.
 
 1. Write the marker line `[refract-job plan=<slug> phase=<N> role=worker]` on its own line, at the start of
-   the line, in the launch prompt or in the `SendMessage` text. Use `role=review` for a review or advise host
-   agent. Write one marker in each call, and send no marker in a broadcast. The hook opens the job, replaces the
+   the line, in the launch prompt or in the `SendMessage` text. Only [host-review.md](host-review.md) uses
+   `role=review`. Write one marker in each call, and send no marker in a broadcast. The hook opens the job, replaces the
    marker with `Refract job ID: <id>`, and leaves the permission decision to the user's rules. It denies the call
    when the job does not open.
 2. Launch `refract:worker` for implement work. With Agent Teams, pass `name`
    (`refract-worker-<slug>`) on the Agent call, so the host agent is a teammate.
    Without it, pass no name: the host agent is a sub-agent, and you continue it
-   by its agent ID with `SendMessage`. Launch `refract:reviewer` only when no
-   external reviewer exists. When a plugin agent is unavailable, launch a
+   by its agent ID with `SendMessage`. When a plugin agent is unavailable, launch a
    general sub-agent with the same prompt. The implement prompt is the Host
    Envelope in `worker-prompt.md`. It does not hold the phase
    request: the host agent reads it with `refract board prompt --job <id>`.
@@ -80,13 +86,10 @@ the plugin hooks open and close. It shows live steps on the dashboard and counts
    [worker-session.md](worker-session.md) says when to continue a worker and
    when to launch a new one.
 3. Get the job ID from `list(path)` or from the phase row. The server writes
-   `impl_job`, `fix_jobs`, or `review_job` when the job opens, so read the board again before the next write:
+   `impl_job` or `fix_jobs` when the job opens, so read the board again before the next write:
    it needs the new revision. When the host denies the launch after the job opened, `cancel` the job.
-4. Tell a review or advise host agent that it is read-only. Give a review
-   host agent only the `patch_path`, FILES MODIFIED, criteria, and check results,
-   never the implementation conversation. A review host agent posts nothing.
-5. Read the reply with `wait(job_ids)`. A teammate message arrives only when your turn ends, so do not wait for it.
-   The hook closes the job as `succeeded` when the reply holds an ERP block or a review block. Post no copy of
+4. Read the reply with `wait(job_ids)`. A teammate message arrives only when your turn ends, so do not wait for it.
+   The hook closes the job as `succeeded` when the reply holds an ERP block. Post no copy of
    its notes or reply: the worker posts its own `note` posts, and the
    server writes the reply as the `result` post of a `succeeded` job.
 - Keep secrets out of the prompt, as for a Refract job.
@@ -95,8 +98,8 @@ the plugin hooks open and close. It shows live steps on the dashboard and counts
   [SKILL.md](../SKILL.md#gate-2-execute). A question by SendMessage arrives as a
   message. When the host agent returns `BLOCKED`, the Gate 2 bounds apply, and a
   resumed or `FIX:` host agent gets a new marked call.
-- **A reply with no block.** When the host agent ended and its job is still `running`, the reply had no ERP or
-  review block. `cancel` the job, then send one marked message that asks for the ERP block.
+- **A reply with no block.** When the host agent ended and its job is still `running`, the reply had no ERP
+  block. `cancel` the job, then send one marked message that asks for the ERP block.
 - **Cancel.** `cancel` closes a host job as `cancelled`. Then stop the host agent in the host.
   `submit(from_job=<host job>)` returns `invalid_request`; send a new marked call.
 - **Lease.** A host job lease ends `[daemon] host_job_lease_s` (default 3600 s) after the last `refract` call
@@ -113,7 +116,7 @@ the plugin hooks open and close. It shows live steps on the dashboard and counts
   and inspect its local effects with a `candidate` capture. Then launch one new host agent once,
   with a new marker. After that, report the failure.
 
-A host agent launch counts as a submission for the source freeze.
+A host agent launch and a `/code-review` call each count as a submission for the source freeze.
 
 ## Review independence
 
@@ -121,7 +124,7 @@ A host agent launch counts as a submission for the source freeze.
 |---|---|
 | Refract `review` job | `PASS` |
 | Refract `review` job on the worker's backend and model | `PASS_WITH_DEBT`, debt "Quality reviewed by the worker's model", owner `user` |
-| New `refract:reviewer` host agent without the implementation context | `PASS` |
+| A `/code-review` run in a separate context on a phase that a host agent or an external worker implemented | `PASS` |
 | The Coordinator, on a phase that it implemented itself | `PASS_WITH_DEBT`, debt "Quality self-reviewed", owner `user` |
 
 ## Resume
@@ -130,11 +133,12 @@ A host agent launch counts as a submission for the source freeze.
 |---|---|
 | `external` | The Coordinator resume table |
 | `hybrid` implement | The Coordinator resume table. A host job that is still `running` belongs to a session that ended: confirm the host agent stopped, `cancel` the job, capture a `candidate`, and continue from the table. |
-| `hybrid` review | The resume table for Refract review jobs |
+| `/code-review` review | [host-review.md](host-review.md#failures) |
+| Refract `review` job | The resume table for Refract review jobs |
 
 ## Waves
 
 | Executor | Wave behavior |
 |---|---|
 | `external` | [waves.md](waves.md) unchanged |
-| `hybrid` | Send one marked call for each wave phase. Continue the plan worker for the first wave phase, and launch one new host agent for each other wave phase on the project directory, each with its own claims and the wave worker rules in its `prompt` post. Skip the round-robin `timeout_s=60` wait, because the host reports completion. Read each reply with `wait`. The barrier and attribution apply unchanged. Review serially through Refract per [waves.md](waves.md). |
+| `hybrid` | Send one marked call for each wave phase. Continue the plan worker for the first wave phase, and launch one new host agent for each other wave phase on the project directory, each with its own claims and the wave worker rules in its `prompt` post. Skip the round-robin `timeout_s=60` wait, because the host reports completion. Read each reply with `wait`. The barrier and attribution apply unchanged. Review serially per [waves.md](waves.md), with the reviewers of [Fallback](#fallback). |

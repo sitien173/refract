@@ -3,6 +3,12 @@
 ## Unreleased
 
 - Rewrite `README.md` with new illustrations, a dashboard screenshot, and a shorter quick start. The illustrations replace the diagrams in `docs/diagrams`, which are removed.
+- The `refract:reviewer` sub-agent is removed. Reviews now run as `/code-review` or as a Refract `review` job.
+- Under Executor `hybrid`, the quality review now runs `/code-review` as a host job, so you see it on the dashboard. It uses a Claude model, also when a Claude model wrote the code. Executor `external` uses a Refract `review` job, which can use another vendor. Each is the fallback of the other.
+- After a plan, you choose a review strategy: `phase` (each phase, the default), `big` (phases marked `**Scope:** big`), `plan` (the whole plan once), or `off`. A board with `quality_review` `on` reads as `phase`.
+- Brainstorming now asks you before it runs an adviser. You choose cross-advise with two profiles, one profile, or no advice.
+- `list` returns `profiles.agents`, the agent names of each profile. When the response is near its size limit, `list` leaves out the oldest recent jobs to make room for it. Update both the server and the plugin to use it.
+- On Windows, a daemon that starts while another process closes the database no longer keeps a read-only connection, on which every write failed.
 
 ## 5.0.11 - 2026-12-29
 

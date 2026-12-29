@@ -52,7 +52,7 @@ test('agents map to their station and gate, and other agents go to general', () 
   for (const name of ['refract-worker-x', 'refract-worker-review-page-2', 'worker-subagent']) {
     expect(stationsOf(name)).toEqual({ agent: 'worker', gate: 'execute' });
   }
-  for (const name of ['review-subagent', 'refract-reviewer-x']) expect(stationsOf(name)).toEqual({ agent: 'review', gate: 'verify' });
+  for (const name of ['review-subagent', 'refract-reviewer-x', 'code-review']) expect(stationsOf(name)).toEqual({ agent: 'review', gate: 'verify' });
   expect(stationsOf('example-mate')).toEqual({ agent: 'general', gate: undefined });
 });
 

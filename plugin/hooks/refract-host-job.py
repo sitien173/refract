@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""PreToolUse (Agent, SendMessage) and SubagentStop hook: put a host agent on the plan board.
+"""PreToolUse (Agent, SendMessage, Skill) and SubagentStop hook: put a host agent on the plan board.
 
 A launch prompt or a message with the line `[refract-job plan=<slug> phase=<N> role=worker|review]`
 opens a host job, and the line becomes `Refract job ID: <id>`. The final reply of the agent closes
-the job. The hook approves nothing, prints no token, and always exits 0.
+the job, if it holds a report block.
+
+A marker line in the arguments of a `code-review` Skill call opens a `review` job, and the line becomes
+`Refract job ID: <id> (code-review)`. Claude Code joins the arguments into the first user entry of the
+forked agent, so any non-empty final reply of that agent closes the job.
+The hook approves nothing, prints no token, and always exits 0.
 """
 
 import ipaddress
@@ -23,6 +28,8 @@ CUT_NOTE = "\n[The hook cut this reply to fit the size limit.]"
 FORMAT = "[refract-job plan=<slug> phase=<N> role=worker|review]"
 MARKER = re.compile(r"\[refract-job plan=([a-z0-9][a-z0-9-]*) phase=([1-9][0-9]{0,3}) role=(worker|review)\]")
 JOB_LINE = re.compile(r"^[ \t]*Refract job ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t\r]*$", re.M)
+# /code-review joins its arguments into one line, so this form counts anywhere in the first user entry.
+REVIEW_JOB = re.compile(r"Refract job ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) \(code-review\)")
 TEAMMATE_ID = re.compile(r"a(.+)-[0-9a-f]{16}")
 START_HINT = "Refract did not open the host job, because the daemon is not reachable. Start `refract serve`."
 
@@ -79,6 +86,8 @@ def find_marker(text):
 
 
 def agent_name(event, tool_input, role):
+    if event["tool_name"] == "Skill":
+        return "code-review"
     fallback = f"{role}-subagent"
     if event["tool_name"] == "Agent":
         return tool_input.get("name") or fallback
@@ -108,20 +117,27 @@ def open_job(body):
 
 def pre_tool_use(event):
     """Return the hook output of a marked call, or None."""
-    field = {"Agent": "prompt", "SendMessage": "message"}.get(event.get("tool_name"))
+    field = {"Agent": "prompt", "SendMessage": "message", "Skill": "args"}.get(event.get("tool_name"))
     if event.get("agent_id") or not field:
         return None
     tool_input = event["tool_input"]
+    if event["tool_name"] == "Skill" and tool_input.get("skill") != "code-review":
+        return None
     text = tool_input.get(field)
     if not isinstance(text, str):
         return None
     marker = find_marker(text)
     if not marker:
+        # Without this, a marker inside a line starts a review with no job.
+        if event["tool_name"] == "Skill" and MARKER.search(text):
+            raise Refused(f"Put the Refract marker on its own line. Format: {FORMAT}")
         return None
     lines, index, match = marker
     if event["tool_name"] == "SendMessage" and tool_input.get("to") == "*":
         raise Refused(f"A broadcast cannot carry a Refract marker. Send one message to each agent. Format: {FORMAT}")
     plan, phase, role = match.group(1), int(match.group(2)), match.group(3)
+    if event["tool_name"] == "Skill" and role != "review":
+        raise Refused("A /code-review call takes a Refract marker with role=review only.")
     job_id = open_job({
         "path": event.get("cwd", ""),
         "plan": plan,
@@ -133,7 +149,8 @@ def pre_tool_use(event):
         "session_id": event.get("session_id", ""),
         "transcript_path": event.get("transcript_path", ""),
     })
-    lines[index] = f"Refract job ID: {job_id}"
+    suffix = " (code-review)" if event["tool_name"] == "Skill" else ""
+    lines[index] = f"Refract job ID: {job_id}{suffix}"
     updated = dict(tool_input)
     updated[field] = "\n".join(lines)
     # SendMessage repeats its text in `content`.
@@ -165,6 +182,11 @@ def prompt_text(entry):
         return None
     if entry.get("isCompactSummary") or (entry.get("isMeta") and not entry.get("origin")):
         return None
+    return entry_text(entry)
+
+
+def entry_text(entry):
+    """The text of a user entry. None for a tool result."""
     content = (entry.get("message") or {}).get("content")
     if isinstance(content, str):
         return content
@@ -174,16 +196,27 @@ def prompt_text(entry):
 
 
 def read_transcript(path):
-    """Return the last job ID, the report of a closing SubagentHandback call, and the last model."""
+    """Return the last job ID, whether it is a /code-review job, the closing SubagentHandback report, and the last model."""
     job_id = handback = model = None
+    review = False
+    first = True
     for entry in entries(path):
         if entry["type"] == "user":
+            if first:
+                first = False
+                # Only /code-review itself marks this entry `isMeta` with no origin. The prompt of a sub-agent that it
+                # starts can quote the ID and does not count. Two different IDs mean quoted text, so neither counts.
+                meta = entry.get("isMeta") and not entry.get("origin")
+                found = set(REVIEW_JOB.findall(entry_text(entry) or "")) if meta else ()
+                if len(found) == 1:
+                    job_id, review = found.pop(), True
+                    continue
             text = prompt_text(entry)
             if text is None:
                 continue
             handback = None
             if found := JOB_LINE.findall(text):
-                job_id = found[-1]
+                job_id, review = found[-1], False
             continue
         message = entry.get("message") or {}
         if message.get("model") not in (None, "<synthetic>"):
@@ -193,7 +226,7 @@ def read_transcript(path):
             if block.get("type") == "tool_use":
                 report = (block.get("input") or {}).get("message")
                 handback = report if block.get("name") == "SubagentHandback" else None
-    return job_id, handback, model
+    return job_id, review, handback, model
 
 
 def has_report(reply):
@@ -218,9 +251,12 @@ def fit(body):
 
 
 def subagent_stop(event):
-    job_id, handback, model = read_transcript(event["agent_transcript_path"])
+    job_id, review, handback, model = read_transcript(event["agent_transcript_path"])
     reply = handback if isinstance(handback, str) else event.get("last_assistant_message")
-    if not job_id or not isinstance(reply, str) or not has_report(reply):
+    if not job_id or not isinstance(reply, str):
+        return
+    # The report format of /code-review changes with its effort level, so any text counts.
+    if not (reply.strip() if review else has_report(reply)):
         return
     body = {"job_id": job_id, "state": "succeeded", "result": reply, "model": model or event.get("model") or ""}
     # A closed or cancelled job answers invalid_state. The caller ignores each failure.

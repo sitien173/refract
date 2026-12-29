@@ -33,12 +33,12 @@ Each step ends on its stated completion criterion.
 2. **Clarify.** Resolve purpose, users, constraints, preserved invariants,
    non-goals, success criteria, and risks. Done when each has a user-confirmed
    answer or an explicit `n/a`.
-3. **Consult.** For non-trivial design, run one focused `advise` job
-   per [executors.md](../coordinating-work/references/executors.md#fallback). Non-trivial means any of: a new
+3. **Consult.** For non-trivial design, ask the user about advice per [advice.md](references/advice.md).
+   Submit no `advise` job without a user answer. Non-trivial means any of: a new
    component, a cross-component change, a data or API contract change, a
-   security impact, or two defensible approaches. Skip it for fully specified,
-   low-risk routine work. When consultation is unavailable or fails, continue
-   and record the reason in the design.
+   security impact, or two defensible approaches. For fully specified,
+   low-risk routine work, ask nothing and record `skipped - routine work`. When consultation is
+   unavailable or fails, continue and record the reason in the design.
 4. **Approaches.** Present two or three viable approaches with trade-offs and a
    recommendation. Where consultation conflicts with the user or repository
    code, show the discrepancy. Done when the user selects one.
