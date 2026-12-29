@@ -246,10 +246,13 @@ def replay(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]
     return {step.name: json.loads(json.dumps(step_document(step))) for step in steps}
 
 
+# One xdist group: the replay is slow, and each worker that gets one of these tests runs it again.
+@pytest.mark.xdist_group("golden_replay")
 def test_the_replay_makes_the_saved_calls_in_order(replay: dict[str, dict[str, Any]]) -> None:
     assert list(replay) == list(SAVED)
 
 
+@pytest.mark.xdist_group("golden_replay")
 @pytest.mark.parametrize("name", list(SAVED))
 def test_the_response_matches_the_saved_response(replay: dict[str, dict[str, Any]], name: str) -> None:
     assert name in replay, f"The scenario made no call {name}."

@@ -265,12 +265,18 @@ docs/       images and design plans
 ```
 
 ```bash
+# Check after an edit: about 30 s after the first build
+bash scripts/run_test_gates.sh fast
+
+# Every offline check: about 11 min
+bash scripts/run_test_gates.sh broad
+
 # Rust server
 cargo build --manifest-path server-rs/Cargo.toml
 cargo test --manifest-path server-rs/Cargo.toml
 
 # Black-box and repository tests, after cargo build
-(cd server && uv sync --all-extras && uv run pytest)
+(cd server && uv sync --all-extras && uv run pytest -n auto -q)
 
 # Plugin contract tests
 plugin/tests/run.sh

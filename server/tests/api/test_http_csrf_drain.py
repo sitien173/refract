@@ -11,7 +11,7 @@ from tests.contract import conftest as contract_conftest
 from tests.contract.conftest import ContractDaemon
 
 # Registers the black-box daemon fixture of the contract tests for this module.
-daemon = contract_conftest.daemon
+daemon = contract_conftest.workerless_daemon
 
 
 def _raw_cancel_headers(port: int, content_length: int) -> bytes:

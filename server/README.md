@@ -646,8 +646,21 @@ The server is in [`server-rs/`](../server-rs). This directory has the dashboard 
 ```bash
 cargo build --manifest-path ../server-rs/Cargo.toml
 uv sync --all-extras
-uv run pytest
+uv run pytest -n auto -q
 ```
+
+`scripts/run_test_gates.sh` runs the offline checks in layers. From the repository root, run `bash scripts/run_test_gates.sh <gate>`. Run `fast` after an edit, then the gate of the part that you changed. Run `broad` before a push. No gate has a known failure. The times are from Windows 11 with 8 logical processors on 2026-12-29, after the first build.
+
+| Gate | Contents | Time (s) |
+| --- | --- | --- |
+| `fast` | Rust `config`, `api::mcp`, and `store` tests, four Python test files, and the plugin TypeScript tests when `claude` is on PATH | 30 |
+| `rust` | All of `cargo test` | 100 |
+| `python` | `uv run pytest -n auto -q -rs` | 389 |
+| `web` | Dashboard type check, Biome, Vitest, and bundle check | 104 |
+| `plugin` | `plugin/tests/run.sh` | 71 |
+| `broad` | `rust`, `python`, `web`, and `plugin` | 664 |
+
+A test module that runs no worker uses the `workerless_daemon` fixture of `tests/contract/conftest.py`. On Windows that daemon starts without the fake CLIs, which saves the PowerShell start of each one.
 
 Tests that call real worker CLIs are marked `live` and skipped by default. Run them with `uv run pytest -m live`.
 
