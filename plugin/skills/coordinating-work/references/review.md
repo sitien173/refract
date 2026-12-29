@@ -74,7 +74,7 @@ accepts a blocking finding:
 | The fix changes code beyond what the finding names | Re-review the fix delta. |
 | Any other fix that addresses its finding, such as a local logic fix with a regression test, a rename, documentation, style, or a test-only change | Close the finding and record the decision in a `review` post. |
 
-5. Exit when no blocking findings remain. Set `spec_status` after the specification check and `quality_status` after the quality review and this loop, each with `board_write op=phase`. A phase without a quality review keeps an empty `quality_status`.
+5. Exit when no blocking findings remain. Set `spec_status` after the specification check and `quality_status` after the quality review and this loop, each with `board_write op=phase`. A phase that `big` or `plan` skips keeps an empty `quality_status`.
 
 A re-review uses the same reviewer rules as the first review. A `review` job passes `review_of` with the implement job ID and every `FIX:` job ID, omitting missing IDs and
 falling back only on `agent_unrouted` whose message names `review_of`. Bound this to one automatic fix cycle.

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Plan with one coding agent. Implement and review with others.</strong>
+  <strong>Plan with one coding agent. Implement and review with the agents you choose.</strong>
 </p>
 
 <p align="center">

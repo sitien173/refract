@@ -66,7 +66,8 @@ Add these rules to every wave phase prompt:
 ## Failed wave phase
 
 A wave phase fails when its job fails past the Gate 2 bounds, or its review
-fails past the review-fix loop. Its changes stay in the files.
+fails past the review-fix loop. Its changes stay in the files. A failed whole-plan review is not a failed wave phase:
+follow [Failed review](review-strategies.md#failed-review) and restore nothing.
 
 1. Interactive skills ask the user before the restore. `executing-plans-autonomously`
    restores without asking and records a `decision` post.

@@ -128,6 +128,9 @@ def pre_tool_use(event):
         return None
     marker = find_marker(text)
     if not marker:
+        # Without this, a marker inside a line starts a review with no job.
+        if event["tool_name"] == "Skill" and MARKER.search(text):
+            raise Refused(f"Put the Refract marker on its own line. Format: {FORMAT}")
         return None
     lines, index, match = marker
     if event["tool_name"] == "SendMessage" and tool_input.get("to") == "*":
@@ -201,11 +204,11 @@ def read_transcript(path):
         if entry["type"] == "user":
             if first:
                 first = False
-                # /code-review marks this entry `isMeta`. Two different IDs mean quoted text, so neither counts.
-                # A whole-line job ID wins: a /code-review entry is one joined line, so it has none.
-                opening = entry_text(entry) or ""
-                found = set(REVIEW_JOB.findall(opening))
-                if len(found) == 1 and not JOB_LINE.search(opening):
+                # Only /code-review itself marks this entry `isMeta` with no origin. The prompt of a sub-agent that it
+                # starts can quote the ID and does not count. Two different IDs mean quoted text, so neither counts.
+                meta = entry.get("isMeta") and not entry.get("origin")
+                found = set(REVIEW_JOB.findall(entry_text(entry) or "")) if meta else ()
+                if len(found) == 1:
                     job_id, review = found.pop(), True
                     continue
             text = prompt_text(entry)

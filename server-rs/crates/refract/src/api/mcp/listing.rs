@@ -45,8 +45,8 @@ pub fn steps_summary(raw: Option<&str>) -> Value {
     json!({"done": done, "total": steps.len(), "current": current})
 }
 
-/// Add `profiles` to `payload`, with the agent map when it fits, then as many issues as fit under the response
-/// limit and a count of the rest.
+/// Add `profiles` to `payload`, with the agent map, then as many issues as fit under the response limit and a count of
+/// the rest. The oldest `recent` rows make room for the agent map. Without room for it, every row stays.
 pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<String, Value> {
     let issues: Vec<Value> = catalog
         .profile_issues
@@ -70,7 +70,12 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
             (name.clone(), json!(agents))
         })
         .collect();
-    let build = |count: usize, with_agents: bool| {
+    let recent = payload
+        .get("recent")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let build = |count: usize, with_agents: bool, rows: usize| {
         let mut shown = Map::new();
         shown.insert("default".into(), json!(catalog.default_profile));
         shown.insert("available".into(), json!(available));
@@ -82,6 +87,9 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
             shown.insert("issues_omitted".into(), json!(issues.len() - count));
         }
         let mut full = payload.clone();
+        if rows < recent.len() {
+            full.insert("recent".into(), Value::Array(recent[..rows].to_vec()));
+        }
         full.insert("profiles".into(), Value::Object(shown));
         full
     };
@@ -89,18 +97,21 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
     let fits = |payload: Map<String, Value>| {
         fits_response(&json_text(&Value::Object(payload)), false, 0, true)
     };
-    // The map goes before the issues: drop it only when it does not fit on its own.
-    let with_agents = fits(build(0, true));
+    // The map goes before the issues and the oldest recent jobs. The rows are newest first.
+    let kept = (0..=recent.len())
+        .rev()
+        .find(|&rows| fits(build(0, true, rows)));
+    let (with_agents, rows) = (kept.is_some(), kept.unwrap_or(recent.len()));
     let (mut low, mut high) = (0, issues.len());
     while low < high {
         let middle = (low + high).div_ceil(2);
-        if fits(build(middle, with_agents)) {
+        if fits(build(middle, with_agents, rows)) {
             low = middle;
         } else {
             high = middle - 1;
         }
     }
-    build(low, with_agents)
+    build(low, with_agents, rows)
 }
 
 #[cfg(test)]
@@ -206,6 +217,24 @@ mod tests {
         let profiles = &profiles_payload(Map::new(), &catalog)["profiles"];
         assert_eq!(profiles["agents"], json!({"balanced": []}));
         assert!(profiles["issues_omitted"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn the_oldest_recent_jobs_make_room_for_the_agent_map() {
+        let catalog = catalog([]);
+        let rows: Vec<Value> = (0..10)
+            .map(|index| json!({"id": index, "session": "x".repeat(500)}))
+            .collect();
+        let mut payload = Map::new();
+        payload.insert("active".into(), json!([{"id": "active"}]));
+        payload.insert("recent".into(), Value::Array(rows.clone()));
+        let payload = profiles_payload(payload, &catalog);
+        assert_eq!(payload["profiles"]["agents"], json!({"balanced": []}));
+        let recent = payload["recent"].as_array().unwrap();
+        assert!(!recent.is_empty() && recent.len() < 10, "{}", recent.len());
+        assert_eq!(recent[..], rows[..recent.len()]);
+        assert_eq!(payload["active"], json!([{"id": "active"}]));
+        assert!(render_payload(&Value::Object(payload), None, true).is_ok());
     }
 
     #[test]

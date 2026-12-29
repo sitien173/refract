@@ -12,11 +12,11 @@ For routine, low-risk work, ask nothing and record `skipped - routine work`. For
 Ask each question per the [Questions](../../using-refract/SKILL.md#questions) rule. Each question has two to four
 options, with the recommended one first and labeled `(Recommended)`.
 
-1. Ask with these options: cross-advise, one profile, or no advice. Recommend cross-advise for big scope,
-   security impact, or architecture, else one profile.
-2. For no advice, record `skipped - user declined` and go to the approaches.
-3. Else call `list(path)`. The profiles that qualify are those whose `profiles.agents` entry holds `advise`.
-4. Ask "Which profile gives the advice?" with the profiles that qualify. Cross-advise needs two different profiles.
+1. Call `list(path)`. The profiles that qualify are those whose `profiles.agents` entry holds `advise`.
+2. Ask with these options: cross-advise, one profile, or no advice. Recommend cross-advise for big scope,
+   security impact, or architecture, else one profile. Offer cross-advise only when two profiles qualify.
+3. For no advice, record `skipped - user declined` and go to the approaches.
+4. Else ask "Which profile gives the advice?" with the profiles that qualify. Cross-advise needs two different profiles.
    Ask for both with one multi-select question, and ask again when the answer does not name two.
 
 ## Jobs

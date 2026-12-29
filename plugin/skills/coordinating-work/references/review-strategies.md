@@ -47,4 +47,5 @@ with debt "Quality self-reviewed", owner `user`.
 
 A blocking finding that stays open after the fix cycle of [review.md](review.md#review-fix-loop) makes Quality `FAIL`.
 Interactive skills set the board `BLOCKED`. `executing-plans-autonomously` follows its Decision Policy.
-While the whole-plan Quality is `FAIL`, the plan does not reach `DONE`.
+While the whole-plan Quality is `FAIL`, the plan does not reach `DONE`. A failed whole-plan review restores no files,
+also in a multi-phase wave, because the claims then hold paths of accepted phases.

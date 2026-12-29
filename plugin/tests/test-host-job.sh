@@ -293,9 +293,11 @@ def reviewing():
     return line.removeprefix("Refract job ID: ").removesuffix(" (code-review)")
 
 
-def review_stop(mark, reply, later=""):
+def review_stop(mark, reply, later="", meta=True):
     path = tmp / f"{uuid.uuid4()}.jsonl"
     text = (fixtures / "code-review.jsonl").read_text(encoding="utf-8")
+    if not meta:
+        text = text.replace('"isMeta":true,', "")
     path.write_text(text.replace("__MARK__", mark).replace("__LATER__", later), encoding="utf-8")
     payload = event("code-review-stop.json")
     payload.update(agent_transcript_path=str(path), last_assistant_message=reply)
@@ -399,6 +401,7 @@ try:
     assert hook(skill_call(skill="simplify")) is None
     denied(skill_call(marked("worker")), "role=review")
     denied(skill_call(marked("review") + "\n" + marked("review", phase=2)), fmt)
+    denied(skill_call("--include-nits Review it. [refract-job plan=wave phase=1 role=review] No edits."), "own line")
     assert len(backend.jobs()) == count
 
     # A plain text report and a JSON findings report each close the job with the full text.
@@ -430,6 +433,10 @@ try:
 
     # The inline form counts in the first user entry only.
     review_stop("", "No findings.", later=inline(job))
+    assert backend.job(job)["state"] == "running"
+
+    # A sub-agent of the review whose prompt quotes the ID does not close the job.
+    review_stop(inline(job), "Partial findings.", meta=False)
     assert backend.job(job)["state"] == "running"
 
     # A launch prompt with its own job line keeps its job, also when it quotes an inline review ID.

@@ -501,6 +501,7 @@ for detail in (
     "cross-advise, one profile, or no advice",
     "Recommend cross-advise for big scope, security impact, or architecture, else one profile.",
     "Which profile gives the advice?",
+    "Offer cross-advise only when two profiles qualify.",
     "Cross-advise needs two different profiles.",
     "the same prompt",
     "`<topic>-advise-<profile>`",
@@ -1042,7 +1043,7 @@ text = " ".join(pathlib.Path(sys.argv[1]).read_text().split())
 for detail in (
     "Set the phase status to `reviewing`",
     "Call the Skill tool with `code-review`",
-    "`--include-nits`",
+    "`--include-nits`, `--max-findings all`",
     "`[refract-job plan=<slug> phase=<N> role=review]`",
     "not first and not last",
     "Pass no `--fix`, no `--comment`, no `ultra`, and no effort level.",
@@ -1053,7 +1054,8 @@ for detail in (
     "as text or as JSON",
     "| `important` | `blocking` |",
     "| `nit` | `non-blocking` |",
-    "| `pre-existing` | Out of scope",
+    "| `pre-existing` or `pre_existing` | Out of scope",
+    "When the stored reply is not a finished report",
     "`cancel` a job that is still `running`, then use the fallback reviewer",
     "confirm that the candidate did not change, and review again",
 ):
