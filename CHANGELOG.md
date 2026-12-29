@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rewrite `README.md` with new illustrations, a dashboard screenshot, and a shorter quick start. The illustrations replace the diagrams in `docs/diagrams`, which are removed.
+
 ## 5.0.11 - 2026-12-29
 
 - Add user memory. `refract memory` keeps the preferences and decisions that you state or select, for all projects or for one repository, in Markdown files under `REFRACT_HOME/memory/`. The plugin shows their titles at the start of a session and records new ones with `/refract:remember`. Update both the server and the plugin to use it.
