@@ -12,6 +12,11 @@ Refract is a monorepo with these parts:
 ## Commands
 
 ```bash
+# Test gates: run from the repository root
+bash scripts/run_test_gates.sh fast     # after every edit, about 30 s
+bash scripts/run_test_gates.sh python   # or rust, web, plugin: the part you changed
+bash scripts/run_test_gates.sh broad    # before a push, about 11 min
+
 # Black-box and repository tests: run from server/, after cargo build
 cargo build --manifest-path ../server-rs/Cargo.toml
 uv sync --all-extras
@@ -44,6 +49,16 @@ CI runs the black-box tests and the Rust checks of `.github/workflows/server-rs.
 - **Example config.** `server/config.v4.toml` must load and use every supported key. Adding a config key means adding it there. Values stay placeholders such as `replace-me` or `example`.
 - **Project checkout writes.** Refract writes into the project checkout only on a checkpoint restore that the Coordinator requests. A user edits `<repo>/.refract/config.toml` by hand.
 - **Credentials.** Target settings other than `env` are copied into job records. Credentials go in `env` or the CLI's own login, never in `args` or a prompt.
+
+## Test suite policy
+
+- **Production authority.** The Rust binary `refract` (`server-rs/crates/refract` and `server-rs/crates/refract-agent-cli`) and the plugin hooks are the only production path that tests may certify. The Python server is removed, and `server-rs/spikes/` is throwaway code. Write no tests for either one, and never change production to match them.
+- **Default check.** Run the `fast` gate after every edit, the gate of the part you changed next, and the `broad` gate only before a push or when asked. No gate has a known failure. The gates and their times are in `server/README.md`.
+- **Fast gate.** Its test list in `scripts/run_test_gates.sh` is explicit. Add a test only when it needs no network, no credential, and no worker CLI, and runs in seconds.
+- **Paid calls.** A test that calls a real worker CLI carries the `live` marker, or `#[ignore = "live: ..."]` in Rust, and stays outside every gate. Never pass `-m live`, `--ignored`, or `--include-ignored` unless the user asks. An offline test that reaches a real CLI is a defect.
+- **Daemon tests.** A module that runs no worker uses `workerless_daemon` or `ContractDaemon(tmp_path, workers=False)`. Tests that share an expensive module fixture carry one `xdist_group` mark.
+- **Stored data.** Tests of old database versions prove that user data still opens. Keep them.
+- **Removal.** Do not hide a broken test with a skip or an xfail. Correct it from the source, or delete it after a production-path test holds its invariant. Search the docs for its title first.
 
 ## Server conventions
 

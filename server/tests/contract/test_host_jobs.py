@@ -6,11 +6,12 @@ import asyncio
 import http.client
 import json
 import os
+import socket
 import stat
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,6 +39,7 @@ class Events:
         self.frames: list[tuple[str, str]] = []
         self._conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         self._conn.request("GET", "/dashboard/api/events")
+        self._socket = self._conn.sock
         self._response = self._conn.getresponse()
         assert self._response.status == 200
         assert self._response.readline().startswith(b": connected")
@@ -56,13 +58,26 @@ class Events:
         await _eventually(lambda: (job_id, kind) in self.frames)
 
     def close(self) -> None:
+        # Without the shutdown, close() waits for the read thread, which waits up to 15 s for a keepalive frame.
+        with suppress(OSError):
+            self._socket.shutdown(socket.SHUT_RDWR)
         self._conn.close()
 
 
 @pytest.fixture
 def contract(tmp_path: Path) -> Iterator[ContractDaemon]:
-    """A daemon that is not started yet, with one job slot."""
-    instance = ContractDaemon(tmp_path)
+    """A daemon that is not started yet, with one job slot. A test that calls submit takes worker_contract instead."""
+    yield from _contract(tmp_path, workers=False)
+
+
+@pytest.fixture
+def worker_contract(tmp_path: Path) -> Iterator[ContractDaemon]:
+    """The same daemon with the fake worker CLIs."""
+    yield from _contract(tmp_path, workers=True)
+
+
+def _contract(tmp_path: Path, *, workers: bool) -> Iterator[ContractDaemon]:
+    instance = ContractDaemon(tmp_path, workers=workers)
     _set_daemon_keys(instance, "max_jobs = 1")
     try:
         yield instance
@@ -255,8 +270,8 @@ async def test_close_failed_keeps_the_reply_and_stores_an_error(contract):
 
 
 @pytest.mark.asyncio
-async def test_close_rejects_unknown_and_external_jobs(contract):
-    async with _env(contract) as env:
+async def test_close_rejects_unknown_and_external_jobs(worker_contract):
+    async with _env(worker_contract) as env:
         status, payload = _close(env, "missing", "failed")
         assert (status, payload["code"]) == (404, "unknown_job")
         _is_error, submitted = await _call(env, "submit", {"path": env.root, "agent": "advise", "prompt": "x"})
@@ -386,8 +401,8 @@ async def test_cancel_closes_a_host_job_in_the_tool_and_the_dashboard_and_revoke
 
 
 @pytest.mark.asyncio
-async def test_submit_from_job_rejects_a_host_job_in_any_state(contract):
-    async with _env(contract) as env:
+async def test_submit_from_job_rejects_a_host_job_in_any_state(worker_contract):
+    async with _env(worker_contract) as env:
         job = await _open(env)
         for state in ("running", "succeeded"):
             if state == "succeeded":
@@ -398,21 +413,21 @@ async def test_submit_from_job_rejects_a_host_job_in_any_state(contract):
 
 
 @pytest.mark.asyncio
-async def test_host_job_uses_no_scheduler_capacity_and_blocks_no_external_job(contract):
-    async with _env(contract) as env:
+async def test_host_job_uses_no_scheduler_capacity_and_blocks_no_external_job(worker_contract):
+    async with _env(worker_contract) as env:
         job = await _open(env)
         _is_error, submitted = await _call(env, "submit", {"path": env.root, "agent": "worker", "prompt": "x", "session": "wave"})
         done = await wait_for_job(env.client, submitted["job"]["id"], timeout_s=15)
         assert done["job"]["state"] == "succeeded"
         assert _record(env, job["id"])["state"] == "running"
-        daemon_token = json.loads((contract.home / "daemon.json").read_text(encoding="utf-8"))["token"]
+        daemon_token = json.loads((worker_contract.home / "daemon.json").read_text(encoding="utf-8"))["token"]
         report = await _http(env, "/dashboard/api/shutdown", {}, headers={"Authorization": f"Bearer {daemon_token}"})
         assert report == (200, {"stopping": False, "running": 1, "queued": 0})
 
 
 @pytest.mark.asyncio
-async def test_review_of_a_host_job_excludes_the_claude_target_with_the_same_model(contract):
-    async with _env(contract) as env:
+async def test_review_of_a_host_job_excludes_the_claude_target_with_the_same_model(worker_contract):
+    async with _env(worker_contract) as env:
         job = await _open(env, model="fake-claude")
         _close(env, job["id"])
         is_error, submitted = await _call(env, "submit", {
@@ -531,10 +546,10 @@ async def test_host_job_closed_without_success_gets_no_result_post(contract, sta
 
 
 @pytest.mark.asyncio
-async def test_succeeded_external_board_job_gets_one_result_post_and_a_board_event(contract):
-    async with _env(contract) as env:
+async def test_succeeded_external_board_job_gets_one_result_post_and_a_board_event(worker_contract):
+    async with _env(worker_contract) as env:
         await _prompt_post(env)
-        events = Events(contract.port)
+        events = Events(worker_contract.port)
         try:
             is_error, submitted = await _call(env, "submit", {
                 "path": env.root, "agent": "worker", "prompt": "x", "session": "wave", "phase": 1,
@@ -551,8 +566,8 @@ async def test_succeeded_external_board_job_gets_one_result_post_and_a_board_eve
 
 
 @pytest.mark.asyncio
-async def test_succeeded_job_without_a_board_phase_adds_no_post(contract):
-    async with _env(contract) as env:
+async def test_succeeded_job_without_a_board_phase_adds_no_post(worker_contract):
+    async with _env(worker_contract) as env:
         _is_error, submitted = await _call(env, "submit", {"path": env.root, "agent": "advise", "prompt": "x"})
         done = await wait_for_job(env.client, submitted["job"]["id"], timeout_s=15)
         assert done["job"]["state"] == "succeeded"

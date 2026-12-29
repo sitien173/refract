@@ -17,7 +17,7 @@ from tests.contract import conftest as contract_conftest
 from tests.contract.conftest import ContractDaemon
 
 # Registers the black-box daemon fixture of the contract tests for this module.
-daemon = contract_conftest.daemon
+daemon = contract_conftest.workerless_daemon
 
 LOGIN = "/dashboard/api/login"
 LOGOUT = "/dashboard/api/logout"
@@ -84,7 +84,7 @@ _NEVER_REMOTE_ROUTES = [
 
 @pytest.fixture
 def remote_daemon(tmp_path) -> Iterator[ContractDaemon]:
-    with configured_daemon(tmp_path, _REMOTE, _DEBUG) as instance:
+    with configured_daemon(tmp_path, _REMOTE, _DEBUG, workers=False) as instance:
         yield instance
 
 
@@ -184,7 +184,7 @@ def test_a_foreign_host_header_is_forbidden(daemon: ContractDaemon) -> None:
 
 @pytest.mark.parametrize("remote", [False, True], ids=["remote-off", "remote-on"])
 def test_every_route_refuses_a_foreign_host_and_gated_routes_need_no_session_on_loopback(tmp_path, remote):
-    with configured_daemon(tmp_path, *([_REMOTE] if remote else [])) as daemon:
+    with configured_daemon(tmp_path, *([_REMOTE] if remote else []), workers=False) as daemon:
         foreign = {**bb_browser_headers(daemon), "Origin": "http://evil.example:8765", "Host": "evil.example:8765"}
         for method, path in [*_PUBLIC_ROUTES, *_GATED_ROUTES, *_NEVER_REMOTE_ROUTES]:
             assert _status(daemon, method, path, foreign) == (403, "forbidden"), (method, path)

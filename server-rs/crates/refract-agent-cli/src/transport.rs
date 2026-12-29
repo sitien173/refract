@@ -1408,6 +1408,8 @@ mod tests {
     #[tokio::test]
     async fn a_timeout_kills_a_child_of_pwsh() {
         let Some(pwsh) = crate::platform::which("pwsh", &crate::platform::process_path()) else {
+            assert!(std::env::var_os("CI").is_none(), "no pwsh on PATH");
+            eprintln!("skipped: no pwsh on PATH");
             return;
         };
         let dir = TempDir::new();

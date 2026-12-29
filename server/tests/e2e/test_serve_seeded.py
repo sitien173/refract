@@ -18,6 +18,7 @@ from tests.e2e.serve_seeded import (
     SEEDED_WORKER_SESSION_ID,
     seed,
 )
+from tests.harness import refract_command
 
 
 def _counts_by_reason(connection: sqlite3.Connection, since: str) -> dict[str, int]:
@@ -73,6 +74,35 @@ def test_serve_seeded_imports_no_refract_module() -> None:
         or (isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "refract")
     ]
     assert imported == []
+
+
+def test_serve_seeded_starts_the_server_without_quota_probes_and_update_checks(monkeypatch: Any) -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeChild:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    def fake_popen(cmd: list[str], *, cwd: Any = None, env: dict[str, str]) -> FakeChild:
+        captured.update(cmd=cmd, env=env)
+        return FakeChild()
+
+    monkeypatch.setenv("REFRACT_QUOTA_PROBE", "1")
+    monkeypatch.setenv("REFRACT_NO_UPDATE_CHECK", "0")
+    monkeypatch.setattr(serve_seeded, "seed", lambda _home: None)
+    monkeypatch.setattr(serve_seeded, "install_launcher", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.signal, "signal", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(serve_seeded.subprocess, "Popen", fake_popen)
+
+    serve_seeded.main()
+
+    prefix = refract_command()
+    assert captured["cmd"][: len(prefix) + 1] == [*prefix, "serve"]
+    assert captured["env"]["REFRACT_QUOTA_PROBE"] == "0"
+    assert captured["env"]["REFRACT_NO_UPDATE_CHECK"] == "1"
 
 
 def test_the_server_under_test_opens_the_seeded_home_and_reads_it_back(tmp_path: Path) -> None:

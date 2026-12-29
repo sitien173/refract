@@ -6,8 +6,12 @@ import os
 import subprocess
 from pathlib import Path
 
+from tests.contract import conftest as contract_conftest
 from tests.contract.conftest import SERVER_DIR, ContractDaemon, write_config
 from tests.harness import kill_process_tree, process_group_kwargs, refract_command
+
+# No test of this module runs a worker.
+daemon = contract_conftest.workerless_daemon
 
 
 def _run_cli(argv: list[str], *, env: dict[str, str], timeout_s: float = 10.0) -> subprocess.CompletedProcess[str]:
