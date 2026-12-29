@@ -14,7 +14,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Agent|SendMessage",
+        "matcher": "Agent|SendMessage|Skill",
         "hooks": [
           {
             "type": "command",

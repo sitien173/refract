@@ -24,7 +24,7 @@ debt, and claim write. Workers only read the board and add posts.
   "current_phase": 0,
   "next_action": "Execute Phase 1",
   "executor": "hybrid | external",
-  "quality_review": "on | off", "session": "long-lived | auto",
+  "quality_review": "phase | big | plan | off", "session": "long-lived | auto",
   "routes": {"implement": {"agent": "worker", "profile": null}, "review": {"agent": "review", "profile": null}},
   "fix_jobs": [],
   "wave": [],
@@ -40,7 +40,7 @@ debt, and claim write. Workers only read the board and add posts.
 phase, with its `Files` and `Depends on`. Then it writes `status: ACTIVE` and a state
 with `current_phase: 0`, `next_action: "Execute Phase 1"`, and empty lists.
 `current_phase: 0` means no phase has started. It sets `executor` per
-[executors.md](executors.md#selection), `quality_review` to `on`, `session` to `long-lived`. The follow-up then writes the user's choices.
+[executors.md](executors.md#selection), `quality_review` to `phase`, `session` to `long-lived`. The follow-up then writes the user's choices.
 
 ## Field rules
 
@@ -52,8 +52,9 @@ with `current_phase: 0`, `next_action: "Execute Phase 1"`, and empty lists.
   `debt` and `completed_phases` with `invalid_request`, because rows hold them. Use `debt_add` and `op=phase`.
 - A missing `executor` key reads as `hybrid`, and a missing `session` key reads as `long-lived`.
 - An `executor` of `subagent` or `inline` reads as `hybrid`, and a `session` of `fresh` reads as `auto`.
-- A missing `quality_review` key reads as `on`.
-- An old board with `rigor: planned` reads as `off`, and any other old value reads as `on`.
+- `quality_review` is a [review strategy](review-strategies.md). Under `big`, a phase with no `Scope` line counts as big.
+- A `quality_review` of `on`, or a missing key, reads as `phase`. A value of `off` stays `off`.
+- An old board with `rigor: planned` reads as `off`, and any other old value reads as `phase`.
 - `current_phase` names the phase that runs gates now.
 - Record each job ID on its phase row right after `submit` returns, before waiting:
   `impl_job` for the implement job and `review_job` for the latest review job.
@@ -79,7 +80,7 @@ Each phase row has 3 more fields, set with `op=phase`:
 - `summary`: one line. Complete a phase with one `op=phase` that sets
   `status=done` and `summary`.
 - `spec_status` and `quality_status`: `PASS`, `PASS_WITH_DEBT`, or `FAIL`.
-  Null means not set.
+  Null means not set. A phase that the review strategy skips keeps a null `quality_status`.
 
 ## Debt
 

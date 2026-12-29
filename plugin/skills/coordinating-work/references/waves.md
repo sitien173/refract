@@ -45,7 +45,8 @@ the barrier, then review serially in plan order. Claims keep the phases apart.
    it maps to no phase or to more than one, set the board `BLOCKED`.
 8. **Review serially, in plan order.** For each phase, run Gate 3 on the diff
    from `wave-base` to the latest capture, limited by `paths` to the claims of
-   that phase. Run `FIX:` jobs one at a time, each with a capture before and
+   that phase. The [review strategy](review-strategies.md) selects the quality reviews and their range. Under
+   `plan`, close the highest phase number last. Run `FIX:` jobs one at a time, each with a capture before and
    after it. Record the phase `accepted` checkpoint, release its claims, and set
    it `done`.
 

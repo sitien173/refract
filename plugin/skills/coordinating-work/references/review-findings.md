@@ -1,12 +1,12 @@
 # Review Findings
 
-This file owns the rules that every `review` prompt carries and the triage
+This file owns the rules that every `review` prompt and `/code-review` target text carries and the triage
 of review findings before a fix batch. [review.md](review.md) owns when reviews
 and fix batches run.
 
 ## Reviewer prompt
 
-Add these rules to every `review` prompt:
+Add these rules to every `review` prompt and every `/code-review` target text:
 
 - Give each finding one severity. `blocking` is a correctness, security, or
   data-loss defect, an unmet acceptance criterion, or a change outside the
@@ -47,7 +47,7 @@ to the user, and log the decision per that skill.
 Never drop a finding silently. Each finding ends as accepted or rejected.
 Record each result and its reason in a `review` post. The `review` post holds
 triage and statuses only. Do not copy the reviewer reply into it, because the
-server stores a review job reply as its `result` post.
+server stores the reply of a `review` job or a `/code-review` job as its `result` post.
 
 Derive the Gate 3 status only after every finding ends. Only accepted
 `blocking` findings enter the fix batch. Accepted `non-blocking` findings

@@ -372,7 +372,7 @@ The daemon serves MCP at `http://127.0.0.1:8765/mcp`. Ten self-describing MCP to
 | `wait` | Block until any of 1 to 16 listed `job_ids` finishes or asks a question; `timeout_s=0` reads a job at once |
 | `cancel` | Stop a queued or running job; returns `cancel_status`. A host job closes as `cancelled` at once; then stop the agent in the host. |
 | `answer` | Reply to a worker's pending question. Pass `question_id` from `pending_question`; a question ID that is no longer open returns `invalid_state`. |
-| `list` | Active and recent jobs, agents, and profiles for a project |
+| `list` | Active and recent jobs, agents, and profiles for a project. `profiles.agents` maps each available profile to its sorted agent names, including inherited agents. The server omits this map when it does not fit the response limit. |
 | `board_read` | List the boards of a project, or read one board: state, phases, claims, checkpoints, debt rows, and a page of post headers after a post ID. `post_ids` (at most 20) returns full bodies. `view="journal"` with `phase` returns `{phase, jobs, posts}`. |
 | `board_write` | Create a board, or change its state, a phase, the claims, or the debt rows. `op` is `create`, `state`, `phase`, `claims`, `release`, `debt_add`, or `debt_remove`. Every change except `op=create` needs `expected_revision`. |
 | `board_post` | Append a Coordinator post: `prompt`, `note`, `journal`, `review`, `message`, `decision`, or `result`, with optional mentions. It rejects `question` and `answer`. |

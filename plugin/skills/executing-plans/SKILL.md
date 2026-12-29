@@ -50,6 +50,7 @@ This skill owns the folder-plan phase procedure. Load
    row. See [checkpoints.md](../coordinating-work/references/checkpoints.md).
 8. **Execute and review.** Emit the Gate 1 route, run Gate 2 with
    `worker-prompt.md`, then Gate 3 with its bounded review-fix loop.
+   The [review strategy](../coordinating-work/references/review-strategies.md) selects the quality reviews.
 9. **Finalize phase** per
     [review.md](../coordinating-work/references/review.md#finalize-phase). Set the board
     `current_phase` and `next_action` to the next phase, emit the phase report
@@ -60,7 +61,8 @@ This skill owns the folder-plan phase procedure. Load
 ## Gotchas
 
 - A phase you implement yourself, for example after the user cancels its job,
-  has no independent review. Record Quality as open debt, never as `PASS`.
+  has no independent review. When the strategy reviews it, record Quality as open debt, never as `PASS`.
+  Under `plan`, the whole-plan review also covers this phase.
 - A phase that routes no worker still gets its `prompt` and `note` posts, and
   an ERP `result` post. Without them, closeout rebuilds follow-ups from memory.
   A host agent phase gets them from its host job: post no copy.
@@ -73,7 +75,7 @@ This skill owns the folder-plan phase procedure. Load
 - Phase: <N> <outcome> - DONE | BLOCKED | FAILED
 - Checkpoint: <phase accepted checkpoint ID> | none
 - Checks: <command> -> <result>
-- Review: Spec <status>, Quality <status>
+- Review: Spec <status>, Quality <status> | skipped (<strategy>)
 - Debt: <item and owner> | none
 - Next: <next_action>
 ```

@@ -42,7 +42,7 @@ Call only these tools, each with only its own parameters. They belong to the `re
 
 ## Host jobs
 
-- Under Executor `hybrid`, each host agent is a host job. The plugin hooks open and close it from the marker line, per [executors.md](executors.md#running-jobs). There is no tool for it.
+- Each host agent and each `/code-review` run is a host job. The plugin hooks open and close it from the marker line, per [executors.md](executors.md#running-jobs) and [host-review.md](host-review.md). There is no tool for it.
 - The job is `running` at once. The token goes to a file on the daemon host and never into a response. `wait` returns a closed host job like any job, and `review_of` accepts its ID.
 - `cancel` and dashboard Cancel close a host job as `cancelled`. Then stop the agent in the host. Dashboard Retry rejects a host job, and `submit(from_job=<host job>)` returns `invalid_request`.
 - The lease ends `[daemon] host_job_lease_s` (default 3600 s) after the last `refract` call with the job token or the last change of a sub-agent transcript of the session. Past it, the job becomes `interrupted`.
@@ -57,6 +57,7 @@ Call only these tools, each with only its own parameters. They belong to the `re
 
 - `list` takes no phase argument. Put the complete request in `submit.prompt`. Choose `agent` from `agents` and `profile` from `profiles.available`. Omit `profile` to use `profiles.default`.
 - `agents` lists each agent name that a profile maps. The plugin uses `worker`, `review`, `advise`, and `general`.
+- `profiles.agents` maps each available profile to its sorted agent names. The server omits it when it does not fit the response limit.
 - A profile must map the agent to targets. An agent that the profile does not map returns `agent_unrouted`. Follow the error; never invent a replacement.
 
 ## Admission

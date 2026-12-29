@@ -45,7 +45,8 @@ pub fn steps_summary(raw: Option<&str>) -> Value {
     json!({"done": done, "total": steps.len(), "current": current})
 }
 
-/// Add `profiles` to `payload`, with as many issues as fit under the response limit and a count of the rest.
+/// Add `profiles` to `payload`, with the agent map when it fits, then as many issues as fit under the response
+/// limit and a count of the rest.
 pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<String, Value> {
     let issues: Vec<Value> = catalog
         .profile_issues
@@ -61,10 +62,21 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
         .collect();
     let mut available: Vec<&String> = catalog.profiles.keys().collect();
     available.sort();
-    let build = |count: usize| {
+    let agents: Map<String, Value> = available
+        .iter()
+        .map(|&name| {
+            let mut agents: Vec<&String> = catalog.profiles[name].keys().collect();
+            agents.sort();
+            (name.clone(), json!(agents))
+        })
+        .collect();
+    let build = |count: usize, with_agents: bool| {
         let mut shown = Map::new();
         shown.insert("default".into(), json!(catalog.default_profile));
         shown.insert("available".into(), json!(available));
+        if with_agents {
+            shown.insert("agents".into(), Value::Object(agents.clone()));
+        }
         shown.insert("issues".into(), Value::Array(issues[..count].to_vec()));
         if count < issues.len() {
             shown.insert("issues_omitted".into(), json!(issues.len() - count));
@@ -73,23 +85,31 @@ pub fn profiles_payload(payload: Map<String, Value>, catalog: &Config) -> Map<St
         full.insert("profiles".into(), Value::Object(shown));
         full
     };
+    // `list` renders with structured content, so measure that size.
+    let fits = |payload: Map<String, Value>| {
+        fits_response(&json_text(&Value::Object(payload)), false, 0, true)
+    };
+    // The map goes before the issues: drop it only when it does not fit on its own.
+    let with_agents = fits(build(0, true));
     let (mut low, mut high) = (0, issues.len());
     while low < high {
         let middle = (low + high).div_ceil(2);
-        if fits_response(&json_text(&Value::Object(build(middle))), false, 0, false) {
+        if fits(build(middle, with_agents)) {
             low = middle;
         } else {
             high = middle - 1;
         }
     }
-    build(low)
+    build(low, with_agents)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::mcp::responses::render_payload;
     use crate::config::inspection::{ConfigIssue, Loc, Scope, loc, make_issue};
     use crate::config::models::ProfileIssueKey;
+    use crate::config::test_support::{load_ok, sel, tmp};
 
     fn issue(loc: Loc) -> ConfigIssue {
         make_issue("unknown_target", loc, Scope::Global, None)
@@ -116,7 +136,7 @@ mod tests {
         let payload = profiles_payload(Map::new(), &catalog);
         assert_eq!(
             payload["profiles"],
-            json!({"default": "balanced", "available": ["balanced"], "issues": [
+            json!({"default": "balanced", "available": ["balanced"], "agents": {"balanced": []}, "issues": [
                 {"profile": "balanced", "agent": "x", "loc": "profiles.balanced.x.targets.0", "msg": entry.msg},
                 {"profile": "broken", "agent": null, "loc": "profiles.broken.extends", "msg": parent.msg},
             ]})
@@ -136,12 +156,78 @@ mod tests {
         let shown = payload["profiles"]["issues"].as_array().unwrap().len();
         assert!(shown > 0 && shown < 500, "{shown}");
         assert_eq!(payload["profiles"]["issues_omitted"], json!(500 - shown));
-        assert!(fits_response(
-            &json_text(&Value::Object(payload)),
-            false,
-            0,
-            false
-        ));
+        // `list` renders with structured content, so that is the size that must fit.
+        assert!(render_payload(&Value::Object(payload), None, true).is_ok());
+    }
+
+    #[test]
+    fn the_profiles_payload_lists_the_sorted_agents_of_each_profile() {
+        let mut catalog = catalog([]);
+        for (name, agents) in [
+            ("zeta", ["worker", "advise"]),
+            ("alpha", ["review", "general"]),
+        ] {
+            let mapping = agents.map(|agent| (agent.to_owned(), sel(&["t1"], 0)));
+            catalog
+                .profiles
+                .insert(name.to_owned(), mapping.into_iter().collect());
+        }
+        let payload = profiles_payload(Map::new(), &catalog);
+        assert_eq!(
+            payload["profiles"]["agents"],
+            json!({"alpha": ["general", "review"], "balanced": [], "zeta": ["advise", "worker"]})
+        );
+    }
+
+    #[test]
+    fn the_agent_map_has_inherited_agents_and_no_dropped_entry() {
+        let dir = tmp();
+        let catalog = load_ok(
+            dir.path(),
+            "schema_version = 4\n\n[daemon]\ndefault_profile = \"b\"\n\n\
+             [[targets]]\nid = \"t1\"\nbackend = \"codex\"\n\n\
+             [profiles.b]\nworker = \"t1\"\n\n\
+             [profiles.child]\nextends = \"b\"\nadvise = \"t1\"\nreview = \"missing\"\n",
+        );
+        let payload = profiles_payload(Map::new(), &catalog);
+        assert_eq!(
+            payload["profiles"]["agents"],
+            json!({"b": ["worker"], "child": ["advise", "worker"]})
+        );
+    }
+
+    #[test]
+    fn the_agent_map_stays_when_the_issues_are_cut() {
+        let catalog = catalog((0..500).map(|index| {
+            let profile = format!("profile-{index}");
+            let loc = loc!["profiles", profile.clone(), "extends"];
+            ((profile, None), issue(loc))
+        }));
+        let profiles = &profiles_payload(Map::new(), &catalog)["profiles"];
+        assert_eq!(profiles["agents"], json!({"balanced": []}));
+        assert!(profiles["issues_omitted"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn the_agent_map_that_does_not_fit_is_omitted() {
+        let mut catalog = catalog([(
+            ("broken".to_owned(), None),
+            issue(loc!["profiles", "broken", "extends"]),
+        )]);
+        for index in 0..100 {
+            let mapping = ["advise", "general", "review", "worker"]
+                .map(|agent| (format!("{agent}-{index:03}-agent-name"), sel(&["t1"], 0)));
+            catalog
+                .profiles
+                .insert(format!("p{index:03}"), mapping.into_iter().collect());
+        }
+        let payload = profiles_payload(Map::new(), &catalog);
+        let profiles = &payload["profiles"];
+        assert_eq!(profiles.get("agents"), None);
+        assert_eq!(profiles["default"], "balanced");
+        assert_eq!(profiles["available"].as_array().unwrap().len(), 101);
+        assert_eq!(profiles["issues"].as_array().unwrap().len(), 1);
+        assert!(render_payload(&Value::Object(payload), None, true).is_ok());
     }
 
     #[test]

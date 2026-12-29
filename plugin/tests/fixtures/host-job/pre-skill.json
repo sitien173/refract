@@ -1,0 +1,15 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "__SESSION__",
+  "cwd": "__CWD__",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "default",
+  "model": "claude-example-1",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Skill",
+  "tool_input": {
+    "skill": "code-review",
+    "args": "--include-nits Review the patch at example.patch.\n[refract-job plan=wave phase=1 role=review]\nDo not edit files."
+  },
+  "tool_use_id": "toolu_example2"
+}

@@ -272,6 +272,40 @@ def stop(transcript, reply, job="", old="", report=""):
     assert hook(payload) is None
 
 
+def skill_call(args=None, skill="code-review"):
+    payload = event("pre-skill.json")
+    payload["tool_input"]["skill"] = skill
+    if args is not None:
+        payload["tool_input"]["args"] = args
+    return payload
+
+
+def reviewing():
+    """Open the host job of a marked /code-review call. Return its ID."""
+    payload = skill_call()
+    specific = hook(payload)["hookSpecificOutput"]
+    assert specific["hookEventName"] == "PreToolUse" and "permissionDecision" not in specific, specific
+    updated, original = specific["updatedInput"], payload["tool_input"]
+    before, line, after = updated["args"].split("\n")
+    assert [before, after] == original["args"].split("\n")[::2], updated
+    assert line.startswith("Refract job ID: ") and line.endswith(" (code-review)"), line
+    assert set(updated) == set(original) and updated["skill"] == "code-review"
+    return line.removeprefix("Refract job ID: ").removesuffix(" (code-review)")
+
+
+def review_stop(mark, reply, later=""):
+    path = tmp / f"{uuid.uuid4()}.jsonl"
+    text = (fixtures / "code-review.jsonl").read_text(encoding="utf-8")
+    path.write_text(text.replace("__MARK__", mark).replace("__LATER__", later), encoding="utf-8")
+    payload = event("code-review-stop.json")
+    payload.update(agent_transcript_path=str(path), last_assistant_message=reply)
+    assert hook(payload) is None
+
+
+def inline(job):
+    return f"Refract job ID: {job} (code-review)"
+
+
 def erp(summary):
     return f"# EXTERNAL RESPONSE\nNEXT: TASK_COMPLETE\nSUMMARY: {summary}"
 
@@ -359,6 +393,50 @@ try:
     stop("subagent.jsonl", erp("é\n\"" * 200000), job=job)
     assert backend.job(job)["state"] == "succeeded"
 
+    # An unmarked /code-review call and a marked call of another skill give no output and no job.
+    count = len(backend.jobs())
+    assert hook(skill_call("--include-nits Review the diff.")) is None
+    assert hook(skill_call(skill="simplify")) is None
+    denied(skill_call(marked("worker")), "role=review")
+    denied(skill_call(marked("review") + "\n" + marked("review", phase=2)), fmt)
+    assert len(backend.jobs()) == count
+
+    # A plain text report and a JSON findings report each close the job with the full text.
+    findings = '[\n  {"file": "a.py", "line": 3, "summary": "Example finding."}\n]'
+    for report in ("No findings.\nThe change is small.", findings):
+        job = reviewing()
+        record = backend.job(job)
+        assert record["agent"] == "code-review", record
+        # The daemon record has no role. The board check below covers it there.
+        assert real or record["role"] == "review", record
+        for empty in ("", " \n"):
+            review_stop(inline(job), empty)
+        assert backend.job(job)["state"] == "running"
+        review_stop(inline(job), report)
+        assert backend.job(job)["state"] == "succeeded"
+        assert json.dumps(report)[1:-1] in backend.result(job), backend.result(job)
+    if real:
+        rows = backend.tool("board_read", path=str(project), slug="wave")
+        assert f'"review_job": "{job}"' in json.dumps(rows), rows
+        ids = [post["id"] for post in rows["posts"] if post["author_job_id"] == job and post["kind"] == "result"]
+        posts = backend.tool("board_read", path=str(project), slug="wave", post_ids=ids)["posts"]
+        assert [post["body"] for post in posts] == [findings], posts
+
+    # Without the job ID of the hook, or with two different IDs, a /code-review stop does nothing.
+    job, other = reviewing(), reviewing()
+    for mark in ("", f"Refract job ID: {job}", f"{inline(job)} {inline(other)}"):
+        review_stop(mark, "No findings.")
+    assert backend.job(job)["state"] == backend.job(other)["state"] == "running"
+
+    # The inline form counts in the first user entry only.
+    review_stop("", "No findings.", later=inline(job))
+    assert backend.job(job)["state"] == "running"
+
+    # A launch prompt with its own job line keeps its job, also when it quotes an inline review ID.
+    quoted, job = reviewing(), launched(agent_call(marked()))
+    stop("subagent.jsonl", erp("own reply"), job=f"{job}\nSee {inline(quoted)}.")
+    assert (backend.job(job)["state"], backend.job(quoted)["state"]) == ("succeeded", "running")
+
     # A close after a cancel changes nothing.
     cancelled = launched(agent_call(marked()))
     backend.cancel(cancelled)
@@ -371,13 +449,16 @@ finally:
 denied(agent_call(marked()), "Start `refract serve`")
 assert hook(agent_call("Do the phase.")) is None
 stop("subagent.jsonl", erp("nobody listens"), job=cancelled)
+review_stop(inline(cancelled), "nobody listens")
+denied(skill_call(), "Start `refract serve`")
+assert hook(skill_call("Review the diff.")) is None
 (home / "daemon.json").unlink(missing_ok=True)
 denied(send_call(marked()), "Start `refract serve`")
 
 # hooks.json runs the script for both events, within its timeout.
 hooks = json.loads((root / "hooks" / "hooks.json").read_text())["hooks"]
 (pre,), (stopped,) = hooks["PreToolUse"], hooks["SubagentStop"]
-assert pre["matcher"] == "Agent|SendMessage" and "matcher" not in stopped
+assert pre["matcher"] == "Agent|SendMessage|Skill" and "matcher" not in stopped
 for entry in (pre, stopped):
     (command,) = entry["hooks"]
     assert command["timeout"] == 10 and "refract-host-job.py" in command["command"]

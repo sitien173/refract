@@ -48,6 +48,38 @@
         "worker"
       ],
       "profiles": {
+        "agents": {
+          "codex": [
+            "advise",
+            "general",
+            "review",
+            "worker"
+          ],
+          "codex-retry": [
+            "advise",
+            "general",
+            "review",
+            "worker"
+          ],
+          "contract": [
+            "advise",
+            "general",
+            "review",
+            "worker"
+          ],
+          "fallback": [
+            "advise",
+            "general",
+            "review",
+            "worker"
+          ],
+          "nonstream": [
+            "advise",
+            "general",
+            "review",
+            "worker"
+          ]
+        },
         "available": [
           "codex",
           "codex-retry",

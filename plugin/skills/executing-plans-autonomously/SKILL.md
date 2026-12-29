@@ -26,7 +26,7 @@ a hard stop. Where another skill or reference says to ask the user or to set
 |---|---|
 | Worker `BLOCKED` or `pending_question` | Answer from the plan, design, and code. When they give no answer, choose the option that keeps the confirmed design and is easiest to undo. |
 | Board `BLOCKED` on resume | Set it `ACTIVE` and continue from `next_action`. |
-| Gate 2 bound reached | Take the next remedy that did not fail: another target or a higher reasoning level, a split, then implement the phase yourself with debt "Quality self-reviewed", owner `user`. |
+| Gate 2 bound reached | Take the next remedy that did not fail: another target or a higher reasoning level, a split, then implement the phase yourself. When the strategy reviews it, add debt "Quality self-reviewed", owner `user`. Under `plan`, the whole-plan review also covers this phase. |
 | Plan defect | Make the smallest plan change that keeps the confirmed design. Update `PLAN.md`, the board phase, and the claims. |
 | Test, lint, review, or audit failure | Fix the root cause in code or tests, re-verify, and re-review where the review-fix loop requires it. |
 | Findings remaining after the review-fix loop | Run one more fix cycle. For a blocking finding still open after it, fix it yourself and re-verify. Record each finding that stays open as debt, owner `user`, and set Quality `FAIL`. |
@@ -73,7 +73,8 @@ current phase.
 3. **Run waves.** Loop waves until every phase has its `accepted` checkpoint or the policy recorded it as failed, selecting
    each per [waves.md](../coordinating-work/references/waves.md).
    A single-phase wave runs the `executing-plans` phase steps unchanged; a
-   multi-phase wave runs through `waves.md`. When a wave phase fails,
+   multi-phase wave runs through `waves.md`. The [review strategy](../coordinating-work/references/review-strategies.md)
+   selects the quality reviews. When a wave phase fails,
    set it `requeued` and record a `decision` post instead of blocking.
    Track plan progress per
    [progress.md](../coordinating-work/references/progress.md).
@@ -84,5 +85,6 @@ current phase.
    [consolidation procedure](../coordinating-work/references/checkpoints.md#consolidation).
    It owns the `DONE` status, the optional end commit, and final verification.
    When the policy recorded a failed phase, skip consolidation and leave the board `ACTIVE` naming that phase.
+   Do the same when the whole-plan Quality is `FAIL`, and name its open findings.
 6. **Report.** End with the final report and a decision log: one line for each
    `decision` post, with its post ID, stop point, and choice.

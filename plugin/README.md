@@ -130,8 +130,8 @@ Set `REFRACT_NO_UPDATE_CHECK` to `1`, `true`, or `yes` in any letter case to tur
 
 The Executor decides who runs implement, review, and advise work. After
 `writing-plans` writes a plan, it lists the Executor values and asks
-for the Executor (`hybrid` by default, or `external`), the quality review gate (`apply` by default, or
-`disable`), the worker session, and the next step. The plan board keeps the
+for the Executor (`hybrid` by default, or `external`), the review strategy (`phase` by default, `big`, `plan`,
+or `off`), the worker session, and the next step. The plan board keeps the
 answers. Pass `--executor hybrid` or `--executor external` to the execute commands to change the
 Executor later. A board without an `executor` key uses `hybrid`.
 
@@ -143,20 +143,36 @@ records the reason. Under `external`, the server keys the phase jobs of the plan
 to `<slug>:phase:*`. Phases that run at the same time, in a multi-phase wave,
 keep their own sessions.
 
-| Executor | Implement | Review and advise |
-| --- | --- | --- |
-| `hybrid` (default) | Host agent: a `refract:worker` teammate with Agent Teams, else a sub-agent | External Refract job |
-| `external` | External Refract job | External Refract job |
+| Executor | Implement | First reviewer | Fallback reviewer | Advise |
+| --- | --- | --- | --- | --- |
+| `hybrid` (default) | Host agent: a `refract:worker` teammate with Agent Teams, else a sub-agent | `/code-review` in a host job | External `review` job | External Refract job |
+| `external` | External Refract job | External `review` job | `/code-review` in a host job | External Refract job |
+
+Under `hybrid`, `/code-review` uses a Claude model, also when a Claude model wrote the code. Under `external`,
+the review job can use another vendor.
 
 With no host agent tool, `hybrid` becomes `external`. With no external worker,
-`external` becomes `hybrid`. With no external reviewer, a new read-only
-`refract:reviewer` host agent reviews.
+`external` becomes `hybrid`. With no reviewer at all, Quality is `PASS_WITH_DEBT`
+with the debt "Quality not reviewed".
+
+The review strategy sets which phases get a quality review:
+
+| Strategy | Quality review |
+| --- | --- |
+| `phase` (default) | Each phase |
+| `big` | Phases that `PLAN.md` marks `**Scope:** big` |
+| `plan` | The whole plan, once, at the last open phase |
+| `off` | None. Quality is `PASS_WITH_DEBT`. |
+
+The specification check and the worker checks run for each phase under every strategy.
+An old board with `quality_review` `on` reads as `phase`.
 
 A host job gives a host agent the same board access as an external worker. The
 Coordinator writes the line `[refract-job plan=<slug> phase=<N> role=worker|review]`
 in the launch prompt or in the `SendMessage` text. A plugin hook opens the job,
 replaces that line with `Refract job ID: <id>`, and closes the job when the reply
-of the host agent holds an ERP or review block. The host agent runs `refract board prompt --job <id>`,
+of the host agent holds an ERP or review block. A `/code-review` call with the same line, with `role=review`,
+also opens a host job, and any final reply of that review closes it. The host agent runs `refract board prompt --job <id>`,
 `refract board context --job <id>`, and `refract board post --job <id>`, asks with
 `refract ask --job <id>`, and reports steps with `refract update-steps --job <id>`.
 The Coordinator posts no copy of its notes or reply: the server writes the reply as
@@ -173,11 +189,12 @@ Work is either direct or full gate. Direct work has no board and no checkpoint.
 It applies only when you ask for it, or when the task stays in one component,
 needs no design decision, and has no security, data-loss, migration,
 concurrency, or public-interface risk. All other work runs the full gate: Plan,
-Execute, the specification check, and the independent quality review. After
-`writing-plans`, you can turn off the quality review.
+Execute, the specification check, and the quality review that the strategy sets. After
+`writing-plans`, you choose the review strategy.
 
-The rules live in `skills/coordinating-work/references/executors.md` and
-`skills/coordinating-work/references/review.md`.
+The rules live in `skills/coordinating-work/references/executors.md`,
+`skills/coordinating-work/references/review.md`, and
+`skills/coordinating-work/references/review-strategies.md`.
 
 The Coordinator sends the read-only `refract:scout` sub-agent, which runs on
 Haiku, to gather context and to summarize long results, patches, logs, and
@@ -205,7 +222,7 @@ Each workflow skill is also a slash command. Claude also loads these skills when
 
 | Command | Purpose |
 | --- | --- |
-| `/refract:brainstorming <idea>` | Clarify intent and trade-offs; write `DESIGN.md`. |
+| `/refract:brainstorming <idea>` | Clarify intent and trade-offs; ask before any adviser runs; write `DESIGN.md`. |
 | `/refract:writing-plans <design>` | Turn a confirmed design into a phase plan. |
 | `/refract:executing-plans [target] [--executor <value>]` | Run or resume one wave of phases through all three gates. |
 | `/refract:executing-plans-autonomously [target] [--executor <value>]` | Autonomously execute all waves through final audit and consolidation. |
@@ -225,7 +242,7 @@ prefilled link that you submit. Turn proposals off with
 
 - A phase may declare `**Depends on:** Phase 1, Phase 3` or `**Depends on:** none`. Without the line, it depends on the previous phase.
 - A wave is every phase whose dependencies have their `accepted` checkpoint. A single-phase wave runs exactly as a sequential phase.
-- A multi-phase wave sets file claims for every phase, runs the implement jobs at the same time in one project directory, validates once after every job ends, and reviews each phase in plan order.
+- A multi-phase wave sets file claims for every phase, runs the implement jobs at the same time in one project directory, validates once after every job ends, and reviews the phases in plan order as the review strategy sets.
 - The Coordinator waits round-robin while several jobs are active. With more than four active jobs, a worker question can expire before it is answered.
 - Wave mechanics live in `skills/coordinating-work/references/waves.md`.
 
@@ -241,7 +258,7 @@ prefilled link that you submit. Turn proposals off with
 ## Layout
 
 ```text
-agents/     worker, read-only reviewer, and read-only scout sub-agents
+agents/     worker and read-only scout sub-agents
 skills/     user-invocable commands, SKILL.md files, and references
 shared/     worker contract, response protocol, note post template
 hooks/      SessionStart hook, host job hook, session relay hooks, and the Refract pane mod in hooks/pane/

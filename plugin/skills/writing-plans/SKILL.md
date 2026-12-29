@@ -40,7 +40,7 @@ This skill owns plan structure. Load `coordinating-work` first.
    with its `Files` and `Depends on`, and write the [initial values](../coordinating-work/references/board.md#initial-values).
    In a Git project, record the paths that `git status --porcelain` lists in `base_dirty`.
    Capture the plan `base` checkpoint. Without the daemon, write `PLAN.md` only and tell the user "Start `refract serve`".
-9. **Follow up.** Never start execution with an implicit default. Ask the Executor, quality review gate, worker
+9. **Follow up.** Never start execution with an implicit default. Ask the Executor, review strategy, worker
    session, and next-step questions per [follow-up.md](references/follow-up.md), then load the chosen skill.
    When the user approves or rejects the plan, record a lasting preference that they state or select with `remember`.
 
@@ -71,6 +71,7 @@ convert it to folder layout before execution.
 **Phase Request:** <complete phase request and distinct use cases>
 **Goal:** <one outcome>
 **Depends on:** <Phase N, Phase M | none>
+**Scope:** big | normal
 **Invariants & Boundaries:** <what to preserve; what is out of scope>
 **Files:**
 - Modify: `path/to/file`

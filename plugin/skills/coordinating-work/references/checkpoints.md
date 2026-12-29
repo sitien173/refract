@@ -15,7 +15,7 @@ of skipped secret and excluded paths.
 | `base` | none | Plan start, before the first job |
 | `base` | N | Before the implement job of phase N |
 | `candidate` | N | After each implement or `FIX:` job of phase N, and before each `FIX:` job |
-| `accepted` | N | The last candidate that passed phase validation and review |
+| `accepted` | N | The last candidate that passed phase validation and the reviews that the strategy requires |
 | `wave-base` | none | Once before the jobs of a multi-phase wave |
 | `wave-end` | none | After every job of the wave is terminal |
 | `pre-restore` | N or none | The server captures it before each restore |
@@ -54,6 +54,7 @@ file to the user.
 | Closed phase | Phase `base` | Phase `accepted` | None |
 | Wave phase | `wave-base` | Latest capture | Claims of that phase |
 | Whole plan | Plan `base` | `final` | None |
+| Whole-plan review | Plan `base` | Last `candidate` of the last open phase | `Files` of all phases |
 
 Changes that existed before `base` are in `base`, so the diff leaves them out.
 A diff shows every change between its two captures, also a user edit made
@@ -77,6 +78,9 @@ on a user request. Record each restore in a `decision` post with both
 checkpoint IDs.
 
 ## Consolidation
+
+With the strategy `plan`, first finish the [whole-plan review](review-strategies.md#whole-plan-review) and its
+review-fix loop. While the whole-plan Quality is `FAIL`, do not write `DONE`.
 
 After every phase has its `accepted` checkpoint:
 
