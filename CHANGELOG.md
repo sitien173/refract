@@ -8,6 +8,7 @@
 - After a plan, you choose a review strategy: `phase` (each phase, the default), `big` (phases marked `**Scope:** big`), `plan` (the whole plan once), or `off`. A board with `quality_review` `on` reads as `phase`.
 - Brainstorming now asks you before it runs an adviser. You choose cross-advise with two profiles, one profile, or no advice.
 - `list` returns `profiles.agents`, the agent names of each profile. Update both the server and the plugin to use it.
+- On Windows, a daemon that starts while another process closes the database no longer keeps a read-only connection, on which every write failed.
 
 ## 5.0.11 - 2026-12-29
 

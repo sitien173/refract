@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use tokio::sync::oneshot;
 
 use super::StoreError;
@@ -21,6 +21,9 @@ use super::StoreError;
 pub const DEFAULT_SIZE: usize = 4;
 /// The wait for a locked database, in milliseconds. Python's `sqlite3.connect` default timeout is 5 seconds.
 pub const BUSY_TIMEOUT_MS: u64 = 5000;
+/// How often a connection that opens read-only is opened, and the wait between two attempts.
+const OPEN_ATTEMPTS: usize = 5;
+const OPEN_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 type Task = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
 
@@ -45,9 +48,42 @@ fn configure(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 fn open_writer(path: &Path) -> rusqlite::Result<Connection> {
-    let connection = Connection::open(path)?;
-    configure(&connection)?;
-    Ok(connection)
+    open_writable(|| {
+        let connection = Connection::open(path)?;
+        configure(&connection)?;
+        Ok(connection)
+    })
+}
+
+/// Open a connection again while SQLite opens a file of the database read-only.
+///
+/// On Windows, another process that copies or deletes the file can refuse a read-write open. SQLite then opens it
+/// read-only, and every later write on that connection fails. A database that stays read-only is still returned for
+/// its reads.
+fn open_writable(open: impl Fn() -> rusqlite::Result<Connection>) -> rusqlite::Result<Connection> {
+    for _ in 1..OPEN_ATTEMPTS {
+        let connection = open()?;
+        if !is_read_only(&connection)? {
+            return Ok(connection);
+        }
+        drop(connection);
+        thread::sleep(OPEN_RETRY_DELAY);
+    }
+    open()
+}
+
+/// Whether SQLite opened the database or its -wal read-only.
+///
+/// `BEGIN IMMEDIATE` fails for a read-only -wal, but only reads when the main file is read-only. A lock of another
+/// writer does not count, and the call never waits for it.
+fn is_read_only(connection: &Connection) -> rusqlite::Result<bool> {
+    if connection.is_readonly("main")? {
+        return Ok(true);
+    }
+    connection.busy_timeout(Duration::ZERO)?;
+    let begun = connection.execute_batch("BEGIN IMMEDIATE; ROLLBACK");
+    connection.busy_timeout(Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    Ok(begun.is_err_and(|error| error.sqlite_error_code() == Some(ErrorCode::ReadOnly)))
 }
 
 /// A reader also sets `query_only`, so SQLite itself rejects a write on a reader connection.
@@ -213,9 +249,13 @@ fn run_write<T>(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Barrier, mpsc};
+    use std::time::Instant;
+
+    use rusqlite::OpenFlags;
 
     use super::*;
     use crate::store::schema::initialize;
@@ -273,6 +313,40 @@ mod tests {
             .unwrap();
         assert_eq!(writer, ["wal", "1", "1", "5000", "0"]);
         assert_eq!(BUSY_TIMEOUT_MS, 5000);
+    }
+
+    #[test]
+    fn a_connection_that_opens_read_only_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        initialize(&path).unwrap();
+        let read_only = || Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY);
+        let opened = Cell::new(0);
+        let connection = open_writable(|| {
+            opened.set(opened.get() + 1);
+            if opened.get() < 3 {
+                read_only()
+            } else {
+                Connection::open(&path)
+            }
+        })
+        .unwrap();
+        assert_eq!(opened.get(), 3);
+        assert!(!is_read_only(&connection).unwrap());
+        // A database that stays read-only still opens, for its reads.
+        assert!(is_read_only(&open_writable(read_only).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn a_locked_database_does_not_count_as_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refract.db");
+        initialize(&path).unwrap();
+        let holder = open_writer(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = Instant::now();
+        assert!(!is_read_only(&Connection::open(&path).unwrap()).unwrap());
+        assert!(started.elapsed() < Duration::from_millis(BUSY_TIMEOUT_MS));
     }
 
     #[test]
