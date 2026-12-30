@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 5.0.13 - 2026-12-30
+
 - Maintainers can publish a release in one manual run with the new `Release without tests` workflow. It bumps the version, builds the binaries, and creates the GitHub release, but it runs no tests.
 
 ## 5.0.12 - 2026-12-29
