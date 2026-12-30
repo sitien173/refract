@@ -39,7 +39,7 @@ def test_run_blocks_helper_covers_both_forms():
 
 
 def test_no_expression_inside_run_blocks():
-    for name in ("bump.yml", "release.yml"):
+    for name in ("bump.yml", "release.yml", "release-fast.yml"):
         blocks = run_blocks(read(name))
         if name == "bump.yml":
             assert blocks, "bump.yml has no run steps"
@@ -198,6 +198,42 @@ def test_release_needs_no_python_build():
     assert "server.yml" not in text
     assert 'gh release create "$GITHUB_REF_NAME" dist/*' in text
     assert "if-no-files-found: error" in job(text, "binaries")
+
+
+def test_fast_release_runs_no_tests_and_starts_no_other_workflow():
+    text = read("release-fast.yml")
+    assert re.search(r"^on:\n  workflow_dispatch:\n", text, re.MULTILINE)
+    assert "push:" not in text
+    assert "uses: ./.github/workflows/" not in text
+    for command in ("plugin/tests/run.sh", "cargo test", "pytest", "vitest"):
+        assert command not in text, command
+    assert '"chore(release): v$VERSION [skip ci]"' in step_with(text, "git commit")
+
+
+def test_fast_release_keeps_the_bump_guards():
+    text = job(read("release-fast.yml"), "bump")
+    assert "group: bump-version\n" in text
+    assert "token: ${{ secrets.BUMP_TOKEN }}" in step_with(text, "actions/checkout@v4")
+    assert text.index("refs/heads/main") < text.index("actions/checkout")
+    commit = text.index("git commit")
+    for guard in ("^[0-9]+\\.[0-9]+\\.[0-9]+$", "git ls-remote", "uv lock --check"):
+        assert text.index(guard) < commit, guard
+    assert 'git push --atomic origin HEAD:main "refs/tags/v$VERSION"' in text
+    assert "--force" not in text
+
+
+def test_fast_release_builds_the_tag_like_release():
+    text = read("release-fast.yml")
+    ref = "        with:\n          ref: refs/tags/v${{ needs.bump.outputs.version }}\n"
+    binaries = job(text, "binaries")
+    assert ref in binaries
+    same = binaries.replace(ref, "").replace("needs: bump\n", "needs: check-tag\n")
+    assert same.rstrip() == job(read("release.yml"), "binaries").rstrip()
+    release = job(text, "release")
+    assert ref in release
+    assert "needs: [bump, binaries]" in release
+    assert "contents: write" in release
+    assert 'gh release create "v$VERSION" dist/* --notes-file notes.md --verify-tag' in release
 
 
 def test_server_rs_runs_the_checks_of_the_removed_python_workflow():
